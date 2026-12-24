@@ -21,11 +21,13 @@ use serde::Serialize;
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::attempts;
 use crate::control::{AgentMessage, CoreMessage};
 use crate::error::TunnelError;
 use crate::limits::Limits;
 use crate::recording::Waiting;
 use crate::renewal;
+use crate::term::KnownTerm;
 use crate::transport::{Transport, TransportMode};
 use crate::tunnel::{ALPN, AgentConfig, AgentTunnel, Hello, connect_with};
 
@@ -71,6 +73,15 @@ impl Backoff {
 /// link to resume (ADR-0016): the grace of the sessions runs.
 pub const URGENT_RETRY: Duration = Duration::from_secs(2);
 
+/// Longest delay before a retry when the core has several addresses
+/// (ADR-0041): the other node may be promoted at any time.
+pub const FAILOVER_RETRY: Duration = Duration::from_secs(10);
+
+/// Longest handshake when the core has several addresses. A machine that
+/// is off answers nothing: the shorter each attempt, the sooner the next
+/// one finds the node just promoted.
+pub const FAILOVER_HANDSHAKE: Duration = Duration::from_secs(4);
+
 /// State of the link, as `ostena agent status` shows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -103,6 +114,10 @@ pub struct LinkStatus {
     /// Connection state.
     #[serde(flatten)]
     pub state: LinkState,
+    /// The address of the core that answered last, as configured.
+    pub core_address: Option<String>,
+    /// The highest term of a core seen (ADR-0041).
+    pub core_term: Option<u64>,
     /// Smoothed round-trip time, in microseconds, while connected.
     pub rtt_micros: Option<u64>,
     /// End of validity of the current certificate (Unix seconds).
@@ -179,8 +194,12 @@ pub fn overdue_at(not_before: u64, not_after: u64) -> u64 {
 /// What the link needs.
 #[derive(Debug, Clone)]
 pub struct LinkParams {
-    /// Core address, `host:port` (resolved at every attempt).
-    pub core_address: String,
+    /// Addresses of the core, `host:port` (1 to 4, resolved at every
+    /// attempt), in the order of the first connection; later, the one that
+    /// answered last comes first ([`attempts::first_up`]).
+    pub core_addresses: Vec<String>,
+    /// The highest term seen: a core of a lower one is refused.
+    pub known_term: Arc<KnownTerm>,
     /// Agent certificate (PEM).
     pub certificate: PathBuf,
     /// Agent private key (PEM PKCS#8).
@@ -238,6 +257,8 @@ type Current = Arc<Mutex<Option<Arc<AgentTunnel>>>>;
 fn initial_status() -> LinkStatus {
     LinkStatus {
         state: LinkState::Connecting,
+        core_address: None,
+        core_term: None,
         rtt_micros: None,
         certificate_not_after: None,
         renewal_due: None,
@@ -504,8 +525,36 @@ enum Ended {
     Renewed,
 }
 
+/// Waits for the delay, for the stop request, or for a transcript that
+/// starts waiting (then within [`URGENT_RETRY`]).
+async fn pause(delay: Duration, stop: &mut watch::Receiver<bool>, waiting: &Waiting) {
+    let sleep = tokio::time::sleep(delay);
+    tokio::pin!(sleep);
+    loop {
+        tokio::select! {
+            () = &mut sleep => break,
+            _ = stop.changed() => break,
+            () = waiting.woken() => {
+                let soon = tokio::time::Instant::now() + URGENT_RETRY;
+                if soon < sleep.deadline() {
+                    sleep.as_mut().reset(soon);
+                }
+            }
+        }
+    }
+}
+
+/// Bounds of a link whose core has several addresses.
+fn for_failover(params: &mut LinkParams) {
+    if params.core_addresses.len() > 1 {
+        let (limits, backoff) = (&mut params.limits, &mut params.backoff);
+        limits.handshake_timeout = limits.handshake_timeout.min(FAILOVER_HANDSHAKE);
+        backoff.max = backoff.max.min(FAILOVER_RETRY);
+    }
+}
+
 async fn run(
-    params: LinkParams,
+    mut params: LinkParams,
     status: Arc<Mutex<LinkStatus>>,
     current: Current,
     connected: watch::Sender<Option<Connection>>,
@@ -523,16 +572,25 @@ async fn run(
             report_overdue,
         ))
     };
+    for_failover(&mut params);
+    let known_term = |params: &LinkParams| Some(params.known_term.get()).filter(|t| *t > 0);
+    set(&status, |s| s.core_term = known_term(&params));
     let mut attempt = 0u32;
+    // The address that answered last.
+    let mut preferred = 0;
     loop {
         if *stop.borrow() {
             break;
         }
         set(&status, |s| s.state = LinkState::Connecting);
         let started = Instant::now();
-        let ended = match open(&params).await {
-            Ok((tunnel, certificate)) => {
+        let ended = match open(&params, preferred).await {
+            Ok((address, tunnel, certificate)) => {
+                preferred = address;
+                let core_address = &params.core_addresses[address];
                 set(&status, |s| {
+                    s.core_address = Some(core_address.clone());
+                    s.core_term = known_term(&params);
                     s.state = LinkState::Connected {
                         since: params.clock.now(),
                         transport: tunnel.transport().as_str(),
@@ -541,8 +599,9 @@ async fn run(
                 });
                 tracing::info!(
                     event = "agent.core_connected",
-                    core = %params.core_address,
-                    transport = tunnel.transport().as_str()
+                    core = %core_address,
+                    transport = tunnel.transport().as_str(),
+                    term = params.known_term.get()
                 );
                 if let Ok(mut c) = current.lock() {
                     *c = Some(tunnel.clone());
@@ -594,48 +653,76 @@ async fn run(
                 error: failure.to_string(),
             };
         });
-        // Wait for the delay, for the stop request, or for a transcript
-        // that starts waiting (then within URGENT_RETRY).
-        let sleep = tokio::time::sleep(delay);
-        tokio::pin!(sleep);
-        loop {
-            tokio::select! {
-                () = &mut sleep => break,
-                _ = stop.changed() => break,
-                () = waiting.woken() => {
-                    let soon = tokio::time::Instant::now() + URGENT_RETRY;
-                    if soon < sleep.deadline() {
-                        sleep.as_mut().reset(soon);
-                    }
-                }
-            }
-        }
+        pause(delay, &mut stop, &waiting).await;
     }
     overdue.abort();
     set(&status, |s| s.state = LinkState::Stopped);
 }
 
-/// Connects; returns the tunnel and the certificate in use. The identity
-/// read from disk is dropped (and its key erased) once the TLS configuration
-/// is built: the key then lives only in the TLS state of this connection.
+/// Connects to the first address that answers, `preferred` first; returns
+/// its index, the tunnel and the certificate in use. The identity read from
+/// disk is dropped (and its key erased) once the TLS configuration is
+/// built: the key then lives only in the TLS state of these connections.
 async fn open(
     params: &LinkParams,
-) -> Result<(Arc<AgentTunnel>, CertificateDer<'static>), TunnelError> {
+    preferred: usize,
+) -> Result<(usize, Arc<AgentTunnel>, CertificateDer<'static>), TunnelError> {
     let identity = load_identity(params)?;
     let certificate = identity.certificate().clone();
-    let (server_name, core) = resolve(&params.core_address).await?;
+    let tls = tls::client_config(&params.root, Some(&identity), &[ALPN])
+        .map_err(|e| TunnelError::Config(e.to_string()))?;
+    drop(identity);
+    let count = params.core_addresses.len();
+    let (address, tunnel) = attempts::first_up(
+        count,
+        preferred,
+        |_| false,
+        |i| {
+            let tls = tls.clone();
+            async move {
+                let address = &params.core_addresses[i];
+                let result = dial(params, address, tls).await;
+                if let Err(e) = &result
+                    && count > 1
+                {
+                    tracing::info!(
+                        event = "agent.core_address_failed",
+                        core = %address,
+                        code = e.code(),
+                        "{e}"
+                    );
+                }
+                result
+            }
+        },
+    )
+    .await?;
+    Ok((address, Arc::new(tunnel), certificate))
+}
+
+/// Connects to one address: the certificate must bear its name, and the
+/// core must not be of a lower term than one already seen.
+async fn dial(
+    params: &LinkParams,
+    address: &str,
+    tls: Arc<tls::ClientConfig>,
+) -> Result<AgentTunnel, TunnelError> {
+    let (server_name, core) = resolve(address).await?;
     let config = AgentConfig {
         core,
         server_name,
-        tls: tls::client_config(&params.root, Some(&identity), &[ALPN])
-            .map_err(|e| TunnelError::Config(e.to_string()))?,
+        tls,
         transport: Transport::Quic,
         limits: params.limits,
         hello: params.hello.clone(),
+        known_term: params.known_term.get(),
     };
-    drop(identity);
-    let (tunnel, _) = connect_with(&config, params.transport).await?;
-    Ok((Arc::new(tunnel), certificate))
+    let (tunnel, ack) = connect_with(&config, params.transport).await?;
+    if let Err(e) = params.known_term.accept(ack.term) {
+        tunnel.close(e.clone());
+        return Err(e);
+    }
+    Ok(tunnel)
 }
 
 /// Hands the channels the core opens on `tunnel` to `incoming`, until the
@@ -899,6 +986,8 @@ mod tests {
                 since: 100,
                 transport: "quic",
             },
+            core_address: None,
+            core_term: None,
             rtt_micros: Some(420),
             certificate_not_after: None,
             renewal_due: None,

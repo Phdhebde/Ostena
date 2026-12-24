@@ -828,6 +828,85 @@ fn v007_core_address() {
     }
 }
 
+/// `core_address`, or a list; never both, nor a core without enrolment.
+#[test]
+fn v007_core_addresses() {
+    const ONE: &str = "core_address = \"core.corp.example:8443\"\n";
+    let with = |text: &str| agent_with(ONE, text);
+    let list = "core_addresses = [\"a.corp.example:8443\", \"[2001:db8::2]:9443\"]\n";
+    let c = with(list);
+    assert_eq!(agent_codes(&c), vec![]);
+    let agent = c.agent.unwrap();
+    assert_eq!(agent.cores(), ["a.corp.example:8443", "[2001:db8::2]:9443"]);
+    assert_eq!(
+        agent.enrollments(),
+        ["a.corp.example:8444", "[2001:db8::2]:8444"]
+    );
+    // Both nodes are protected, declared or not.
+    let added = agent.components().pop().unwrap();
+    assert_eq!(added.role, scope::InfrastructureRole::Core);
+    assert_eq!(added.addresses, ["a.corp.example", "2001:db8::2"]);
+    let single = parse(AGENT).agent.unwrap();
+    assert_eq!(single.components(), single.infrastructure);
+
+    let both = format!("{list}enrollment_addresses = [\"a.corp.example:1\", \"b:2\"]\n");
+    let agent = with(&both).agent.unwrap();
+    assert_eq!(agent.enrollments(), ["a.corp.example:1", "b:2"]);
+
+    for bad in [
+        String::new(),
+        "core_addresses = []\n".into(),
+        "core_addresses = [\"a:1\", \"b:1\", \"c:1\", \"d:1\", \"e:1\"]\n".into(),
+        "core_addresses = [\"a:1\", \"b\"]\n".into(),
+        "core_addresses = [\"a:1\", \"A:1\"]\n".into(),
+        format!("{ONE}{list}"),
+        format!("{list}enrollment_address = \"a:1\"\n"),
+        format!("{list}enrollment_addresses = [\"a:1\"]\n"),
+        format!("{ONE}enrollment_address = \"a:1\"\nenrollment_addresses = [\"a:1\"]\n"),
+    ] {
+        assert_eq!(
+            agent_codes(&with(&bad)),
+            vec![Code::AgentCoreAddress],
+            "{bad}"
+        );
+    }
+}
+
+proptest! {
+    /// Any list is accepted or refused with its code, never a panic; one
+    /// accepted has an enrolment address and a protected host per core.
+    #[test]
+    fn core_address_lists(
+        addresses in proptest::collection::vec(
+            prop_oneof![
+                "[a-c]{1,3}(\\.[a-c]{1,3})?:[0-9]{1,5}",
+                "\\[[0-9a-f:]{2,9}\\]:[0-9]{1,4}",
+                "\\PC{0,12}",
+            ],
+            0..6,
+        ),
+    ) {
+        let mut c = parse(AGENT);
+        let agent = c.agent.as_mut().unwrap();
+        agent.core_address = None;
+        agent.core_addresses = Some(addresses.clone());
+        let codes = agent_codes(&c);
+        prop_assert!(codes.iter().all(|c| *c == Code::AgentCoreAddress));
+        if codes.is_empty() {
+            let agent = c.agent.unwrap();
+            prop_assert!((1..=4).contains(&addresses.len()));
+            prop_assert_eq!(agent.cores(), addresses.as_slice());
+            prop_assert_eq!(agent.enrollments().len(), addresses.len());
+            for address in agent.enrollments() {
+                prop_assert!(parse_host_port(&address).is_some(), "{}", address);
+            }
+            let hosts = agent.components().pop().unwrap().addresses;
+            prop_assert_eq!(hosts.len(), addresses.len());
+            prop_assert!(hosts.iter().all(|h| !h.is_empty() && !h.contains(['[', ']'])));
+        }
+    }
+}
+
 #[test]
 fn v003_v008_paths() {
     let c = agent_with("/etc/ostena/agent.key", "agent.key");
@@ -1186,13 +1265,13 @@ fn v011_control_endpoint() {
 fn enrollment_address_defaults_to_the_core_host_on_8444() {
     let c = parse(AGENT);
     let a = c.agent.as_ref().unwrap();
-    let host = a.core_address.rsplit_once(':').unwrap().0;
-    assert_eq!(a.enrollment_address(), format!("{host}:8444"));
+    let host = a.cores()[0].rsplit_once(':').unwrap().0;
+    assert_eq!(a.enrollments(), [format!("{host}:8444")]);
     let c = agent_with(
         "[agent]\n",
         "[agent]\nenrollment_address = \"[2001:db8::1]:9000\"\n",
     );
-    assert_eq!(c.agent.unwrap().enrollment_address(), "[2001:db8::1]:9000");
+    assert_eq!(c.agent.unwrap().enrollments(), ["[2001:db8::1]:9000"]);
 }
 
 #[test]
@@ -3467,11 +3546,7 @@ fn the_vault_section_is_safe_by_default() {
     assert!(vault.database.tcp.is_none());
     assert!(vault.listen.is_none(), "no network face by default");
     // The functions to come are not silently accepted.
-    for later in [
-        "[vault.unseal]\ntpm = true",
-        "[vault.limits]",
-        "[vault.rotation]",
-    ] {
+    for later in ["[vault.unseal]\ntpm = true", "[vault.rotation]"] {
         assert_eq!(
             Config::from_toml_str(later).unwrap_err().codes(),
             vec![Code::Parse],
@@ -3551,6 +3626,38 @@ fn v028_an_agent_never_opens_a_session_to_its_vault() {
     assert_eq!(agent_codes(&with("")), vec![Code::Vault]);
     let declared = "[[agent.infrastructure]]\nrole = \"vault\"\naddresses = [\"coffre.example\"]";
     assert_eq!(agent_codes(&with(declared)), Vec::new());
+}
+
+#[test]
+fn v028_an_agent_reaches_its_vault_directly_or_through_the_core() {
+    let declared = "[[agent.infrastructure]]\nrole = \"vault\"\naddresses = [\"coffre.example\"]";
+    let pin = format!("authority_fingerprint = \"{}\"\n", "0a".repeat(32));
+    let with = |link: &str| parse(&format!("{AGENT}\n[agent.vault]\n{pin}{link}\n{declared}"));
+    let core = with("via = \"core\"");
+    assert_eq!(agent_codes(&core), Vec::new());
+    assert_eq!(core.agent.unwrap().vault.unwrap().via, VaultPath::Core);
+    // One path only: nothing to fall back on.
+    let both = with("via = \"core\"\naddress = \"coffre.example:7443\"");
+    assert_eq!(agent_codes(&both), vec![Code::Vault]);
+    assert_eq!(agent_codes(&with("")), vec![Code::Vault]);
+}
+
+#[test]
+fn v028_the_limits_of_the_releases_are_bounded_and_ordered() {
+    let limits = |text: &str| parse(&format!("[vault.limits]\n{text}"));
+    assert_eq!(limits("").vault.unwrap().limits.total_per_hour, 3000);
+    assert!(limits("agent_per_minute = 5").validate().is_ok());
+    for bad in [
+        "agent_per_minute = 0",
+        "total_per_hour = 100001",
+        "agent_per_minute = 601\ntotal_per_minute = 700",
+        "total_per_minute = 3001",
+        "agent_per_minute = 301",
+        "agent_per_hour = 3001",
+    ] {
+        let codes = limits(bad).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![Code::Vault], "{bad}");
+    }
 }
 
 // ------------------------------------------------------- rights_review

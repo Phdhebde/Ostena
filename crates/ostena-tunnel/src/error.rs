@@ -121,6 +121,17 @@ pub enum TunnelError {
         /// The one the agent knows.
         known: u64,
     },
+    /// A message the peer is too old to understand is not sent: it would
+    /// close the tunnel.
+    #[error(
+        "[TUN-E032] message de version {needed} non envoyé : le pair ne comprend que la version {peer}"
+    )]
+    PeerTooOld {
+        /// Version of the message.
+        needed: u16,
+        /// Version of the peer.
+        peer: u16,
+    },
 }
 
 impl TunnelError {
@@ -148,6 +159,15 @@ impl TunnelError {
             "TUN-E029" => Self::RegistryUnavailable,
             _ => return None,
         })
+    }
+
+    /// Whether the path failed rather than the peer refused: another
+    /// transport or another address may do better.
+    pub fn is_path_failure(&self) -> bool {
+        matches!(
+            self,
+            Self::ConnectionLost(_) | Self::Io(_) | Self::Handshake(_)
+        )
     }
 
     /// The stable code, e.g. `TUN-E005`.
@@ -184,6 +204,7 @@ impl TunnelError {
             Self::RegistryUnavailable => "TUN-E029",
             Self::SshTrust(_) => "TUN-E030",
             Self::StaleTerm { .. } => "TUN-E031",
+            Self::PeerTooOld { .. } => "TUN-E032",
         }
     }
 }
@@ -251,7 +272,21 @@ impl TunnelError {
             .strip_prefix('[')
             .and_then(|r| r.get(..8))
             .and_then(Self::from_code)
+            .or_else(|| Self::stale_term(reason))
             .unwrap_or_else(|| Self::ConnectionLost(reason.to_owned()))
+    }
+
+    /// The two terms of a [`Self::StaleTerm`] sent by the core.
+    fn stale_term(reason: &str) -> Option<Self> {
+        let mut numbers = reason
+            .strip_prefix("[TUN-E031]")?
+            .split(|c: char| !c.is_ascii_digit())
+            .filter(|n| !n.is_empty())
+            .map(str::parse);
+        match (numbers.next()?, numbers.next()?, numbers.next()) {
+            (Ok(own), Ok(known), None) => Some(Self::StaleTerm { own, known }),
+            _ => None,
+        }
     }
 
     /// Maps an I/O error of a TLS stream over TCP: a handshake refused
@@ -339,11 +374,29 @@ mod tests {
             TunnelError::RegistryUnavailable,
             TunnelError::SshTrust("x".into()),
             TunnelError::StaleTerm { own: 1, known: 2 },
+            TunnelError::PeerTooOld { needed: 2, peer: 1 },
         ];
         for (i, e) in samples.iter().enumerate() {
             let code = format!("TUN-E{:03}", i + 1);
             assert_eq!(e.code(), code);
             assert!(e.to_string().starts_with(&format!("[{code}]")), "{e}");
+        }
+    }
+
+    #[test]
+    fn a_stale_term_keeps_its_numbers() {
+        let e = TunnelError::StaleTerm {
+            own: 3 << 40,
+            known: u64::MAX,
+        };
+        assert_eq!(TunnelError::from_peer_close(&e.to_string()), e);
+        for reason in [
+            "[TUN-E031]",
+            "[TUN-E031] 1",
+            "[TUN-E031] 1 2 3",
+            "[TUN-E031] 1 99999999999999999999",
+        ] {
+            assert_eq!(TunnelError::from_peer_close(reason).code(), "TUN-E013");
         }
     }
 

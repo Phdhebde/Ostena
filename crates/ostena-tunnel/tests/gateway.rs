@@ -101,7 +101,14 @@ async fn agent(
     #[expect(clippy::disallowed_methods)]
     std::fs::write(&private_key, key.expose_secret()).unwrap();
     let link = Arc::new(AgentLink::spawn(LinkParams {
-        core_address: core.addr().to_string(),
+        core_addresses: vec![core.addr().to_string()],
+        known_term: Arc::new(
+            ostena_tunnel::term::KnownTerm::open(
+                dir.0.join(format!("{name}.term")),
+                |path, bytes| private_file::create(path, bytes, Reader::CurrentProcess),
+            )
+            .unwrap(),
+        ),
         certificate,
         private_key,
         root: ostena_crypto::tls::TrustAnchor::from_der(core.trust_anchor().certificate().clone()),

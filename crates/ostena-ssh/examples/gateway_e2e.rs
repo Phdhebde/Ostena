@@ -160,7 +160,10 @@ async fn run(args: Args) {
     #[expect(clippy::disallowed_methods)]
     std::fs::write(&agent_tls_key, key.expose_secret()).unwrap();
     let link = Arc::new(AgentLink::spawn(LinkParams {
-        core_address: core.addr().to_string(),
+        core_addresses: vec![core.addr().to_string()],
+        known_term: Arc::new(
+            ostena_tunnel::term::KnownTerm::open(args.work.join("core.term"), write).unwrap(),
+        ),
         certificate: agent_certificate,
         private_key: agent_tls_key,
         root: ostena_crypto::tls::TrustAnchor::from_der(core.trust_anchor().certificate().clone()),
