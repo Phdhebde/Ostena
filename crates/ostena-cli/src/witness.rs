@@ -104,6 +104,52 @@ const _: () = {
     assert!(TIMING.wal + TIMING.partition + ROUND + MARGIN < TIMING.lost + TIMING.stop);
 };
 
+/// What the witness must never decide, whatever its tool thinks: a node
+/// that may write alone while another one is promoted, or a promotion while
+/// another node wrote alone.
+///
+/// The tool reads the state of a node, then waits for its lock, and decides
+/// on what it had read. When a primary comes back at the very moment its
+/// standby is chosen, both are told to write (2.1 and 2.2). Refused here,
+/// the report of the node fails and comes again a second later, on what is
+/// then true. A semicolon and an empty line end each statement of a server alone.
+const ONE_WRITER: &str = "\
+CREATE SCHEMA IF NOT EXISTS ostena;
+
+CREATE OR REPLACE FUNCTION ostena.one_writer() RETURNS trigger LANGUAGE plpgsql
+SET search_path = pg_catalog AS $$
+DECLARE
+    other record;
+BEGIN
+    FOR other IN
+        SELECT nodename, goalstate::text AS goal, reportedstate::text AS reported
+        FROM pgautofailover.node
+        WHERE formationid = NEW.formationid AND groupid = NEW.groupid AND nodeid <> NEW.nodeid
+    LOOP
+        IF NEW.goalstate::text IN ('single', 'wait_primary', 'primary', 'join_primary')
+           AND other.goal IN ('prepare_promotion', 'stop_replication', 'single', 'wait_primary',
+                              'primary', 'join_primary', 'apply_settings') THEN
+            RAISE EXCEPTION 'ostena: % cannot become %, % is %',
+                NEW.nodename, NEW.goalstate, other.nodename, other.goal
+                USING ERRCODE = 'serialization_failure';
+        END IF;
+        IF NEW.goalstate::text = 'prepare_promotion'
+           AND (OLD.goalstate::text <> 'secondary'
+                OR 'wait_primary' IN (other.goal, other.reported)) THEN
+            RAISE EXCEPTION 'ostena: % cannot be promoted from %, % is %',
+                NEW.nodename, OLD.goalstate, other.nodename, other.reported
+                USING ERRCODE = 'serialization_failure';
+        END IF;
+    END LOOP;
+    RETURN NEW;
+END $$;
+
+CREATE OR REPLACE TRIGGER ostena_one_writer BEFORE UPDATE OF goalstate ON pgautofailover.node
+FOR EACH ROW WHEN (OLD.goalstate IS DISTINCT FROM NEW.goalstate)
+EXECUTE FUNCTION ostena.one_writer();
+
+";
+
 /// Settings of a node that the product imposes.
 fn node_settings() -> Vec<(&'static str, String)> {
     let wal = format!("{}s", TIMING.wal);
@@ -583,6 +629,49 @@ impl Instance {
             Err(format!(
                 "réglages différents de ceux du produit ; avec eux, deux primaires pourraient \
                  coexister :{wrong}"
+            ))
+        }
+    }
+
+    /// Writes [`ONE_WRITER`] in the database of the witness, before the
+    /// tool decides anything: by a server alone, that nobody can reach, or
+    /// by the one that a killed tool left running.
+    fn guard_decisions(&self) -> Result<(), String> {
+        let mut command = if self.is_running() {
+            let mut psql = Command::new(self.programs.join("psql"));
+            psql.args(["-X", "-q", "-1", "-v", "ON_ERROR_STOP=1", "-h"])
+                .arg(&self.socket_dir)
+                .args(["-p", &self.port.to_string(), "-d", DATABASE]);
+            psql
+        } else {
+            let mut alone = Command::new(self.programs.join("postgres"));
+            alone
+                .args(["--single", "-j", "-c", "exit_on_error=on", "-D"])
+                .arg(&self.data)
+                .arg(DATABASE);
+            alone
+        };
+        let failed = |e: io::Error| format!("garde du témoin : {e}");
+        let mut child = command
+            .current_dir("/")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .env_clear()
+            .env("LC_ALL", "C.UTF-8")
+            .spawn()
+            .map_err(failed)?;
+        // Shorter than a pipe holds: nothing waits for the other side.
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(ONE_WRITER.as_bytes()).map_err(failed)?;
+        }
+        let output = child.wait_with_output().map_err(failed)?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "garde du témoin refusée, deux nœuds pourraient écrire : {}",
+                String::from_utf8_lossy(&output.stderr).trim()
             ))
         }
     }
@@ -1086,6 +1175,8 @@ fn run(config: &Path) -> Result<ExitCode, String> {
     }
     if instance.node.is_some() {
         instance.arm()?;
+    } else {
+        instance.guard_decisions()?;
     }
     instance.check()?;
     // This process becomes the tool: systemd watches it directly.

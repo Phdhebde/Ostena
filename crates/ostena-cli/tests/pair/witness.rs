@@ -271,6 +271,16 @@ impl Machine {
         });
     }
 
+    /// Writes in the database of the witness, on its machine.
+    fn decide(&self, site: &Site, sql: &str) -> Output {
+        self.command(Who::Postgres, &site.bin.join("psql"))
+            .args(["-X", "-At", "-v", "ON_ERROR_STOP=1"])
+            .args(["-d", "pg_auto_failover"])
+            .args(["-h", SOCKETS, "-c", sql])
+            .output()
+            .unwrap()
+    }
+
     /// Everything this machine sends or expects is lost, without a word.
     fn unplug(&self) {
         link(&["set", &format!("to-{}", self.node.name), "nomaster"]);
@@ -546,6 +556,29 @@ impl Lab {
             assert!(start.elapsed() < limit, "not covered: {states:#?}");
             std::thread::sleep(Duration::from_millis(200));
         }
+    }
+
+    /// Covered, and nothing left to decide. After a failure, replication may
+    /// be back before the witness has drawn the consequences of the loss: it
+    /// then lets the active node go on alone, and restarts the other one.
+    fn settled(&self) {
+        let quiet = "SELECT bool_and(goalstate = reportedstate AND health = 1 \
+                     AND goalstate IN ('primary', 'secondary')) FROM pgautofailover.node";
+        let start = Instant::now();
+        let mut since = None;
+        loop {
+            assert!(start.elapsed() < FAILOVER, "the witness still decides");
+            let out = self.machines[2].decide(&self.site, quiet);
+            if String::from_utf8_lossy(&out.stdout).trim() == "t" {
+                if since.get_or_insert_with(Instant::now).elapsed() > Duration::from_secs(4) {
+                    break;
+                }
+            } else {
+                since = None;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        self.covered(RETURN);
     }
 
     fn active(&self) -> Option<usize> {
@@ -1152,6 +1185,49 @@ async fn the_witness_decides_and_nothing_acknowledged_is_lost() {
             .all(|pid| !Path::new("/proc").join(pid.to_string()).exists())
     );
 
+    // 9b. The race that lost records there: the report of the active node is
+    // read, then waits while the other one is chosen. The tool then decides
+    // on a primary that is no longer one.
+    lab.settled();
+    let active = lab.active().unwrap();
+    let (old, new) = (
+        lab.machines[active].node.name,
+        lab.machines[OTHER[active]].node.name,
+    );
+    let chosen = format!(
+        "BEGIN; \
+         UPDATE pgautofailover.node SET goalstate = 'draining' WHERE nodename = '{old}'; \
+         UPDATE pgautofailover.node SET goalstate = 'prepare_promotion' \
+         WHERE nodename = '{new}'; \
+         SELECT pg_sleep(3); COMMIT"
+    );
+    let at = Instant::now();
+    ok(&lab.machines[2].decide(&lab.site, &chosen));
+    lab.written(OTHER[active], at, FAILOVER);
+    let written = at.elapsed();
+    lab.covered(RETURN);
+    lab.nothing_lost(
+        "bascule pendant un rapport de l'actif",
+        &format!("écrit par l'autre nœud après {}", secs(written)),
+    );
+    // And a node that lacks what the other one wrote alone is not promoted.
+    let active = lab.active().unwrap();
+    let (old, new) = (
+        lab.machines[active].node.name,
+        lab.machines[OTHER[active]].node.name,
+    );
+    let wrong = format!(
+        "BEGIN; UPDATE pgautofailover.node SET reportedstate = 'wait_primary' \
+         WHERE nodename = '{old}'; \
+         UPDATE pgautofailover.node SET goalstate = 'prepare_promotion' \
+         WHERE nodename = '{new}'; COMMIT"
+    );
+    refused(
+        &lab.machines[2].decide(&lab.site, &wrong),
+        "cannot be promoted",
+    );
+    lab.covered(RETURN);
+
     // 10. The one of the passive node is: the active one goes on alone.
     let active = lab.active().unwrap();
     let frozen = lab.machines[OTHER[active]].postgresql();
@@ -1173,6 +1249,7 @@ async fn the_witness_decides_and_nothing_acknowledged_is_lost() {
 
     // 11. What the tool does to a former primary before pg_rewind: a stop
     // that waits for the sessions, while one stays open.
+    lab.settled();
     let passive = &lab.machines[OTHER[lab.active().unwrap()]];
     let mut session = passive
         .command(Who::Postgres, &lab.site.bin.join("psql"))
@@ -1202,6 +1279,7 @@ async fn the_witness_decides_and_nothing_acknowledged_is_lost() {
     );
 
     // 12. The passive node is lost for good, a new one takes its name.
+    lab.settled();
     let active = lab.active().unwrap();
     let passive = &lab.machines[OTHER[active]];
     let witness = &lab.machines[2];
@@ -1260,13 +1338,7 @@ async fn a_node_left_behind_does_not_serve_even_if_the_witness_says_so() {
                WHERE nodename = 'a'; \
                UPDATE pgautofailover.node SET reportedstate = 'secondary', \
                goalstate = 'secondary' WHERE nodename = 'b'";
-    ok(&w
-        .command(Who::Postgres, &lab.site.bin.join("psql"))
-        .args(["-X", "-d", "pg_auto_failover", "-h"])
-        .arg(SOCKETS)
-        .args(["-c", lie])
-        .output()
-        .unwrap());
+    ok(&w.decide(&lab.site, lie));
     for service in ["witness", "follow", "core"] {
         b.start(service);
     }
