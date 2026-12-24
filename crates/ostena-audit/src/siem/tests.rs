@@ -96,6 +96,28 @@ fn the_syslog_message_of_a_record() {
     assert_eq!(parse_message(&message(&r, "", "v")).unwrap().hostname, "-");
 }
 
+/// The alerts are critical at the collector whatever their outcome
+/// (ADR-0039, section 11).
+#[test]
+fn alerts_are_critical() {
+    for alert in ALERTS {
+        let mut r = record();
+        r.event = alert.name().to_owned();
+        for outcome in [Outcome::Success, Outcome::Refused, Outcome::Failure] {
+            r.outcome = outcome;
+            assert_eq!(parse_message(&message(&r, "h", "v")).unwrap().severity, 2);
+            assert!(ocsf(&r, "v").contains("\"severity_id\":5"));
+            let cef = message_as(Format::Cef, &r, "h", "v");
+            let cef = String::from_utf8(cef).unwrap();
+            assert!(
+                cef.contains(&format!("|{}|", r.event)) && cef.contains("|10|rt="),
+                "{cef}"
+            );
+        }
+    }
+    assert!(!is_alert("emergency.ended"));
+}
+
 #[test]
 fn rfc5424_headers_are_strict() {
     for good in [

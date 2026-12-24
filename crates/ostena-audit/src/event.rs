@@ -363,6 +363,27 @@ event_kinds! {
     AccessRequestExpired => "access_request.expired",
     /// The requester withdrew a pending request; at best.
     AccessRequestCancelled => "access_request.cancelled",
+    /// The ticket system did not confirm the ticket of a request, or did not
+    /// answer (ADR-0039, section 12): nothing was created nor approved. Best
+    /// effort.
+    TicketRefused => "access_request.ticket_refused",
+    /// A person opened an emergency access, without approver, under a rule
+    /// that allows it (ADR-0039, section 11): the rule created, its end, the
+    /// review due. Granting; critical at the SIEM, sent ahead of the rest.
+    EmergencyOpened => "emergency.opened",
+    /// An emergency access was refused (code); best effort.
+    EmergencyRefused => "emergency.refused",
+    /// An emergency access was ended before its time, by the person or by a
+    /// holder of the role `policy`. Protective.
+    EmergencyEnded => "emergency.ended",
+    /// Someone else reviewed an emergency access: its verdict, the length
+    /// and the keyed hash of the note. Granting.
+    EmergencyReviewed => "emergency.reviewed",
+    /// The review of an emergency access is still to be made. Best effort.
+    EmergencyReviewReminder => "emergency.review_reminder",
+    /// The review of an emergency access is late; written again every day
+    /// until it is made. Granting; critical at the SIEM.
+    EmergencyReviewOverdue => "emergency.review_overdue",
     /// What the requests for an access require (ADR-0039), for everything,
     /// a resource or a group of accounts, was set: approvals and ticket.
     /// Granting: it may ask for less than before.
@@ -901,6 +922,20 @@ pub mod field {
     /// HMAC-SHA-256 of the ticket number of a request, keyed as
     /// [`REASON_HMAC`]; the number itself stays in the database.
     pub const TICKET_HMAC: &str = "ticket_hmac";
+    /// What the ticket system answered for an emergency access: `none`,
+    /// `unchecked`, `valid`, `refused` or `unavailable` (ADR-0039).
+    pub const TICKET_CHECK: &str = "ticket_check";
+    /// The emergency access (UUID) that a rule, a grant or a session comes
+    /// from (ADR-0039, section 11).
+    pub const EMERGENCY_ACCESS: &str = "emergency_access";
+    /// The longest emergency access that a rule allows, seconds.
+    pub const EMERGENCY_SECS: &str = "emergency_secs";
+    /// When the review of an emergency access is due, Unix seconds.
+    pub const REVIEW_DUE_AT: &str = "review_due_at";
+    /// Announcements made of a review still to be made, this one included.
+    pub const NOTICES: &str = "notices";
+    /// Verdict of a review: `justified` or `not_justified`.
+    pub const VERDICT: &str = "verdict";
     /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
     /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
     pub const NAME_HMAC: &str = "name_hmac";
@@ -989,6 +1024,8 @@ pub mod field {
     pub const SPARED: &str = "spared";
     /// Campaigns deleted by the retention.
     pub const PURGED_REVIEWS: &str = "purged_reviews";
+    /// Emergency accesses purged, with their reviews (ADR-0039).
+    pub const PURGED_EMERGENCIES: &str = "purged_emergencies";
 
     /// Name of a SCIM client (`scim.*`, ADR-0040).
     pub const SCIM_CLIENT: &str = "scim_client";
@@ -1015,6 +1052,7 @@ pub mod field {
         EXPIRED,
         SPARED,
         PURGED_REVIEWS,
+        PURGED_EMERGENCIES,
         SCIM_CLIENT,
         SCIM_GROUP,
         DEPARTURES,
@@ -1166,6 +1204,12 @@ pub mod field {
         TICKET_REQUIRED,
         TICKET_LENGTH,
         TICKET_HMAC,
+        TICKET_CHECK,
+        EMERGENCY_ACCESS,
+        EMERGENCY_SECS,
+        REVIEW_DUE_AT,
+        NOTICES,
+        VERDICT,
         DEADLINE_AT,
         REFUSED,
         NAME_HMAC,
@@ -1366,7 +1410,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 182);
+        assert_eq!(names.len(), 189);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
