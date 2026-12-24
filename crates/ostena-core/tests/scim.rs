@@ -864,6 +864,45 @@ db_test!(mass_departures_are_refused, db, {
     f.stop().await;
 });
 
+db_test!(simultaneous_departures_do_not_pass_the_guard, db, {
+    let f = Fixture::new(&db, "departures_floor = 2").await;
+    let mut people = Vec::new();
+    for i in 0..10 {
+        people.push(f.user(&format!("p{i}"), &format!("oid-{i}")).await);
+    }
+    let all: Vec<&str> = people.iter().map(String::as_str).collect();
+    let ops = f.group("grp-ops", &all).await;
+    // Half are disabled, half deleted, and the group emptied, at once.
+    let mut tries = tokio::task::JoinSet::new();
+    let mut attempt = |method: &'static str, path: String, body: Option<Value>| {
+        let (addr, root, token) = (f.addr, f.root.clone(), f.token.clone());
+        tries.spawn(async move { send(addr, &root, Some(&token), method, &path, body).await });
+    };
+    for (i, id) in people.iter().enumerate() {
+        let path = format!("/Users/{id}");
+        if i % 2 == 0 {
+            attempt("PATCH", path, Some(set_active(false)));
+        } else {
+            attempt("DELETE", path, None);
+        }
+    }
+    let empty = patch(&json!([{ "op": "remove", "path": "members" }]));
+    attempt("PATCH", format!("/Groups/{ops}"), Some(empty));
+    let mut gone = 0;
+    while let Some(answer) = tries.join_next().await {
+        let (status, body) = answer.unwrap();
+        if status.is_success() {
+            gone += 1;
+        } else {
+            assert_eq!((status, code(&body)), (StatusCode::FORBIDDEN, "SCIM-E007"));
+        }
+    }
+    assert_eq!(gone, 2);
+    let active = "SELECT count(*) FROM app_user WHERE source = 'entra' AND state = 'active'";
+    assert_eq!(f.count(active).await, 8);
+    f.stop().await;
+});
+
 fn asserted(external_id: &str, login: &str, groups: &[&str]) -> Asserted {
     Asserted {
         external_id: external_id.into(),

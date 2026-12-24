@@ -20,11 +20,12 @@ use common::targets::{Fake, Fate, linux};
 use common::{ROOT, TestDb, block_on, refused, scope, secret, ssh_scope, unseal, with_options};
 use ostena_audit::{ActorKind, Outcome, Record, Value};
 use ostena_common::config::VaultLimitsConfig;
+use ostena_crypto::browser_envelope::testing::Page;
 use ostena_crypto::hybrid::envelope::RecipientKey;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::tls::Identity;
 use ostena_grant::{
-    Binding, Claims, GatewayGroupId, Issuer, Protocol, ResourceId, Rights, SubjectId,
+    Binding, Checkout, Claims, GatewayGroupId, Issuer, Protocol, ResourceId, Rights, SubjectId,
 };
 use ostena_platform::private_file::Reader;
 use ostena_ssh::keys;
@@ -35,10 +36,11 @@ use ostena_vault::peers::Invited;
 use ostena_vault::rotation::Order;
 use ostena_vault::sheet::Scope;
 use ostena_vault::vault::{Options, RotationOptions, Vault};
+use ostena_vault_proto::checkout::{AccountRef, CheckoutOrder};
 use ostena_vault_proto::client::{Endpoint, Session, pair, paired, renewed};
 use ostena_vault_proto::line::Line;
 use ostena_vault_proto::message::{
-    Answer, Claim, EnvelopeKey, GrantKey, GrantKeys, PeerRequest, PublicKey, encode,
+    Answer, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, PeerRequest, PublicKey, encode,
 };
 use ostena_vault_proto::release::{self, Carried, ReleaseRequest};
 use ostena_vault_proto::store::IdentityStore;
@@ -1313,6 +1315,171 @@ fn a_rotation_waits_for_the_sessions_and_the_releases_for_the_rotation() {
         let (_, _, answer) = ask().await;
         refusal(answer, "VLT-E010");
         assert!(start.elapsed() < Duration::from_secs(1));
+        site.end().await;
+    });
+}
+
+/// An order of the core to show `account` to a person, on `page`.
+fn stolen_order(issuer: &Issuer, account: &str, page: &Page) -> CheckoutOrder {
+    let (person, approver) = (Id::from_bytes([0x20; 16]), Id::from_bytes([0x21; 16]));
+    let issued_at = now() + 5;
+    let signed = issuer
+        .sign_checkout(Checkout {
+            request: [0x22; 16],
+            person: SubjectId::from_bytes(person.to_bytes()),
+            approvers: vec![SubjectId::from_bytes(approver.to_bytes())],
+            resource: ResourceId::from_bytes(RESOURCE.to_bytes()),
+            account: account.into(),
+            page_key: page.public.to_bytes(),
+            issued_at,
+            expires_at: issued_at + 60,
+        })
+        .unwrap();
+    CheckoutOrder {
+        request: Id::from_bytes(signed.order.request),
+        person,
+        approvers: vec![approver],
+        resource: RESOURCE,
+        account: account.into(),
+        page_key: Bytes(signed.order.page_key),
+        issued_at,
+        expires_at: signed.order.expires_at,
+        kid: Bytes(signed.kid.to_bytes()),
+        signature: Bytes(signed.signature),
+    }
+}
+
+/// What belongs to the core, even an order that the core signed, asked by
+/// the agent of `site`.
+async fn refuses_what_belongs_to_the_core(
+    site: &Site,
+    own: &Issuer,
+    account: &str,
+    grant: &[u8; 184],
+) {
+    let page = Page::generate().unwrap();
+    for request in [
+        PeerRequest::Checkout {
+            order: stolen_order(&site.issuer, account, &page),
+        },
+        PeerRequest::Accounts {
+            accounts: vec![AccountRef {
+                resource: RESOURCE,
+                account: account.into(),
+            }],
+        },
+        PeerRequest::GrantKeys {
+            grant_keys: key_set(2, own),
+        },
+        PeerRequest::RevokeAgents {
+            agents: vec![site.agent.id],
+        },
+        PeerRequest::SessionsEnded {
+            grants: vec![Id::from_bytes(jti(grant))],
+        },
+    ] {
+        let mut session = Session::open(&site.endpoint, &site.agent.identity)
+            .await
+            .unwrap();
+        match session.ask(&request).await {
+            Ok(answer) => refusal(answer, "VLT-E021"),
+            Err(e) => assert_eq!(e.code(), "VLT-E021", "{e}"),
+        }
+    }
+}
+
+/// The trial of a compromised gateway (exit criterion 2 of milestone M4,
+/// section 16): who holds everything an agent has, with three sessions open
+/// among the ten accounts of its group, obtains those three secrets and no
+/// other, whatever it asks for.
+#[test]
+fn a_compromised_gateway_gets_the_secrets_of_its_sessions_only() {
+    block_on(async {
+        let Some(site) = Site::start("release_compromised").await else {
+            return;
+        };
+        let account = |n: usize| format!("acc{n}");
+        let value = |n: usize| format!("canary-{n}-S3cret!");
+        for n in 0..10 {
+            site.vault
+                .create(ROOT, scope(&account(n)), &secret(&value(n)))
+                .await
+                .unwrap();
+        }
+        let thief = &site.agent.identity;
+        let login = |n: usize| Id::from_bytes([0x40 + u8::try_from(n).unwrap(); 16]);
+        let claims = |n: usize| Claims {
+            binding: Binding::of(login(n).to_bytes(), &account(n)),
+            ..Site::claims("")
+        };
+        let grants: Vec<_> = (0..3).map(|n| site.grant(&claims(n))).collect();
+
+        // Its three grants, for every other account and every other session.
+        for (n, grant) in grants.iter().enumerate() {
+            for wanted in 0..10 {
+                for session in 0..3 {
+                    if (wanted, session) == (n, n) {
+                        continue;
+                    }
+                    let request =
+                        ReleaseRequest::new(thief, grant, login(session), &account(wanted))
+                            .unwrap();
+                    let way = WAYS[(wanted + session) % 2];
+                    refusal(site.ask(way, &request).await, "VLT-E004");
+                }
+            }
+        }
+        // A grant of its own, and a real one that it lengthens.
+        let own = Issuer::new(SigningKey::generate().unwrap().0);
+        for n in 3..10 {
+            let forged = *own.issue(&claims(n), now() + 5).unwrap().as_bytes();
+            let request = ReleaseRequest::new(thief, &forged, login(n), &account(n)).unwrap();
+            refusal(site.ask(Way::Direct, &request).await, "GRT-E005");
+        }
+        for at in 0..grants[0].len() {
+            let mut altered = grants[0];
+            altered[at] ^= 1;
+            let request = ReleaseRequest::new(thief, &altered, login(0), &account(0)).unwrap();
+            match site.ask(Way::Direct, &request).await {
+                Answer::Refused { .. } => {}
+                other => panic!("byte {at}: {other:?}"),
+            }
+        }
+        site.nothing_released().await;
+
+        refuses_what_belongs_to_the_core(&site, &own, &account(3), &grants[0]).await;
+
+        // All it can have: once.
+        let mut held = Vec::new();
+        for (n, grant) in grants.iter().enumerate() {
+            let request = ReleaseRequest::new(thief, grant, login(n), &account(n)).unwrap();
+            let answer = site.ask(WAYS[n % 2], &request).await;
+            held.push(value_of(&site.agent, &request, answer).unwrap());
+            for way in WAYS {
+                let again = ReleaseRequest::new(thief, grant, login(n), &account(n)).unwrap();
+                refusal(site.ask(way, &again).await, "VLT-E007");
+            }
+        }
+        assert_eq!(held, [value(0), value(1), value(2)]);
+        assert_eq!(site.records("secret.released").await.len(), 3);
+
+        // Revoked: not even the session that opens now.
+        let mut open = Session::open(&site.endpoint, thief).await.unwrap();
+        open.status().await.unwrap();
+        site.vault.peer_revoke(ROOT, site.agent.id).await.unwrap();
+        let grant = site.grant(&claims(3));
+        let request = ReleaseRequest::new(thief, &grant, login(3), &account(3)).unwrap();
+        let kept = open
+            .ask(&PeerRequest::Release {
+                request: request.clone(),
+            })
+            .await;
+        assert!(
+            !matches!(kept, Ok(Answer::Released { .. })),
+            "released after the revocation"
+        );
+        refusal(site.ask(Way::Relayed, &request).await, "VLT-E002");
+        assert_eq!(site.records("secret.released").await.len(), 3);
         site.end().await;
     });
 }

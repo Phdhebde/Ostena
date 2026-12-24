@@ -450,3 +450,50 @@ fn an_administrator_of_the_portal_is_an_identifier() {
         assert!(event.is_clear(), "{actor}");
     }
 }
+
+/// Who holds an export and every name of the site, but not the salts, ties
+/// no reference to a name; who forges a directory opens none (test grid of
+/// M4, D9).
+#[test]
+fn a_known_list_of_names_opens_nothing_and_a_forged_directory_neither() {
+    let of = |id, name: &str| {
+        event(EventKind::UserCreated, ActorKind::Core, "core")
+            .uuid(field::USER_ID, id)
+            .text(field::NAME, name)
+    };
+    let chain = ChainId::from_bytes([1; 16]);
+    let write = |names: &Memory| {
+        let mut file = Vec::new();
+        names.write(&mut file, chain).unwrap();
+        String::from_utf8(file).unwrap()
+    };
+    let mut names = Memory::default();
+    let alice = record(names.hide(of(USER, "alice")).unwrap());
+    let bob = record(names.hide(of(OTHER, "bob")).unwrap());
+    let opened = |directory: &str| {
+        let directory = Directory::read(directory.as_bytes()).unwrap();
+        [&alice, &bob]
+            .iter()
+            .flat_map(|r| named(r, &|x| directory.text(x)))
+            .filter(|n| n.text.is_some())
+            .count()
+    };
+    let text = write(&names);
+    assert_eq!(opened(&text), 2);
+    // The right names of the right people, drawn again: other salts.
+    for _ in 0..100 {
+        let mut guess = Memory::default();
+        guess.hide(of(USER, "alice")).unwrap();
+        guess.hide(of(OTHER, "bob")).unwrap();
+        assert_eq!(opened(&write(&guess)), 0);
+    }
+    // The two names exchanged, then the two people: nobody becomes the
+    // other.
+    let exchange = |a: &str, b: &str| text.replace(a, "\0").replace(b, a).replace('\0', b);
+    assert_eq!(opened(&exchange(" alice\n", " bob\n")), 0);
+    let (user, other) = (
+        ChainId::from_bytes(USER).to_string(),
+        ChainId::from_bytes(OTHER).to_string(),
+    );
+    assert_eq!(opened(&exchange(&user, &other)), 0);
+}

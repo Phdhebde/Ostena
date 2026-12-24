@@ -28,7 +28,9 @@ use ostena_core::checkout::{
 };
 use ostena_core::erasure;
 use ostena_core::functions::Functions;
-use ostena_core::inventory::{self, NewRule, RuleEffect, RuleSubject, RuleTarget};
+use ostena_core::inventory::{
+    self, NewRule, Requirement, RequirementScope, RuleEffect, RuleSubject, RuleTarget,
+};
 use ostena_core::policy::Policies;
 use ostena_crypto::browser_envelope::PageKey;
 use ostena_crypto::browser_envelope::testing::Page;
@@ -667,6 +669,55 @@ fn nothing_is_shown_unless_the_core_says_so() {
         // The accounts are still followed.
         assert_eq!(f.checkouts.accounts().await.unwrap().accounts.len(), 5);
         assert!(f.policies.version().is_some());
+        f.end().await;
+    });
+}
+
+/// The attacks of several hands at once (test grid of M4, D2): nobody
+/// decides their own request, one person counts once, and one approval shows
+/// the password once.
+#[test]
+fn simultaneous_decisions_and_displays_count_once() {
+    block_on(async {
+        let Some(f) = fixture("checkout_race", true).await else {
+            return;
+        };
+        let t = now();
+        let own = f.ask("percy", "root", t).await.unwrap();
+        assert_eq!(
+            code(f.approve("percy", own, t).await),
+            CheckoutCode::SelfDecision
+        );
+        let two = Requirement {
+            approvals: 2,
+            ticket: false,
+        };
+        inventory::set_requirement(&f.pool, RequirementScope::Resource("srv"), two)
+            .await
+            .unwrap();
+        let id = f.ask("alice", "root", t).await.unwrap();
+        let (given, again) = tokio::join!(f.approve("polly", id, t), f.approve("polly", id, t));
+        let (given, again) = if given.is_ok() {
+            (given, again)
+        } else {
+            (again, given)
+        };
+        assert!(!given.unwrap(), "one of the two");
+        assert_eq!(code(again), CheckoutCode::AlreadyApproved);
+        assert_eq!(
+            code(f.show("alice", id, t).await.map(|_| ())),
+            CheckoutCode::NotUsable
+        );
+        assert!(f.approve("percy", id, t).await.unwrap());
+
+        let (first, second, stranger) = tokio::join!(
+            f.show("alice", id, t),
+            f.show("alice", id, t),
+            f.show("bob", id, t)
+        );
+        assert_eq!(code(stranger.map(|_| ())), CheckoutCode::UnknownRequest);
+        assert_ne!(first.is_ok(), second.is_ok(), "one of the two");
+        assert_eq!(f.records("checkout.shown").await.len(), 1);
         f.end().await;
     });
 }

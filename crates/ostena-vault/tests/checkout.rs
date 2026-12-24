@@ -486,3 +486,36 @@ fn the_core_learns_where_its_accounts_stand() {
         site.db.drop_database().await;
     });
 }
+
+/// Two people approved for one account at the same instant, and each order
+/// sent twice: one display.
+#[test]
+fn simultaneous_orders_show_a_password_once() {
+    block_on(async {
+        let Some(site) = Site::start("checkout_race", VaultLimitsConfig::default()).await else {
+            return;
+        };
+        site.confirm().await;
+        let page = Page::generate().unwrap();
+        let (one, two) = (site.order(1, &page), site.order(2, &page));
+        let answers = tokio::join!(
+            site.ask(&one),
+            site.ask(&two),
+            site.ask(&one),
+            site.ask(&two)
+        );
+        let mut shown = 0;
+        for answer in [answers.0, answers.1, answers.2, answers.3] {
+            match answer {
+                Answer::Shown { .. } => shown += 1,
+                Answer::Refused { code, .. } => {
+                    assert!(["VLT-E007", "VLT-E010"].contains(&&*code), "{code}");
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        assert_eq!(shown, 1);
+        assert_eq!(site.journal("secret.shown").await.len(), 1);
+        site.end().await;
+    });
+}
