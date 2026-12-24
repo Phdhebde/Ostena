@@ -54,6 +54,7 @@ pub mod rand;
 pub mod rdp_file;
 pub mod recording;
 pub mod release;
+pub mod release_key;
 pub mod sealed;
 pub mod sha256;
 pub mod tls;
