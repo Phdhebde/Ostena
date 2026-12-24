@@ -355,7 +355,7 @@ Montrer un mot de passe à une personne, pour un usage hors du bastion : console
 
 **L'enveloppe du navigateur** (`ostena_crypto::browser_envelope`, suite `0x0002`) : ECDH P-256, HKDF-SHA-256, AES-256-GCM. Les données authentifiées portent la demande, la fiche, sa version et l'échéance. Le clair a une taille fixe de 512 octets : la longueur du mot de passe ne se voit pas.
 
-**Écart à l'ADR-0009 : cette enveloppe est classique, pas hybride.** WebCrypto n'offre pas ML-KEM. L'ajouter en WebAssembly ferait entrer une implémentation non auditée, hors d'`ostena-crypto`, pour ce seul usage. L'écart est borné : les deux sauts (coffre vers core, core vers navigateur) sont déjà en TLS hybride, donc seul le core voit l'enveloppe ; le mot de passe est changé dans l'heure, si bien que la déchiffrer des années plus tard ne donne rien. **Sortie** : passer à P-256 + ML-KEM-768 quand les navigateurs l'offrent dans WebCrypto ; l'identifiant de suite est prévu pour cela.
+**Écart à l'ADR-0009, accepté le 2026-12-24 par le responsable du projet, l'affichage restant désactivé par défaut : cette enveloppe est classique, pas hybride.** WebCrypto n'offre pas ML-KEM. L'ajouter en WebAssembly ferait entrer une implémentation non auditée, hors d'`ostena-crypto`, pour ce seul usage. L'écart est borné : les deux sauts (coffre vers core, core vers navigateur) sont déjà en TLS hybride, donc seul le core voit l'enveloppe ; le mot de passe est changé dans l'heure, si bien que la déchiffrer des années plus tard ne donne rien. **Sortie** : passer à P-256 + ML-KEM-768 quand les navigateurs l'offrent dans WebCrypto ; l'identifiant de suite est prévu pour cela.
 
 **Ce que cela protège, et ce que cela ne protège pas.**
 
