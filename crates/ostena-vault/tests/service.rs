@@ -220,6 +220,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("secret_version", &["DELETE", "INSERT", "SELECT"]),
     ("secret_version.kid", &["UPDATE"]),
     ("secret_version.sealed", &["UPDATE"]),
+    ("shown_secret", &["DELETE", "INSERT", "SELECT"]),
     ("ssh_authority", &["INSERT", "SELECT"]),
     ("ssh_authority.kid", &["UPDATE"]),
     ("ssh_authority.sealed", &["UPDATE"]),

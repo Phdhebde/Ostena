@@ -53,6 +53,8 @@ mod ssh;
 #[cfg(target_os = "linux")]
 mod vault;
 #[cfg(target_os = "linux")]
+mod vault_checkout;
+#[cfg(target_os = "linux")]
 mod vault_peer;
 #[cfg(target_os = "linux")]
 mod vault_rotation;

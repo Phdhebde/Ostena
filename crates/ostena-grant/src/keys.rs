@@ -176,6 +176,14 @@ impl Issuer {
         Ok((grant, self.sign(&grant)?))
     }
 
+    /// Signs `message`, which starts with the domain of its type.
+    pub(crate) fn sign_bytes(
+        &self,
+        message: &[u8],
+    ) -> Result<ostena_crypto::p256::Signature, CryptoError> {
+        self.key.sign(message)
+    }
+
     /// Signs arbitrary grant content (tests and tooling).
     pub(crate) fn sign(&self, grant: &Grant) -> Result<SignedGrant, CryptoError> {
         let unsigned = format::encode_unsigned(grant);

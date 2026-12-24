@@ -96,6 +96,8 @@ pub struct VaultLimitsConfig {
     pub total_per_minute: u32,
     /// For all of them, over an hour.
     pub total_per_hour: u32,
+    /// Passwords shown to people, over an hour (ADR-0038, section 13).
+    pub shown_per_hour: u32,
 }
 
 impl Default for VaultLimitsConfig {
@@ -105,6 +107,7 @@ impl Default for VaultLimitsConfig {
             agent_per_hour: 600,
             total_per_minute: 300,
             total_per_hour: 3000,
+            shown_per_hour: 20,
         }
     }
 }
@@ -212,6 +215,10 @@ pub struct CoreVaultConfig {
     /// systemd credential.
     #[serde(default = "default_core_state_dir")]
     pub state_dir: PathBuf,
+    /// Let people ask, in the portal, to see a password (ADR-0038, section
+    /// 13). The vault must allow it too, sheet by sheet.
+    #[serde(default)]
+    pub checkout: bool,
 }
 
 fn default_core_state_dir() -> PathBuf {
@@ -275,6 +282,7 @@ fn limits_consistency(limits: &VaultLimitsConfig, out: &mut Vec<Violation>) {
         ("agent_per_hour", limits.agent_per_hour),
         ("total_per_minute", limits.total_per_minute),
         ("total_per_hour", limits.total_per_hour),
+        ("shown_per_hour", limits.shown_per_hour),
     ] {
         if !(1..=MAX_RELEASES).contains(&value) {
             out.push(Violation::new(

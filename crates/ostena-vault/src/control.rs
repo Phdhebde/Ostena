@@ -23,6 +23,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{UnixListener, UnixStream};
 use zeroize::Zeroizing;
 
+use crate::checkout::CheckoutAction;
 use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::export::Position;
@@ -104,6 +105,11 @@ pub enum Request {
     Rotation {
         /// What to do.
         action: RotationAction,
+    },
+    /// Whether a password may be shown to a person.
+    Checkout {
+        /// What.
+        action: CheckoutAction,
     },
     /// Last head and public key of the journal.
     JournalStatus {},

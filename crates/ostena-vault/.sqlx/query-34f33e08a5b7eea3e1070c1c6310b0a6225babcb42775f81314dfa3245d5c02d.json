@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO shown_secret (request, secret) VALUES ($1::text::uuid, $2::text::uuid)\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "34f33e08a5b7eea3e1070c1c6310b0a6225babcb42775f81314dfa3245d5c02d"
+}

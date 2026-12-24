@@ -23,6 +23,8 @@ tokio-rustls.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
+# The page that opens an envelope.
+ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true
 
 [lints]

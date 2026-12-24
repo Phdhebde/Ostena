@@ -597,6 +597,38 @@ event_kinds! {
     /// Former versions of a secret, out of use for longer than
     /// `vault.rotation.keep_days`, were destroyed (`versions`). Granting.
     SecretVersionsDestroyed => "secret.versions_destroyed",
+    /// An administrator of the vault let the password of a sheet be shown to
+    /// a person, or no longer (`duration_secs`: how long before it is
+    /// changed; none: no longer). Granting (ADR-0038, section 13).
+    VaultCheckoutSet => "vault.checkout_set",
+    /// A password was encrypted to the page of a person, against an order
+    /// signed by the core (`checkout`, `user_id`, `approvers`), and when it
+    /// is changed (`valid_until`). Never the password. Granting, before the
+    /// answer is sent.
+    SecretShown => "secret.shown",
+    /// The vault refused to show a password (`code`). Protective.
+    SecretShowRefused => "secret.show_refused",
+    /// A person asked to see a password of the vault: account, length and
+    /// keyed hash of the reason. Best effort.
+    CheckoutCreated => "checkout.created",
+    /// One of several people accepted such a request. Granting.
+    CheckoutApprovalAdded => "checkout.approval_added",
+    /// The last approval of such a request. Granting.
+    CheckoutApproved => "checkout.approved",
+    /// Such a request was refused. Protective.
+    CheckoutDenied => "checkout.denied",
+    /// The person gave up such a request. Protective.
+    CheckoutCancelled => "checkout.cancelled",
+    /// The core signs the order to show the password: written before it
+    /// leaves for the vault. Granting.
+    CheckoutOrdered => "checkout.ordered",
+    /// The vault answered, and the envelope goes to the page of the person
+    /// (`sheet_id`, `sheet_version`, `valid_until`). The core does not read
+    /// it. Granting: without it, nothing is sent to the page.
+    CheckoutShown => "checkout.shown",
+    /// A request to see a password, or its display, was refused (`code`).
+    /// Best effort.
+    CheckoutRefused => "checkout.refused",
     /// A backup of the database was written (`backup_id`, `sha256`, `size`,
     /// `backup_time`). Granting, after the file (ADR-0043).
     BackupCreated => "backup.created",
@@ -950,6 +982,11 @@ pub mod field {
     /// The earlier approvers counted with the actor of the last approval:
     /// UUIDs, comma separated.
     pub const EARLIER_APPROVERS: &str = "earlier_approvers";
+    /// A request to see a password of the vault (UUID), the same in the
+    /// chain of the core and in the one of the vault (ADR-0038).
+    pub const CHECKOUT: &str = "checkout";
+    /// Everybody who approved: UUIDs, comma separated.
+    pub const APPROVERS: &str = "approvers";
     /// Identifier of a backup (ADR-0043).
     pub const BACKUP_ID: &str = "backup_id";
     /// When a backup was begun, Unix seconds.
@@ -1244,6 +1281,8 @@ pub mod field {
         APPROVALS,
         APPROVALS_REQUIRED,
         EARLIER_APPROVERS,
+        CHECKOUT,
+        APPROVERS,
         BACKUP_ID,
         BACKUP_TIME,
         TICKET_REQUIRED,
@@ -1457,7 +1496,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 200);
+        assert_eq!(names.len(), 211);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

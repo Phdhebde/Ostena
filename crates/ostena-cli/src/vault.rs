@@ -30,6 +30,7 @@ use ostena_vault::{Id, VaultError, service};
 use serde::de::DeserializeOwned;
 
 use crate::core::{fail, init_admin_logging, runtime};
+use crate::vault_checkout::CheckoutCommand;
 use crate::vault_peer::PeerCommand;
 use crate::vault_rotation::RotationCommand;
 use crate::vault_targets::VaultTargets;
@@ -123,6 +124,12 @@ pub(crate) enum VaultCommand {
     Rotation {
         #[command(subcommand)]
         command: RotationCommand,
+    },
+    /// Which passwords a person may see in the portal, once somebody else
+    /// approved it: none by default.
+    Checkout {
+        #[command(subcommand)]
+        command: CheckoutCommand,
     },
     /// Print the authority of the SSH certificates, one line for the file
     /// that `TrustedUserCAKeys` names on the targets. The vault must be
@@ -334,6 +341,7 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
         VaultCommand::RotateKey(input) => share(&input, Purpose::RotateKey {}),
         VaultCommand::Secret { command } => secret(command),
         VaultCommand::Rotation { command } => crate::vault_rotation::run(command),
+        VaultCommand::Checkout { command } => crate::vault_checkout::run(command),
         VaultCommand::SshCa(config) => ssh_ca(&config),
         VaultCommand::Peer { command } => crate::vault_peer::run(command),
         VaultCommand::Audit { command } => audit(command),
@@ -661,6 +669,7 @@ fn secret(command: SecretCommand) -> Result<(), String> {
                 settings: Settings {
                     label,
                     rotation: None,
+                    checkout: None,
                 },
             };
             // Before the password is asked for.
@@ -883,6 +892,12 @@ fn show(details: &Details) -> Result<(), String> {
         say(&format!(
             "destination : {} port {}, {proof}",
             d.host, d.port
+        ))?;
+    }
+    if let Some(checkout) = scope.settings.checkout {
+        say(&format!(
+            "consultation : admise sur approbation, mot de passe changé {} min après",
+            checkout.minutes
         ))?;
     }
     details.versions.iter().try_for_each(|v| {

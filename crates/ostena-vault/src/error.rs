@@ -113,6 +113,10 @@ pub enum VaultError {
     /// The target of a rotation, its server or its answer.
     #[error("[VLT-E034] cible de la rotation : {0}")]
     Target(String),
+    /// The password of this account is not one that a person may see, or
+    /// the vault could not change it afterwards.
+    #[error("[VLT-E035] le coffre n'admet pas la consultation de ce mot de passe")]
+    NotShown,
 }
 
 impl VaultError {
@@ -150,6 +154,7 @@ impl VaultError {
             Self::Certificate(_) => "VLT-E032",
             Self::NoAddress => "VLT-E033",
             Self::Target(_) => "VLT-E034",
+            Self::NotShown => "VLT-E035",
         }
     }
 }
@@ -206,6 +211,7 @@ mod tests {
             VaultError::NoAddress,
             VaultError::Rotating("x"),
             VaultError::Target("x".into()),
+            VaultError::NotShown,
         ];
         let codes: std::collections::BTreeSet<_> = samples.iter().map(VaultError::code).collect();
         assert_eq!(codes.len(), samples.len());

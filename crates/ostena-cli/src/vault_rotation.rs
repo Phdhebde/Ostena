@@ -235,6 +235,9 @@ fn shown(line: &RotationLine) -> String {
     if line.sessions > 0 {
         let _ = write!(text, "  {} session(s)", line.sessions);
     }
+    if let Some(at) = &line.rotates_at {
+        let _ = write!(text, "  CONSULTÉ, change le {at}");
+    }
     if line.failures > 0 {
         let _ = write!(
             text,

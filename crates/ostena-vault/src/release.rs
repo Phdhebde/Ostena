@@ -54,7 +54,7 @@ use crate::vault::{Keyring, Vault, signer};
 /// A served grant is remembered this long after its end.
 const KEPT: Duration = Duration::from_hours(1);
 /// Clock difference admitted with the core.
-const SKEW_SECS: u64 = 5;
+pub(crate) const SKEW_SECS: u64 = 5;
 /// Refusals of one agent recorded in the journal over a minute; the others
 /// are in the log of the service.
 const RECORDED_PER_MINUTE: u32 = 60;
@@ -85,14 +85,15 @@ impl Path {
 #[derive(Default)]
 pub(crate) struct Releases {
     /// Held from the count of the releases to the commit of one more.
-    gate: tokio::sync::Mutex<()>,
+    pub(crate) gate: tokio::sync::Mutex<()>,
     /// Refusals recorded lately, by agent.
     refusals: Mutex<HashMap<Id, (Instant, u32)>>,
 }
 
 impl Releases {
-    /// Whether one more refusal of `agent` goes to the journal.
-    fn records(&self, agent: Id) -> bool {
+    /// Whether one more refusal of `agent`, or of a core, goes to the
+    /// journal.
+    pub(crate) fn records(&self, agent: Id) -> bool {
         let mut refusals = self.refusals.lock().unwrap_or_else(PoisonError::into_inner);
         let (since, count) = refusals.entry(agent).or_insert((Instant::now(), 0));
         if since.elapsed() >= Duration::from_mins(1) {
@@ -338,6 +339,22 @@ impl Vault {
         Ok(answer)
     }
 
+    /// The keys of the confirmed cores, as `ostena-grant` reads them.
+    pub(crate) async fn trusted_keys(
+        &self,
+        tx: &mut Tx<'_>,
+        keys: &Keyring,
+    ) -> Result<KeySet, VaultError> {
+        let mut set = KeySet::new();
+        for key in self.grant_keys(tx, keys).await? {
+            let kid = set.insert(key.public_key.0);
+            if let Some(at) = key.retire_at {
+                set.retire_at(kid, at).map_err(VaultError::Grant)?;
+            }
+        }
+        Ok(set)
+    }
+
     /// The grant, if a confirmed core signed it and it is valid now. Its
     /// audience is not compared here.
     async fn verified(
@@ -346,14 +363,7 @@ impl Vault {
         keys: &Keyring,
         signed: &SignedGrant,
     ) -> Result<Grant, VaultError> {
-        let trusted = self.grant_keys(tx, keys).await?;
-        let mut set = KeySet::new();
-        for key in trusted {
-            let kid = set.insert(key.public_key.0);
-            if let Some(at) = key.retire_at {
-                set.retire_at(kid, at).map_err(VaultError::Grant)?;
-            }
-        }
+        let set = self.trusted_keys(tx, keys).await?;
         let policy = Policy {
             clock_skew_secs: SKEW_SECS,
             ..Policy::default()
@@ -474,6 +484,7 @@ mod tests {
             agent_per_hour: 2,
             total_per_minute: 3,
             total_per_hour: 4,
+            shown_per_hour: 1,
         };
         let check = |agent_minute, agent_hour, total_minute, total_hour| {
             let counts = Counts {

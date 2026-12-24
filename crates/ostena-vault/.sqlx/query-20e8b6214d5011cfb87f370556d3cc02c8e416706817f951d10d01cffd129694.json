@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.secret::text AS \"id!\", r.every_days, r.after_session, r.ordered,\n                      r.failures, r.last_code,\n                      to_char(r.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\n                          AS \"changed_at!\",\n                      to_char(r.not_before AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\n                          AS \"not_before!\",\n                      (SELECT count(*) FROM secret_use u\n                        WHERE u.secret = r.secret AND u.ends_at > now()) AS \"sessions!\"\n                 FROM rotation r\n                WHERE $1::text IS NULL OR r.secret > $1::text::uuid\n                ORDER BY r.secret LIMIT $2",
+  "query": "SELECT r.secret::text AS \"id!\", r.every_days, r.after_session, r.ordered,\n                      r.failures, r.last_code,\n                      to_char(r.changed_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\n                          AS \"changed_at!\",\n                      to_char(r.not_before AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\n                          AS \"not_before!\",\n                      to_char(r.rotates_at AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')\n                          AS \"rotates_at\",\n                      (SELECT count(*) FROM secret_use u\n                        WHERE u.secret = r.secret AND u.ends_at > now()) AS \"sessions!\"\n                 FROM rotation r\n                WHERE $1::text IS NULL OR r.secret > $1::text::uuid\n                ORDER BY r.secret LIMIT $2",
   "describe": {
     "columns": [
       {
@@ -78,6 +78,12 @@
       },
       {
         "ordinal": 8,
+        "name": "rotates_at",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
         "name": "sessions!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -98,8 +104,9 @@
       true,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "ea6c4893443878bb4b0f7e4a894451e57212aba1492d58c7680180f3f608ffb4"
+  "hash": "20e8b6214d5011cfb87f370556d3cc02c8e416706817f951d10d01cffd129694"
 }

@@ -980,6 +980,18 @@ impl Vault {
                 self.sessions_ended(&grants).await?;
                 Ok(Answer::Done {})
             }
+            PeerRequest::Checkout { order } => {
+                require_confirmed(&body)?;
+                match self.show_password(tx, keys, body.id, &order).await {
+                    Err(e) if kept_open(&e) => Ok(refusal(&e)),
+                    other => other,
+                }
+            }
+            PeerRequest::Accounts { accounts } => {
+                require_confirmed(&body)?;
+                let states = self.account_states(tx, keys, &accounts).await?;
+                Ok(Answer::Accounts { states })
+            }
         }
     }
 

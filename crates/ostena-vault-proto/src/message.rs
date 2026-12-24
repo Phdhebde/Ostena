@@ -14,6 +14,7 @@ use ostena_crypto::sha256;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use crate::checkout::{self, AccountRef, AccountState, CheckoutOrder, MAX_ACCOUNTS};
 use crate::destination::Destination;
 use crate::frame::MAX_MESSAGE;
 use crate::id::Id;
@@ -360,6 +361,17 @@ pub enum PeerRequest {
         /// The request.
         carried: Carried,
     },
+    /// Show a password to a person: a core that the administrator of the
+    /// vault confirmed only (ADR-0038, section 13).
+    Checkout {
+        /// The signed order.
+        order: CheckoutOrder,
+    },
+    /// Where accounts stand; the same cores only.
+    Accounts {
+        /// Those of the core, by their names there.
+        accounts: Vec<AccountRef>,
+    },
 }
 
 /// Role of a paired client.
@@ -450,6 +462,22 @@ pub enum Answer {
         /// Where it may be presented.
         destinations: Vec<Destination>,
     },
+    /// A password for the page of a person.
+    Shown {
+        /// Its sheet.
+        secret: Id,
+        /// Its version.
+        version: u32,
+        /// When it is changed, Unix seconds.
+        rotates_at: u64,
+        /// The password, encrypted to the page.
+        envelope: Blob,
+    },
+    /// The accounts asked about, in the same order.
+    Accounts {
+        /// One each.
+        states: Vec<AccountState>,
+    },
     /// Done, nothing to say.
     Done {},
     /// Refused; the connection goes on unless the vault closes it.
@@ -509,6 +537,8 @@ impl Message for PeerRequest {
             Self::SessionsEnded { .. } => Err("de 1 à 256 sessions admises"),
             Self::Release { request } => request.check(),
             Self::Relay { carried } => carried.check(),
+            Self::Checkout { order } => order.check(),
+            Self::Accounts { accounts } => checkout::check_accounts(accounts),
         }
     }
 }
@@ -555,6 +585,9 @@ impl Message for Answer {
                 destinations,
                 ..
             } => release::check_released(envelope, destinations),
+            Self::Shown { envelope, .. } => checkout::check_shown(envelope),
+            Self::Accounts { states } if (1..=MAX_ACCOUNTS).contains(&states.len()) => Ok(()),
+            Self::Accounts { .. } => Err("de 1 à 16 comptes admis"),
             Self::Refused { code, message } => {
                 let digits = code
                     .strip_prefix("VLT-E")

@@ -954,6 +954,7 @@ fn the_time_of_a_release_is_measured() {
             agent_per_hour: 1000,
             total_per_minute: 1000,
             total_per_hour: 1000,
+            ..VaultLimitsConfig::default()
         };
         let Some(site) = Site::with("release_time", limits).await else {
             return;

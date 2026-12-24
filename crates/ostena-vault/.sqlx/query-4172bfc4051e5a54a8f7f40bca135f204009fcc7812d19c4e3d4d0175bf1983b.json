@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT ordered, failures, after_session AND used AS \"used!\",\n                  coalesce(changed_at + make_interval(days => every_days) <= now(), false)\n                      AS \"old!\",\n                  EXISTS (SELECT FROM secret_use u\n                           WHERE u.secret = r.secret AND u.ends_at > now()) AS \"open_sessions!\"\n             FROM rotation r WHERE secret = $1::text::uuid",
+  "query": "SELECT ordered, failures, after_session AND used AS \"used!\",\n                  coalesce(changed_at + make_interval(days => every_days) <= now(), false)\n                      AS \"old!\",\n                  EXISTS (SELECT FROM secret_use u\n                           WHERE u.secret = r.secret AND u.ends_at > now()) AS \"open_sessions!\",\n                  coalesce(rotates_at <= now(), false) AS \"seen!\",\n                  coalesce(rotates_at > now(), false) AS \"held!\"\n             FROM rotation r WHERE secret = $1::text::uuid",
   "describe": {
     "columns": [
       {
@@ -42,6 +42,18 @@
         "name": "open_sessions!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "seen!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "held!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -54,8 +66,10 @@
       false,
       null,
       null,
+      null,
+      null,
       null
     ]
   },
-  "hash": "a678392909d5ea7ad8752b41f9f9557926a9b5d4149726482592b062d52fb712"
+  "hash": "4172bfc4051e5a54a8f7f40bca135f204009fcc7812d19c4e3d4d0175bf1983b"
 }

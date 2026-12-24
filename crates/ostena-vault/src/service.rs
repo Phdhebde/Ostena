@@ -258,6 +258,11 @@ async fn handle(
         Request::SshAuthority {} => value(&vault.ssh_authority().await?),
         Request::Peer { action } => peer(vault, uid, action).await,
         Request::Rotation { action } => rotation(vault, uid, action).await,
+        Request::Checkout { action } => {
+            tracing::warn!(event = "vault.checkout_set", uid, ?action);
+            vault.checkout_set(by, action).await?;
+            Ok(Answer::new(json!({})))
+        }
         Request::JournalStatus {} => value(&vault.journal_status().await?),
         Request::JournalExport { from_head } => {
             let start = vault.export_start(by, from_head).await?;
