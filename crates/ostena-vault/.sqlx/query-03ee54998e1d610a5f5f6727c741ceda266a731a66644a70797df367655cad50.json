@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM secret_use WHERE jti IN (SELECT g::uuid FROM unnest($1::text[]) g)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "03ee54998e1d610a5f5f6727c741ceda266a731a66644a70797df367655cad50"
+}

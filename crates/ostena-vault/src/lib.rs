@@ -12,11 +12,11 @@
 //!   certificates, the network listener ([`ostena_vault_proto`]);
 //! - [`release`] — a secret, or an SSH certificate, against a grant: the
 //!   seven checks;
+//! - [`rotation`] — the change of a password on its target, without ever
+//!   losing the valid one;
 //! - [`db`] — the PostgreSQL database of the vault, with its own roles and
 //!   migrations;
 //! - [`service`] and [`control`] — the running role and its local socket.
-//!
-//! Not here yet: the rotation of passwords.
 //!
 //! No dependency on `ostena-core`, nor the reverse. Linux only, like the
 //! core: empty elsewhere.
@@ -31,6 +31,7 @@ pub mod journal;
 pub mod net;
 pub mod peers;
 pub mod release;
+pub mod rotation;
 pub mod secrets;
 pub mod service;
 pub mod sheet;

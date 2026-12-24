@@ -31,7 +31,7 @@ use ostena_vault_proto::message::{
     Answer, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, KeySetState, PairRequest, PeerRequest,
     Role, pair_transcript, renew_transcript, verify,
 };
-use ostena_vault_proto::release::{Carried, NO_CONNECTION};
+use ostena_vault_proto::release::{Carried, NO_CONNECTION, ReleaseRequest};
 use ostena_vault_proto::store::IdentityStore;
 use ostena_vault_proto::token::PairingToken;
 use serde::{Deserialize, Serialize};
@@ -44,6 +44,7 @@ use crate::id::Id;
 use crate::journal::{Actor, Tx, done, event};
 use crate::net::refusal;
 use crate::release::Path;
+use crate::rotation;
 use crate::vault::{Keyring, Vault, signer};
 
 /// Life of a pairing token.
@@ -921,7 +922,10 @@ impl Vault {
                 if body.role != Role::Agent || request.certificate_sha256() != *certificate {
                     return Err(VaultError::UnknownPeer);
                 }
-                match self.release(tx, keys, &body, Path::Direct, &request).await {
+                let released = self
+                    .release_in_time(tx, keys, &body, Path::Direct, &request)
+                    .await;
+                match released {
                     Err(e) if kept_open(&e) => Ok(refusal(&e)),
                     other => other,
                 }
@@ -970,6 +974,38 @@ impl Vault {
                 }
                 Ok(Answer::Done {})
             }
+            PeerRequest::SessionsEnded { grants } => {
+                require_confirmed(&body)?;
+                drop(tx);
+                self.sessions_ended(&grants).await?;
+                Ok(Answer::Done {})
+            }
+        }
+    }
+
+    /// [`Vault::release`]; while the password is being changed, it waits
+    /// for the end of it, for less than the agent waits for its answer.
+    async fn release_in_time(
+        &self,
+        mut tx: Tx<'_>,
+        keys: &Keyring,
+        body: &Body,
+        path: Path,
+        request: &ReleaseRequest,
+    ) -> Result<Answer, VaultError> {
+        let deadline = Instant::now() + rotation::RELEASE_WAITS;
+        loop {
+            // Before the refusal: no end is missed.
+            let ended = self.rotations.ended.notified();
+            let mut ended = std::pin::pin!(ended);
+            ended.as_mut().enable();
+            let patient = Instant::now() < deadline;
+            let answer = self.release(tx, keys, body, path, request, patient).await;
+            if !patient || answer != Err(VaultError::Rotating(rotation::IN_PROGRESS)) {
+                return answer;
+            }
+            let _ = tokio::time::timeout_at(deadline, ended).await;
+            tx = self.pool.begin().await?;
         }
     }
 
@@ -1039,7 +1075,7 @@ impl Vault {
         }
         match request {
             Carried::Release { request } => {
-                self.release(tx, keys, &body, Path::Relayed(core), &request)
+                self.release_in_time(tx, keys, &body, Path::Relayed(core), &request)
                     .await
             }
             Carried::Renew { public_key, .. } => self.renew(tx, keys, body, &public_key.0).await,

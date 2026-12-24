@@ -179,3 +179,32 @@ proptest! {
         prop_assert_eq!(decode_response(&out).unwrap().op, Response::Entry(entry));
     }
 }
+
+#[test]
+fn replace_request_round_trip_and_exact_size() {
+    let mut out = Vec::new();
+    for len in [1, 60, 200, 5000] {
+        let value = vec![b'x'; len];
+        encode_replace(&mut out, 3, "cn=svc,dc=corp", "unicodePwd", &value).unwrap();
+        // Sized once: the password is never moved by a reallocation.
+        assert_eq!(out.len(), out.capacity());
+        assert_eq!(
+            decode_request(&out).unwrap().op,
+            Request::Replace {
+                dn: "cn=svc,dc=corp".into(),
+                attribute: "unicodePwd".into(),
+                value,
+            }
+        );
+    }
+    for (dn, attribute, value) in [("", "a", "v"), ("cn=x", "", "v"), ("cn=x", "a", "")] {
+        assert_eq!(
+            encode_replace(&mut out, 1, dn, attribute, value.as_bytes()),
+            Err(LdapError::EmptyCredentials)
+        );
+    }
+    let mut answer = Vec::new();
+    let modified = Response::Modified(LdapResult::with(53, "WILL_NOT_PERFORM"));
+    encode_response(&mut answer, 3, &modified, &[]);
+    assert_eq!(decode_response(&answer).unwrap().op, modified);
+}

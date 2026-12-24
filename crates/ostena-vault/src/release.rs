@@ -45,8 +45,9 @@ use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::{Actor, Tx, done, event};
 use crate::peers::{Body, now};
+use crate::rotation::{self, IN_INCIDENT, IN_PROGRESS};
 use crate::secrets;
-use crate::sheet::{Destination, Kind};
+use crate::sheet::{Destination, Kind, Stage};
 use crate::ssh;
 use crate::vault::{Keyring, Vault, signer};
 
@@ -176,12 +177,14 @@ fn is_refusal(e: &VaultError) -> bool {
             | VaultError::Spent(_)
             | VaultError::Grant(_)
             | VaultError::Altered(_)
+            | VaultError::Rotating(_)
     )
 }
 
 impl Vault {
     /// The secret that `request` asks for, encrypted to the agent `body`,
-    /// whose row is locked in `tx`.
+    /// whose row is locked in `tx`. With `patient`, a refusal because the
+    /// password is being changed is not recorded: it is asked again.
     ///
     /// # Errors
     ///
@@ -193,6 +196,7 @@ impl Vault {
         body: &Body,
         path: Path,
         request: &ReleaseRequest,
+        patient: bool,
     ) -> Result<Answer, VaultError> {
         // Check 1: its certificate was looked up; the relay proves nothing
         // of the agent, this signature does.
@@ -213,6 +217,8 @@ impl Vault {
             .await;
         if let Err(e) = &result
             && is_refusal(e)
+            // Asked again in a moment, by the caller.
+            && !(patient && *e == VaultError::Rotating(IN_PROGRESS))
         {
             self.refuse_release(keys, Actor::Agent(body.id), body, path, grant.as_ref(), e)
                 .await;
@@ -244,7 +250,7 @@ impl Vault {
         // Check 5.
         let resource = Id::from_bytes(grant.claims.resource.to_bytes());
         let (kind, to_certify) = match (grant.claims.protocol, &request.session_key) {
-            (Protocol::Rdp | Protocol::Vnc, None) => (Kind::Password, None),
+            (Protocol::Rdp | Protocol::Vnc | Protocol::Web, None) => (Kind::Password, None),
             (Protocol::Ssh, Some(key)) => (Kind::SshCertificate, Some(key)),
             // Neither a password for SSH, nor a certificate for the others.
             _ => return Err(VaultError::NoSecret),
@@ -253,6 +259,12 @@ impl Vault {
             secrets::covering(&mut tx, keys, kind, resource, &request.account).await?;
         if !sheet.scope.groups.contains(&group) {
             return Err(VaultError::NoSecret);
+        }
+        // Its row is locked: no rotation starts before this one is recorded.
+        match sheet.change.map(|c| c.stage) {
+            Some(Stage::Applying) => return Err(VaultError::Rotating(IN_PROGRESS)),
+            Some(Stage::Incident) => return Err(VaultError::Rotating(IN_INCIDENT)),
+            Some(Stage::Prepared) | None => {}
         }
         let to_certify = to_certify
             .map(|key| Ok::<_, VaultError>((key, body.sources()?)))
@@ -266,10 +278,13 @@ impl Vault {
             ));
         }
         spend(&mut tx, &grant, body.id).await?;
+        if kind == Kind::Password {
+            rotation::note_use(&mut tx, &grant, id).await?;
+        }
 
         let (value, issued) = match to_certify {
             None => (
-                secrets::current_value(&mut tx, keys, id, &sheet).await?,
+                secrets::value_of(&mut tx, keys, id, (&sheet, sheet.current_version)).await?,
                 None,
             ),
             Some((key, sources)) => {

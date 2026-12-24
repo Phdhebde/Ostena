@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO secret_use (jti, secret, ends_at)\n         VALUES ($1::text::uuid, $2::text::uuid, to_timestamp($3::bigint::float8))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e3d5b4ebeffe181e7a809696dce930f9f8729109dae0b92b3ac1bc98802ad29e"
+}

@@ -16,6 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use common::targets::{Fake, Fate, linux};
 use common::{ROOT, TestDb, block_on, refused, scope, secret, ssh_scope, unseal, with_options};
 use ostena_audit::{ActorKind, Outcome, Record, Value};
 use ostena_common::config::VaultLimitsConfig;
@@ -31,8 +32,9 @@ use ostena_ssh::target_cert;
 use ostena_vault::Id;
 use ostena_vault::net::{Limits, Network};
 use ostena_vault::peers::Invited;
+use ostena_vault::rotation::Order;
 use ostena_vault::sheet::Scope;
-use ostena_vault::vault::{Options, Vault};
+use ostena_vault::vault::{Options, RotationOptions, Vault};
 use ostena_vault_proto::client::{Endpoint, Session, pair, paired, renewed};
 use ostena_vault_proto::line::Line;
 use ostena_vault_proto::message::{
@@ -103,6 +105,10 @@ impl Site {
         let db = TestDb::create(test).await?;
         let options = Options {
             limits,
+            rotation: Some(RotationOptions {
+                keep: Duration::from_hours(24),
+                retry: Duration::from_millis(30),
+            }),
             ..Options::default()
         };
         let vault = with_options(&db, options).await;
@@ -630,11 +636,9 @@ fn only_a_sheet_in_use_for_this_group_and_this_resource_serves() {
         }
         let mut elsewhere = Site::claims("svc");
         elsewhere.resource = ResourceId::from_bytes([0x77; 16]);
-        let mut web = Site::claims("svc");
-        web.protocol = Protocol::Web;
         let mut ssh = Site::claims("svc");
         ssh.protocol = Protocol::Ssh;
-        for claims in [elsewhere, web, ssh] {
+        for claims in [elsewhere, ssh] {
             let request = site.request(&site.grant(&claims));
             refusal(site.ask(Way::Direct, &request).await, "VLT-E005");
         }
@@ -790,6 +794,31 @@ fn a_sealed_vault_releases_nothing() {
 
 /// An agent that never connects to the vault: enrolled, served, then
 /// renewed through the core, which can do none of it in its place.
+/// The three protocols that play a password are served from one sheet.
+#[test]
+fn a_password_serves_rdp_vnc_and_web() {
+    block_on(async {
+        let Some(site) = Site::start("release_protocols").await else {
+            return;
+        };
+        let protocols = [Protocol::Rdp, Protocol::Vnc, Protocol::Web];
+        for protocol in protocols {
+            for way in WAYS {
+                let mut claims = Site::claims("svc");
+                claims.protocol = protocol;
+                let request = site.request(&site.grant(&claims));
+                let answer = site.ask(way, &request).await;
+                assert_eq!(value_of(&site.agent, &request, answer), Ok(VALUE.into()));
+                refusal(site.ask(way, &request).await, "VLT-E007");
+            }
+        }
+        let records = site.records("secret.released").await;
+        let names: Vec<_> = records.iter().map(|r| text(r, "protocol")).collect();
+        assert_eq!(names, ["rdp", "rdp", "vnc", "vnc", "web", "web"]);
+        site.end().await;
+    });
+}
+
 #[test]
 fn an_isolated_agent_lives_through_the_core() {
     block_on(async {
@@ -1190,6 +1219,99 @@ fn an_agent_whose_addresses_are_unknown_gets_no_certificate() {
         let records = site.records("vault.peer_addresses_set").await;
         let given: Vec<_> = records.iter().map(|r| text(r, "addresses")).collect();
         assert_eq!(given, ["10.0.0.7,2001:db8::/64", "", "10.0.0.7,10.0.0.8"]);
+        site.end().await;
+    });
+}
+
+#[test]
+fn a_rotation_waits_for_the_sessions_and_the_releases_for_the_rotation() {
+    block_on(async {
+        let Some(site) = Site::start("release-rotation").await else {
+            return;
+        };
+        let vault = &site.vault;
+        let id = vault.list(None).await.unwrap()[0].id;
+        let target = Fake::new(VALUE);
+        let mut after_session = linux();
+        after_session.after_session = true;
+        vault.rotation_set(ROOT, id, after_session).await.unwrap();
+        vault.rotate_due(&target).await.unwrap();
+        assert_eq!(target.state().sent.len(), 0, "never used");
+
+        let ask = async || {
+            let grant = site.grant(&Site::claims("svc"));
+            let request = site.request(&grant);
+            let answer = site.ask(Way::Direct, &request).await;
+            (jti(&grant), request, answer)
+        };
+        let ended = async |identity: &Identity, grant: [u8; 16]| {
+            let mut session = Session::open(&site.endpoint, identity).await.unwrap();
+            session.sessions_ended(vec![Id::from_bytes(grant)]).await
+        };
+
+        // Two sessions: after the last one only, and on the word of the
+        // core, not of an agent.
+        let (first, request, answer) = ask().await;
+        assert_eq!(value_of(&site.agent, &request, answer).unwrap(), VALUE);
+        let (second, ..) = ask().await;
+        assert!(ended(&site.agent.identity, first).await.is_err());
+        ended(&site.core, first).await.unwrap();
+        vault.rotate_due(&target).await.unwrap();
+        assert_eq!(target.state().sent.len(), 0, "still used");
+        // An order waits too, unless it is forced.
+        vault.rotation_order(ROOT, id, Order::Rotate).await.unwrap();
+        vault.rotate_due(&target).await.unwrap();
+        assert_eq!(target.state().sent.len(), 0, "still used");
+        ended(&site.core, second).await.unwrap();
+        vault.rotate_due(&target).await.unwrap();
+        assert_eq!(target.state().sent.len(), 1);
+
+        // While it is changed, a release waits, and gets the new one.
+        let gate = Arc::new(tokio::sync::Notify::new());
+        target.state().gate = Some(Arc::clone(&gate));
+        vault.rotation_order(ROOT, id, Order::Force).await.unwrap();
+        let (rotated, (_, request, answer), ()) = tokio::join!(
+            vault.rotate_due(&target),
+            async {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                ask().await
+            },
+            async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                gate.notify_one();
+            }
+        );
+        rotated.unwrap();
+        let current = target.state().password.clone();
+        let got = value_of(&site.agent, &request, answer).unwrap();
+        assert_eq!(got, current);
+
+        // Not for ever: refused, and recorded once.
+        vault.rotation_order(ROOT, id, Order::Force).await.unwrap();
+        let start = Instant::now();
+        let (rotated, answer) = tokio::join!(vault.rotate_due(&target), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let (_, _, answer) = ask().await;
+            gate.notify_one();
+            answer
+        },);
+        rotated.unwrap();
+        refusal(answer, "VLT-E010");
+        assert!(start.elapsed() < Duration::from_secs(4));
+        let refusals = site.records("secret.release_refused").await;
+        let ours = refusals.iter().filter(|r| text(r, "code") == "VLT-E010");
+        assert_eq!(ours.count(), 1);
+
+        // In an incident, at once.
+        target.state().gate = None;
+        target.state().password = "changed by hand".into();
+        target.fates(&[Fate::Lost]);
+        vault.rotation_order(ROOT, id, Order::Force).await.unwrap();
+        vault.rotate_due(&target).await.unwrap();
+        let start = Instant::now();
+        let (_, _, answer) = ask().await;
+        refusal(answer, "VLT-E010");
+        assert!(start.elapsed() < Duration::from_secs(1));
         site.end().await;
     });
 }

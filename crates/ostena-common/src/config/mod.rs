@@ -62,7 +62,7 @@ pub use validation::{
 };
 pub use vault::{
     CoreVaultConfig, VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig,
-    VaultLimitsConfig, VaultLinkConfig, VaultPath,
+    VaultLimitsConfig, VaultLinkConfig, VaultPath, VaultRotationConfig,
 };
 
 /// The whole configuration file.

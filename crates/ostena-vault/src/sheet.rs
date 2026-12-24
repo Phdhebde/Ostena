@@ -32,13 +32,16 @@ pub enum Kind {
     Password = 1,
     /// No secret: a certificate for each SSH session (ADR-0038, section 11).
     SshCertificate = 2,
+    /// The password of the account that resets those of a directory
+    /// (ADR-0038, section 12): used by the vault itself, never released.
+    RotationAccount = 3,
 }
 
 impl Kind {
     /// The version of a new sheet: 0 when there is nothing to keep.
     fn first_version(self) -> u32 {
         match self {
-            Self::Password => 1,
+            Self::Password | Self::RotationAccount => 1,
             Self::SshCertificate => 0,
         }
     }
@@ -51,6 +54,158 @@ impl Kind {
 pub struct Settings {
     /// Shown to the administrator of the vault.
     pub label: String,
+    /// How its password is rotated; none: by hand only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rotation: Option<Rotation>,
+}
+
+/// Shortest and longest password drawn, in characters.
+pub const PASSWORD_LENGTH: std::ops::RangeInclusive<u8> = 24..=127;
+/// Longest distinguished name.
+const MAX_DN: usize = 1024;
+/// Longest name of a Linux account.
+const MAX_UNIX_NAME: usize = 32;
+
+/// How the password of a sheet is rotated (ADR-0038, section 12).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Rotation {
+    /// Through what.
+    pub method: Method,
+    /// At this age, in days; none: never for its age.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_days: Option<u16>,
+    /// Once the last session that uses it is over.
+    pub after_session: bool,
+    /// Characters of the passwords drawn.
+    pub length: u8,
+    /// Without punctuation.
+    pub alphanumeric: bool,
+}
+
+/// Who changes a password, and where. One server: the one where both
+/// passwords are tried when an answer is lost.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "by", rename_all = "kebab-case", deny_unknown_fields)]
+pub enum Method {
+    /// The reset of `unicodePwd`, over LDAPS.
+    ActiveDirectory {
+        /// The sheet of the account that resets it, whose only destination
+        /// is the domain controller.
+        credential: Id,
+        /// Distinguished name of the account to change.
+        dn: String,
+    },
+    /// `chpasswd` over SSH, with a certificate of the vault.
+    Linux {
+        /// The machine, by its host key.
+        server: Destination,
+        /// The account of the machine that may run it.
+        user: String,
+    },
+}
+
+impl Method {
+    /// Its name in the journal.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::ActiveDirectory { .. } => "active-directory",
+            Self::Linux { .. } => "linux",
+        }
+    }
+}
+
+/// A name that `useradd` accepts: neither `:` nor an end of line, which
+/// `chpasswd` would read as another account.
+fn is_unix_name(name: &str) -> bool {
+    let mut bytes = name.bytes();
+    name.len() <= MAX_UNIX_NAME
+        && bytes
+            .next()
+            .is_some_and(|b| b.is_ascii_lowercase() || b == b'_')
+        && bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"_-.".contains(&b))
+}
+
+impl Rotation {
+    fn check(&self, scope: &Scope) -> Result<(), VaultError> {
+        if scope.kind != Kind::Password {
+            return Err(invalid(
+                "rotation : pour une fiche de type password seulement",
+            ));
+        }
+        if !PASSWORD_LENGTH.contains(&self.length) {
+            return Err(invalid(format!(
+                "longueur des mots de passe : de {} à {} caractères",
+                PASSWORD_LENGTH.start(),
+                PASSWORD_LENGTH.end()
+            )));
+        }
+        if self.every_days.is_some_and(|d| !(1..=3650).contains(&d)) {
+            return Err(invalid("rotation planifiée : de 1 à 3650 jours"));
+        }
+        match &self.method {
+            Method::ActiveDirectory { dn, .. } => {
+                if dn.is_empty() || !is_text(dn, MAX_DN) || !dn.contains('=') {
+                    return Err(invalid("nom distinctif du compte attendu (CN=…,OU=…,DC=…)"));
+                }
+            }
+            Method::Linux { server, user } => {
+                server.check().map_err(invalid)?;
+                if !matches!(server.identity, Identity::SshHostKey(_)) {
+                    return Err(invalid("machine de la rotation : ssh-host-key attendu"));
+                }
+                if !is_unix_name(user) || !is_unix_name(&scope.account) {
+                    return Err(invalid(
+                        "rotation Linux : comptes en minuscules, chiffres, « _ », « - » et « . », \
+                         32 caractères au plus",
+                    ));
+                }
+                if *user == scope.account {
+                    return Err(invalid(
+                        "le compte de rotation ne change pas son propre mot de passe",
+                    ));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Where a rotation stands. Written, and committed, before what it
+/// announces is done.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Stage {
+    /// The next password is sealed and recorded. The one in use is still
+    /// valid, or a request that was believed lost made the next one valid:
+    /// the same is sent again, never another.
+    Prepared,
+    /// It may have been sent: either may be valid.
+    Applying,
+    /// The target accepts neither.
+    Incident,
+}
+
+impl Stage {
+    /// Its name.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Prepared => "prepared",
+            Self::Applying => "applying",
+            Self::Incident => "incident",
+        }
+    }
+}
+
+/// A rotation not concluded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Change {
+    /// Where it stands.
+    pub stage: Stage,
+    /// The next version. In an incident, the one in use if no change was
+    /// under way when the target refused it.
+    pub version: u32,
 }
 
 /// What the administrator chooses.
@@ -83,9 +238,25 @@ pub struct Sheet {
     pub current_version: u32,
     /// No longer usable, for good.
     pub disabled: bool,
+    /// The rotation in progress.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub change: Option<Change>,
 }
 
 impl Sheet {
+    /// The last version there may be.
+    pub fn last_version(&self) -> u32 {
+        self.change.map_or(self.current_version, |c| c.version)
+    }
+
+    fn change_is_possible(&self) -> bool {
+        self.change.is_none_or(|c| {
+            self.scope.settings.rotation.is_some()
+                && (c.version > self.current_version
+                    || (c.stage == Stage::Incident && c.version == self.current_version))
+        })
+    }
+
     /// The sheet of a new secret, at its first version.
     ///
     /// # Errors
@@ -98,6 +269,7 @@ impl Sheet {
             current_version: scope.kind.first_version(),
             scope,
             disabled: false,
+            change: None,
         })
     }
 
@@ -114,10 +286,14 @@ impl Sheet {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let sheet: Self = serde_json::from_slice(bytes).ok()?;
         let version = match sheet.scope.kind {
-            Kind::Password => sheet.current_version > 0,
+            Kind::Password | Kind::RotationAccount => sheet.current_version > 0,
             Kind::SshCertificate => sheet.current_version == 0,
         };
-        (sheet.format == FORMAT && version && sheet.scope.check().is_ok()).then_some(sheet)
+        (sheet.format == FORMAT
+            && version
+            && sheet.change_is_possible()
+            && sheet.scope.check().is_ok())
+        .then_some(sheet)
     }
 }
 
@@ -147,9 +323,26 @@ impl Scope {
     ///
     /// [`VaultError::Invalid`] naming the field.
     pub fn check(&self) -> Result<(), VaultError> {
-        distinct("ressources", &self.resources, MAX_IDS)?;
-        distinct("groupes de passerelles", &self.groups, MAX_IDS)?;
+        if self.kind == Kind::RotationAccount {
+            if !self.resources.is_empty() || !self.groups.is_empty() {
+                return Err(invalid(
+                    "compte de rotation : ni ressource ni groupe, il n'est jamais libéré",
+                ));
+            }
+            if !matches!(&self.destinations[..], [d] if matches!(d.identity, Identity::PkiName(_)))
+            {
+                return Err(invalid(
+                    "compte de rotation : une destination, le contrôleur de domaine, avec pki-name",
+                ));
+            }
+        } else {
+            distinct("ressources", &self.resources, MAX_IDS)?;
+            distinct("groupes de passerelles", &self.groups, MAX_IDS)?;
+        }
         distinct("destinations", &self.destinations, MAX_DESTINATIONS)?;
+        if let Some(rotation) = &self.settings.rotation {
+            rotation.check(self)?;
+        }
         if self.account.is_empty() || !is_text(&self.account, MAX_ACCOUNT) {
             return Err(invalid(format!(
                 "compte : de 1 à {MAX_ACCOUNT} caractères, sans caractère de contrôle ni blanc \
@@ -262,6 +455,94 @@ mod tests {
         assert!(password.check().is_ok());
         password.destinations.extend(ssh.destinations);
         assert_eq!(password.check().unwrap_err().code(), "VLT-E021");
+    }
+
+    fn linux() -> Scope {
+        let mut s = scope();
+        s.account = "svc".into();
+        s.settings.rotation = Some(Rotation {
+            method: Method::Linux {
+                server: Destination::parse(&format!(
+                    "srv1:22,ssh-host-key=SHA256:{}",
+                    "A".repeat(43)
+                ))
+                .unwrap(),
+                user: "ostena-rotation".into(),
+            },
+            every_days: Some(30),
+            after_session: true,
+            length: 24,
+            alphanumeric: false,
+        });
+        s
+    }
+
+    #[test]
+    fn bounds_of_a_rotation() {
+        assert!(linux().check().is_ok());
+        let refused = |change: fn(&mut Scope, &mut Rotation)| {
+            let mut s = linux();
+            let mut r = s.settings.rotation.take().unwrap();
+            change(&mut s, &mut r);
+            s.settings.rotation = Some(r);
+            assert_eq!(s.check().unwrap_err().code(), "VLT-E021", "{s:?}");
+        };
+        refused(|_, r| r.length = 23);
+        refused(|_, r| r.length = 128);
+        refused(|_, r| r.every_days = Some(0));
+        // `chpasswd` would read two accounts.
+        refused(|s, _| s.account = "svc:x".into());
+        refused(|s, _| s.account = "CORP\\svc".into());
+        refused(|s, _| s.account = "ostena-rotation".into());
+        refused(|_, r| {
+            r.method = Method::ActiveDirectory {
+                credential: Id::from_bytes([3; 16]),
+                dn: "svc".into(),
+            };
+        });
+        refused(|s, _| {
+            s.kind = Kind::RotationAccount;
+            (s.resources, s.groups) = (vec![], vec![]);
+        });
+    }
+
+    #[test]
+    fn a_rotation_account_is_for_the_vault_alone() {
+        let mut s = scope();
+        s.kind = Kind::RotationAccount;
+        assert_eq!(s.check().unwrap_err().code(), "VLT-E021");
+        (s.resources, s.groups) = (vec![], vec![]);
+        assert!(s.check().is_ok());
+        s.destinations
+            .push(Destination::parse("dc2:636,pki-name=dc2").unwrap());
+        assert_eq!(s.check().unwrap_err().code(), "VLT-E021");
+    }
+
+    #[test]
+    fn a_change_in_progress_is_after_the_version_in_use() {
+        let sheet = |stage, version| {
+            let mut sheet = Sheet::new(linux()).unwrap();
+            sheet.change = Some(Change { stage, version });
+            sheet
+        };
+        for (stage, version, possible) in [
+            (Stage::Prepared, 2, true),
+            (Stage::Applying, 7, true),
+            (Stage::Applying, 1, false),
+            (Stage::Incident, 1, true),
+            (Stage::Incident, 0, false),
+        ] {
+            let sheet = sheet(stage, version);
+            let read = Sheet::decode(&sheet.encode().unwrap());
+            assert_eq!(read, possible.then_some(sheet));
+        }
+        // None without the method that could conclude it.
+        let mut orphan = sheet(Stage::Applying, 2);
+        orphan.scope.settings.rotation = None;
+        assert_eq!(Sheet::decode(&orphan.encode().unwrap()), None);
+        // Nothing of all this in the bytes of a sheet without rotation.
+        let plain = String::from_utf8(Sheet::new(scope()).unwrap().encode().unwrap()).unwrap();
+        assert!(!plain.contains("rotation") && !plain.contains("change"));
     }
 
     #[test]

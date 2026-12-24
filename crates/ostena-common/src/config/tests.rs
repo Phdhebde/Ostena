@@ -3643,8 +3643,9 @@ fn the_vault_section_is_safe_by_default() {
     assert_eq!(vault.database.user, "ostena_vault");
     assert!(vault.database.tcp.is_none());
     assert!(vault.listen.is_none(), "no network face by default");
+    assert!(vault.rotation.is_none(), "no password changed by default");
     // The functions to come are not silently accepted.
-    for later in ["[vault.unseal]\ntpm = true", "[vault.rotation]"] {
+    for later in ["[vault.unseal]\ntpm = true", "[vault.rotation]\nx = 1"] {
         assert_eq!(
             Config::from_toml_str(later).unwrap_err().codes(),
             vec![Code::Parse],
@@ -3756,6 +3757,36 @@ fn v028_the_limits_of_the_releases_are_bounded_and_ordered() {
         let codes = limits(bad).validate().unwrap_err().codes();
         assert_eq!(codes, vec![Code::Vault], "{bad}");
     }
+}
+
+#[test]
+fn v028_the_rotation_names_the_bastion_it_never_joins() {
+    let bastion = "[[vault.scope.infrastructure]]\nrole = \"core\"\nnetworks = [\"10.0.0.5\"]\n";
+    let with = |text: &str| parse(&format!("[vault.rotation]\n{text}\n{bastion}"));
+    assert_eq!(parse("[vault]").vault.unwrap().rotation, None);
+    let on = with("");
+    assert!(on.validate().is_ok());
+    let rotation = on.vault.unwrap().rotation.unwrap();
+    assert_eq!((rotation.keep_days, rotation.retry_secs), (30, 60));
+    let allow = "[[vault.scope.allow]]\nnetworks = [\"10.1.0.0/16\"]\nports = [\"22\"]\n";
+    for bad in [
+        "[vault.rotation]".to_owned(),
+        // Which targets, but nothing to do there.
+        format!("[vault]\n{allow}"),
+        format!("[vault.rotation]\nkeep_days = 0\n{bastion}"),
+        format!("[vault.rotation]\nretry_secs = 3601\n{bastion}"),
+        format!("[vault.rotation]\ntimeout_secs = 1\n{bastion}"),
+    ] {
+        let codes = parse(&bad).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![Code::Vault], "{bad}");
+    }
+    let relative = with("directory_ca = \"ad.pem\"").validate().unwrap_err();
+    assert_eq!(relative.codes(), vec![Code::RelativePath]);
+    // TLS 1.2 towards the domain controllers: accepted, and logged.
+    let old = with("directory_tls_min_version = \"1.2\"");
+    assert!(old.validate().is_ok());
+    let codes: Vec<_> = old.tolerated().iter().map(|v| v.code).collect();
+    assert_eq!(codes, vec![Code::DirectoryTls12]);
 }
 
 // ------------------------------------------------------- rights_review

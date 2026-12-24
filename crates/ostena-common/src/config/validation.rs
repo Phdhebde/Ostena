@@ -776,5 +776,8 @@ pub(crate) fn tolerated(config: &Config, now: u64) -> Vec<Violation> {
     if let Some(core) = &config.core {
         super::core::tolerated(core, now, &mut out);
     }
+    if let Some(vault) = &config.vault {
+        super::vault::tolerated(vault, &mut out);
+    }
     out
 }

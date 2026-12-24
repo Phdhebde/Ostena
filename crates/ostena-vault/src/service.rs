@@ -15,7 +15,8 @@ use crate::db::{self, Role};
 use crate::error::VaultError;
 use crate::journal::Actor;
 use crate::net::{Limits, Network};
-use crate::vault::{Options, Outcome, Vault, hex};
+use crate::rotation::{RotationAction, Targets};
+use crate::vault::{Options, Outcome, RotationOptions, Vault, hex};
 
 /// Commands served at once.
 const MAX_CALLERS: usize = 8;
@@ -49,6 +50,8 @@ fn check_swap(mode: Mode) -> Result<(), VaultError> {
 }
 
 /// Runs the vault until `stop`. `ready` is called once it listens.
+/// `targets` joins the machines whose passwords are rotated; without it, or
+/// without `[vault.rotation]`, none is.
 ///
 /// # Errors
 ///
@@ -57,6 +60,7 @@ fn check_swap(mode: Mode) -> Result<(), VaultError> {
 pub async fn run(
     config: &VaultConfig,
     mode: Mode,
+    targets: Option<Arc<dyn Targets>>,
     ready: impl FnOnce(),
     stop: impl Future<Output = ()>,
 ) -> Result<(), VaultError> {
@@ -68,6 +72,7 @@ pub async fn run(
     let listener = Listener::bind(&config.control_socket)?;
     let options = Options {
         limits: config.limits,
+        rotation: config.rotation.as_ref().map(RotationOptions::from),
         ..Options::default()
     };
     let vault = Arc::new(Vault::new(pool.clone(), options));
@@ -90,6 +95,12 @@ pub async fn run(
         let vault = Arc::clone(&vault);
         async move { vault.maintain().await }
     });
+    let rotation = targets
+        .filter(|_| config.rotation.is_some())
+        .map(|targets| {
+            let vault = Arc::clone(&vault);
+            tokio::spawn(async move { vault.run_rotations(&*targets).await })
+        });
     let network = network.map(|n| tokio::spawn(n.run()));
     let server = tokio::spawn(serve(listener, Arc::clone(&vault)));
     ready();
@@ -101,6 +112,11 @@ pub async fn run(
     }
     server.abort();
     let _ = server.await;
+    if let Some(rotation) = rotation {
+        // Wherever it is: it goes on from its last stage.
+        rotation.abort();
+        let _ = rotation.await;
+    }
     maintenance.abort();
     let _ = maintenance.await;
     vault.stop().await;
@@ -241,6 +257,7 @@ async fn handle(
         }
         Request::SshAuthority {} => value(&vault.ssh_authority().await?),
         Request::Peer { action } => peer(vault, uid, action).await,
+        Request::Rotation { action } => rotation(vault, uid, action).await,
         Request::JournalStatus {} => value(&vault.journal_status().await?),
         Request::JournalExport { from_head } => {
             let start = vault.export_start(by, from_head).await?;
@@ -296,6 +313,27 @@ async fn peer(vault: &Vault, uid: u32, action: PeerAction) -> Result<Answer, Vau
         }
         PeerAction::List { after } => value(&vault.peer_list(after).await?),
     }
+}
+
+async fn rotation(vault: &Vault, uid: u32, action: RotationAction) -> Result<Answer, VaultError> {
+    let by = Actor::Admin(uid);
+    match action {
+        RotationAction::Set { id, rotation } => {
+            let method = rotation.method.name();
+            vault.rotation_set(by, id, rotation).await?;
+            tracing::info!(event = "vault.rotation_set", uid, sheet = %id, method);
+        }
+        RotationAction::Unset { id } => {
+            vault.rotation_unset(by, id).await?;
+            tracing::info!(event = "vault.rotation_set", uid, sheet = %id, method = "none");
+        }
+        RotationAction::Order { id, order } => {
+            vault.rotation_order(by, id, order).await?;
+            tracing::info!(event = "vault.rotation_ordered", uid, sheet = %id, ?order);
+        }
+        RotationAction::Status { after } => return value(&vault.rotation_status(after).await?),
+    }
+    Ok(Answer::new(json!({})))
 }
 
 async fn share(

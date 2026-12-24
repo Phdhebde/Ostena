@@ -44,9 +44,29 @@ use crate::keys;
 use crate::precheck::Role;
 use crate::precheck::stream::Prechecked;
 
+/// The host key a target must have.
+pub(crate) enum HostKey {
+    /// Itself, as in the inventory of the core.
+    Point([u8; ostena_crypto::p256::PUBLIC_KEY_LEN]),
+    /// Its fingerprint, as in a sheet of the vault.
+    Sha256([u8; 32]),
+}
+
+impl HostKey {
+    fn is(&self, point: &[u8]) -> bool {
+        match self {
+            Self::Point(expected) => point == expected.as_slice(),
+            Self::Sha256(expected) => <&[u8; ostena_crypto::p256::PUBLIC_KEY_LEN]>::try_from(point)
+                .ok()
+                .and_then(|p| VerifyingKey::from_bytes(p).ok())
+                .is_some_and(|key| keys::fingerprint_sha256(&key) == *expected),
+        }
+    }
+}
+
 /// The client side: trusts the pinned host key only, as a bare key.
-struct Pinned {
-    host_key: [u8; ostena_crypto::p256::PUBLIC_KEY_LEN],
+pub(crate) struct Pinned {
+    host_key: HostKey,
     mismatch: Arc<AtomicBool>,
     label: String,
     channels: Option<Arc<dyn TargetChannels>>,
@@ -142,8 +162,8 @@ pub trait Credentials: std::fmt::Debug + Send + Sync + 'static {
     ) -> Pin<Box<dyn Future<Output = Result<SessionCredential, SshError>> + Send + '_>>;
 }
 
-/// What the agent authenticates with.
-enum Proof {
+/// What the agent authenticates with, or the vault for a rotation.
+pub(crate) enum Proof {
     Agent(Arc<PrivateKey>),
     Session(Box<SessionCredential>),
 }
@@ -169,7 +189,7 @@ impl client::Handler for Pinned {
     ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
         let matches = match server {
             PublicKeyOrCertificate::PublicKey { key, .. } => {
-                sec1_point(key) == Some(self.host_key.as_slice())
+                sec1_point(key).is_some_and(|point| self.host_key.is(point))
             }
             PublicKeyOrCertificate::Certificate(_) => false,
         };
@@ -323,7 +343,7 @@ impl Pinned {
 
 /// An authenticated connection to a target.
 pub struct TargetSession {
-    handle: Handle<Pinned>,
+    pub(crate) handle: Handle<Pinned>,
     label: String,
 }
 
@@ -458,45 +478,55 @@ pub async fn connect(
     channels: Option<Arc<dyn TargetChannels>>,
 ) -> Result<TargetSession, SshError> {
     let proof = Proof::Agent(agent_key);
+    let host_key = HostKey::Point(host_key.to_bytes());
     join(target, (host_key, account, label), proof, timeout, channels).await
 }
 
-/// [`connect`], with the key of the agent or the certificate of the session.
-async fn join(
+/// Dials `target` and checks its host key; nobody is authenticated yet.
+pub(crate) async fn negotiate(
     target: &PinnedTarget,
-    (host_key, account, label): (&VerifyingKey, &str, &str),
+    host_key: HostKey,
+    label: &str,
+    timeout: Duration,
+    channels: Option<Arc<dyn TargetChannels>>,
+) -> Result<Handle<Pinned>, SshError> {
+    let tcp = dial(target).await?;
+    let stream = Prechecked::new(tcp, Role::Client, label, timeout);
+    let mismatch = Arc::new(AtomicBool::new(false));
+    let handler = Pinned {
+        host_key,
+        mismatch: mismatch.clone(),
+        label: label.to_owned(),
+        channels,
+    };
+    match client::connect_stream(config::client(), stream, handler).await {
+        Ok(handle) => Ok(handle),
+        Err(_) if mismatch.load(Ordering::Relaxed) => {
+            let error = SshError::TargetHostKey;
+            tracing::warn!(
+                event = "ssh.target_host_key_mismatch",
+                code = error.code(),
+                target = label,
+                "{error}"
+            );
+            Err(error)
+        }
+        Err(e) => Err(SshError::TargetUnreachable(format!(
+            "négociation impossible : {e}"
+        ))),
+    }
+}
+
+/// [`connect`], with the key of the agent or the certificate of the session.
+pub(crate) async fn join(
+    target: &PinnedTarget,
+    (host_key, account, label): (HostKey, &str, &str),
     proof: Proof,
     timeout: Duration,
     channels: Option<Arc<dyn TargetChannels>>,
 ) -> Result<TargetSession, SshError> {
     let attempt = async {
-        let tcp = dial(target).await?;
-        let stream = Prechecked::new(tcp, Role::Client, label, timeout);
-        let mismatch = Arc::new(AtomicBool::new(false));
-        let handler = Pinned {
-            host_key: host_key.to_bytes(),
-            mismatch: mismatch.clone(),
-            label: label.to_owned(),
-            channels,
-        };
-        let mut handle = match client::connect_stream(config::client(), stream, handler).await {
-            Ok(handle) => handle,
-            Err(_) if mismatch.load(Ordering::Relaxed) => {
-                let error = SshError::TargetHostKey;
-                tracing::warn!(
-                    event = "ssh.target_host_key_mismatch",
-                    code = error.code(),
-                    target = label,
-                    "{error}"
-                );
-                return Err(error);
-            }
-            Err(e) => {
-                return Err(SshError::TargetUnreachable(format!(
-                    "négociation impossible : {e}"
-                )));
-            }
-        };
+        let mut handle = negotiate(target, host_key, label, timeout, channels).await?;
         let auth = match proof {
             Proof::Agent(key) => {
                 handle
@@ -592,7 +622,8 @@ impl Driver for SshDriver {
                 None => Proof::Agent(key),
                 Some(credentials) => Proof::Session(Box::new(credentials.obtain().await?)),
             };
-            let target_is = (&params.host_key, &*params.account, &*params.label);
+            let host_key = HostKey::Point(params.host_key.to_bytes());
+            let target_is = (host_key, &*params.account, &*params.label);
             join(target, target_is, proof, timeout, params.channels).await
         }
     }

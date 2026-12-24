@@ -4,8 +4,7 @@ use ostena_crypto::CryptoError;
 
 /// Why an operation of the vault is refused or fails. Codes are stable:
 /// never renumber or reuse one. `VLT-E008` belongs to the agent, which
-/// compares the destinations, `VLT-E010` to the rotation, not here yet;
-/// `VLT-E012` and `VLT-E030` to the clients of the vault
+/// compares the destinations; `VLT-E012` and `VLT-E030` to the clients of the vault
 /// ([`ostena_vault_proto::LinkError`]); `VLT-E024` refused the production mode before the journal existed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
@@ -38,6 +37,9 @@ pub enum VaultError {
     /// A sheet, a secret or a master key does not authenticate.
     #[error("[VLT-E009] {0} : contenu altéré, inutilisable")]
     Altered(String),
+    /// The password of the account is being changed, or nobody knows it.
+    #[error("[VLT-E010] {0}")]
+    Rotating(&'static str),
     /// A pairing token is wrong, used, burnt, expired or for another client.
     #[error("[VLT-E011] jeton d'appairage refusé")]
     Token,
@@ -108,6 +110,9 @@ pub enum VaultError {
          lui : ostena vault peer addresses"
     )]
     NoAddress,
+    /// The target of a rotation, its server or its answer.
+    #[error("[VLT-E034] cible de la rotation : {0}")]
+    Target(String),
 }
 
 impl VaultError {
@@ -123,6 +128,7 @@ impl VaultError {
             Self::Spent(_) => "VLT-E007",
             Self::Grant(e) => e.code(),
             Self::Altered(_) => "VLT-E009",
+            Self::Rotating(_) => "VLT-E010",
             Self::Token => "VLT-E011",
             Self::Database(_) => "VLT-E013",
             Self::Server(_) => "VLT-E014",
@@ -143,6 +149,7 @@ impl VaultError {
             Self::NoPeer(_) => "VLT-E031",
             Self::Certificate(_) => "VLT-E032",
             Self::NoAddress => "VLT-E033",
+            Self::Target(_) => "VLT-E034",
         }
     }
 }
@@ -197,6 +204,8 @@ mod tests {
             VaultError::NoPeer("x".into()),
             VaultError::Certificate("x".into()),
             VaultError::NoAddress,
+            VaultError::Rotating("x"),
+            VaultError::Target("x".into()),
         ];
         let codes: std::collections::BTreeSet<_> = samples.iter().map(VaultError::code).collect();
         assert_eq!(codes.len(), samples.len());
