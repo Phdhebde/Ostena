@@ -69,8 +69,10 @@ Tasks:
                  (default packaging/bundle/debian12-amd64.lock), checked against
                  their size and SHA-256, in a flat APT repository archived as
                  target/bundle/ostena-bundle-<version>-debian12-amd64.tar
-                 (reproducible). Packages missing from the cache
-                 (target/bundle-cache) are fetched with curl unless --offline
+                 (reproducible), with its description (.update), both to be
+                 signed by `ostena release sign`. Packages missing from the
+                 cache (target/bundle-cache) are fetched with curl unless
+                 --offline
   help           Print this message
 ";
 

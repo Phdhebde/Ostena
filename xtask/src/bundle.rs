@@ -11,13 +11,17 @@
 //! archive, byte for byte (names sorted, owners root, times set to
 //! `SOURCE_DATE_EPOCH`).
 //!
+//! Beside the archive, `<bundle>.update` gives the version, a serial that
+//! only grows and the SHA-256 of `SHA256SUMS`. Both files are then signed,
+//! elsewhere, by `ostena release sign` (ADR-0017): this task holds no key.
+//!
 //! External tools, all from the base system of a Debian or Ubuntu builder:
 //! `curl` (only to fill the cache), `sha256sum`, `dpkg-deb`, `tar`.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::{Result, workspace_root};
 
@@ -27,13 +31,14 @@ const DEFAULT_LOCK: &str = "packaging/bundle/debian12-amd64.lock";
 const FLAVOUR: &str = "debian12-amd64";
 
 /// The guides of the bundle: under `docs/`, then their name in it.
-const GUIDES: [(&str, &str); 3] = [
+const GUIDES: [(&str, &str); 4] = [
     ("guide-installation.md", "guide-installation.md"),
     (
         "exploitation/coffre-installation.md",
         "coffre-installation.md",
     ),
     ("exploitation/sauvegarde.md", "sauvegarde.md"),
+    ("exploitation/paire-de-noeuds.md", "paire-de-noeuds.md"),
 ];
 
 /// One package of the lock.
@@ -372,6 +377,11 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     let (ours, version) = ostena_packages(&o.debs)?;
 
     fs::create_dir_all(&o.cache)?;
+    let binary = ours
+        .iter()
+        .find(|(n, _)| ostena_deb(n).is_some_and(|(p, _)| p == "ostena"))
+        .ok_or("ostena .deb expected")?;
+    let serial = serial_of(&binary.1)?.unwrap_or_else(|| epoch.clone());
     let mut all: Vec<(String, PathBuf)> = ours;
     for entry in &lock.packages {
         let urls = urls(entry, lock.snapshot.as_deref(), &o.mirrors);
@@ -382,14 +392,19 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     }
     all.sort();
 
-    let name = format!("ostena-bundle-{version}-{FLAVOUR}");
-    stage(&o.out.join(&name), &all)?;
+    // A signed manifest takes no "~" in a name.
+    let name = format!("ostena-bundle-{}-{FLAVOUR}", version.replace('~', "-"));
+    let sums = stage(&o.out.join(&name), &all)?;
     let tar = o.out.join(format!("{name}.tar"));
     archive(&o.out, &name, &tar, &epoch)?;
     let digest = sha256(&tar)?;
     fs::write(
         o.out.join(format!("{name}.tar.sha256")),
         format!("{digest}  {name}.tar\n"),
+    )?;
+    fs::write(
+        o.out.join(format!("{name}.update")),
+        description(&version, &serial, &sums),
     )?;
     eprintln!(
         "bundle: {} packages ({} pinned by {}), SHA-256 {digest}",
@@ -441,9 +456,38 @@ fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
     Ok((ours, version.unwrap_or_default()))
 }
 
+/// `<bundle>.update`, read by `ostena update`: a test of ostena-cli holds
+/// the same text.
+fn description(version: &str, serial: &str, sums: &str) -> String {
+    format!("ostena-update-v1\nversion: {version}\nserial: {serial}\nsums: {sums}\n")
+}
+
+/// The serial of a package `ostena`, from its `/usr/share/ostena/release`;
+/// `None` for the versions before `ostena update`.
+fn serial_of(deb: &Path) -> Result<Option<String>> {
+    let mut data = Command::new("dpkg-deb")
+        .arg("--fsys-tarfile")
+        .arg(deb)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run dpkg-deb: {e}"))?;
+    let input = data.stdout.take().ok_or("dpkg-deb: no output")?;
+    let out = Command::new("tar")
+        .args(["-xOf", "-", "./usr/share/ostena/release"])
+        .stdin(input)
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run tar: {e}"))?;
+    data.wait()?;
+    Ok(String::from_utf8(out.stdout)?
+        .lines()
+        .find_map(|l| l.strip_prefix("serial: "))
+        .map(str::to_owned))
+}
+
 /// The directory of the bundle: packages, `Packages` index, guide,
-/// `SHA256SUMS`.
-fn stage(stage: &Path, all: &[(String, PathBuf)]) -> Result<()> {
+/// `SHA256SUMS`, whose digest it returns.
+fn stage(stage: &Path, all: &[(String, PathBuf)]) -> Result<String> {
     if stage.exists() {
         fs::remove_dir_all(stage)?;
     }
@@ -483,7 +527,7 @@ fn stage(stage: &Path, all: &[(String, PathBuf)]) -> Result<()> {
         let _ = writeln!(sums, "{}  {f}", sha256(&stage.join(f))?);
     }
     fs::write(stage.join("SHA256SUMS"), sums)?;
-    Ok(())
+    sha256(&stage.join("SHA256SUMS"))
 }
 
 /// Reproducible tar archive of `out/name`.
@@ -584,6 +628,14 @@ mod tests {
                 "Package: ostena\nVersion: 1.0\nDescription: x\n y\n .\n z\n\
                  Filename: debs/ostena_1.0_amd64.deb\nSize: 42\nSHA256: {H}\n"
             )
+        );
+    }
+
+    #[test]
+    fn the_description_is_the_one_ostena_update_reads() {
+        assert_eq!(
+            description("1.0.0~rc.1", "1766570000", H),
+            format!("ostena-update-v1\nversion: 1.0.0~rc.1\nserial: 1766570000\nsums: {H}\n")
         );
     }
 
