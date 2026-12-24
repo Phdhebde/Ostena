@@ -26,11 +26,13 @@ pub const MAX_FRAGMENT: usize = 16 * 1024;
 pub const NEGOTIATION_VERSION: u8 = 0;
 
 /// Highest version this crate implements.
-pub const CURRENT_VERSION: u8 = 3;
+pub const CURRENT_VERSION: u8 = 4;
 
 /// Largest terminal input fragment (v2, `TerminalInput`): a paste is split
 /// so that a keystroke never waits behind more than this.
 pub const MAX_TERMINAL_INPUT: usize = 1024;
+/// Largest text of a `Notice` frame, in bytes.
+pub const MAX_NOTICE: usize = 1024;
 
 /// Which way a frame travels.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -199,6 +201,8 @@ frame_types! {
     FileCancel = 0x43, since 1, BOTH, File, 6, false;
     /// Number of live observers and recording state.
     ObserverPresence = 0x50, since 1, TO_BROWSER, Audit, 4, false;
+    /// Message of a supervisor to the user (v4): one line of UTF-8 text.
+    Notice = 0x51, since 4, TO_BROWSER, Audit, MAX_NOTICE, false;
     /// Terminal input (v2): bytes typed or pasted, fragmentable.
     TerminalInput = 0x13, since 2, TO_GATEWAY, Input, MAX_TERMINAL_INPUT, true;
     /// Terminal output (v2): bytes from the target, fragmentable.
@@ -349,6 +353,9 @@ mod tests {
         assert!(FrameType::FileChunk.allowed(Direction::ToGateway));
         assert!(FrameType::FileChunk.allowed(Direction::ToBrowser));
         assert!(!FrameType::ObserverPresence.allowed(Direction::ToGateway));
+        assert!(FrameType::Notice.allowed(Direction::ToBrowser));
+        assert!(!FrameType::Notice.allowed(Direction::ToGateway));
+        assert_eq!(FrameType::Notice.since(), 4);
         assert_eq!(FrameType::from_code(0x99), None);
         assert!(FrameType::TerminalInput.allowed(Direction::ToGateway));
         assert!(!FrameType::TerminalInput.allowed(Direction::ToBrowser));

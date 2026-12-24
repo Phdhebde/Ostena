@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "test")]
 
-use ostena_frame::payload::Opaque;
+use ostena_frame::payload::{NoticeText, Opaque};
 use ostena_frame::{
     CURRENT_VERSION, Code, Direction, Flags, Outgoing, Payload, Sender, SessionFunctions,
     decode_message,
@@ -109,6 +109,16 @@ fn refuses_what_the_gateway_must_not_send() {
     });
     assert!(Session::new().receive(&ack[..ack.len() - 1]).is_err());
     assert_eq!(frame_version(), CURRENT_VERSION);
+}
+
+#[test]
+fn a_message_of_a_supervisor_is_given_whole() {
+    let (mut client, mut gateway) = negotiated(CURRENT_VERSION);
+    let text = "Coupure à 18 h.";
+    let notice = gateway.send(&Payload::Notice(NoticeText::new(text).unwrap()));
+    let received = client.receive(&notice).unwrap();
+    assert_eq!(received.frame_type, FrameType::Notice as u8);
+    assert_eq!(received.data, text.as_bytes());
 }
 
 /// A client and its gateway after the negotiation of `version`.

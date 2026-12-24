@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::error::{Code, FrameError};
-use crate::header::{FrameType, MAX_FRAGMENT, MAX_TERMINAL_INPUT};
+use crate::header::{FrameType, MAX_FRAGMENT, MAX_NOTICE, MAX_TERMINAL_INPUT};
 
 /// Largest terminal side, in characters (as the transcripts, ADR-0016).
 pub const MAX_TERMINAL_CELLS: u16 = 10_000;
@@ -122,6 +122,33 @@ impl<'a> FileName<'a> {
     }
 
     /// The name.
+    pub const fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// The text of a [`Payload::Notice`], validated: one line of UTF-8, 1 to
+/// [`MAX_NOTICE`] bytes, no control character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticeText<'a>(&'a str);
+
+impl<'a> NoticeText<'a> {
+    /// Validates a text.
+    ///
+    /// # Errors
+    ///
+    /// `FRM-E008` for an empty or overlong text, or a control character.
+    pub fn new(text: &'a str) -> Result<Self, FrameError> {
+        if text.is_empty() || text.len() > MAX_NOTICE {
+            return Err(invalid("message vide ou de plus de 1 Kio"));
+        }
+        if text.chars().any(char::is_control) {
+            return Err(invalid("caractère de contrôle dans un message"));
+        }
+        Ok(Self(text))
+    }
+
+    /// The text.
     pub const fn as_str(&self) -> &'a str {
         self.0
     }
@@ -412,6 +439,8 @@ pub mod close_reason {
     pub const REFUSED: u16 = 7;
     /// The target could not be joined.
     pub const UNREACHABLE: u16 = 8;
+    /// Cut by a supervisor (ADR-0045).
+    pub const CUT: u16 = 9;
 }
 
 /// A terminal size, in characters (v2).
@@ -568,6 +597,8 @@ pub enum Payload<'a> {
         /// The identifier.
         layout: u32,
     },
+    /// Message of a supervisor to the user (v4, ADR-0045).
+    Notice(NoticeText<'a>),
 }
 
 /// Bounds-checked big-endian reader over a payload.
@@ -628,7 +659,10 @@ const fn fixed_len(t: FrameType) -> usize {
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
         FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
         FrameType::ClipboardData | FrameType::GraphicsPdu => 1,
-        FrameType::TerminalInput | FrameType::TerminalOutput | FrameType::ClipboardText => 0,
+        FrameType::TerminalInput
+        | FrameType::TerminalOutput
+        | FrameType::ClipboardText
+        | FrameType::Notice => 0,
         FrameType::FileOffer => 13,
         FrameType::FileChunk => 12,
         FrameType::FileEnd => 36,
@@ -680,6 +714,7 @@ impl<'a> Payload<'a> {
             Self::TerminalSize(_) => FrameType::TerminalSize,
             Self::KeyboardLayout { .. } => FrameType::KeyboardLayout,
             Self::ClipboardText(_) => FrameType::ClipboardText,
+            Self::Notice(_) => FrameType::Notice,
         }
     }
 
@@ -706,6 +741,7 @@ impl<'a> Payload<'a> {
                 | FrameType::TerminalInput
                 | FrameType::TerminalOutput
                 | FrameType::ClipboardText
+                | FrameType::Notice
         );
         if buf.len() < fixed || (!variable && buf.len() != fixed) {
             return Err(length("longueur de charge utile incorrecte pour le type"));
@@ -973,6 +1009,11 @@ impl<'a> Payload<'a> {
                 Self::TerminalSize(size)
             }
             FrameType::KeyboardLayout => Self::KeyboardLayout { layout: r.u32() },
+            FrameType::Notice => {
+                let text =
+                    core::str::from_utf8(r.rest()).map_err(|_| invalid("message hors UTF-8"))?;
+                Self::Notice(NoticeText::new(text)?)
+            }
             FrameType::ClipboardText => {
                 let data = r.rest();
                 if data.len() > MAX_FRAGMENT {
@@ -996,6 +1037,7 @@ impl<'a> Payload<'a> {
                 | Self::TerminalOutput(data)
                 | Self::ClipboardText(data) => data.len(),
                 Self::FileOffer { name, .. } => name.as_str().len(),
+                Self::Notice(text) => text.as_str().len(),
                 _ => 0,
             }
     }
@@ -1139,6 +1181,7 @@ impl<'a> Payload<'a> {
                 out.extend_from_slice(&size.rows.to_be_bytes());
             }
             Self::KeyboardLayout { layout } => out.extend_from_slice(&layout.to_be_bytes()),
+            Self::Notice(text) => out.extend_from_slice(text.as_str().as_bytes()),
         }
     }
 }
@@ -1264,6 +1307,23 @@ mod tests {
             let e = Payload::parse(FrameType::KeyboardLayout, bad).unwrap_err();
             assert_eq!(e.code, Code::Length);
         }
+    }
+
+    #[test]
+    fn a_notice_is_one_line_of_text() {
+        let text = "Coupure à 18 h, merci d'enregistrer.";
+        let parsed = Payload::parse(FrameType::Notice, text.as_bytes()).unwrap();
+        assert_eq!(parsed, Payload::Notice(NoticeText::new(text).unwrap()));
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, text.as_bytes());
+        for bad in [&b"a\nb"[..], b"a\x1b[2Jb", b"\xff\xfe", b"\xc2\x9b2J"] {
+            let e = Payload::parse(FrameType::Notice, bad).unwrap_err();
+            assert_eq!(e.code, Code::InvalidField, "{bad:?}");
+        }
+        assert!(NoticeText::new("").is_err());
+        assert!(NoticeText::new(&"a".repeat(MAX_NOTICE)).is_ok());
+        assert!(NoticeText::new(&"a".repeat(MAX_NOTICE + 1)).is_err());
     }
 
     #[test]
