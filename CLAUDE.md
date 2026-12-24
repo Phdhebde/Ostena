@@ -48,6 +48,7 @@ crates/
   ostena-policy/      modèle d'autorisation compilé, fenêtres horaires, PDP
   ostena-core/        identités, inventaire, workflows, API, PostgreSQL
   ostena-vault/       coffre-fort (module séparé)
+  ostena-vault-proto/ protocole réseau du coffre et son client (core, agents)
   ostena-platform/    service NT / systemd, IPC local
   ostena-web-client/  cœur protocolaire en WebAssembly
   ostena-cli/         point d'entrée du binaire et sous-commandes (clap)

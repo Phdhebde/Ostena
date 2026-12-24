@@ -94,6 +94,9 @@ pub struct AgentConfig {
     /// listener (the default, never written by `ostena agent setup`).
     #[serde(default)]
     pub rd_gateway: Option<AgentRdGatewayConfig>,
+    /// The vault this agent is enrolled with (ADR-0038); absent: no vault.
+    #[serde(default)]
+    pub vault: Option<super::vault::VaultLinkConfig>,
 }
 
 /// `[agent.web]`: the isolated proxy of the web applications (ADR-0030).
@@ -832,6 +835,17 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
         path_rule(out, "agent.tls_core_ca", ca);
     }
     path_rule(out, "agent.replay_journal", &agent.replay_journal);
+    if let Some(vault) = &agent.vault {
+        super::vault::link_consistency("agent.vault", vault, out);
+        let declared = |e: &InfrastructureEndpoint| e.role == InfrastructureRole::Vault;
+        if !agent.infrastructure.iter().any(declared) {
+            out.push(Violation::new(
+                Code::Vault,
+                "[agent.vault] sans [[agent.infrastructure]] de rôle « vault » : une session \
+                 pourrait viser le coffre lui-même.",
+            ));
+        }
+    }
     if !(1..=300).contains(&agent.shutdown_grace_secs) {
         out.push(Violation::new(
             Code::AgentBounds,

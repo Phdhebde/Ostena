@@ -737,6 +737,8 @@ mod tests;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 
+pub mod vault;
+
 /// Validity of a DER certificate, in Unix seconds: `(not_before, not_after)`.
 ///
 /// A minimal DER walk to `tbsCertificate.validity` (RFC 5280 section 4.1),

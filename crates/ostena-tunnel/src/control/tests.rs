@@ -12,6 +12,7 @@ fn hello() -> AgentMessage {
         agent_version: "0.1.0".into(),
         gateway_group: GROUP.into(),
         config_fingerprint: format!("sha256:{}", "ab".repeat(32)),
+        term: Some(0),
     }
 }
 
@@ -42,6 +43,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             protocol: PROTOCOL_VERSION,
             core_version: "0.1.0".into(),
             heartbeat_secs: 10,
+            term: Some(1 << 40),
         },
         CoreMessage::Ping { seq: 1 },
         CoreMessage::Pong { seq: 1 },
@@ -170,6 +172,7 @@ fn other_protocol_versions_are_refused() {
         protocol: 2,
         core_version: "x".into(),
         heartbeat_secs: 10,
+        term: None,
     };
     assert_eq!(ack.validate(), Err(TunnelError::Version(2)));
     let AgentMessage::Hello {
@@ -186,8 +189,34 @@ fn other_protocol_versions_are_refused() {
         agent_version,
         gateway_group,
         config_fingerprint,
+        term: None,
     };
     assert_eq!(old.validate(), Err(TunnelError::Version(0)));
+}
+
+/// An agent from before the term sends none and refuses unknown fields:
+/// what it sends and receives has not changed by a byte.
+#[test]
+fn the_term_is_invisible_to_an_older_agent() {
+    let old = format!(
+        r#"{{"type":"hello","protocol":1,"agent_version":"0.1.0","gateway_group":"{GROUP}","config_fingerprint":"sha256:{}"}}"#,
+        "ab".repeat(32)
+    );
+    let decoded = decode::<AgentMessage>(old.as_bytes()).unwrap();
+    assert!(matches!(decoded, AgentMessage::Hello { term: None, .. }));
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), old);
+    let answer = |term| CoreMessage::HelloAck {
+        protocol: 1,
+        core_version: "0.1.0".into(),
+        heartbeat_secs: 10,
+        term,
+    };
+    assert_eq!(
+        serde_json::to_string(&answer(None)).unwrap(),
+        r#"{"type":"hello_ack","protocol":1,"core_version":"0.1.0","heartbeat_secs":10}"#
+    );
+    assert!(answer(Some(0)).validate().is_err());
+    assert!(answer(Some(1)).validate().is_ok());
 }
 
 #[test]

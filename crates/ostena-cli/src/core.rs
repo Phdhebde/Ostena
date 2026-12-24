@@ -2,7 +2,8 @@
 //!
 //! - `run` connects to PostgreSQL (Unix socket, `peer`) as the service
 //!   role, checks the schema and the roles, and serves the tunnel and
-//!   enrolment listeners;
+//!   enrolment listeners; in a pair, it waits until its PostgreSQL is the
+//!   primary, and becomes passive again when it is not (ADR-0041);
 //! - `migrate` applies, checks or reverts the migrations, as the owner of
 //!   the schema;
 //! - `db init` creates the roles and the database (ADR-0011);
@@ -21,6 +22,7 @@ use ostena_common::config::{self, Config, CoreConfig, DatabaseConfig, LoggingCon
 use ostena_core::audit::{self as core_audit, ExportSummary};
 use ostena_core::cache::AgentCache;
 use ostena_core::db::Role;
+use ostena_core::node::{self, Pair, Readiness};
 use ostena_core::policy;
 use ostena_core::roles::{self, Logins};
 use ostena_core::schema::{self, SchemaState};
@@ -126,8 +128,13 @@ pub(crate) fn run(path: &Path) -> ExitCode {
         Ok(rt) => rt,
         Err(e) => return fail(&e),
     };
-    match rt.block_on(serve(loaded)) {
-        Ok(()) => ExitCode::SUCCESS,
+    let end = rt.block_on(serve(loaded));
+    // Tasks of open sessions may remain after a halt.
+    rt.shutdown_background();
+    match end {
+        Ok(End::Stopped) => ExitCode::SUCCESS,
+        Ok(End::Failed) => ExitCode::FAILURE,
+        Ok(End::Passive) => again(),
         Err(e) => {
             tracing::error!(event = "core.start_failed", code = e.code(), "{e}");
             ExitCode::FAILURE
@@ -135,14 +142,105 @@ pub(crate) fn run(path: &Path) -> ExitCode {
     }
 }
 
-async fn serve(loaded: Loaded) -> Result<(), CoreError> {
+/// How the service ended.
+enum End {
+    /// On a signal, in order.
+    Stopped,
+    /// A single node whose database went to another core.
+    Failed,
+    /// A node of a pair that must start again, passive.
+    Passive,
+}
+
+/// Runs this program again in the same process: the kernel closes every
+/// connection, nothing of the active core remains in memory, and the unit
+/// never reaches its start limit. On failure, systemd does the same.
+fn again() -> ExitCode {
+    use std::os::unix::process::CommandExt as _;
+    let failed = match std::env::current_exe() {
+        Ok(program) => std::process::Command::new(program)
+            .args(std::env::args_os().skip(1))
+            .exec(),
+        Err(e) => e,
+    };
+    tracing::error!(event = "core.restart_failed", "{failed}");
+    ExitCode::FAILURE
+}
+
+/// Interval between two looks of a passive core at its PostgreSQL.
+const PASSIVE_POLL: Duration = Duration::from_secs(1);
+/// Pause of a node of a pair whose activation failed.
+const RETRY: Duration = Duration::from_secs(5);
+/// Time left to a start in progress when the stop is asked.
+const START_GRACE: Duration = Duration::from_secs(5);
+
+/// Waits until the PostgreSQL of this node is a primary that may serve,
+/// PostgreSQL stopped included. Says why it waits, once per reason.
+async fn wait_for_primary(
+    core: &CoreConfig,
+    mode: config::Mode,
+    pair: &Pair,
+) -> Result<db::Pool, CoreError> {
+    let mut pool: Option<db::Pool> = None;
+    let mut said = String::new();
+    loop {
+        let current = match pool.take() {
+            Some(pool) => Ok(pool),
+            None => db::connect(&core.database, mode, Role::App).await,
+        };
+        let looked = match current {
+            Ok(current) => node::readiness(&current, Some(pair))
+                .await
+                .map(|readiness| (current, readiness)),
+            Err(e) => Err(e),
+        };
+        let reason = match looked {
+            Ok((current, Readiness::Ready)) => return Ok(current),
+            Ok((current, Readiness::Passive)) => {
+                pool = Some(current);
+                "PostgreSQL est la réplique".to_owned()
+            }
+            Ok((current, Readiness::Blocked(reason))) => {
+                pool = Some(current);
+                reason
+            }
+            // Not there yet, or stopped: the pool is opened again.
+            Err(CoreError::Database(reason)) => reason,
+            Err(e) => return Err(e),
+        };
+        if reason != said {
+            tracing::warn!(event = "core.passive", node = %pair.node, "core passif : {reason}");
+            ostena_platform::service::notify("STATUS=passif");
+            said = reason;
+        }
+        tokio::time::sleep(PASSIVE_POLL).await;
+    }
+}
+
+async fn serve(loaded: Loaded) -> Result<End, CoreError> {
     let Loaded {
         config,
         core,
         waivers,
     } = loaded;
     let keys = Keys::load(&core, server::credentials_directory().as_deref())?;
-    let pool = db::connect(&core.database, config.mode, Role::App).await?;
+    let mut stopped = std::pin::pin!(crate::agent::wait_for_signals());
+    let pair = config.pair.as_ref().map(|p| Pair {
+        node: p.node.clone(),
+        peer_node: p.peer_node.clone(),
+    });
+    let paired = pair.is_some();
+    let pool = match &pair {
+        None => db::connect(&core.database, config.mode, Role::App).await?,
+        Some(pair) => {
+            // A passive node is a service that runs, not one that starts.
+            ostena_platform::service::notify("READY=1");
+            tokio::select! {
+                pool = wait_for_primary(&core, config.mode, pair) => pool?,
+                () = &mut stopped => return Ok(End::Stopped),
+            }
+        }
+    };
     // The core never migrates (ADR-0011): `ostena core migrate`, under the
     // administration account, does.
     schema::require_up_to_date(&pool).await?;
@@ -163,14 +261,51 @@ async fn serve(loaded: Loaded) -> Result<(), CoreError> {
         waivers,
         audit_outputs: config.audit.outputs.clone(),
         notice: load_notice(&core, config.mode)?,
+        pair,
     };
-    let stopped = crate::agent::wait_for_signals();
-    let running = RunningCore::start(&core, store, &keys, &info).await?;
-    ostena_platform::service::notify("READY=1");
-    stopped.await;
+    let mut start = std::pin::pin!(RunningCore::start(&core, store, &keys, &info));
+    let mut asked = false;
+    let started = tokio::select! {
+        started = &mut start => started,
+        () = &mut stopped => {
+            asked = true;
+            // It may wait for another core, or for the standby.
+            match tokio::time::timeout(START_GRACE, &mut start).await {
+                Ok(started) => started,
+                Err(_) => return Ok(End::Stopped),
+            }
+        }
+    };
+    let running = match started {
+        Ok(running) => running,
+        Err(e @ (CoreError::Database(_) | CoreError::AuditWrite(_) | CoreError::NotActive(_)))
+            if paired && !asked =>
+        {
+            tracing::error!(event = "core.start_failed", code = e.code(), "{e}");
+            tokio::select! {
+                () = tokio::time::sleep(RETRY) => {}
+                () = &mut stopped => return Ok(End::Stopped),
+            }
+            return Ok(End::Passive);
+        }
+        Err(e) => return Err(e),
+    };
+    if !asked {
+        ostena_platform::service::notify("READY=1\nSTATUS=actif");
+        let reason = tokio::select! {
+            reason = running.lost() => Some(reason),
+            () = &mut stopped => None,
+        };
+        if let Some(reason) = reason {
+            // First: what follows may take time, another node may not wait.
+            running.halt().await;
+            tracing::error!(event = "core.activation_lost", "core arrêté : {reason}");
+            return Ok(if paired { End::Passive } else { End::Failed });
+        }
+    }
     ostena_platform::service::notify("STOPPING=1");
     running.stop().await;
-    Ok(())
+    Ok(End::Stopped)
 }
 
 /// The information notice of `[core.notice]`, its files read now

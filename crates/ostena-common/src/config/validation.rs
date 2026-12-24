@@ -490,6 +490,9 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
         if let Some(notice) = &core.notice {
             super::notice::rules(notice, &mut out);
         }
+        if let Some(vault) = &core.vault {
+            super::vault::core_consistency(vault, &mut out);
+        }
     }
     if let Some(vault) = &config.vault {
         super::vault::consistency(vault, &mut out);

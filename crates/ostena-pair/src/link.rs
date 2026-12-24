@@ -97,6 +97,23 @@ impl Peer {
         &self,
         destination: Destination,
     ) -> Result<TlsStream<TcpStream>, LinkError> {
+        self.ask(destination, &[]).await
+    }
+
+    /// Leaves `mark` on the other node ([`crate::mark`]): on its disk once
+    /// this returns.
+    pub(crate) async fn leave_behind(&self, mark: u64) -> Result<(), LinkError> {
+        self.ask(Destination::LeftBehind, &mark.to_be_bytes())
+            .await
+            .map(|_| ())
+    }
+
+    /// Opens a connection to `destination`, whose header `more` follows.
+    async fn ask(
+        &self,
+        destination: Destination,
+        more: &[u8],
+    ) -> Result<TlsStream<TcpStream>, LinkError> {
         let tcp = tokio::time::timeout(self.connect_timeout, TcpStream::connect(&self.address))
             .await
             .map_err(|_| LinkError::new(LinkState::Unreachable, "aucune réponse dans le délai"))?
@@ -116,6 +133,7 @@ impl Peer {
             // side of the handshake: with the answer.
             let answer = async {
                 stream.write_u8(destination.to_byte()).await?;
+                stream.write_all(more).await?;
                 stream.flush().await?;
                 stream.read_u8().await
             }
@@ -125,7 +143,12 @@ impl Peer {
                 Some(Answer::Accepted) => Ok(stream),
                 Some(Answer::Unavailable) => Err(LinkError::new(
                     LinkState::PostgresqlStopped,
-                    "PostgreSQL de l'autre nœud n'accepte pas de connexion",
+                    match destination {
+                        Destination::Replication => {
+                            "PostgreSQL de l'autre nœud n'accepte pas de connexion"
+                        }
+                        Destination::LeftBehind => "l'autre nœud ne peut pas l'écrire",
+                    },
                 )),
                 Some(Answer::Busy) => Err(LinkError::new(
                     LinkState::Busy,

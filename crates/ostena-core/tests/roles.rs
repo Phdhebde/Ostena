@@ -59,6 +59,9 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("app_user", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("audit_head", &["INSERT", "SELECT"]),
     ("audit_record", &["INSERT", "SELECT"]),
+    // The active node (ADR-0041); « solo » is declared by the superuser.
+    ("core_activation", &["INSERT", "SELECT", "UPDATE"]),
+    ("pair_mode", &["SELECT"]),
     (
         "device_authorization",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],

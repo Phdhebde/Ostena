@@ -25,6 +25,7 @@ pub mod identity;
 pub mod inventory;
 pub mod login;
 pub mod name_mac;
+pub mod node;
 pub mod pair;
 pub mod policy;
 pub mod pushes;
@@ -42,6 +43,7 @@ pub mod testing;
 pub mod timestamping;
 pub mod transcripts;
 pub mod user_export;
+pub mod vault_link;
 pub mod web;
 
 pub use error::CoreError;

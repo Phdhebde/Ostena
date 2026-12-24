@@ -51,6 +51,10 @@ pub struct PairConfig {
     /// reaches the one of the other node through it.
     #[serde(default = "default_socket_dir")]
     pub socket_dir: PathBuf,
+    /// Directory where the relay keeps what the other node told it: that
+    /// it goes on alone, so that this one must not be promoted.
+    #[serde(default = "default_state_dir")]
+    pub state_dir: PathBuf,
     /// System account of PostgreSQL: the only one that may use the
     /// replication socket, and the only server the relay talks to.
     #[serde(default = "default_postgresql_account")]
@@ -65,6 +69,10 @@ pub struct PairConfig {
 
 fn default_socket_dir() -> PathBuf {
     PathBuf::from("/run/ostena-pair")
+}
+
+fn default_state_dir() -> PathBuf {
+    PathBuf::from("/var/lib/ostena-pair")
 }
 
 fn default_postgresql_account() -> String {
@@ -228,6 +236,7 @@ pub(crate) fn consistency(pair: &PairConfig, core: Option<&CoreConfig>, out: &mu
     }
     path_rule(out, "pair.certificate", &pair.certificate);
     path_rule(out, "pair.socket_dir", &pair.socket_dir);
+    path_rule(out, "pair.state_dir", &pair.state_dir);
     if let KeySource::File(path) = &pair.private_key {
         path_rule(out, "pair.private_key", path);
     }

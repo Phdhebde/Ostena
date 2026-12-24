@@ -1,19 +1,22 @@
 //! `[vault]`: the vault (ADR-0038), a role of its own on a machine of its
 //! own. Rules: `CFG-V028` (consistency), `CFG-V013` (database names),
 //! `CFG-P014` (database over TCP) and `CFG-P037` (another role in the same
-//! configuration).
+//! configuration). `[core.vault]` and `[agent.vault]` name the vault that a
+//! core and an agent are paired with.
 //!
 //! The later sections of the vault (`[vault.unseal]`, `[vault.limits]`,
-//! `[vault.rotation]`, `[vault.scope]`, the network listener) are added with
-//! the functions that read them: until then they are unknown fields, refused.
+//! `[vault.rotation]`, `[vault.scope]`) are added with the functions that
+//! read them: until then they are unknown fields, refused.
 
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
 use super::agent::path_rule;
 use super::core::{DatabaseTcp, is_identifier};
-use super::validation::{Code, Violation};
+use super::pair::parse_fingerprint;
+use super::validation::{Code, Violation, parse_host_port};
 
 /// Owner of the schema of the vault: taken by `ostena vault migrate` only.
 pub const VAULT_OWNER_ROLE: &str = "ostena_vault_owner";
@@ -27,6 +30,13 @@ pub struct VaultConfig {
     /// Unix socket of the administration commands, in a directory reserved
     /// to the service account (0700).
     pub control_socket: PathBuf,
+    /// Address and port of the network listener, for the core and the
+    /// agents: one address of this machine, never all of them. Absent: the
+    /// vault has no network face.
+    pub listen: Option<SocketAddr>,
+    /// Directory of the service account (0700) for the server certificate
+    /// of the listener and its key.
+    pub state_dir: PathBuf,
     /// The PostgreSQL database of the vault, never the one of the core.
     pub database: VaultDatabaseConfig,
 }
@@ -35,6 +45,8 @@ impl Default for VaultConfig {
     fn default() -> Self {
         Self {
             control_socket: PathBuf::from("/run/ostena-vault/control.sock"),
+            listen: None,
+            state_dir: PathBuf::from("/var/lib/ostena-vault"),
             database: VaultDatabaseConfig::default(),
         }
     }
@@ -79,6 +91,81 @@ impl Default for VaultDatabaseConfig {
     }
 }
 
+/// The vault a core or an agent is paired with.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct VaultLinkConfig {
+    /// Address of its listener, `host:port`.
+    pub address: String,
+    /// SHA-256 of its authority, 64 hexadecimal digits (`ostena vault
+    /// status`): nothing else tells the vault from an impostor.
+    pub authority_fingerprint: String,
+}
+
+impl VaultLinkConfig {
+    /// The pinned SHA-256; `None` for a value that `CFG-V028` refuses.
+    pub fn authority(&self) -> Option<[u8; 32]> {
+        parse_fingerprint(&self.authority_fingerprint)
+    }
+}
+
+/// `[core.vault]`: the vault of the core.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreVaultConfig {
+    /// Address of its listener, `host:port`.
+    pub address: String,
+    /// SHA-256 of its authority, as [`VaultLinkConfig`].
+    pub authority_fingerprint: String,
+    /// Directory of the service account (0700) for the certificate and the
+    /// key of the core at the vault: rewritten by each renewal, so not a
+    /// systemd credential.
+    #[serde(default = "default_core_state_dir")]
+    pub state_dir: PathBuf,
+}
+
+fn default_core_state_dir() -> PathBuf {
+    PathBuf::from("/var/lib/ostena-core/vault")
+}
+
+impl CoreVaultConfig {
+    /// Where the vault is and how it is known.
+    pub fn link(&self) -> VaultLinkConfig {
+        VaultLinkConfig {
+            address: self.address.clone(),
+            authority_fingerprint: self.authority_fingerprint.clone(),
+        }
+    }
+}
+
+/// Rules common to `[core.vault]` and `[agent.vault]`.
+pub(crate) fn link_consistency(section: &str, link: &VaultLinkConfig, out: &mut Vec<Violation>) {
+    if parse_host_port(&link.address).is_none() {
+        out.push(Violation::new(
+            Code::Vault,
+            format!(
+                "{section}.address = « {} » : hôte:port attendu.",
+                link.address.escape_debug()
+            ),
+        ));
+    }
+    if link.authority().is_none() {
+        out.push(Violation::new(
+            Code::Vault,
+            format!(
+                "{section}.authority_fingerprint : empreinte SHA-256 de 64 chiffres hexadécimaux \
+                 attendue (ostena vault status, sur le coffre)."
+            ),
+        ));
+    }
+}
+
+/// Consistency rules of `[core.vault]`.
+pub(crate) fn core_consistency(vault: &CoreVaultConfig, out: &mut Vec<Violation>) {
+    link_consistency("core.vault", &vault.link(), out);
+    path_rule(out, "core.vault.state_dir", &vault.state_dir);
+}
+
 /// Consistency rules of `[vault]`.
 pub(crate) fn consistency(vault: &VaultConfig, out: &mut Vec<Violation>) {
     path_rule(out, "vault.control_socket", &vault.control_socket);
@@ -90,6 +177,18 @@ pub(crate) fn consistency(vault: &VaultConfig, out: &mut Vec<Violation>) {
         out.push(Violation::new(
             Code::Vault,
             "vault.control_socket : un dossier réservé au service est attendu, pas la racine.",
+        ));
+    }
+    path_rule(out, "vault.state_dir", &vault.state_dir);
+    if let Some(listen) = vault.listen
+        && (listen.ip().is_unspecified() || listen.port() == 0)
+    {
+        out.push(Violation::new(
+            Code::Vault,
+            format!(
+                "vault.listen = {listen} : une adresse précise de cette machine et un port non nul \
+                 sont attendus, jamais toutes les interfaces."
+            ),
         ));
     }
     let db = &vault.database;

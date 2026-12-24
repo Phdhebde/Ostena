@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT FROM peer) AS \"clients!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clients!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ef9844fe6195195590463719a5fe4b931a36f9cb2b96375f7db487da64a6d0e0"
+}

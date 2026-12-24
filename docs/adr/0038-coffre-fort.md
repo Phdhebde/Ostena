@@ -4,6 +4,7 @@
   - PR 1 du [plan M4](../plan-m4.md) : ce document, sans code. Les PR 7 à 11, 19 et 20 le mettent en œuvre (section 17).
   - PR 7a : descellement, clés maîtresses, format au repos, base, fiches et `ostena vault …`. Précisions apportées par la mise en œuvre : sections 7, 8, 15 et 17.
   - PR 7b : journal scellé du coffre (section 9), qui lève le refus du mode production (`VLT-E024`, retiré).
+  - PR 8 : autorité et écouteur du coffre, appairage du core et des agents, renouvellement, révocation. Précisions : sections 3, 4, 9, 15 et 17.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -55,9 +56,9 @@ Le coffre **ne remplace pas la décision d'accès** : le core décide, le coffre
 
 **Le coffre ne fait qu'écouter.** Le schéma d'appairage envisagé d'abord faisait appeler le core par le coffre ; il contredit la règle de flux et il est abandonné.
 
-*Core.* (1) `ostena vault pair-token --role core` sur le coffre : jeton de 256 bits, usage unique, 15 min. (2) `ostena core vault pair --address … --fingerprint …` sur le core, jeton lu sur l'entrée standard : le core se connecte, n'accepte que l'autorité dont l'empreinte est donnée, prouve la possession de sa nouvelle clé, présente le jeton et les clés publiques de grant. (3) Le coffre affiche l'empreinte des clés de grant ; l'administrateur du coffre la compare à celle affichée par le core, puis valide. Rien n'est libérable avant.
+*Core.* (1) `ostena vault peer token --role core` sur le coffre : jeton de 256 bits, usage unique, 15 min. (2) `ostena core vault pair` sur le core, adresse et empreinte lues dans `[core.vault]`, jeton saisi sans écho ou lu sur l'entrée standard : le core se connecte, n'accepte que l'autorité dont l'empreinte est donnée, prouve la possession de sa nouvelle clé, présente le jeton et les clés publiques de grant. (3) Le coffre affiche l'empreinte des clés de grant ; l'administrateur du coffre la compare à celle affichée par le core, puis valide (`ostena vault peer confirm <id> --fingerprint …`). Rien n'est libérable avant.
 
-*Agent.* `ostena vault pair-token --role agent --group <uuid> --agent <uuid>` puis `ostena agent vault-enroll`. L'agent crée deux clés : une clé mTLS P-256 et une **clé d'enveloppe hybride** (P-256 + ML-KEM-768). Le coffre enregistre les deux avec l'identifiant de l'agent et son groupe. Pour une zone isolée, l'échange passe par le relais de la section 6, le jeton étant alors remplacé par un HMAC du jeton sur la demande, puisque le core voit passer le message.
+*Agent.* `ostena vault peer token --role agent --group <uuid> --agent <uuid>` puis `ostena agent vault-enroll`. L'agent crée deux clés : une clé mTLS P-256 et une **clé d'enveloppe hybride** (P-256 + ML-KEM-768). Le coffre enregistre les deux avec l'identifiant de l'agent et son groupe. Le jeton lui-même n'est **jamais envoyé** : la demande porte un HMAC sous le jeton, sur le chemin direct comme demain par le relais de la section 6 (PR 9), où le core verra passer le message.
 
 Règles communes, reprises de l'enrôlement de l'ADR-0008 : jeton consommé avant l'émission, brûlé au troisième échec, preuve de possession liée au canal, événement de sécurité sur un échec suspect, pas de PKCS#10. L'écouteur ne sert l'appairage que tant qu'un jeton est valide.
 
@@ -65,9 +66,29 @@ Règles communes, reprises de l'enrôlement de l'ADR-0008 : jeton consommé avan
 - **Rotation des clés de grant** : le core annonce la nouvelle clé par son canal authentifié. Le coffre l'accepte et l'écrit dans son journal comme événement de sécurité. Exiger une validation humaine à chaque rotation n'apporterait rien contre un core compromis, qui détient déjà la clé active.
 - **Révocation** : `ostena vault peer revoke`, effet immédiat, connexions fermées. Révoquer un agent au core ne le révoque pas au coffre automatiquement si le core est injoignable ou compromis : la procédure d'incident demande **les deux** gestes ; le core transmet aussi ses révocations, que le coffre applique (une révocation ne fait que restreindre).
 
+**Mise en œuvre (PR 8).**
+
+- *Autorité* : P-256, 20 ans, tirée au premier descellement qui n'en trouve pas. Sa clé est chiffrée sous la clé maîtresse (liaison de type `0xfe`) : un coffre scellé n'émet rien. Pas de rotation de l'autorité : en changer demande de tout ré-appairer.
+- *Preuve* : le client signe avec sa nouvelle clé, et scelle par HMAC-SHA-256 sous le jeton, un même relevé : aléa du coffre pour cette connexion, empreinte du certificat serveur, identifiant du jeton, empreinte de ce qu'il déclare (clés de grant, ou identifiant, groupe et clé d'enveloppe), nouvelle clé publique. Une demande captée ne se rejoue pas, ni sur une autre connexion, ni devant un autre serveur, ni avec d'autres clés.
+- *Jetons* : en mémoire du coffre seulement (64 au plus), perdus quand il est refermé ou arrêté. Dépensé avant l'émission, donc perdu aussi si l'émission échoue. Un nouveau jeton pour le même agent annule le précédent. Le jeton nomme l'agent et son groupe : il ne sert à aucun autre.
+- *Registre* : une ligne par pair, étiquetée sous la clé maîtresse. Une ligne modifiée, clé d'enveloppe comprise, n'est plus acceptée. La révocation efface l'étiquette ; elle marche coffre scellé.
+- *Clé d'enveloppe* : reçue dans la demande de l'agent, sous le jeton que l'administrateur du coffre a fait pour lui. Aucun message du core n'en porte.
+- *Empreinte des clés de grant* : SHA-256 d'un domaine, de la version du jeu et des clés triées avec leur date de retrait. Après la validation, un jeu de version supérieure est admis seul et journalisé ; une version égale ou inférieure est refusée (`VLT-E021`).
+- *Renouvellement* : aux deux tiers de la durée, avec une nouvelle clé qui signe la demande. L'ancien certificat reste valable jusqu'au premier emploi du nouveau, puis il est refusé : une réponse perdue n'enferme personne dehors, et une clé volée ne survit pas au renouvellement.
+- *Fichiers* : l'identité du core est dans `core.vault.state_dir/identity.pem`, celle de l'agent dans `vault-identity.pem` à côté du journal des grants, en 0600. Ce ne sont pas des credentials systemd : le service les réécrit à chaque renouvellement. La base du core n'en garde rien.
+- *Révocations du core* : le core annonce ses agents révoqués, une fois par démarrage puis à chaque nouvelle révocation, dans la minute. Le coffre ne les applique que d'un core validé, et qu'à des agents.
+
 ### 4. Protocole
 
-TCP, TLS 1.3 au profil figé du tunnel (`SecP256r1MLKEM768`, AES-256-GCM, certificats P-256, ni reprise ni 0-RTT), certificat client exigé hors appairage. Messages JSON stricts préfixés de leur longueur, 16 Kio au plus, une requête et une réponse à la fois par connexion, comme le protocole d'enrôlement. Pas d'HTTP : aucun navigateur ni outil tiers ne parle au coffre. L'agent garde une connexion ouverte pour ne pas payer la poignée de main à chaque session. Le décodeur a sa cible de fuzz.
+TCP, TLS 1.3 au profil figé du tunnel (`SecP256r1MLKEM768`, AES-256-GCM, certificats P-256, ni reprise ni 0-RTT), certificat client exigé hors appairage. Messages JSON stricts préfixés de leur longueur, 16 Kio au plus, une requête et une réponse à la fois par connexion, comme le protocole d'enrôlement. Pas d'HTTP : aucun navigateur ni outil tiers ne parle au coffre. L'agent garde une connexion ouverte pour ne pas payer la poignée de main à chaque session. Le décodeur a sa cible de fuzz (`vault_protocol`).
+
+**Mise en œuvre (PR 8).** Crate `ostena-vault-proto`, liée par le coffre, le core et l'agent : ni le core ni l'agent ne lient `ostena-vault`.
+
+- Deux protocoles ALPN. `ostena-vault/1` : certificat client exigé et présent au registre. `ostena-vault-pair/1` : sans certificat, une seule demande, servi seulement tant qu'un jeton est ouvert.
+- Le coffre parle en premier : version et aléa, ou `VLT-E001` s'il est scellé. Demandes : `pair`, puis `status`, `renew`, `grant-keys` et `revoke-agents` ; les deux dernières ne sont admises que d'un core. Les noms `release` et `released` sont réservés à la PR 9 et refusés jusque-là.
+- Bornes, fixes : poignée de main et demande en 5 s chacune, silence de 15 min entre deux demandes, 256 connexions, 16 par adresse, 32 non authentifiées. Derrière un NAT, 16 connexions sont partagées par tous les agents de l'adresse.
+- Une révocation ferme les connexions ouvertes du pair aussitôt, sans attendre la demande suivante.
+- Une erreur interne du coffre n'est jamais décrite à un client : il reçoit un code, le détail reste au journal du service.
 
 ### 5. Libération liée au grant
 
@@ -163,10 +184,10 @@ La donnée associée interdit de déplacer un chiffré vers une autre fiche ou d
 
 | Classe | Événements |
 |---|---|
-| Accordant | `vault.started` (sans lui, le service ne démarre pas), `vault.initialised`, `vault.unsealed` avec `audit.signing_started`, `vault.rekey_started`, `vault.rekey_confirmed`, `vault.master_rotated`, `vault.master_destroyed`, `vault.sheet_created`, `vault.version_added`, `vault.checked` (le résultat n'est pas rendu sans enregistrement), `audit.exported`, `audit.break_acknowledged` |
-| Protecteur | `vault.share_given`, `vault.share_refused`, `vault.entry_erased`, `vault.rekey_cancelled`, `vault.sheet_disabled`, `vault.sealed`, `vault.stopped` |
+| Accordant | `vault.started` (sans lui, le service ne démarre pas), `vault.initialised`, `vault.unsealed` avec `audit.signing_started`, `vault.rekey_started`, `vault.rekey_confirmed`, `vault.master_rotated`, `vault.master_destroyed`, `vault.sheet_created`, `vault.version_added`, `vault.checked` (le résultat n'est pas rendu sans enregistrement), `vault.authority_created`, `vault.server_certified`, `vault.peer_invited`, `vault.peer_enrolled`, `vault.peer_confirmed`, `vault.grant_keys_changed`, `vault.peer_renewed`, `audit.exported`, `audit.break_acknowledged` |
+| Protecteur | `vault.share_given`, `vault.share_refused`, `vault.entry_erased`, `vault.rekey_cancelled`, `vault.sheet_disabled`, `vault.peer_refused`, `vault.peer_certificate_retired`, `vault.peer_revoked`, `vault.sealed`, `vault.stopped` |
 
-L'acteur est `uid:<n>`, donné par le noyau, ou `vault` pour ce que le service fait seul. Une fiche est désignée par son identifiant, son compte, sa version et le SHA-256 de la fiche enregistrée (ressources, groupes, destinations) ; **jamais un secret, une part, ni l'empreinte de l'un d'eux**. Restent au seul journal du service : les demandes refusées pour leur forme ou l'état du coffre, les appelants refusés, et `ostena vault migrate` (la version du schéma est dans `vault.started`).
+L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait seul, ou, par le réseau, le core ou l'agent authentifié, sinon l'adresse. Un jeton inconnu ne va qu'au journal du service : un inconnu ne remplit pas la chaîne. Une fiche est désignée par son identifiant, son compte, sa version et le SHA-256 de la fiche enregistrée (ressources, groupes, destinations) ; **jamais un secret, une part, ni l'empreinte de l'un d'eux**. Restent au seul journal du service : les demandes refusées pour leur forme ou l'état du coffre, les appelants refusés, et `ostena vault migrate` (la version du schéma est dans `vault.started`).
 
 *Un seul écrivain.* Le service, seul sur sa base, se souvient du bout qu'il a écrit. Une base qui finit ailleurs, ou un segment incohérent, donne `VLT-E029` : plus aucun acte accordant, descellement compris, jusqu'à `ostena vault audit acknowledge-break --seq N`. La rupture reste visible pour tout vérificateur. Des tables vidées ne passent pas pour une installation neuve : le service refuse de démarrer si des têtes ou la clé de signature existent sans enregistrement.
 
@@ -238,7 +259,7 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 ### 15. Configuration et codes réservés
 
 - Coffre : `[vault]` (écoute explicite, base, `state_dir`), `[vault.unseal]`, `[vault.limits]`, `[vault.rotation]`, `[vault.scope]`. Agent : `[agent.vault]` (adresse, empreinte de l'autorité, `via`). Core : `[core.vault]`. Le coffre se déclare aussi dans `[[agent.infrastructure]]`.
-- Une section n'est admise que dans la version qui la lit : après la PR 7a, `[vault]` ne connaît que `control_socket` et `[vault.database]` ; le reste est refusé comme champ inconnu.
+- Une section n'est admise que dans la version qui la lit : après la PR 8, `[vault]` connaît `control_socket`, `listen`, `state_dir` et `[vault.database]` ; `[core.vault]` et `[agent.vault]`, `address` et `authority_fingerprint` (et `state_dir` pour le core). Le reste, `via` compris, est refusé comme champ inconnu. Sans `listen`, le coffre n'a aucune face réseau ; toutes les interfaces (`0.0.0.0`, `::`) sont refusées.
 - `CFG-V028` : cohérence de ces sections. `CFG-P037` : coffre et autre rôle sur la même machine (PR 7a : dans le même fichier de configuration ; la détection sur la machine vient avec les paquets, PR 20). `CFG-P038` : descellement par TPM sans dérogation valide.
 
 | Code | Signification |
@@ -272,6 +293,9 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 | `VLT-E027` | échec cryptographique |
 | `VLT-E028` | acte refusé : son enregistrement au journal du coffre a échoué |
 | `VLT-E029` | journal du coffre rompu : la base ne contient plus ce que le coffre y a écrit |
+| `VLT-E030` | identité du core ou de l'agent au coffre absente, déjà là, illisible ou impossible à écrire |
+| `VLT-E031` | aucun pair de cet identifiant |
+| `VLT-E032` | certificat de l'écouteur impossible à émettre ou à écrire |
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
 
@@ -301,7 +325,7 @@ S'y ajoutent les tests de propriétés de la machine à états, la fuzz du proto
 | 19 | section 13 |
 | 20 | paquet, bundle, guide, ajout à un nœud en service ; `CFG-P037` |
 
-La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fiches du type `password` et CLI) et 7b (section 9 : journal, et levée du refus du mode production). La PR 9 aussi : RDP et VNC d'abord, web ensuite.
+La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fiches du type `password` et CLI) et 7b (section 9 : journal, et levée du refus du mode production). La PR 9 aussi : RDP et VNC d'abord, web ensuite. La PR 8 est faite en une fois ; restent à la PR 9 le relais (`via = "core"`) et tout emploi de la clé d'enveloppe.
 
 ## Conséquences
 
@@ -318,4 +342,6 @@ La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fich
 - Un mot de passe sans rotation, une fois libéré à un agent compromis, reste connu de l'attaquant jusqu'à ce qu'on le change.
 - Un ticket Kerberos obtenu avec un secret survit à sa rotation jusqu'à son expiration (10 h au plus dans le cache de l'agent, ADR-0019). Active Directory peut aussi accepter l'ancien mot de passe en NTLM pendant un temps réglable après un changement.
 - Pas de rotation en zone isolée, pour les équipements réseau, les bases de données ni les comptes de service ; pas de haute disponibilité du coffre ; pas de module matériel.
+- Une ligne **entière** du registre des pairs, ou toute la base, remise dans un état antérieur est authentique : un pair révoqué redeviendrait valable. Même limite que la section 8, mêmes réponses.
+- Chaque nœud d'une paire de cores (ADR-0041) a sa propre identité au coffre. Un nœud en attente ne peut pas s'appairer (sa base est en lecture seule) : l'appairer après sa première promotion.
 - Certificats mTLS classiques (P-256) : l'authentification n'est pas post-quantique, la confidentialité l'est (ADR-0009, risque accepté).

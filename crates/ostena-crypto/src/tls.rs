@@ -30,6 +30,8 @@
 //! without TLS 1.2 ([`webapp`], ADR-0030, proposed).
 //! The relays of a pair of core nodes have the profile of the tunnel, with
 //! pinned certificates on both sides ([`pair`], ADR-0041).
+//! The vault and its clients have it too, under the authority of the vault
+//! ([`vault`], ADR-0038).
 
 use std::fmt;
 use std::sync::Arc;
@@ -697,6 +699,7 @@ pub mod pair;
 pub mod radius;
 pub mod syslog;
 pub mod target;
+pub mod vault;
 pub mod vnc_listener;
 pub mod webapp;
 

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO core_activation (term, node, timeline) VALUES ($1, $2, $3)\n         ON CONFLICT (id) DO UPDATE SET term = $1, node = $2, timeline = $3,\n             activated_at = now(), stopped = false",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b12d43762293c5646fef9e080c2ac7481a6392894362bf8b02af041ba886bc33"
+}

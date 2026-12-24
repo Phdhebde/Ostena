@@ -5,6 +5,9 @@
 //! The instances are the test's own, in a temporary directory, without a
 //! network listener; as root, they run as `postgres`. Skipped where
 //! PostgreSQL 16 is not installed, unless `OSTENA_REQUIRE_PAIR` is set.
+//!
+//! The active and passive cores, their failover and its barriers are in
+//! `pair/active.rs`, on the helpers of this file.
 
 #![cfg(target_os = "linux")]
 #![allow(
@@ -34,6 +37,9 @@ use ostena_crypto::pki::{pem_certificate, pem_private_key};
 use ostena_crypto::tls::fingerprint;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::{TcpListener, TcpStream};
+
+#[path = "pair/active.rs"]
+mod active;
 
 const OSTENA: &str = env!("CARGO_BIN_EXE_ostena");
 const WAIT: Duration = Duration::from_secs(30);
@@ -84,12 +90,20 @@ fn account(matches: impl Fn(&str, u32) -> bool) -> Option<Account> {
     })
 }
 
+/// A port below those the system gives to outgoing connections (32768 and
+/// above): the many connections of the test never take it before its
+/// listener does. Never given twice.
 fn free_port() -> u16 {
-    std::net::TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let rank = std::process::id()
+            .wrapping_mul(97)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + u16::try_from(rank % 12_000).unwrap();
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -164,6 +178,9 @@ struct Node {
     name: &'static str,
     dir: PathBuf,
     port: u16,
+    /// Its core, once active.
+    tunnel: u16,
+    enrollment: u16,
 }
 
 impl Node {
@@ -190,6 +207,17 @@ struct Site {
 
 impl Drop for Site {
     fn drop(&mut self) {
+        // What the relays and PostgreSQL said, with the failure.
+        if std::thread::panicking() {
+            for node in [&self.a, &self.b] {
+                for log in ["relay.log", "postgresql.log"] {
+                    let text = std::fs::read_to_string(node.dir.join(log)).unwrap_or_default();
+                    let from = text.len().saturating_sub(4096);
+                    let from = text.ceil_char_boundary(from);
+                    eprintln!("--- {} {log}\n{}", node.name, &text[from..]);
+                }
+            }
+        }
         // The instances were stopped by their guards.
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -238,6 +266,8 @@ impl Site {
                 name,
                 dir: dir.join(name),
                 port: free_port(),
+                tunnel: free_port(),
+                enrollment: free_port(),
             };
             for sub in ["pg", "keys"] {
                 std::fs::create_dir_all(node.dir.join(sub)).unwrap();
@@ -266,17 +296,25 @@ impl Site {
             pem_certificate(self.pki.root_anchor().certificate()),
         )
         .unwrap();
+        // Certificates of the core, read by `ostena core run` alone.
+        for name in ["server", "issuing"] {
+            let path = node.dir.join(format!("{name}.pem"));
+            if !path.exists() {
+                std::fs::copy(node.dir.join("root.pem"), path).unwrap();
+            }
+        }
         let config = format!(
             r#"mode = "development"
 [core]
-tunnel_listen = "127.0.0.1:1"
+tunnel_listen = "127.0.0.1:{tunnel}"
+enrollment_listen = "127.0.0.1:{enrollment}"
 tls_root_ca = "{root}"
-tls_certificate = "{root}"
+tls_certificate = "{server}"
 tls_private_key = {{ credential = "server.key" }}
-issuing_certificate = "{root}"
+issuing_certificate = "{issuing}"
 issuing_private_key = {{ credential = "issuing.key" }}
 grant_signing_key = {{ credential = "grant.key" }}
-audit = {{ signing_key = {{ credential = "audit.key" }} }}
+audit = {{ signing_key = {{ credential = "audit.key" }}, head_interval_secs = 1 }}
 [core.database]
 socket_dir = "{pg}"
 user = "ostena_core"
@@ -290,9 +328,15 @@ certificate = "{certificate}"
 private_key = {{ file = "{key}" }}
 peer_fingerprints = ["{pin}"]
 socket_dir = "{run}"
+state_dir = "{state}"
+connect_timeout_secs = 3
 postgresql_account = "{account}"
 "#,
+            tunnel = node.tunnel,
+            enrollment = node.enrollment,
             root = node.path("root.pem"),
+            server = node.path("server.pem"),
+            issuing = node.path("issuing.pem"),
             pg = node.path("pg"),
             name = node.name,
             other = peer.name,
@@ -301,6 +345,7 @@ postgresql_account = "{account}"
             key = node.path(&format!("{prefix}.key")),
             pin = hex(pin),
             run = node.path("run"),
+            state = node.path("relay-state"),
             account = self.postgres.name,
         );
         std::fs::write(node.config(), config).unwrap();
@@ -410,9 +455,10 @@ postgresql_account = "{account}"
             .stderr(log)
             .spawn()
             .unwrap();
-        let running = Running(child);
+        let mut running = Running(child);
         let port = node.port;
         wait_for("the relay", || {
+            assert!(running.0.try_wait().unwrap().is_none(), "the relay ended");
             std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
         });
         running

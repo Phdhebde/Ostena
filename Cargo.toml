@@ -29,6 +29,7 @@ members = [
     "crates/ostena-radius",
     "crates/ostena-core",
     "crates/ostena-vault",
+    "crates/ostena-vault-proto",
     "crates/ostena-pair",
     "crates/ostena-cli",
     "xtask",
@@ -69,6 +70,7 @@ ostena-ssh = { path = "crates/ostena-ssh" }
 ostena-tsgu = { path = "crates/ostena-tsgu" }
 ostena-tunnel = { path = "crates/ostena-tunnel" }
 ostena-vault = { path = "crates/ostena-vault" }
+ostena-vault-proto = { path = "crates/ostena-vault-proto" }
 ostena-webproxy = { path = "crates/ostena-webproxy" }
 ostena-ws = { path = "crates/ostena-ws" }
 

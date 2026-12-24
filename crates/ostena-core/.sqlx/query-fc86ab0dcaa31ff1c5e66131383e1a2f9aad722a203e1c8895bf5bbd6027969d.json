@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT solo FROM pair_mode",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "solo",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "pair_mode",
+            "name": "solo"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fc86ab0dcaa31ff1c5e66131383e1a2f9aad722a203e1c8895bf5bbd6027969d"
+}

@@ -3,9 +3,10 @@
 use ostena_crypto::CryptoError;
 
 /// Why an operation of the vault is refused or fails. Codes are stable:
-/// never renumber or reuse one. `VLT-E002` to `VLT-E008` and `VLT-E010` to
-/// `VLT-E012` belong to the network protocol and to the rotation, not here
-/// yet; `VLT-E024` refused the production mode before the journal existed.
+/// never renumber or reuse one. `VLT-E003` to `VLT-E008` and `VLT-E010`
+/// belong to the release of secrets and to their rotation, not here yet;
+/// `VLT-E012` and `VLT-E030` to the clients of the vault
+/// ([`ostena_vault_proto::LinkError`]); `VLT-E024` refused the production mode before the journal existed.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum VaultError {
     /// The vault is sealed.
@@ -13,9 +14,15 @@ pub enum VaultError {
         "[VLT-E001] coffre scellé : les dépositaires doivent saisir leurs parts (ostena vault unseal)"
     )]
     Sealed,
+    /// The certificate of a client is not, or no longer, one of a client.
+    #[error("[VLT-E002] pair inconnu, expiré ou révoqué")]
+    UnknownPeer,
     /// A sheet, a secret or a master key does not authenticate.
     #[error("[VLT-E009] {0} : contenu altéré, inutilisable")]
     Altered(String),
+    /// A pairing token is wrong, used, burnt, expired or for another client.
+    #[error("[VLT-E011] jeton d'appairage refusé")]
+    Token,
     /// The database cannot be reached or a query failed.
     #[error("[VLT-E013] base PostgreSQL du coffre injoignable ou requête en échec : {0}")]
     Database(String),
@@ -70,6 +77,12 @@ pub enum VaultError {
         "[VLT-E029] journal du coffre rompu : {0} ; voir docs/exploitation/coffre-fort.md, « Journal rompu »"
     )]
     JournalBroken(String),
+    /// No client with this identifier.
+    #[error("[VLT-E031] aucun pair {0}")]
+    NoPeer(String),
+    /// A certificate of the vault cannot be issued, or its file written.
+    #[error("[VLT-E032] certificat du coffre : {0}")]
+    Certificate(String),
 }
 
 impl VaultError {
@@ -77,7 +90,9 @@ impl VaultError {
     pub fn code(&self) -> &'static str {
         match self {
             Self::Sealed => "VLT-E001",
+            Self::UnknownPeer => "VLT-E002",
             Self::Altered(_) => "VLT-E009",
+            Self::Token => "VLT-E011",
             Self::Database(_) => "VLT-E013",
             Self::Server(_) => "VLT-E014",
             Self::Schema(_) => "VLT-E015",
@@ -94,6 +109,8 @@ impl VaultError {
             Self::Crypto(_) => "VLT-E027",
             Self::Journal(_) => "VLT-E028",
             Self::JournalBroken(_) => "VLT-E029",
+            Self::NoPeer(_) => "VLT-E031",
+            Self::Certificate(_) => "VLT-E032",
         }
     }
 }
@@ -137,6 +154,10 @@ mod tests {
             VaultError::Crypto(CryptoError::Random),
             VaultError::Journal("x".into()),
             VaultError::JournalBroken("x".into()),
+            VaultError::UnknownPeer,
+            VaultError::Token,
+            VaultError::NoPeer("x".into()),
+            VaultError::Certificate("x".into()),
         ];
         let codes: std::collections::BTreeSet<_> = samples.iter().map(VaultError::code).collect();
         assert_eq!(codes.len(), samples.len());
