@@ -71,7 +71,7 @@ Celles de M3, avec ce que M3 a appris :
 | 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | en revue |
 | 9a | `vault-release` | L12 | Libération pour une session RDP ou VNC sur présentation du grant, directe ou relayée par le core ; les quatre refus du critère 1 ; `ostena audit reconcile` rapproche les deux journaux. RDP à essayer sur une vraie cible (PR 24, 25). | 0038 | 8 | en revue |
 | 9b | `vault-release-web` | L12 | La même libération pour les applications web. | 0038 | 9a | à faire |
-| 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | à faire |
+| 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | en revue, reste le remplacement de l'autorité |
 | 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | à faire |
 | 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair init`, `status` et `solo`, transfert des clés. Aucune bascule encore. | 0041 | 5 | en revue |
 | 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Commandes `ostena core pair promote` et `rejoin`. Fini et essayé sans témoin. | 0041 | 12a | en revue |

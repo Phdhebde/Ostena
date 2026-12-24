@@ -6,6 +6,7 @@
   - PR 7b : journal scellé du coffre (section 9), qui lève le refus du mode production (`VLT-E024`, retiré).
   - PR 8 : autorité et écouteur du coffre, appairage du core et des agents, renouvellement, révocation. Précisions : sections 3, 4, 9, 15 et 17.
   - PR 9a : libération pour RDP et VNC, relais par le core, source du secret par compte, rapprochement des deux journaux. Précisions et écarts : sections 4, 5, 6, 9, 10, 14, 15 et 17. Restent les applications web (PR 9b) et les certificats SSH (PR 10).
+  - PR 10 : autorité SSH du coffre et certificats de 5 minutes, pour les sessions SSH natives et du portail. Précisions et écarts : sections 9, 10, 11, 14 et 15.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -219,6 +220,8 @@ Une adresse d'un côté et un nom de l'autre ne se comparent pas hors ligne : ce
 | Accordant | `vault.started` (sans lui, le service ne démarre pas), `vault.initialised`, `vault.unsealed` avec `audit.signing_started`, `vault.rekey_started`, `vault.rekey_confirmed`, `vault.master_rotated`, `vault.master_destroyed`, `vault.sheet_created`, `vault.version_added`, `vault.checked` (le résultat n'est pas rendu sans enregistrement), `vault.authority_created`, `vault.server_certified`, `vault.peer_invited`, `vault.peer_enrolled`, `vault.peer_confirmed`, `vault.grant_keys_changed`, `vault.peer_renewed`, `secret.released`, `audit.exported`, `audit.break_acknowledged` |
 | Protecteur | `vault.share_given`, `vault.share_refused`, `vault.entry_erased`, `vault.rekey_cancelled`, `vault.sheet_disabled`, `vault.peer_refused`, `vault.peer_certificate_retired`, `vault.peer_revoked`, `secret.release_refused`, `vault.sealed`, `vault.stopped` |
 
+**PR 10**, deux événements accordants : `vault.ssh_authority_created` (`fingerprint`, `p256_public`) et `vault.peer_addresses_set` (`addresses` ; vide : plus aucune). Pour SSH, `secret.released` porte aussi `serial`, `valid_until` et `fingerprint` (la clé certifiée).
+
 L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait seul, ou, par le réseau, le core ou l'agent authentifié, sinon l'adresse. Un jeton inconnu ne va qu'au journal du service : un inconnu ne remplit pas la chaîne. Une fiche est désignée par son identifiant, son compte, sa version et le SHA-256 de la fiche enregistrée (ressources, groupes, destinations) ; **jamais un secret, une part, ni l'empreinte de l'un d'eux**. Restent au seul journal du service : les demandes refusées pour leur forme ou l'état du coffre, les appelants refusés, et `ostena vault migrate` (la version du schéma est dans `vault.started`).
 
 *Un seul écrivain.* Le service, seul sur sa base, se souvient du bout qu'il a écrit. Une base qui finit ailleurs, ou un segment incohérent, donne `VLT-E029` : plus aucun acte accordant, descellement compris, jusqu'à `ostena vault audit acknowledge-break --seq N`. La rupture reste visible pour tout vérificateur. Des tables vidées ne passent pas pour une installation neuve : le service refuse de démarrer si des têtes ou la clé de signature existent sans enregistrement.
@@ -246,13 +249,27 @@ L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait
 
 - RDP et VNC : natif et navigateur. L'agent dont `[agent.vault]` manque refuse la session (`VLT-E012`) ; il ne cherche pas de fichier.
 - **Application web** : le lancement est refusé au core (`INV-E010`) tant que la PR 9b n'est pas là, avant tout grant.
-- **SSH** : le réglage est sans effet, la clé de l'agent sert (PR 10).
+- **SSH** : un certificat de la section 11, natif et navigateur (PR 10). La session ne revient jamais à la clé de l'agent.
 
 ### 11. Certificats SSH de 5 minutes
 
 L'agent crée une clé P-256 par session, en mémoire, et envoie la clé publique avec le grant. Le coffre rend un certificat d'utilisateur signé par **sa** CA SSH : principal = compte cible, validité de 5 min (moins 60 s au début pour les horloges), option critique `source-address` = adresses de l'agent inscrites au coffre, extensions limitées aux fonctions du grant, identifiant de clé = jti. Un certificat ne sert qu'à ouvrir la connexion : la session continue après son expiration.
 
 La cible n'a besoin que de `TrustedUserCAKeys` et, conseillé, d'`AuthorizedPrincipalsFile` : de la configuration, aucun agent. Cette CA est distincte de celle qui certifie les utilisateurs vers le bastion (ADR-0010). Le codec est celui d'`ostena_ssh::cert`, dont les bornes (extension unique admise) seront élargies pour ce seul type. Une clé volée sur un agent vaut 5 min, depuis ses adresses, pour un compte.
+
+**Mise en œuvre (PR 10).** `ostena_ssh::target_cert` émet (coffre) et contrôle (agent) ; `ostena-vault` lie `ostena-ssh` sans `russh`. Migration 5 du coffre.
+
+- *Autorité* : une clé P-256 créée au premier descellement de cette version, chiffrée sous la clé maîtresse et réemballée à chaque rotation, comme l'autorité des pairs dont elle est distincte. `ostena vault ssh-ca` donne la ligne pour `TrustedUserCAKeys`, **coffre ouvert seulement** : scellé, il ne saurait pas distinguer sa clé d'une autre mise dans sa base. Il n'y a pas encore de commande pour la remplacer.
+- *Fiche* : type `ssh-certificate`, sans valeur ni version. Ses destinations portent toutes une clé hôte (`ssh-host-key=`), et les autres types n'en portent jamais. Un compte peut avoir une fiche de chaque type sur une même ressource.
+- *Demande* : `release` gagne `session_key`, la clé publique et une signature par cette clé de toute la demande. Sans cette preuve, un agent pourrait faire certifier la clé d'un autre. La signature de l'agent couvre aussi la clé, sous un domaine distinct de celui des mots de passe : un relais ne peut ni l'ôter ni la changer.
+- *Ordre* : les sept contrôles et l'usage unique de la section 5, sans changement. Un grant SSH sans clé, ou un autre grant avec une clé, est refusé.
+- *Réponse* : le certificat voyage dans l'enveloppe de la section 6. Il n'est pas secret, mais l'enveloppe le lie aux destinations et à la demande. L'agent vérifie ensuite qu'il est pour sa clé, ce compte, ce grant, et rien de plus large.
+- *Adresses de l'agent* : `ostena vault peer addresses <agent> <adresse…>`, 8 au plus, déclarées par l'administrateur du coffre. L'agent ne les choisit pas : compromis, il les élargirait. Sans adresse, refus `VLT-E033`, grant non dépensé. Elles survivent à un nouvel appairage, pas à une révocation.
+- *Extensions* : `permit-port-forwarding`, `permit-agent-forwarding` et `permit-X11-forwarding` selon le grant ; `permit-pty` toujours, parce que le grant n'a pas de droit « terminal » ; jamais `permit-user-rc`. **Limite** : le transfert de fichiers n'a pas d'extension chez OpenSSH, l'agent seul le refuse.
+- *Numéro de série* : 53 bits aléatoires, exacts dans un nombre JSON. `sshd` écrit `ID <jti> (serial <n>) CA …` ; `ostena audit reconcile --json` donne la même liste (`certificates`).
+- *Moment* : le certificat est demandé avant de joindre la cible. Refusé, la cible n'est pas appelée.
+- *Aucun repli* : une session d'un compte au coffre n'essaie jamais la clé permanente, même si la cible l'accepte encore. L'utilisateur voit `SSH-E025` et le code du coffre.
+- *Retour en arrière* : la migration inverse détruit l'autorité. Une version antérieure voit les fiches SSH, et les agents dont les adresses sont déclarées, comme altérés.
 
 ### 12. Rotation des mots de passe
 
@@ -302,6 +319,16 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
   | par le core, série 2 | 8,85 ms | 11,94 ms | 12,10 ms |
 
   L'objectif de 20 ms est tenu sur les deux chemins. Le relais ajoute 2,4 à 2,8 ms à la médiane, et 3,1 à 6,2 ms au p99 : les 5 ms visés ont été dépassés une fois sur deux. À mesurer de nouveau en version optimisée, sur un vrai réseau, au laboratoire.
+  **Mesuré (PR 10)**, de la création de la clé de session au certificat contrôlé, dans les mêmes conditions, 100 sessions par ligne, vers un vrai `sshd` :
+
+  | Chemin | p50 | p99 | max |
+  |---|---|---|---|
+  | direct, natif | 6,75 ms | 9,60 ms | 9,93 ms |
+  | direct, portail | 6,64 ms | 8,24 ms | 9,19 ms |
+  | par le core, natif | 9,22 ms | 11,01 ms | 11,28 ms |
+  | par le core, portail | 8,98 ms | 13,53 ms | 14,22 ms |
+
+  L'objectif de 20 ms est tenu. Le relais ajoute 2,3 à 2,5 ms à la médiane, 1,4 à 5,3 ms au p99. Une autre série, sur une machine plus chargée, a atteint 18,4 ms au p99 par le core.
 - **Sauvegarde** (ADR-0043) : la base est chiffrée par construction, et inutile sans trois parts. **Restaurer une base ancienne** ramène d'anciens mots de passe et oublie des jti consommés : au premier descellement après une restauration, le coffre pose une barrière (tout grant émis avant est refusé, comme la réparation de l'anti-rejeu, ADR-0004) et réconcilie chaque compte avant de le libérer.
 
 ### 15. Configuration et codes réservés
@@ -344,6 +371,7 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 | `VLT-E030` | identité du core ou de l'agent au coffre absente, déjà là, illisible ou impossible à écrire |
 | `VLT-E031` | aucun pair de cet identifiant |
 | `VLT-E032` | certificat de l'écouteur impossible à émettre ou à écrire |
+| `VLT-E033` | aucune adresse déclarée pour cet agent : pas de certificat SSH |
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
 
@@ -375,7 +403,7 @@ S'y ajoutent les tests de propriétés de la machine à états, la fuzz du proto
 
 La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fiches du type `password` et CLI) et 7b (section 9 : journal, et levée du refus du mode production). La PR 9 aussi : RDP et VNC d'abord, web ensuite. La PR 8 est faite en une fois ; le relais (`via = "core"`) et l'emploi de la clé d'enveloppe sont venus avec la PR 9a.
 
-**Après la PR 9a**, restent : à la PR 9b, les applications web (`Basic`, en-tête, formulaire) et la levée d'`INV-E010` ; à la PR 10, SSH ; à la PR 11, `VLT-E010` et l'annonce de fin de session ; à la PR 20 et au laboratoire, les preuves « ajout sans interruption », « aucune connexion vers le bastion » et « passerelle compromise » de la section 16.
+**Après la PR 9a**, restent : à la PR 9b, les applications web (`Basic`, en-tête, formulaire) et la levée d'`INV-E010` ; à la PR 10, SSH (fait) ; à la PR 11, `VLT-E010` et l'annonce de fin de session ; à la PR 20 et au laboratoire, les preuves « ajout sans interruption », « aucune connexion vers le bastion » et « passerelle compromise » de la section 16.
 
 ## Conséquences
 
@@ -384,6 +412,7 @@ La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fich
 - L'exploitant gagne une machine à tenir, cinq dépositaires, et une dépendance à l'ouverture des sessions. Après une coupure de courant, il faut trois personnes, ou accepter le compromis du TPM.
 - L'administrateur du coffre saisit les destinations une seconde fois. C'est voulu : les reprendre du core sans contrôle annulerait la protection de la section 5. Le core peut fournir une proposition, que l'administrateur valide.
 - Les certificats SSH demandent une ligne de configuration sur chaque cible ; les autres gardent la clé de l'agent.
+- Une cible fait confiance à l'autorité SSH du coffre pour **tous** ses comptes, sauf si `AuthorizedPrincipalsFile` la borne. Un coffre compromis ouvre donc ces cibles.
 - CLAUDE.md et l'ADR-0009 ne changent pas ; `ostena-crypto::sealed` devient paramétrable, `ostena-ldap` gagne une écriture, `ostena_ssh::cert` un type de certificat, et la chaîne d'audit une couche commune.
 
 **Limites connues.**
