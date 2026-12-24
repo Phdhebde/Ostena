@@ -226,10 +226,15 @@ pub async fn pending(pool: &Pool) -> Result<Vec<i64>, VaultError> {
 /// As [`pending`], or [`VaultError::Schema`] if one fails.
 pub async fn migrate(pool: &Pool) -> Result<Vec<i64>, VaultError> {
     let before = pending(pool).await?;
-    MIGRATOR
-        .run(pool)
-        .await
-        .map_err(|e| VaultError::Schema(format!("migration en échec : {e}")))?;
+    let mut conn = pool.acquire().await?;
+    if let Err(error) = MIGRATOR.run(&mut *conn).await {
+        // sqlx leaves the session holding the advisory lock of the
+        // migrations: closed, otherwise the next run would wait forever.
+        if let Err(close) = conn.close().await {
+            tracing::debug!(error = %close, "closing the connection of a failed migration");
+        }
+        return Err(VaultError::Schema(format!("migration en échec : {error}")));
+    }
     Ok(before)
 }
 

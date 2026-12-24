@@ -752,6 +752,16 @@ fn an_account_at_the_vault_holds_the_return_to_schema_39() {
         assert!(set("elsewhere").execute(&owner).await.is_err());
         set("vault").execute(&owner).await.unwrap();
         assert!(schema::revert(&owner, 39).await.is_err());
+        // The refusal leaves no lock behind: another session of the same
+        // pool would wait for it forever.
+        let locks: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid = l.database
+              WHERE l.locktype = 'advisory' AND d.datname = current_database()",
+        )
+        .fetch_one(&owner)
+        .await
+        .unwrap();
+        assert_eq!(locks, 0);
         set("local").execute(&owner).await.unwrap();
         assert_eq!(schema::revert(&owner, 39).await.unwrap(), [40]);
         owner.close().await;

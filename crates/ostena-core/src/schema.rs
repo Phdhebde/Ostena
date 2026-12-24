@@ -8,8 +8,9 @@
 //! that version knows (`ostena core migrate --revert-to`). Migrations 1 to 5
 //! (M1) have none.
 
-use sqlx::PgPool;
-use sqlx::migrate::{Migration, Migrator};
+use sqlx::migrate::{MigrateError, Migration, Migrator};
+use sqlx::pool::PoolConnection;
+use sqlx::{PgPool, Postgres};
 
 use crate::db::OWNER_ROLE;
 use crate::error::CoreError;
@@ -82,10 +83,9 @@ pub enum SchemaState {
 pub async fn migrate(pool: &PgPool) -> Result<Vec<i64>, CoreError> {
     require_owner(pool).await?;
     let before = state(pool).await?;
-    MIGRATOR
-        .run(pool)
-        .await
-        .map_err(|e| CoreError::Migration(e.to_string()))?;
+    let mut conn = pool.acquire().await?;
+    let done = MIGRATOR.run(&mut *conn).await;
+    release(conn, done).await?;
     match before {
         SchemaState::Pending(versions) => {
             tracing::info!(event = "core.migrated", versions = ?versions, "schéma mis à jour");
@@ -121,10 +121,9 @@ pub async fn revert(pool: &PgPool, target: i64) -> Result<Vec<i64>, CoreError> {
     .bind(target)
     .fetch_all(pool)
     .await?;
-    MIGRATOR
-        .undo(pool, target)
-        .await
-        .map_err(|e| CoreError::Migration(e.to_string()))?;
+    let mut conn = pool.acquire().await?;
+    let done = MIGRATOR.undo(&mut *conn, target).await;
+    release(conn, done).await?;
     if !applied.is_empty() {
         tracing::info!(
             event = "core.migration_reverted",
@@ -134,6 +133,22 @@ pub async fn revert(pool: &PgPool, target: i64) -> Result<Vec<i64>, CoreError> {
         );
     }
     Ok(applied)
+}
+
+/// Gives the connection of a migration back to its pool. After a failure,
+/// sqlx leaves its session holding the advisory lock of the migrations: the
+/// connection is closed, otherwise the next run would wait for it forever.
+async fn release(
+    conn: PoolConnection<Postgres>,
+    done: Result<(), MigrateError>,
+) -> Result<(), CoreError> {
+    let Err(error) = done else {
+        return Ok(());
+    };
+    if let Err(close) = conn.close().await {
+        tracing::debug!(error = %close, "closing the connection of a failed migration");
+    }
+    Err(CoreError::Migration(error.to_string()))
 }
 
 /// Compares the applied migrations with those of this binary.
