@@ -135,6 +135,8 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
 fn release_seeds(id: Id, envelope: &RecipientKey) -> Vec<(&'static str, Vec<u8>)> {
     let identity = identity();
     let request = ReleaseRequest::new(&identity, &[6; GRANT_LEN], id, "CORP\\svc").unwrap();
+    let (session, _) = SigningKey::generate().unwrap();
+    let ssh = ReleaseRequest::for_ssh(&identity, &[6; GRANT_LEN], id, "root", &session).unwrap();
     let carried_pair = Carried::pair(
         &[1; 32],
         &PairingToken::generate().unwrap(),
@@ -169,6 +171,16 @@ fn release_seeds(id: Id, envelope: &RecipientKey) -> Vec<(&'static str, Vec<u8>)
             }),
         ),
         ("relay-release", relay(Carried::Release { request })),
+        (
+            "release-ssh",
+            encode(&PeerRequest::Release {
+                request: ssh.clone(),
+            }),
+        ),
+        (
+            "relay-release-ssh",
+            relay(Carried::Release { request: ssh }),
+        ),
         ("relay-renew", relay(carried_renewal)),
         ("relay-pair", relay(carried_pair.unwrap())),
         ("released", encode(&released)),
@@ -196,5 +208,5 @@ fn replay_vault_protocol_corpus() {
         ostena_vault_proto::fuzz(&data);
         valid += reads::<PairRequest>(&data) + reads::<PeerRequest>(&data) + reads::<Answer>(&data);
     }
-    assert!(valid >= 16, "each kind of message is in the corpus");
+    assert!(valid >= 18, "each kind of message is in the corpus");
 }

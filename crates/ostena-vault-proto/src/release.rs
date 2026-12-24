@@ -41,8 +41,21 @@ const MAX_CERTIFICATE: usize = 2048;
 const MAX_ENVELOPE: usize = 6 * 1024;
 
 const RELEASE_DOMAIN: &[u8] = b"ostena/vault/release/v1\0";
+const RELEASE_SSH_DOMAIN: &[u8] = b"ostena/vault/release-ssh/v1\0";
+const SSH_KEY_DOMAIN: &[u8] = b"ostena/vault/ssh-key/v1\0";
 const ENVELOPE_DOMAIN: &[u8] = b"ostena/vault/envelope/v1\0";
 const DESTINATIONS_DOMAIN: &[u8] = b"ostena/vault/destinations/v1\0";
+
+/// The key that a session authenticates with on an SSH target: made by the
+/// agent for this session, never written, certified by the vault.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionKey {
+    /// Its public half.
+    pub public_key: PublicKey,
+    /// Signature of the request by this key: the agent holds it.
+    pub possession: Bytes<{ p256::SIGNATURE_LEN }>,
+}
 
 /// An agent asks for the secret of the session that a grant opens.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,31 +71,38 @@ pub struct ReleaseRequest {
     pub account: String,
     /// Random: the answer is bound to it.
     pub nonce: Bytes<32>,
+    /// The key to certify: SSH sessions only, which receive a certificate
+    /// and no secret.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_key: Option<Box<SessionKey>>,
     /// Signature of all the above by the key of the certificate.
     pub signature: Bytes<{ p256::SIGNATURE_LEN }>,
 }
 
-fn release_transcript(
+fn transcript(
+    domain: &[u8],
     certificate: &[u8; 32],
     grant: &[u8; GRANT_LEN],
     login_session: Id,
     account: &str,
     nonce: &[u8; 32],
+    key: &[u8],
 ) -> Vec<u8> {
     [
-        RELEASE_DOMAIN,
+        domain,
         certificate,
         &sha256::digest(grant),
         &login_session.to_bytes(),
         &(account.len() as u64).to_be_bytes(),
         account.as_bytes(),
         nonce,
+        key,
     ]
     .concat()
 }
 
 impl ReleaseRequest {
-    /// The request of the agent `identity`, signed.
+    /// The request of the agent `identity` for a password, signed.
     ///
     /// # Errors
     ///
@@ -93,17 +113,73 @@ impl ReleaseRequest {
         login_session: Id,
         account: &str,
     ) -> Result<Self, LinkError> {
-        let nonce = ostena_crypto::rand::array()?;
-        let certificate = tls::fingerprint(identity.certificate());
-        let transcript = release_transcript(&certificate, grant, login_session, account, &nonce);
-        Ok(Self {
+        Self::signed(identity, grant, login_session, account, None)
+    }
+
+    /// The request of the agent `identity` for a certificate of `key`,
+    /// signed by both.
+    ///
+    /// # Errors
+    ///
+    /// [`LinkError::Crypto`].
+    pub fn for_ssh(
+        identity: &Identity,
+        grant: &[u8; GRANT_LEN],
+        login_session: Id,
+        account: &str,
+        key: &SigningKey,
+    ) -> Result<Self, LinkError> {
+        Self::signed(identity, grant, login_session, account, Some(key))
+    }
+
+    fn signed(
+        identity: &Identity,
+        grant: &[u8; GRANT_LEN],
+        login_session: Id,
+        account: &str,
+        key: Option<&SigningKey>,
+    ) -> Result<Self, LinkError> {
+        let mut request = Self {
             certificate: Blob(identity.certificate().to_vec()),
             grant: Bytes(*grant),
             login_session,
             account: account.to_owned(),
-            nonce: Bytes(nonce),
-            signature: Bytes(identity.sign(&transcript)?.to_bytes()),
-        })
+            nonce: Bytes(ostena_crypto::rand::array()?),
+            session_key: None,
+            signature: Bytes([0; p256::SIGNATURE_LEN]),
+        };
+        if let Some(key) = key {
+            let public = key.verifying_key();
+            request.session_key = Some(Box::new(SessionKey {
+                public_key: PublicKey(public),
+                possession: sign(key, &request.transcript(SSH_KEY_DOMAIN, Some(&public)))?,
+            }));
+        }
+        let transcript = request.to_sign();
+        request.signature = Bytes(identity.sign(&transcript)?.to_bytes());
+        Ok(request)
+    }
+
+    fn transcript(&self, domain: &[u8], key: Option<&VerifyingKey>) -> Vec<u8> {
+        transcript(
+            domain,
+            &self.certificate_sha256(),
+            &self.grant.0,
+            self.login_session,
+            &self.account,
+            &self.nonce.0,
+            key.map(VerifyingKey::to_bytes)
+                .as_ref()
+                .map_or(&[], |k| &k[..]),
+        )
+    }
+
+    /// What the key of the certificate signs.
+    fn to_sign(&self) -> Vec<u8> {
+        match &self.session_key {
+            None => self.transcript(RELEASE_DOMAIN, None),
+            Some(key) => self.transcript(RELEASE_SSH_DOMAIN, Some(&key.public_key.0)),
+        }
     }
 
     /// SHA-256 of the certificate it names.
@@ -111,17 +187,17 @@ impl ReleaseRequest {
         sha256::digest(&self.certificate.0)
     }
 
-    /// Whether the key of the certificate signed it. The certificate itself
-    /// is to be looked up by [`Self::certificate_sha256`].
+    /// Whether the key of the certificate signed it, and the key to certify
+    /// too if there is one. The certificate itself is to be looked up by
+    /// [`Self::certificate_sha256`].
     pub fn is_signed(&self) -> bool {
-        let transcript = release_transcript(
-            &self.certificate_sha256(),
-            &self.grant.0,
-            self.login_session,
-            &self.account,
-            &self.nonce.0,
-        );
-        key_of(&self.certificate.0).is_some_and(|key| verify(&key, &transcript, &self.signature))
+        let possessed = self.session_key.as_ref().is_none_or(|key| {
+            let transcript = self.transcript(SSH_KEY_DOMAIN, Some(&key.public_key.0));
+            verify(&key.public_key.0, &transcript, &key.possession)
+        });
+        possessed
+            && key_of(&self.certificate.0)
+                .is_some_and(|key| verify(&key, &self.to_sign(), &self.signature))
     }
 
     pub(crate) fn check(&self) -> Result<(), &'static str> {
@@ -467,6 +543,48 @@ mod tests {
         assert!(!changed(&|r| r.account.push('x')));
         assert!(!changed(&|r| r.nonce.0[0] ^= 1));
         assert!(!changed(&|r| r.signature.0[9] ^= 1));
+    }
+
+    #[test]
+    fn a_request_for_a_certificate_proves_the_key_to_certify() {
+        let (key, _) = SigningKey::generate().unwrap();
+        let (thief, _) = SigningKey::generate().unwrap();
+        let ask = |key: &SigningKey| {
+            ReleaseRequest::for_ssh(&identity(), &[7; GRANT_LEN], id(1), "svc", key).unwrap()
+        };
+        let request = ask(&key);
+        assert!(request.is_signed());
+        let read: ReleaseRequest =
+            serde_json::from_slice(&serde_json::to_vec(&request).unwrap()).unwrap();
+        assert_eq!(read, request);
+        let changed = |change: &dyn Fn(&mut ReleaseRequest)| {
+            let mut other = request.clone();
+            change(&mut other);
+            other.is_signed()
+        };
+        // Neither removed nor replaced on the way, and one proof serves one
+        // request.
+        assert!(!changed(&|r| r.session_key = None));
+        assert!(!changed(&|r| r.session_key = ask(&thief).session_key));
+        assert!(!changed(&|r| r.nonce.0[0] ^= 1));
+        // Nor does an agent have the key of another certified for itself.
+        let identity = identity();
+        let stolen = ReleaseRequest {
+            session_key: ask(&key).session_key,
+            ..ReleaseRequest::new(&identity, &[7; GRANT_LEN], id(1), "svc").unwrap()
+        };
+        let signature = identity.sign(&stolen.to_sign()).unwrap();
+        let stolen = ReleaseRequest {
+            signature: Bytes(signature.to_bytes()),
+            ..stolen
+        };
+        assert!(!stolen.is_signed());
+        // A request for a password is what it was before.
+        let text = serde_json::to_string(
+            &ReleaseRequest::new(&identity, &[7; GRANT_LEN], id(1), "svc").unwrap(),
+        )
+        .unwrap();
+        assert!(!text.contains("session_key"));
     }
 
     #[test]

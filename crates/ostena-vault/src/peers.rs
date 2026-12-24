@@ -26,6 +26,7 @@ use ostena_crypto::pki::vault::{VaultAuthority, VaultClient};
 use ostena_crypto::pki::{self, Validity};
 use ostena_crypto::tls::{self, ClientAuthorizer, ClientRefusal, Identity};
 use ostena_crypto::vault::{Binding, Kid, MasterKey, kid};
+use ostena_ssh::target_cert::{MAX_SOURCES, Source};
 use ostena_vault_proto::message::{
     Answer, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, KeySetState, PairRequest, PeerRequest,
     Role, pair_transcript, renew_transcript, verify,
@@ -231,6 +232,20 @@ pub(crate) struct Body {
     current: Certificate,
     /// Given by a renewal, not used yet.
     next: Option<Certificate>,
+    /// Where an agent opens its SSH sessions from, as an administrator said.
+    /// Absent from the rows of a former version.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    addresses: Vec<String>,
+}
+
+impl Body {
+    /// Where its SSH certificates are of use from; none: it gets none.
+    pub(crate) fn sources(&self) -> Result<Vec<Source>, VaultError> {
+        let sources: Option<Vec<_>> = self.addresses.iter().map(|a| Source::parse(a)).collect();
+        sources
+            .filter(|s| !s.is_empty())
+            .ok_or(VaultError::NoAddress)
+    }
 }
 
 struct Row {
@@ -621,6 +636,8 @@ pub struct PeerSummary {
     pub grant_keys: Option<(u64, String)>,
     /// Fingerprint of the envelope key of an agent.
     pub envelope_sha256: Option<String>,
+    /// Where an agent opens its SSH sessions from.
+    pub addresses: Vec<String>,
 }
 
 fn about(record: Event, body: &Body) -> Event {
@@ -784,6 +801,13 @@ impl Vault {
             Claim::Agent { envelope_key, .. } => (Some(envelope_key), None),
         };
         let (current, given) = issue(authority, role, admitted.peer, &public_key.0)?;
+        let mut tx = self.pool.begin().await?;
+        // An agent paired again is where it was; a revoked one is told again.
+        let addresses = read(&mut tx, admitted.peer)
+            .await?
+            .and_then(|row| row.authentic(keys).ok())
+            .map(|former| former.addresses)
+            .unwrap_or_default();
         let body = Body {
             id: admitted.peer,
             role,
@@ -795,8 +819,8 @@ impl Vault {
             enrolled_at: now(),
             current,
             next: None,
+            addresses,
         };
-        let mut tx = self.pool.begin().await?;
         write(&mut tx, &keys.active, keys.vault, &body).await?;
         let record = about(done(EventKind::VaultPeerEnrolled, from), &body)
             .uuid(field::ENROLLMENT_ID, token_id.0)
@@ -1166,6 +1190,57 @@ impl Vault {
         Ok(())
     }
 
+    /// Says from which addresses or networks an agent opens its SSH
+    /// sessions, in place of those said before: its certificates are of use
+    /// from there only. None: it gets no certificate.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Invalid`] for an address, or if it is not an agent;
+    /// [`VaultError::NoPeer`], [`VaultError::Sealed`].
+    pub async fn peer_addresses(
+        &self,
+        by: Actor,
+        id: Id,
+        addresses: &[String],
+    ) -> Result<(), VaultError> {
+        if addresses.len() > MAX_SOURCES {
+            return Err(VaultError::Invalid(format!(
+                "{MAX_SOURCES} adresses au plus"
+            )));
+        }
+        let mut sources = BTreeSet::new();
+        for text in addresses {
+            let source = Source::parse(text).ok_or_else(|| {
+                VaultError::Invalid(format!(
+                    "adresse « {} » : adresse IP ou réseau (10.0.0.0/24, bits d'hôte à zéro) \
+                     attendu",
+                    text.escape_debug()
+                ))
+            })?;
+            sources.insert(source);
+        }
+        let guard = self.keys.read().await;
+        let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        let mut tx = self.pool.begin().await?;
+        let row = read(&mut tx, id)
+            .await?
+            .filter(|r| !r.revoked)
+            .ok_or_else(|| VaultError::NoPeer(id.to_string()))?;
+        let mut body = row.authentic(keys)?;
+        if body.role != Role::Agent {
+            return Err(VaultError::Invalid("réservé à un agent".into()));
+        }
+        body.addresses = sources.iter().map(Source::to_string).collect();
+        write(&mut tx, &keys.active, keys.vault, &body).await?;
+        let record = about(done(EventKind::VaultPeerAddressesSet, by), &body)
+            .text(field::ADDRESSES, body.addresses.join(","));
+        self.journal
+            .commit(tx, signer(Some(keys)), vec![record])
+            .await?;
+        Ok(())
+    }
+
     /// Refuses a client from now on and closes its connections; also on a
     /// sealed vault. Whether it was not revoked yet.
     ///
@@ -1338,6 +1413,7 @@ fn summary(row: &Row, keys: Option<&Keyring>) -> Result<PeerSummary, VaultError>
             .as_ref()
             .and_then(|b| b.envelope_key.as_ref())
             .map(|k| hex(&k.sha256())),
+        addresses: body.map(|b| b.addresses).unwrap_or_default(),
     })
 }
 

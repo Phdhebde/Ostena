@@ -45,6 +45,8 @@ pub enum Demanded<'a> {
     CertificateSha256(&'a [u8; 32]),
     /// A certificate for this name, issued by a PKI the gateway trusts.
     PkiName(&'a str),
+    /// The SSH host key with this fingerprint (`SHA256:…`), and no other.
+    SshHostKey(&'a str),
     /// Nothing that a sheet can name: no destination covers it.
     Nothing,
 }
@@ -189,6 +191,7 @@ impl Destination {
             (Identity::PkiName(declared), Demanded::PkiName(checked)) => {
                 same_name(declared, checked)
             }
+            (Identity::SshHostKey(declared), Demanded::SshHostKey(pinned)) => declared == pinned,
             _ => false,
         };
         self.port == target.port && place && identity
@@ -258,6 +261,23 @@ mod tests {
                 ..pinned
             }
         ));
+        // An SSH target is known by its host key, and by nothing else.
+        let key = format!("SHA256:{}", "a".repeat(43));
+        let ssh = Target {
+            port: 22,
+            identity: Demanded::SshHostKey(&key),
+            ..pki
+        };
+        assert!(covers(&format!("10.0.0.7:22,ssh-host-key={key}"), &ssh));
+        let other = format!("SHA256:{}b", "a".repeat(42));
+        for other in [
+            format!("10.0.0.7:22,ssh-host-key={other}"),
+            format!("10.0.0.7:2222,ssh-host-key={key}"),
+            format!("10.0.0.8:22,ssh-host-key={key}"),
+            "10.0.0.7:22,pki-name=srv1.corp.example".to_owned(),
+        ] {
+            assert!(!covers(&other, &ssh), "{other}");
+        }
         // Nothing proves the target: never covered.
         let blind = Target {
             identity: Demanded::Nothing,

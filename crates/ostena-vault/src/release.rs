@@ -8,13 +8,19 @@
 //!    valid now;
 //! 3. it is for the gateway group of this agent;
 //! 4. it is bound to this login session and this account;
-//! 5. a sheet covers this account on this resource, for this group;
+//! 5. a sheet covers this account on this resource, for this group; for a
+//!    certificate, an administrator said where this agent connects from;
 //! 6. not too many secrets left lately;
 //! 7. it never served here.
 //!
 //! The grant is spent, and `secret.released` written, in **one
 //! transaction**, committed before the answer is sent. An answer lost on its
 //! way costs a session, never a second release.
+//!
+//! **SSH.** No secret leaves: after the same checks, the vault certifies the
+//! key that the agent made for this session ([`ostena_ssh::target_cert`]).
+//! The certificate travels as a password would, in an envelope bound to the
+//! destinations.
 //!
 //! **Older than the unsealing: refused.** A database restored from a backup
 //! has forgotten the grants served since. The vault does not have to notice
@@ -28,7 +34,9 @@ use std::time::Duration;
 
 use ostena_audit::{Event, EventKind, Outcome, field};
 use ostena_common::config::VaultLimitsConfig;
+use ostena_common::secret::SecretBytes;
 use ostena_grant::{Binding, Grant, GrantError, KeySet, Policy, Protocol, SignedGrant, Verifier};
+use ostena_ssh::keys as ssh_keys;
 use ostena_vault_proto::message::Answer;
 use ostena_vault_proto::release::{Purpose, ReleaseRequest};
 use tokio::time::Instant;
@@ -38,7 +46,8 @@ use crate::id::Id;
 use crate::journal::{Actor, Tx, done, event};
 use crate::peers::{Body, now};
 use crate::secrets;
-use crate::sheet::Destination;
+use crate::sheet::{Destination, Kind};
+use crate::ssh;
 use crate::vault::{Keyring, Vault, signer};
 
 /// A served grant is remembered this long after its end.
@@ -162,6 +171,7 @@ fn is_refusal(e: &VaultError) -> bool {
             | VaultError::WrongGroup
             | VaultError::WrongBinding
             | VaultError::NoSecret
+            | VaultError::NoAddress
             | VaultError::Limit(_)
             | VaultError::Spent(_)
             | VaultError::Grant(_)
@@ -233,13 +243,20 @@ impl Vault {
         }
         // Check 5.
         let resource = Id::from_bytes(grant.claims.resource.to_bytes());
-        if !matches!(grant.claims.protocol, Protocol::Rdp | Protocol::Vnc) {
-            return Err(VaultError::NoSecret);
-        }
-        let (id, sheet) = secrets::covering(&mut tx, keys, resource, &request.account).await?;
+        let (kind, to_certify) = match (grant.claims.protocol, &request.session_key) {
+            (Protocol::Rdp | Protocol::Vnc, None) => (Kind::Password, None),
+            (Protocol::Ssh, Some(key)) => (Kind::SshCertificate, Some(key)),
+            // Neither a password for SSH, nor a certificate for the others.
+            _ => return Err(VaultError::NoSecret),
+        };
+        let (id, sheet) =
+            secrets::covering(&mut tx, keys, kind, resource, &request.account).await?;
         if !sheet.scope.groups.contains(&group) {
             return Err(VaultError::NoSecret);
         }
+        let to_certify = to_certify
+            .map(|key| Ok::<_, VaultError>((key, body.sources()?)))
+            .transpose()?;
         // Checks 6 and 7: one release at a time from here on.
         let gate = self.releases.gate.lock().await;
         self.within_limits(&mut tx, body.id).await?;
@@ -250,7 +267,18 @@ impl Vault {
         }
         spend(&mut tx, &grant, body.id).await?;
 
-        let value = secrets::current_value(&mut tx, keys, id, &sheet).await?;
+        let (value, issued) = match to_certify {
+            None => (
+                secrets::current_value(&mut tx, keys, id, &sheet).await?,
+                None,
+            ),
+            Some((key, sources)) => {
+                let mut issued = ssh::certify(keys, &grant, &request.account, key, &sources)?;
+                let blob = std::mem::take(&mut issued.blob);
+                let key = ssh_keys::fingerprint_sha256(&key.public_key.0);
+                (SecretBytes::from(blob), Some((issued, key)))
+            }
+        };
         let purpose = Purpose {
             agent: body.id,
             jti: grant.jti.to_bytes(),
@@ -273,6 +301,13 @@ impl Vault {
             .uuid(field::SHEET_ID, id.to_bytes())
             .u64(field::SHEET_VERSION, sheet.current_version.into())
             .text(field::DESTINATIONS, listed(&sheet.scope.destinations));
+        let record = match &issued {
+            None => record,
+            Some((issued, key)) => record
+                .u64(field::SERIAL, issued.serial)
+                .u64(field::VALID_UNTIL, issued.valid_before)
+                .bytes(field::FINGERPRINT, *key),
+        };
         self.journal
             .commit(tx, signer(Some(keys)), vec![record])
             .await?;
@@ -282,6 +317,7 @@ impl Vault {
             agent = %body.id,
             jti = %grant.jti,
             sheet = %id,
+            serial = issued.as_ref().map(|(i, _)| i.serial),
             relayed = matches!(path, Path::Relayed(_)),
         );
         Ok(answer)

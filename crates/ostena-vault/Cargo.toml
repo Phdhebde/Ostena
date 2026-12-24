@@ -23,6 +23,9 @@ ostena-grant.workspace = true
 # The file of the certificate of the listener.
 ostena-platform.workspace = true
 ostena-vault-proto.workspace = true
+# The certificates of the SSH sessions (ADR-0038, section 11), without the
+# SSH library nor its cryptography.
+ostena-ssh = { path = "../ostena-ssh", default-features = false }
 serde.workspace = true
 serde_json.workspace = true
 # As in ostena-core (ADR-0011): the ASCII-only IDNA backend of url.

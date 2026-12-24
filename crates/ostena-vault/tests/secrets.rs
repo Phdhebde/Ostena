@@ -157,7 +157,7 @@ fn rows_altered_by_hand_are_refused() {
             "DELETE FROM secret_version WHERE secret = $A AND version = 2",
             "INSERT INTO secret_version SELECT secret, 3, kid, sealed FROM secret_version WHERE secret = $A AND version = 2",
             // The index of the accounts sends another account to the sheet.
-            "INSERT INTO secret_account VALUES ('00000000-0000-0000-0000-000000000009', 'admin', $A)",
+            "INSERT INTO secret_account VALUES ('00000000-0000-0000-0000-000000000009', 'admin', $A, 1)",
             "DELETE FROM secret_account WHERE secret = $A",
         ] {
             altered_by(&db, &vault, (a, b), sql).await;

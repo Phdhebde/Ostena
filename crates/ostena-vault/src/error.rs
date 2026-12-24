@@ -101,6 +101,13 @@ pub enum VaultError {
     /// A certificate of the vault cannot be issued, or its file written.
     #[error("[VLT-E032] certificat du coffre : {0}")]
     Certificate(String),
+    /// An agent asks for an SSH certificate, and nobody said from which
+    /// addresses it opens its sessions.
+    #[error(
+        "[VLT-E033] adresses de cet agent inconnues du coffre, donc aucun certificat SSH pour \
+         lui : ostena vault peer addresses"
+    )]
+    NoAddress,
 }
 
 impl VaultError {
@@ -135,6 +142,7 @@ impl VaultError {
             Self::JournalBroken(_) => "VLT-E029",
             Self::NoPeer(_) => "VLT-E031",
             Self::Certificate(_) => "VLT-E032",
+            Self::NoAddress => "VLT-E033",
         }
     }
 }
@@ -188,6 +196,7 @@ mod tests {
             VaultError::Token,
             VaultError::NoPeer("x".into()),
             VaultError::Certificate("x".into()),
+            VaultError::NoAddress,
         ];
         let codes: std::collections::BTreeSet<_> = samples.iter().map(VaultError::code).collect();
         assert_eq!(codes.len(), samples.len());

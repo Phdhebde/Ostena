@@ -22,14 +22,26 @@ const MAX_ACCOUNT: usize = 256;
 /// Longest label, in characters.
 const MAX_LABEL: usize = 128;
 
-/// Type of a secret. The SSH certificates (ADR-0038, section 11) will be a
-/// second one.
+/// Type of a secret. Its number is in the binding of the versions and in the
+/// index of the accounts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 #[repr(u8)]
 pub enum Kind {
     /// A password: RDP, VNC, web application.
     Password = 1,
+    /// No secret: a certificate for each SSH session (ADR-0038, section 11).
+    SshCertificate = 2,
+}
+
+impl Kind {
+    /// The version of a new sheet: 0 when there is nothing to keep.
+    fn first_version(self) -> u32 {
+        match self {
+            Self::Password => 1,
+            Self::SshCertificate => 0,
+        }
+    }
 }
 
 /// Settings of a sheet. The later functions (rotation, consultation) add
@@ -67,14 +79,14 @@ pub struct Sheet {
     /// What the administrator chose.
     pub scope: Scope,
     /// The version in use: a former version, or a deleted last one, does
-    /// not pass for it.
+    /// not pass for it. Always 0 for an SSH certificate.
     pub current_version: u32,
     /// No longer usable, for good.
     pub disabled: bool,
 }
 
 impl Sheet {
-    /// The sheet of a new secret, at version 1.
+    /// The sheet of a new secret, at its first version.
     ///
     /// # Errors
     ///
@@ -83,8 +95,8 @@ impl Sheet {
         scope.check()?;
         Ok(Self {
             format: FORMAT,
+            current_version: scope.kind.first_version(),
             scope,
-            current_version: 1,
             disabled: false,
         })
     }
@@ -101,8 +113,11 @@ impl Sheet {
     /// Decodes authenticated bytes. `None` for another format.
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let sheet: Self = serde_json::from_slice(bytes).ok()?;
-        (sheet.format == FORMAT && sheet.current_version > 0 && sheet.scope.check().is_ok())
-            .then_some(sheet)
+        let version = match sheet.scope.kind {
+            Kind::Password => sheet.current_version > 0,
+            Kind::SshCertificate => sheet.current_version == 0,
+        };
+        (sheet.format == FORMAT && version && sheet.scope.check().is_ok()).then_some(sheet)
     }
 }
 
@@ -147,9 +162,22 @@ impl Scope {
                  aux extrémités"
             )));
         }
-        self.destinations
-            .iter()
-            .try_for_each(|d| d.check().map_err(invalid))
+        let ssh = self.kind == Kind::SshCertificate;
+        if ssh && self.account.len() > MAX_ACCOUNT {
+            return Err(invalid(format!(
+                "compte : {MAX_ACCOUNT} octets au plus dans un certificat SSH"
+            )));
+        }
+        for d in &self.destinations {
+            d.check().map_err(invalid)?;
+            if matches!(d.identity, Identity::SshHostKey(_)) != ssh {
+                return Err(invalid(format!(
+                    "destination « {} » : ssh-host-key pour un certificat SSH, et pour lui seul",
+                    d.host
+                )));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -210,6 +238,30 @@ mod tests {
         refused(|s| s.account = " a".into());
         refused(|s| s.account = "a\nb".into());
         refused(|s| s.settings.label = "x".repeat(129));
+    }
+
+    #[test]
+    fn an_ssh_sheet_has_no_version_and_names_host_keys() {
+        let key = format!("ssh-host-key=SHA256:{}", "A".repeat(43));
+        let mut ssh = scope();
+        ssh.kind = Kind::SshCertificate;
+        assert_eq!(ssh.check().unwrap_err().code(), "VLT-E021");
+        ssh.destinations = vec![Destination::parse(&format!("srv1:22,{key}")).unwrap()];
+        let sheet = Sheet::new(ssh.clone()).unwrap();
+        assert_eq!(sheet.current_version, 0);
+        let text = String::from_utf8(sheet.encode().unwrap()).unwrap();
+        assert_eq!(Sheet::decode(text.as_bytes()), Some(sheet));
+        assert!(text.contains("\"kind\":\"ssh-certificate\""));
+        let other = text.replace("\"current_version\":0", "\"current_version\":1");
+        assert!(Sheet::decode(other.as_bytes()).is_none());
+        // 129 characters, 258 bytes: too long for a certificate only.
+        ssh.account = "é".repeat(129);
+        assert_eq!(ssh.check().unwrap_err().code(), "VLT-E021");
+        let mut password = scope();
+        password.account = "é".repeat(129);
+        assert!(password.check().is_ok());
+        password.destinations.extend(ssh.destinations);
+        assert_eq!(password.check().unwrap_err().code(), "VLT-E021");
     }
 
     #[test]

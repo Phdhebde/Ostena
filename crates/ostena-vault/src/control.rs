@@ -92,6 +92,8 @@ pub enum Request {
     },
     /// Check every sheet and every version.
     SecretCheck {},
+    /// Show the authority that the SSH targets trust.
+    SshAuthority {},
     /// Act on the clients of the vault.
     Peer {
         /// What to do.
@@ -135,6 +137,13 @@ pub enum PeerAction {
         id: Id,
         /// Fingerprint of its grant keys, read on the core.
         fingerprint: String,
+    },
+    /// Say from where an agent opens its SSH sessions.
+    Addresses {
+        /// The agent.
+        id: Id,
+        /// Addresses and networks, in place of the former ones.
+        addresses: Vec<String>,
     },
     /// Refuse a client from now on.
     Revoke {

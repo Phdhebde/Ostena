@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"id!\", s.sheet, s.kid, s.tag\n             FROM secret_account a JOIN secret s ON s.id = a.secret\n            WHERE a.resource = $1::text::uuid AND a.account = $2 FOR SHARE OF s",
+  "query": "SELECT s.id::text AS \"id!\", s.sheet, s.kid, s.tag\n             FROM secret_account a JOIN secret s ON s.id = a.secret\n            WHERE a.resource = $1::text::uuid AND a.account = $2 AND a.kind = $3\n              FOR SHARE OF s",
   "describe": {
     "columns": [
       {
@@ -46,7 +46,8 @@
     "parameters": {
       "Left": [
         "Text",
-        "Text"
+        "Text",
+        "Int2"
       ]
     },
     "nullable": [
@@ -56,5 +57,5 @@
       false
     ]
   },
-  "hash": "6a8c94ebd25c389bc123528541008c584cb75752799a1388c03e0cbad9e6cd2d"
+  "hash": "44f82a7ba9a0fa5e41b135dd69560ace536cfb9b24211bc256649bd7333f76bc"
 }

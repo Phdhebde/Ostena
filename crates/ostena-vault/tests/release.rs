@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use common::{ROOT, TestDb, block_on, scope, secret, unseal, with_options};
+use common::{ROOT, TestDb, block_on, refused, scope, secret, ssh_scope, unseal, with_options};
 use ostena_audit::{ActorKind, Outcome, Record, Value};
 use ostena_common::config::VaultLimitsConfig;
 use ostena_crypto::hybrid::envelope::RecipientKey;
@@ -26,6 +26,8 @@ use ostena_grant::{
     Binding, Claims, GatewayGroupId, Issuer, Protocol, ResourceId, Rights, SubjectId,
 };
 use ostena_platform::private_file::Reader;
+use ostena_ssh::keys;
+use ostena_ssh::target_cert;
 use ostena_vault::Id;
 use ostena_vault::net::{Limits, Network};
 use ostena_vault::peers::Invited;
@@ -962,6 +964,232 @@ fn the_time_of_a_release_is_measured() {
             );
             assert!(times[150] < Duration::from_secs(1));
         }
+        site.end().await;
+    });
+}
+
+// ------------------------------------------------------ SSH certificates
+
+/// Where the agent of the tests connects from.
+const FROM: [&str; 2] = ["10.0.0.7", "2001:db8::/64"];
+
+impl Site {
+    /// With a sheet for SSH, and the addresses of the agent.
+    async fn ssh(test: &str) -> Option<Self> {
+        let site = Self::start(test).await?;
+        let scope = ssh_scope("svc");
+        site.vault.create(ROOT, scope, &secret("")).await.unwrap();
+        let from = FROM.map(String::from);
+        let agent = site.agent.id;
+        site.vault.peer_addresses(ROOT, agent, &from).await.unwrap();
+        Some(site)
+    }
+
+    fn ssh_claims(account: &str) -> Claims {
+        Claims {
+            protocol: Protocol::Ssh,
+            ..Self::claims(account)
+        }
+    }
+
+    fn ssh_request(&self, grant: &[u8; 184], key: &SigningKey) -> ReleaseRequest {
+        ReleaseRequest::for_ssh(&self.agent.identity, grant, LOGIN, "svc", key).unwrap()
+    }
+}
+
+/// The certificate of an answer, as the agent checks it.
+fn certificate_of(site: &Site, request: &ReleaseRequest, answer: Answer) -> Vec<u8> {
+    let released = release::open(
+        answer,
+        &site.agent.envelope,
+        site.agent.id,
+        jti(&request.grant.0),
+        request,
+    )
+    .unwrap();
+    assert_eq!(released.version, 0);
+    assert_eq!(released.destinations, ssh_scope("svc").destinations);
+    // SECRET-EXPOSURE: a certificate is public.
+    #[expect(clippy::disallowed_methods)]
+    let blob = released.value.expose_secret().to_vec();
+    blob
+}
+
+#[test]
+fn an_ssh_session_gets_a_certificate_for_its_own_key() {
+    block_on(async {
+        let Some(site) = Site::ssh("release_ssh").await else {
+            return;
+        };
+        let line = site.vault.ssh_authority().await.unwrap();
+        let authority = keys::parse_public_line(&line).unwrap();
+        let mut serials = Vec::new();
+        for (way, rights) in WAYS
+            .into_iter()
+            .zip([Rights::NONE, Rights::SSH_PORT_FORWARDING])
+        {
+            let grant = site.grant(&Claims {
+                rights,
+                ..Site::ssh_claims("svc")
+            });
+            let (key, _) = SigningKey::generate().unwrap();
+            let request = site.ssh_request(&grant, &key);
+            let answer = site.ask(way, &request).await;
+            let blob = certificate_of(&site, &request, answer);
+            let public = key.verifying_key();
+            let session = target_cert::Session {
+                key: &public,
+                account: "svc",
+                jti: jti(&grant),
+                rights,
+                now: now(),
+            };
+            let read = target_cert::check(&blob, &session).unwrap();
+            assert_eq!(read.authority, authority);
+            assert!((299..=360).contains(&(read.valid_before - read.valid_after)));
+            assert!(
+                read.critical_options[0]
+                    .1
+                    .ends_with(FROM.join(",").as_bytes())
+            );
+            let forwards = read
+                .extensions
+                .iter()
+                .any(|(name, _)| *name == "permit-port-forwarding");
+            assert_eq!(forwards, rights != Rights::NONE);
+            serials.push((read.serial, read.valid_before, public));
+        }
+        assert_ne!(serials[0].0, serials[1].0);
+        let records = site.records("secret.released").await;
+        assert_eq!(records.len(), 2);
+        for (record, (serial, end, key)) in records.iter().zip(serials) {
+            assert_eq!(text(record, "protocol"), "ssh");
+            assert_eq!(text(record, "destinations"), "srv1.corp.example:22");
+            assert_eq!(record.field("serial"), Some(&Value::U64(serial)));
+            assert_eq!(record.field("valid_until"), Some(&Value::U64(end)));
+            let fingerprint = Value::Bytes(keys::fingerprint_sha256(&key).to_vec());
+            assert_eq!(record.field("fingerprint"), Some(&fingerprint));
+        }
+        site.end().await;
+    });
+}
+
+/// The four refusals of the exit criterion, for a certificate.
+#[test]
+fn a_certificate_is_refused_as_a_password_is() {
+    block_on(async {
+        let Some(site) = Site::ssh("release_ssh_refused").await else {
+            return;
+        };
+        let (key, _) = SigningKey::generate().unwrap();
+        let (thief, _) = SigningKey::generate().unwrap();
+        let good = site.grant(&Site::ssh_claims("svc"));
+        let request = site.ssh_request(&good, &key);
+        let other = pair_agent(&site.vault, &site.endpoint, &site.dir, 0xa2, GROUP).await;
+        let mut elsewhere = Site::ssh_claims("svc");
+        elsewhere.audience = GatewayGroupId::from_bytes([9; 16]);
+        let elsewhere = site.ssh_request(&site.grant(&elsewhere), &key);
+        for way in WAYS {
+            // 1. Signed by another agent; the key of another; a key put, or
+            //    removed, by who carries it.
+            let mut forged =
+                ReleaseRequest::for_ssh(&other.identity, &good, LOGIN, "svc", &key).unwrap();
+            forged.certificate = request.certificate.clone();
+            refusal(site.ask(way, &forged).await, "VLT-E002");
+            let mut stolen = request.clone();
+            stolen.session_key = site.ssh_request(&good, &thief).session_key;
+            refusal(site.ask(way, &stolen).await, "VLT-E002");
+            stolen.session_key = None;
+            refusal(site.ask(way, &stolen).await, "VLT-E002");
+            // 2. Another group.
+            refusal(site.ask(way, &elsewhere).await, "VLT-E003");
+            // 3. Another account, another login session.
+            let identity = &site.agent.identity;
+            let account = ReleaseRequest::for_ssh(identity, &good, LOGIN, "root", &key).unwrap();
+            refusal(site.ask(way, &account).await, "VLT-E004");
+            let session = Id::from_bytes([0x11; 16]);
+            let session = ReleaseRequest::for_ssh(identity, &good, session, "svc", &key).unwrap();
+            refusal(site.ask(way, &session).await, "VLT-E004");
+            // A password for SSH, a certificate for RDP: neither.
+            refusal(site.ask(way, &site.request(&good)).await, "VLT-E005");
+            let rdp = site.grant(&Site::claims("svc"));
+            refusal(
+                site.ask(way, &site.ssh_request(&rdp, &key)).await,
+                "VLT-E005",
+            );
+        }
+        site.nothing_released().await;
+        // 4. Once, whatever the path and the key.
+        let answer = site.ask(Way::Direct, &request).await;
+        certificate_of(&site, &request, answer);
+        for way in WAYS {
+            refusal(site.ask(way, &request).await, "VLT-E007");
+            refusal(
+                site.ask(way, &site.ssh_request(&good, &thief)).await,
+                "VLT-E007",
+            );
+        }
+        assert_eq!(site.records("secret.released").await.len(), 1);
+        site.end().await;
+    });
+}
+
+/// A certificate of use from anywhere is never issued.
+#[test]
+fn an_agent_whose_addresses_are_unknown_gets_no_certificate() {
+    block_on(async {
+        let Some(site) = Site::ssh("release_ssh_e033").await else {
+            return;
+        };
+        let id = site.agent.id;
+        let set = async |list: &[&str]| {
+            let list: Vec<String> = list.iter().map(ToString::to_string).collect();
+            site.vault.peer_addresses(ROOT, id, &list).await
+        };
+        let listed = async || {
+            let all = site.vault.peer_list(None).await.unwrap();
+            all.into_iter().find(|p| p.id == id).unwrap().addresses
+        };
+        for bad in ["0.0.0.0/0", "10.0.0.7/24", "gw1", ""] {
+            refused(set(&[bad]).await, "VLT-E021");
+        }
+        refused(set(&["10.0.0.7"; 9]).await, "VLT-E021");
+        let core = site.vault.peer_addresses(ROOT, site.core_id, &[]).await;
+        refused(core, "VLT-E021");
+        let nobody = Id::from_bytes([0x55; 16]);
+        refused(
+            site.vault.peer_addresses(ROOT, nobody, &[]).await,
+            "VLT-E031",
+        );
+        assert_eq!(listed().await, FROM);
+
+        set(&[]).await.unwrap();
+        let grant = site.grant(&Site::ssh_claims("svc"));
+        let (key, _) = SigningKey::generate().unwrap();
+        for way in WAYS {
+            let request = site.ssh_request(&grant, &key);
+            refusal(site.ask(way, &request).await, "VLT-E033");
+        }
+        // Its passwords do not depend on it.
+        let request = site.request(&site.grant(&Site::claims("svc")));
+        let answer = site.ask(Way::Direct, &request).await;
+        assert_eq!(value_of(&site.agent, &request, answer), Ok(VALUE.into()));
+        // Not spent.
+        set(&["10.0.0.8", "10.0.0.7", "10.0.0.8"]).await.unwrap();
+        let request = site.ssh_request(&grant, &key);
+        let answer = site.ask(Way::Direct, &request).await;
+        certificate_of(&site, &request, answer);
+
+        // Paired again, it is where it was; revoked, it is told again.
+        pair_agent(&site.vault, &site.endpoint, &site.dir, 0xa1, GROUP).await;
+        assert_eq!(listed().await, ["10.0.0.7", "10.0.0.8"]);
+        site.vault.peer_revoke(ROOT, id).await.unwrap();
+        refused(set(&["10.0.0.7"]).await, "VLT-E031");
+        pair_agent(&site.vault, &site.endpoint, &site.dir, 0xa1, GROUP).await;
+        assert_eq!(listed().await, Vec::<String>::new());
+        let records = site.records("vault.peer_addresses_set").await;
+        let given: Vec<_> = records.iter().map(|r| text(r, "addresses")).collect();
+        assert_eq!(given, ["10.0.0.7,2001:db8::/64", "", "10.0.0.7,10.0.0.8"]);
         site.end().await;
     });
 }

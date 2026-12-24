@@ -300,6 +300,9 @@ pub(crate) fn refusal(e: &VaultError) -> Answer {
         VaultError::WrongGroup => "grant émis pour un autre groupe de passerelles",
         VaultError::WrongBinding => "compte ou session différents de ceux du grant",
         VaultError::NoSecret => "aucun secret libérable pour ce compte et ce groupe",
+        VaultError::NoAddress => {
+            "aucune adresse déclarée pour cet agent (ostena vault peer addresses)"
+        }
         VaultError::Limit(_) => "plafond de libérations atteint",
         VaultError::Spent(why) => why,
         VaultError::Grant(_) => "grant refusé par le coffre",
