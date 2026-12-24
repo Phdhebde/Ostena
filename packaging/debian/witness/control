@@ -1,0 +1,19 @@
+Package: ostena-witness
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Ostena project <maintainers@ostena.invalid>
+Installed-Size: @SIZE@
+Depends: ostena (= @VERSION@), systemd (>= 252), passwd, postgresql-16, pg-auto-failover-cli (>= 2.1), postgresql-16-auto-failover (>= 2.1)
+Conflicts: ostena-core
+Section: admin
+Priority: optional
+Homepage: https://github.com/Phdhebde/Ostena
+Description: Ostena administration bastion, witness of a pair of cores
+ Third machine of a pair of Ostena core nodes: a small PostgreSQL that
+ decides, alone, which of the two nodes is active when one is lost. It
+ holds nothing of the bastion, neither its database nor its keys, and must
+ be on neither node.
+ .
+ The package installs two systemd units (the encrypted relay between the
+ machines and the witness itself), and starts nothing until they are
+ configured (docs/exploitation/paire-de-noeuds.md).

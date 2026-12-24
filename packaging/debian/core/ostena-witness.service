@@ -1,0 +1,58 @@
+# Unit of the ostena-core and ostena-witness packages for a pair with a
+# witness (ADR-0041): on each of the three machines, `ostena witness run`
+# checks the settings that keep two primaries from living together, then
+# becomes pg_autoctl, which runs PostgreSQL itself. Never enabled by the
+# package. It takes the place of postgresql.service, which stays disabled
+# (docs/exploitation/paire-de-noeuds.md).
+#
+# On the third machine, the package names witness.toml instead of core.toml.
+[Unit]
+Description=Ostena PostgreSQL of a pair, driven by its witness
+Documentation=https://github.com/Phdhebde/Ostena
+Wants=network-online.target ostena-pair.service
+After=network-online.target ostena-pair.service
+Conflicts=postgresql.service postgresql@16-main.service
+# Without it, this machine has no database: never give up.
+StartLimitIntervalSec=0
+
+[Service]
+Type=exec
+ExecStart=/usr/bin/ostena witness run --config /etc/ostena/core.toml
+Restart=always
+RestartSec=1
+# pg_autoctl alone is told to stop: it stops PostgreSQL in order.
+KillMode=mixed
+TimeoutStopSec=120
+User=postgres
+Group=postgres
+UMask=0077
+# As the unit of PostgreSQL in Debian.
+OOMScoreAdjust=-900
+
+# What PostgreSQL itself supports. Its data may be anywhere but under /usr,
+# /boot and /etc, read-only.
+RuntimeDirectory=postgresql
+RuntimeDirectoryMode=2775
+RuntimeDirectoryPreserve=yes
+AmbientCapabilities=
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectSystem=full
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+SystemCallArchitectures=native
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
