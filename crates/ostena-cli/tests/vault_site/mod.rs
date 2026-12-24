@@ -50,6 +50,14 @@ pub(crate) struct Process {
 }
 
 impl Process {
+    /// Stops it as the service manager does: its connections are closed.
+    pub(crate) fn stop(mut self) {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args(["-TERM", &pid]).status();
+        assert!(sent.unwrap().success());
+        assert!(self.child.wait().unwrap().success(), "{}", self.seen());
+    }
+
     pub(crate) fn seen(&self) -> String {
         std::fs::read_to_string(&self.log).unwrap()
     }
@@ -428,4 +436,123 @@ pub(crate) fn verified_chain(site: &Site, role: &str, key: &str) -> String {
         String::from_utf8_lossy(&verify.stderr)
     );
     String::from_utf8_lossy(&std::fs::read(&out).unwrap()).into_owned()
+}
+
+/// Starts the agent and waits for the events `ready`.
+pub(crate) fn start_agent(site: &Site, ready: &[&str]) -> Process {
+    // A new journal: the events awaited are those of this start.
+    let _ = std::fs::remove_file(site.dir.join("agent/service.log"));
+    let agent = site.start("agent");
+    for event in ready {
+        agent.wait_for(event);
+    }
+    agent
+}
+
+/// p50, p99 and maximum of `duration_us` of the lines `event` of `agent`
+/// since `from` bytes of its journal, in milliseconds, and their number.
+pub(crate) fn latency(agent: &Process, event: &str, from: usize) -> (usize, [f64; 3]) {
+    let mut all: Vec<f64> = agent.seen()[from..]
+        .lines()
+        .filter(|l| l.contains(event))
+        .map(|l| {
+            let line: Value = serde_json::from_str(l).unwrap();
+            line["fields"]["duration_us"].as_f64().unwrap() / 1000.0
+        })
+        .collect();
+    all.sort_by(f64::total_cmp);
+    let at = |percent: usize| all[(all.len() * percent).div_ceil(100).max(1) - 1];
+    (all.len(), [at(50), at(99), at(100)])
+}
+
+/// The exit code and the text of `ostena audit reconcile`.
+pub(crate) fn reconciled(site: &Site, name: &str) -> (i32, String) {
+    reconciled_as(site, name, &[])
+}
+
+/// The same, with more options.
+pub(crate) fn reconciled_as(site: &Site, name: &str, options: &[&str]) -> (i32, String) {
+    // The heads that cover the last records.
+    std::thread::sleep(Duration::from_secs(2));
+    let mut paths = Vec::new();
+    for role in ["core", "vault"] {
+        let out = site.path(&format!("{role}/{name}.audit"));
+        site.ok(&[role, "audit", "export", "--out", &out], "");
+        paths.push(out);
+    }
+    let key = site.path("vault/vault.pub");
+    std::fs::write(&key, site.ok(&["vault", "audit", "public-key"], "")).unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_ostena"))
+        .args(["audit", "reconcile", &paths[0], &paths[1]])
+        .args(["--core-key", &site.path("core/audit.pub")])
+        .args(["--vault-key", &key])
+        .args(options)
+        .output()
+        .unwrap();
+    let text = [out.stdout, out.stderr].concat();
+    (out.status.code().unwrap(), String::from_utf8(text).unwrap())
+}
+
+/// A network namespace with one interface, joined to this host: the scope
+/// control refuses the addresses of the host itself as targets.
+pub(crate) struct Namespace {
+    pub(crate) name: String,
+    /// The three first bytes of its network: this host is `.1`, the
+    /// namespace `.2` and `.3`.
+    pub(crate) net: String,
+    /// What runs in it, killed at the end.
+    pub(crate) processes: Vec<Child>,
+}
+
+fn ip(args: &[&str]) -> bool {
+    Command::new("ip")
+        .args(args)
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
+impl Namespace {
+    /// `None` without root or `ip netns`. `prefix`: two bytes, and one
+    /// letter of its own for each test.
+    pub(crate) fn new(prefix: &str, letter: char) -> Option<Self> {
+        let pid = std::process::id();
+        let name = format!("ov{letter}{pid}");
+        if !ip(&["netns", "add", &name]) {
+            return None;
+        }
+        let this = Self {
+            net: format!("{prefix}.{}", pid % 250),
+            name,
+            processes: Vec::new(),
+        };
+        let (here, there) = (format!("o{letter}h{pid}"), format!("o{letter}t{pid}"));
+        let (one, two) = (format!("{}.1/24", this.net), format!("{}.2/24", this.net));
+        let three = format!("{}.3/24", this.net);
+        let link = ["link", "add", &here, "type", "veth", "peer", "name", &there];
+        let done = ip(&[&link[..], &["netns", &this.name]].concat())
+            && ip(&["addr", "add", &one, "dev", &here])
+            && ip(&["link", "set", &here, "up"])
+            && ip(&["-n", &this.name, "addr", "add", &two, "dev", &there])
+            && ip(&["-n", &this.name, "addr", "add", &three, "dev", &there])
+            && ip(&["-n", &this.name, "link", "set", &there, "up"]);
+        done.then_some(this)
+    }
+
+    /// `program` in the namespace, to complete and to spawn.
+    pub(crate) fn command(&self, program: &Path) -> Command {
+        let mut command = Command::new("ip");
+        command.args(["netns", "exec", &self.name]).arg(program);
+        command
+    }
+}
+
+impl Drop for Namespace {
+    fn drop(&mut self) {
+        for child in &mut self.processes {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        ip(&["netns", "del", &self.name]);
+    }
 }

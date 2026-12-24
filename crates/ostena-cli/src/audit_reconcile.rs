@@ -7,6 +7,11 @@
 //! destination of the secret, once. A session whose secret is at the vault
 //! must have its release.
 //!
+//! For SSH, a release is a certificate. The JSON output lists them as the
+//! targets write them down (`sshd`: `ID <grant> (serial <n>)`), so that
+//! their logs can be compared in turn: a connection by a certificate that is
+//! not in this list was not opened by the bastion.
+//!
 //! Exit codes: 0 they agree, 1 at least one discrepancy or a chain that is
 //! not intact, 2 only what may have an innocent cause, 3 usage or
 //! input/output error.
@@ -92,6 +97,19 @@ struct Line {
     more: bool,
     /// The secret of the session is at the vault.
     at_vault: bool,
+    /// `ssh`, `rdp`, `vnc`…
+    protocol: String,
+    /// The certificate released, for SSH.
+    certificate: Option<Certificate>,
+}
+
+/// What the log of `sshd` says of a certificate, besides its account.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Certificate {
+    /// Its key identifier: the grant, as a UUID.
+    id: String,
+    serial: u64,
+    valid_until: u64,
 }
 
 #[derive(Debug, Default)]
@@ -118,6 +136,21 @@ fn text_of(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut hex, b| {
         let _ = write!(hex, "{b:02x}");
         hex
+    })
+}
+
+fn certificate(record: &Record) -> Option<Certificate> {
+    let number = |name| match record.field(name) {
+        Some(Value::U64(n)) => Some(*n),
+        _ => None,
+    };
+    let Some(Value::Uuid(jti)) = record.field(field::JTI) else {
+        return None;
+    };
+    Some(Certificate {
+        id: ostena_ssh::cert::format_uuid(jti),
+        serial: number(field::SERIAL)?,
+        valid_until: number(field::VALID_UNTIL)?,
     })
 }
 
@@ -169,6 +202,8 @@ impl Journal {
             places,
             more,
             at_vault: text(record, field::CUSTODY) == "vault",
+            protocol: text(record, field::PROTOCOL),
+            certificate: certificate(record).filter(|_| released),
         });
     }
 
@@ -222,6 +257,8 @@ struct Reconciled {
     matched: usize,
     /// Targets that the records do not allow to compare.
     undecided: usize,
+    /// The certificates released, and their account.
+    certificates: Vec<(Certificate, String)>,
     errors: Vec<Finding>,
     warnings: Vec<Finding>,
 }
@@ -238,6 +275,10 @@ fn reconcile(core: &Journal, vault: &Journal) -> Reconciled {
     };
     let mut released: HashMap<&str, &Line> = HashMap::new();
     for release in &vault.lines {
+        if let Some(certificate) = &release.certificate {
+            let account = release.account.clone();
+            result.certificates.push((certificate.clone(), account));
+        }
         let at = format!(
             "libération n° {} du coffre, le {}",
             release.seq,
@@ -276,6 +317,7 @@ fn reconcile(core: &Journal, vault: &Journal) -> Reconciled {
             ("session de connexion", &session.login, &release.login),
             ("ressource", &session.resource, &release.resource),
             ("compte", &session.account, &release.account),
+            ("protocole", &session.protocol, &release.protocol),
         ] {
             if ours != theirs {
                 differ("other_binding", name, ours, theirs);
@@ -334,11 +376,13 @@ impl Reconciled {
 
     fn text(&self) -> String {
         let mut out = format!(
-            "Libérations du coffre : {} ; sessions du core dont le secret est au coffre : {}\n\
+            "Libérations du coffre : {}, dont {} certificat(s) SSH ; sessions du core dont le \
+             secret est au coffre : {}\n\
              Concordantes : {}\n\
              Cibles non comparables (adresse d'un côté, nom de l'autre) : {}\n\
              Écarts : {} ; à examiner : {}\n",
             self.releases,
+            self.certificates.len(),
             self.sessions,
             self.matched,
             self.undecided,
@@ -366,8 +410,19 @@ impl Reconciled {
                 .map(|f| serde_json::json!({ "kind": f.kind, "jti": f.jti, "message": f.what }))
                 .collect()
         };
+        let certificates: Vec<serde_json::Value> = self
+            .certificates
+            .iter()
+            .map(|(c, account)| {
+                serde_json::json!({
+                    "id": c.id, "serial": c.serial, "account": account,
+                    "valid_until": c.valid_until,
+                })
+            })
+            .collect();
         let value = serde_json::json!({
             "releases": self.releases,
+            "certificates": certificates,
             "sessions": self.sessions,
             "matched": self.matched,
             "undecided": self.undecided,
@@ -397,6 +452,8 @@ mod tests {
             places: places.iter().map(|p| (*p).to_owned()).collect(),
             more: false,
             at_vault: true,
+            protocol: "rdp".into(),
+            certificate: None,
         }
     }
 
@@ -445,6 +502,7 @@ mod tests {
             |l: &mut Line| l.login = "other".into(),
             |l: &mut Line| l.resource = "other".into(),
             |l: &mut Line| l.account = "other".into(),
+            |l: &mut Line| l.protocol = "ssh".into(),
         ] {
             let mut other = release();
             change(&mut other);
@@ -453,6 +511,29 @@ mod tests {
                 (vec!["other_binding"], 1)
             );
         }
+    }
+
+    #[test]
+    fn a_certificate_is_listed_as_sshd_writes_it() {
+        let mut release = line("a", &["srv1.corp:22"]);
+        let certificate = Certificate {
+            id: "07070707-0707-0707-0707-070707070707".into(),
+            serial: 42,
+            valid_until: 1_800_000_300,
+        };
+        release.certificate = Some(certificate);
+        let session = line("a", &["srv1.corp:22"]);
+        let result = reconcile(&journal(vec![session]), &journal(vec![release]));
+        assert!(result.text().contains("1, dont 1 certificat(s) SSH"));
+        let json: serde_json::Value = serde_json::from_str(&result.json()).unwrap();
+        assert_eq!(
+            json["certificates"],
+            serde_json::json!([{
+                "id": "07070707-0707-0707-0707-070707070707", "serial": 42,
+                "account": "svc", "valid_until": 1_800_000_300,
+            }])
+        );
+        assert_eq!(result.exit_code(), 0);
     }
 
     #[test]

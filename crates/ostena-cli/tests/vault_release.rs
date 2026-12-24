@@ -23,7 +23,7 @@ mod vault_site;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -52,8 +52,8 @@ use sqlx::PgPool;
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::rustls::pki_types::ServerName;
 use vault_site::{
-    Extra, GROUP, Process, Site, WAIT, enrol_with_the_core, open_the_vault, tcp_port, unseal,
-    word_after, write_private,
+    Extra, GROUP, Namespace, Process, Site, WAIT, enrol_with_the_core, latency, open_the_vault,
+    reconciled, start_agent, tcp_port, unseal, word_after, write_private,
 };
 
 /// At the vault, in a file of the agent, and never seen by the core.
@@ -126,80 +126,28 @@ async fn serve(listener: TcpListener, tls: Arc<tokio_rustls::rustls::ServerConfi
     }
 }
 
-/// A namespace with one interface, joined to this host.
-struct Namespace {
-    name: String,
-    net: String,
-    targets: Option<Child>,
-}
-
-fn ip(args: &[&str]) -> bool {
-    Command::new("ip")
-        .args(args)
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-impl Namespace {
-    fn new() -> Option<Self> {
-        let pid = std::process::id();
-        let name = format!("ovr{pid}");
-        if !ip(&["netns", "add", &name]) {
-            return None;
-        }
-        let this = Self {
-            net: format!("10.213.{}", pid % 250),
-            name,
-            targets: None,
-        };
-        let (here, there) = (format!("ovh{pid}"), format!("ovt{pid}"));
-        let (one, two) = (format!("{}.1/24", this.net), format!("{}.2/24", this.net));
-        let three = format!("{}.3/24", this.net);
-        let link = ["link", "add", &here, "type", "veth", "peer", "name", &there];
-        let done = ip(&[&link[..], &["netns", &this.name]].concat())
-            && ip(&["addr", "add", &one, "dev", &here])
-            && ip(&["link", "set", &here, "up"])
-            && ip(&["-n", &this.name, "addr", "add", &two, "dev", &there])
-            && ip(&["-n", &this.name, "addr", "add", &three, "dev", &there])
-            && ip(&["-n", &this.name, "link", "set", &there, "up"]);
-        done.then_some(this)
+/// The good target and the machine of an attacker, on port 5900.
+fn play(namespace: &mut Namespace, dir: &Path, certificates: &[String]) {
+    std::fs::create_dir(dir).unwrap();
+    let mut addresses = String::new();
+    for (rank, pem) in certificates.iter().enumerate() {
+        write_private(&dir.join(format!("{rank}.pem")), pem.as_bytes());
+        std::fs::write(dir.join(format!("{rank}.seen")), "").unwrap();
+        writeln!(addresses, "{}.{}:5900", namespace.net, rank + 2).unwrap();
     }
-
-    /// The good target and the machine of an attacker, on port 5900.
-    fn play(&mut self, dir: &Path, certificates: &[String]) {
-        std::fs::create_dir(dir).unwrap();
-        let mut addresses = String::new();
-        for (rank, pem) in certificates.iter().enumerate() {
-            write_private(&dir.join(format!("{rank}.pem")), pem.as_bytes());
-            std::fs::write(dir.join(format!("{rank}.seen")), "").unwrap();
-            writeln!(addresses, "{}.{}:5900", self.net, rank + 2).unwrap();
-        }
-        std::fs::write(dir.join("addresses"), addresses).unwrap();
-        let child = Command::new("ip")
-            .args(["netns", "exec", &self.name])
-            .arg(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "play_the_targets"])
-            .env(PLAY, dir)
-            .stdout(Stdio::null())
-            .spawn()
-            .unwrap();
-        self.targets = Some(child);
-        let start = Instant::now();
-        while !dir.join("ready").exists() {
-            assert!(start.elapsed() < WAIT, "the targets do not start");
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
-
-impl Drop for Namespace {
-    fn drop(&mut self) {
-        if let Some(mut child) = self.targets.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        ip(&["netns", "del", &self.name]);
+    std::fs::write(dir.join("addresses"), addresses).unwrap();
+    let child = namespace
+        .command(&std::env::current_exe().unwrap())
+        .args(["--ignored", "--exact", "play_the_targets"])
+        .env(PLAY, dir)
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap();
+    namespace.processes.push(child);
+    let start = Instant::now();
+    while !dir.join("ready").exists() {
+        assert!(start.elapsed() < WAIT, "the targets do not start");
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
 
@@ -336,44 +284,6 @@ fn logins(dir: &Path, rank: usize) -> Vec<String> {
     logins.map(str::to_owned).collect()
 }
 
-/// p50, p99 and maximum of `duration_us` of the secrets that `agent` got
-/// since `from` bytes of its journal, in milliseconds.
-fn latency(agent: &Process, from: usize) -> (usize, [f64; 3]) {
-    let mut all: Vec<f64> = agent.seen()[from..]
-        .lines()
-        .filter(|l| l.contains("vault_link.secret_received"))
-        .map(|l| {
-            let line: serde_json::Value = serde_json::from_str(l).unwrap();
-            line["fields"]["duration_us"].as_f64().unwrap() / 1000.0
-        })
-        .collect();
-    all.sort_by(f64::total_cmp);
-    let at = |percent: usize| all[(all.len() * percent).div_ceil(100).max(1) - 1];
-    (all.len(), [at(50), at(99), at(100)])
-}
-
-/// The exit code and the text of `ostena audit reconcile`.
-fn reconciled(site: &Site, name: &str) -> (i32, String) {
-    // The heads that cover the last records.
-    std::thread::sleep(Duration::from_secs(2));
-    let mut paths = Vec::new();
-    for role in ["core", "vault"] {
-        let out = site.path(&format!("{role}/{name}.audit"));
-        site.ok(&[role, "audit", "export", "--out", &out], "");
-        paths.push(out);
-    }
-    let key = site.path("vault/vault.pub");
-    std::fs::write(&key, site.ok(&["vault", "audit", "public-key"], "")).unwrap();
-    let out = Command::new(env!("CARGO_BIN_EXE_ostena"))
-        .args(["audit", "reconcile", &paths[0], &paths[1]])
-        .args(["--core-key", &site.path("core/audit.pub")])
-        .args(["--vault-key", &key])
-        .output()
-        .unwrap();
-    let text = [out.stdout, out.stderr].concat();
-    (out.status.code().unwrap(), String::from_utf8(text).unwrap())
-}
-
 fn with_vault(site: &Site, vault: &str) -> Extra {
     let pki = TestPki::new("Ostena release").unwrap();
     let (key, pkcs8) = SigningKey::generate().unwrap();
@@ -413,17 +323,14 @@ fn with_vault(site: &Site, vault: &str) -> Extra {
 }
 
 fn start_the_agent(site: &Site) -> Process {
-    // A new journal: the events awaited are those of this start.
-    let _ = std::fs::remove_file(site.dir.join("agent/service.log"));
-    let agent = site.start("agent");
-    for event in [
-        "agent.policy_applied",
-        "agent.keyset_applied",
-        "agent.rdp_listener_certified",
-    ] {
-        agent.wait_for(event);
-    }
-    agent
+    start_agent(
+        site,
+        &[
+            "agent.policy_applied",
+            "agent.keyset_applied",
+            "agent.rdp_listener_certified",
+        ],
+    )
 }
 
 #[test]
@@ -433,7 +340,7 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     let Some(core_db) = block_on(ostena_core::testing::TestDb::create(name)) else {
         return;
     };
-    let Some(mut namespace) = Namespace::new() else {
+    let Some(mut namespace) = Namespace::new("10.213", 'r') else {
         eprintln!("test skipped: no network namespace (root and `ip netns` needed)");
         block_on(core_db.drop_database());
         return;
@@ -443,7 +350,7 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     let site = Site::new("release");
     let played = site.dir.join("targets");
     let (good, evil) = (target_certificate(), target_certificate());
-    namespace.play(&played, &[good.0, evil.0]);
+    play(&mut namespace, &played, &[good.0, evil.0]);
     let host = format!("{}.2", namespace.net);
 
     // The vault, with limits above what is measured here.
@@ -566,7 +473,7 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     for _ in 0..MEASURED {
         portal.session().unwrap();
     }
-    let (count, direct_ms) = latency(&agent, mark);
+    let (count, direct_ms) = latency(&agent, "vault_link.secret_received", mark);
     assert_eq!(count, MEASURED);
     drop(agent);
     let config = site.dir.join("agent/ostena.toml");
@@ -587,7 +494,7 @@ fn a_vnc_password_comes_from_the_vault_directly_then_through_the_core() {
     for _ in 0..MEASURED {
         portal.session().unwrap();
     }
-    let (count, relayed_ms) = latency(&agent, mark);
+    let (count, relayed_ms) = latency(&agent, "vault_link.secret_received", mark);
     assert_eq!(count, MEASURED);
     let sent = logins(&played, 0);
     assert_eq!(sent.len(), 2 * MEASURED + 2);

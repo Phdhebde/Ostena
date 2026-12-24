@@ -720,12 +720,13 @@ async fn start_ssh(
     agent: &AgentConfig,
     info: &control::AgentInfo,
     journal: Arc<FileReplayStore>,
+    vault: Option<Arc<crate::agent_vault::AgentVault>>,
 ) -> Result<Option<crate::ssh::SshService>, ()> {
     let side = crate::ssh::CoreSide {
         link: info.link.clone(),
         gateway: info.gateway.clone(),
     };
-    match crate::ssh::start(agent, side, journal).await {
+    match crate::ssh::start(agent, side, journal, vault).await {
         Ok(ssh) => {
             if let Some(ssh) = &ssh {
                 let _ = info.ssh.set(ssh.report());
@@ -780,8 +781,21 @@ async fn serve_until_stopped(
         refresher.abort();
         return false;
     }
+    // The vault, for the accounts it serves (ADR-0038).
     #[cfg(feature = "ssh")]
-    let Ok(ssh) = start_ssh(agent, &info, journal.clone()).await else {
+    let secrets = match crate::agent_vault::AgentVault::new(agent, &info.gateway) {
+        Ok(vault) => vault,
+        Err(e) => {
+            tracing::error!(event = "agent.vault_unavailable", "{e}");
+            refresher.abort();
+            if let Some(link) = info.link.get() {
+                link.stop().await;
+            }
+            return false;
+        }
+    };
+    #[cfg(feature = "ssh")]
+    let Ok(ssh) = start_ssh(agent, &info, journal.clone(), secrets.clone()).await else {
         refresher.abort();
         return false;
     };
@@ -816,19 +830,6 @@ async fn serve_until_stopped(
             shared_sessions.clone(),
         ));
     }
-    // The vault, for the accounts it serves (ADR-0038).
-    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
-    let secrets = match crate::agent_vault::AgentVault::new(agent, &info.gateway) {
-        Ok(vault) => vault,
-        Err(e) => {
-            tracing::error!(event = "agent.vault_unavailable", "{e}");
-            refresher.abort();
-            if let Some(link) = info.link.get() {
-                link.stop().await;
-            }
-            return false;
-        }
-    };
     #[cfg(all(windows, feature = "rdp"))]
     let rdp_sessions = shared_sessions.clone();
     #[cfg(all(windows, feature = "rdp"))]

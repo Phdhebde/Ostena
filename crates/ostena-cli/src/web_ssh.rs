@@ -17,13 +17,14 @@ use std::time::Duration;
 
 use ostena_grant::Protocol;
 use ostena_session::{Claim, SessionManager};
-use ostena_ssh::driver::SshDriver;
+use ostena_ssh::driver::{Credentials, SshDriver};
 use ostena_ssh::web::{self, BrowserRecv, BrowserSend, WebTerminal};
 use ostena_tunnel::browser::{BrowserDriver, Ended};
 use ostena_tunnel::gateway::Session;
 use ostena_tunnel::transport::{ChannelRecv, ChannelSend};
 use ostena_tunnel::{Channel, Uuid};
 
+use crate::agent_vault::{AgentVault, SshCredentials};
 use crate::ssh::{CoreSide, Reports, record};
 
 /// The stream from the browser.
@@ -59,6 +60,8 @@ pub(crate) struct WebSsh {
     pub grace: Duration,
     /// How long a target may take to accept the agent.
     pub connect_timeout: Duration,
+    /// Certifies the sessions of the accounts it serves (ADR-0038).
+    pub vault: Option<Arc<AgentVault>>,
 }
 
 fn ended(reason: impl Into<String>) -> Ended {
@@ -118,7 +121,9 @@ impl WebSsh {
             }
         };
         let transcript = record(&self.core, &self.reports, self.grace, session_id, recording);
+        let credentials = SshCredentials::of(self.vault.as_ref(), &session, &account, &host_key);
         let params = WebTerminal {
+            credentials: credentials.clone().map(|c| c as Arc<dyn Credentials>),
             session_id: session_id.to_bytes(),
             target: session.target,
             host_key,
@@ -130,7 +135,12 @@ impl WebSsh {
         let Channel { send, recv, .. } = channel;
         let end = web::run(&self.driver, params, managed, Recv(recv), Send(send)).await;
         Ended {
-            reason: end.reason.into(),
+            // The code of the vault, as for the other protocols.
+            reason: credentials
+                .as_ref()
+                .and_then(|c| c.failure())
+                .unwrap_or(end.reason)
+                .into(),
             bytes_to_target: end.bytes_to_target,
             bytes_from_target: end.bytes_from_target,
             redirected_to: None,

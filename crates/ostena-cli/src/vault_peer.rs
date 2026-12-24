@@ -42,6 +42,21 @@ pub(crate) enum PeerCommand {
         #[command(flatten)]
         config: ConfigArg,
     },
+    /// Say from which addresses an agent opens its SSH sessions, as the
+    /// targets see them: its certificates are of use from there only.
+    Addresses {
+        /// Identifier of the agent.
+        id: String,
+        /// Addresses or networks (`10.0.0.0/24`), in place of the former
+        /// ones.
+        #[arg(required_unless_present = "none")]
+        addresses: Vec<String>,
+        /// None: the agent gets no certificate any more.
+        #[arg(long, conflicts_with = "addresses")]
+        none: bool,
+        #[command(flatten)]
+        config: ConfigArg,
+    },
     /// List the core and the agents.
     List {
         /// Print them as JSON.
@@ -100,6 +115,25 @@ pub(crate) fn run(command: PeerCommand) -> Result<(), String> {
             let action = PeerAction::Confirm { id, fingerprint };
             send(&config, &Request::Peer { action })?;
             say(&format!("core {id} validé"))
+        }
+        PeerCommand::Addresses {
+            id: peer,
+            addresses,
+            none: _,
+            config,
+        } => {
+            let id = id(&peer)?;
+            let text = if addresses.is_empty() {
+                format!("agent {id} : plus aucune adresse, donc plus aucun certificat SSH")
+            } else {
+                format!(
+                    "agent {id} : ses certificats SSH ne servent que depuis {}",
+                    addresses.join(", ")
+                )
+            };
+            let action = PeerAction::Addresses { id, addresses };
+            send(&config, &Request::Peer { action })?;
+            say(&text)
         }
         PeerCommand::List {
             json: as_json,
@@ -185,6 +219,12 @@ fn list(config: &ConfigArg, as_json: bool) -> Result<(), String> {
         }
         if let Some(fingerprint) = &peer.envelope_sha256 {
             say(&format!("    clé d'enveloppe : {fingerprint}"))?;
+        }
+        if !peer.addresses.is_empty() {
+            say(&format!(
+                "    sessions SSH depuis : {}",
+                peer.addresses.join(", ")
+            ))?;
         }
         match peer.not_after {
             Some(at) => say(&format!(

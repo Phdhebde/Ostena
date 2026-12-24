@@ -110,6 +110,10 @@ pub(crate) enum VaultCommand {
         #[command(subcommand)]
         command: SecretCommand,
     },
+    /// Print the authority of the SSH certificates, one line for the file
+    /// that `TrustedUserCAKeys` names on the targets. The vault must be
+    /// open: a sealed one could not tell it from a key put in its database.
+    SshCa(ConfigArg),
     /// The core and the agents allowed to talk to the vault.
     Peer {
         #[command(subcommand)]
@@ -188,6 +192,14 @@ pub(crate) enum RekeyCommand {
     Cancel(ConfigArg),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub(crate) enum SecretType {
+    /// A password.
+    Password,
+    /// SSH certificates.
+    SshCertificate,
+}
+
 #[derive(Debug, Subcommand)]
 pub(crate) enum SecretCommand {
     /// Create a sheet and its first version; prints its identifier.
@@ -195,14 +207,19 @@ pub(crate) enum SecretCommand {
         /// Identifier of a resource of the core (repeatable).
         #[arg(long = "resource", required = true, value_parser = id)]
         resources: Vec<Id>,
-        /// The account whose password it is.
+        /// What it is: a password (RDP, VNC), or an SSH account, for which
+        /// nothing is asked: the vault signs a certificate for each session.
+        #[arg(long = "type", value_enum, default_value_t = SecretType::Password)]
+        kind: SecretType,
+        /// The account whose password it is, or that the certificates name.
         #[arg(long)]
         account: String,
         /// Identifier of a gateway group allowed to use it (repeatable).
         #[arg(long = "group", required = true, value_parser = id)]
         groups: Vec<Id>,
         /// Where it may be presented (repeatable): `host:port,` then
-        /// `certificate-sha256=…`, `pki-name=…` or `ssh-host-key=SHA256:…`.
+        /// `certificate-sha256=…`, `pki-name=…` or, for SSH,
+        /// `ssh-host-key=SHA256:…`.
         #[arg(long = "destination", required = true, value_parser = destination)]
         destinations: Vec<Destination>,
         /// Text for the administrators.
@@ -292,6 +309,7 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
         },
         VaultCommand::RotateKey(input) => share(&input, Purpose::RotateKey {}),
         VaultCommand::Secret { command } => secret(command),
+        VaultCommand::SshCa(config) => ssh_ca(&config),
         VaultCommand::Peer { command } => crate::vault_peer::run(command),
         VaultCommand::Audit { command } => audit(command),
     };
@@ -590,6 +608,7 @@ fn password(input: &Input) -> Result<SecretBytes, String> {
 fn secret(command: SecretCommand) -> Result<(), String> {
     match command {
         SecretCommand::Put {
+            kind,
             resources,
             account,
             groups,
@@ -598,7 +617,10 @@ fn secret(command: SecretCommand) -> Result<(), String> {
             input,
         } => {
             let scope = Scope {
-                kind: Kind::Password,
+                kind: match kind {
+                    SecretType::Password => Kind::Password,
+                    SecretType::SshCertificate => Kind::SshCertificate,
+                },
                 resources,
                 account,
                 groups,
@@ -607,7 +629,10 @@ fn secret(command: SecretCommand) -> Result<(), String> {
             };
             // Before the password is asked for.
             scope.check().map_err(|e| e.to_string())?;
-            let value = password(&input)?;
+            let value = match kind {
+                SecretType::Password => password(&input)?,
+                SecretType::SshCertificate => SecretBytes::from(Vec::new()),
+            };
             let answer = send_with(&input.config, &Request::SecretCreate { scope }, &value)?;
             say(answer
                 .value
@@ -660,6 +685,12 @@ fn secret(command: SecretCommand) -> Result<(), String> {
             ))
         }
     }
+}
+
+/// `ostena vault ssh-ca`: one line, ready for the file of the targets.
+fn ssh_ca(config: &ConfigArg) -> Result<(), String> {
+    let line: String = decode(send(config, &Request::SshAuthority {})?)?;
+    say(&line)
 }
 
 fn audit(command: AuditCommand) -> Result<(), String> {
@@ -762,10 +793,13 @@ fn list(config: &ConfigArg, as_json: bool) -> Result<(), String> {
     all.iter().try_for_each(|s| match &s.sheet {
         None => say(&format!("{}  ALTÉRÉE", s.id)),
         Some(sheet) => say(&format!(
-            "{}  {}  version {}{}  {}",
+            "{}  {}  {}{}  {}",
             s.id,
             sheet.account,
-            sheet.current_version,
+            match sheet.kind {
+                Kind::Password => format!("version {}", sheet.current_version),
+                Kind::SshCertificate => "certificats SSH".into(),
+            },
             if sheet.disabled { "  désactivée" } else { "" },
             sheet.label
         )),
@@ -782,9 +816,13 @@ fn show(details: &Details) -> Result<(), String> {
             .join(", ")
     };
     say(&format!(
-        "fiche : {}\nétat : {}\ncompte : {}\nlibellé : {}\nressources : {}\ngroupes de \
+        "fiche : {}\ntype : {}\nétat : {}\ncompte : {}\nlibellé : {}\nressources : {}\ngroupes de \
          passerelles : {}",
         details.id,
+        match scope.kind {
+            Kind::Password => "mot de passe",
+            Kind::SshCertificate => "certificats SSH (aucun secret gardé)",
+        },
         if sheet.disabled {
             "désactivée"
         } else {

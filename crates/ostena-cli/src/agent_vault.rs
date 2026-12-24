@@ -12,15 +12,18 @@
 //! request goes through the tunnel, signed here, and the answer comes back
 //! encrypted to this agent. There is no fallback to a local secret, nor
 //! from one way to the other.
+//!
+//! **SSH.** There is no secret: the agent makes a key for the session, and
+//! the vault certifies it ([`SshCredentials`], section 11).
 
 use std::io::{self, Write};
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 use std::time::Instant;
 
 #[cfg(feature = "vnc")]
@@ -30,27 +33,35 @@ use ostena_common::secret::SecretBytes;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
 use ostena_common::secret::SecretString;
 use ostena_crypto::hybrid::envelope::RecipientKey;
+#[cfg(feature = "ssh")]
+use ostena_crypto::p256::{SigningKey, VerifyingKey};
 use ostena_crypto::tls::TrustAnchor;
+#[cfg(feature = "ssh")]
+use ostena_grant::{Grant, SignedGrant};
 use ostena_platform::control::ExpectedServer;
 use ostena_platform::private_file::Reader;
+#[cfg(feature = "ssh")]
+use ostena_ssh::driver::{Credentials, SessionCredential};
+#[cfg(feature = "ssh")]
+use ostena_ssh::{SshError, keys, target_cert};
 #[cfg(any(all(test, feature = "vnc"), all(windows, feature = "rdp")))]
 use ostena_tunnel::control::RdpTargetParams;
 #[cfg(feature = "vnc")]
 use ostena_tunnel::control::VncTargetParams;
 use ostena_tunnel::gateway::Gateway;
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
-use ostena_tunnel::gateway::Session;
+#[cfg(feature = "ssh")]
+use ostena_tunnel::{Uuid, gateway::Session};
 use ostena_vault_proto::client::{self, DEFAULT_TIMEOUT, Endpoint};
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 use ostena_vault_proto::destination::{Demanded, Target};
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 use ostena_vault_proto::line::Line;
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 use ostena_vault_proto::message::PeerRequest;
 use ostena_vault_proto::message::{Answer, Claim, EnvelopeKey, Message, decode, encode};
 use ostena_vault_proto::release::Carried;
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
-use ostena_vault_proto::release::{self, ReleaseRequest};
+#[cfg(feature = "ssh")]
+use ostena_vault_proto::release::{self, ReleaseRequest, Released};
 use ostena_vault_proto::store::IdentityStore;
 use ostena_vault_proto::token::PairingToken;
 use ostena_vault_proto::upkeep::{self, Client, Duties, Report};
@@ -341,21 +352,21 @@ pub(crate) fn local_secrets(agent: &AgentConfig) -> Vec<PathBuf> {
 
 /// Why a session did not get its secret. The user is told the code only;
 /// the reason is in the journal of the agent.
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 #[derive(Debug)]
 pub(crate) struct NoSecret {
     pub code: String,
     reason: String,
 }
 
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 impl std::fmt::Display for NoSecret {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "[{}] accès au secret impossible", self.code)
     }
 }
 
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 impl NoSecret {
     fn new(code: &str, reason: impl Into<String>) -> Self {
         Self {
@@ -368,7 +379,7 @@ impl NoSecret {
     pub(crate) fn no_vault() -> Self {
         Self::new(
             "VLT-E012",
-            "le mot de passe du compte est au coffre et [agent.vault] est absent",
+            "le compte est au coffre et [agent.vault] est absent",
         )
     }
 
@@ -380,7 +391,7 @@ impl NoSecret {
     }
 
     /// Writes the reason down, once.
-    pub(crate) fn logged(self, session: ostena_tunnel::Uuid) -> Self {
+    pub(crate) fn logged(self, session: Uuid) -> Self {
         tracing::warn!(
             event = "vault_link.no_secret",
             code = %self.code,
@@ -392,7 +403,7 @@ impl NoSecret {
     }
 }
 
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 impl From<LinkError> for NoSecret {
     fn from(e: LinkError) -> Self {
         Self::new(e.code(), e.to_string())
@@ -400,19 +411,19 @@ impl From<LinkError> for NoSecret {
 }
 
 /// The vault, for the sessions.
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 pub(crate) struct AgentVault {
     id: Id,
     way: Way,
 }
 
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 enum Way {
     Direct(Box<Line>),
     Core(IdentityStore, Arc<OnceLock<Gateway>>),
 }
 
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 impl AgentVault {
     /// The vault of `[agent.vault]`, if any. Nothing is opened: an agent
     /// not enrolled there yet starts, and serves its other accounts.
@@ -441,6 +452,29 @@ impl AgentVault {
     /// The secret of `account` for `session`, which may present it to every
     /// one of `targets`.
     ///
+    /// # Errors
+    ///
+    /// [`NoSecret`]: the session must not open.
+    #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+    pub(crate) async fn secret(
+        &self,
+        session: &Session,
+        account: &str,
+        targets: &[Target<'_>],
+    ) -> Result<SecretString, NoSecret> {
+        let released = self
+            .released(&Shown::from(session), account, targets, None)
+            .await?;
+        // SECRET-EXPOSURE: from bytes to text, both erased when dropped.
+        #[expect(clippy::disallowed_methods)]
+        let text = std::str::from_utf8(released.value.expose_secret())
+            .map_err(|_| NoSecret::new("VLT-E009", "secret qui n'est pas un texte"))?;
+        Ok(SecretString::from(text.to_owned()))
+    }
+
+    /// What the vault releases for `session`: a certificate for `key` if
+    /// there is one, a password otherwise.
+    ///
     /// The targets are compared with the destinations of the vault before
     /// the secret is given back: whoever chose the targets did not choose
     /// those (`VLT-E008`).
@@ -448,12 +482,13 @@ impl AgentVault {
     /// # Errors
     ///
     /// [`NoSecret`]: the session must not open.
-    pub(crate) async fn secret(
+    async fn released(
         &self,
-        session: &Session,
+        session: &Shown,
         account: &str,
         targets: &[Target<'_>],
-    ) -> Result<SecretString, NoSecret> {
+        key: Option<&SigningKey>,
+    ) -> Result<Released, NoSecret> {
         let started = Instant::now();
         // No sheet can cover it: the grant is not spent for nothing.
         if targets.is_empty() || targets.iter().any(|t| t.identity == Demanded::Nothing) {
@@ -464,10 +499,14 @@ impl AgentVault {
             .ok_or_else(|| NoSecret::new("VLT-E004", "session de connexion absente"))?;
         let login = Id::from_bytes(login.to_bytes());
         let grant = session.signed.as_bytes();
+        let request = |identity: &ostena_crypto::tls::Identity| match key {
+            None => ReleaseRequest::new(identity, grant, login, account),
+            Some(key) => ReleaseRequest::for_ssh(identity, grant, login, account, key),
+        };
         let (answer, request, identity) = match &self.way {
             Way::Direct(line) => {
                 line.ask(|identity| {
-                    let request = ReleaseRequest::new(&identity.identity, grant, login, account)?;
+                    let request = request(&identity.identity)?;
                     let sent = PeerRequest::Release {
                         request: request.clone(),
                     };
@@ -477,7 +516,7 @@ impl AgentVault {
             }
             Way::Core(store, gateway) => {
                 let identity = Arc::new(store.load()?);
-                let request = ReleaseRequest::new(&identity.identity, grant, login, account)?;
+                let request = request(&identity.identity)?;
                 let carried = Carried::Release {
                     request: request.clone(),
                 };
@@ -504,11 +543,144 @@ impl AgentVault {
             version = released.version,
             duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
         );
-        // SECRET-EXPOSURE: from bytes to text, both erased when dropped.
+        Ok(released)
+    }
+}
+
+/// What a session shows to the vault.
+#[cfg(feature = "ssh")]
+#[derive(Debug)]
+struct Shown {
+    session_id: Uuid,
+    login_session: Option<Uuid>,
+    grant: Grant,
+    signed: SignedGrant,
+}
+
+#[cfg(feature = "ssh")]
+impl From<&Session> for Shown {
+    fn from(session: &Session) -> Self {
+        Self {
+            session_id: session.session_id,
+            login_session: session.login_session,
+            grant: session.grant,
+            signed: session.signed,
+        }
+    }
+}
+
+/// The certificate of one SSH session, asked when its target is about to be
+/// joined.
+#[cfg(feature = "ssh")]
+pub(crate) struct SshCredentials {
+    vault: Option<Arc<AgentVault>>,
+    session: Shown,
+    account: String,
+    name: Option<String>,
+    addresses: Vec<IpAddr>,
+    port: u16,
+    host_key: String,
+    /// What the user is told of a failure.
+    failure: OnceLock<String>,
+}
+
+#[cfg(feature = "ssh")]
+impl std::fmt::Debug for SshCredentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SshCredentials")
+            .field("session", &self.session.session_id)
+            .finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "ssh")]
+impl SshCredentials {
+    /// Those of `session`, if the vault serves its account; none, the key of
+    /// the agent serves. An agent without vault gets no certificate, and
+    /// opens nothing.
+    pub(crate) fn of(
+        vault: Option<&Arc<AgentVault>>,
+        session: &Session,
+        account: &str,
+        host_key: &VerifyingKey,
+    ) -> Option<Arc<Self>> {
+        if !session.vault {
+            return None;
+        }
+        let (addresses, port) = place(session);
+        Some(Arc::new(Self {
+            vault: vault.cloned(),
+            session: Shown::from(session),
+            account: account.to_owned(),
+            name: session.target.name().map(ToString::to_string),
+            addresses,
+            port,
+            host_key: keys::fingerprint(host_key),
+            failure: OnceLock::new(),
+        }))
+    }
+
+    /// Why there was no certificate, as the user is told.
+    pub(crate) fn failure(&self) -> Option<&str> {
+        self.failure.get().map(String::as_str)
+    }
+
+    async fn ask(&self) -> Result<SessionCredential, NoSecret> {
+        let vault = self.vault.as_ref().ok_or_else(NoSecret::no_vault)?;
+        let started = Instant::now();
+        let failed = |e: &dyn std::fmt::Display| NoSecret::new("VLT-E027", e.to_string());
+        // Never written, gone with the session.
+        let file = keys::generate("").map_err(|e| failed(&e))?.private;
+        let (key, _) = keys::decode(&file).map_err(|e| failed(&e))?;
+        let target = Target {
+            name: self.name.as_deref(),
+            addresses: &self.addresses,
+            port: self.port,
+            identity: Demanded::SshHostKey(&self.host_key),
+        };
+        let released = vault
+            .released(&self.session, &self.account, &[target], Some(&key))
+            .await?;
+        // SECRET-EXPOSURE: a certificate, which the target reads in clear.
         #[expect(clippy::disallowed_methods)]
-        let text = std::str::from_utf8(released.value.expose_secret())
-            .map_err(|_| NoSecret::new("VLT-E009", "secret qui n'est pas un texte"))?;
-        Ok(SecretString::from(text.to_owned()))
+        let blob = released.value.expose_secret();
+        let expected = target_cert::Session {
+            key: &key.verifying_key(),
+            account: &self.account,
+            jti: self.session.grant.jti.to_bytes(),
+            rights: self.session.grant.claims.rights,
+            now: ostena_grant::unix_now(),
+        };
+        let certificate = target_cert::check(blob, &expected)
+            .map_err(|e| NoSecret::new("VLT-E012", e.to_string()))?;
+        let own = SessionCredential::new(&file, blob)
+            .map_err(|e| NoSecret::new("VLT-E012", e.to_string()))?;
+        tracing::info!(
+            event = "vault_link.certificate_received",
+            session = %self.session.session_id,
+            jti = certificate.key_id,
+            serial = certificate.serial,
+            valid_before = certificate.valid_before,
+            // The key and the checks included: what the session waits for.
+            duration_us = u64::try_from(started.elapsed().as_micros()).unwrap_or(u64::MAX),
+        );
+        Ok(own)
+    }
+}
+
+#[cfg(feature = "ssh")]
+impl Credentials for SshCredentials {
+    fn obtain(
+        &self,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Result<SessionCredential, SshError>> + Send + '_>>
+    {
+        Box::pin(async {
+            self.ask().await.map_err(|e| {
+                let e = e.logged(self.session.session_id);
+                let _ = self.failure.set(e.to_string());
+                SshError::NoCredential(e.code)
+            })
+        })
     }
 }
 
@@ -538,7 +710,7 @@ impl Host {
 }
 
 /// The addresses a session may connect to, and its port.
-#[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
+#[cfg(feature = "ssh")]
 fn place(session: &Session) -> (Vec<IpAddr>, u16) {
     let addrs = session.target.addrs();
     (
