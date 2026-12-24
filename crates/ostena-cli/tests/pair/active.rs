@@ -18,6 +18,8 @@ use super::*;
 
 #[path = "recordings.rs"]
 mod recordings;
+#[path = "update.rs"]
+mod update;
 
 /// The result of `query` on `node`, as the superuser.
 fn sql(site: &Site, node: &Node, query: &str) -> String {
@@ -938,6 +940,12 @@ impl<'a> Gate<'a> {
     /// The writer is at the gate.
     fn reached(&self, event: &str) {
         self.wait(event, &Self::locks(false));
+    }
+
+    /// Lets every writer go.
+    fn release(mut self) {
+        drop(self.held.0.stdin.take());
+        assert!(self.held.0.wait().unwrap().success());
     }
 
     /// Lets the writer go up to its COMMIT, which waits for the standby:

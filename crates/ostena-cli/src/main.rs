@@ -51,6 +51,10 @@ mod setup;
 #[cfg(feature = "ssh")]
 mod ssh;
 #[cfg(target_os = "linux")]
+mod update;
+#[cfg(target_os = "linux")]
+mod update_pair;
+#[cfg(target_os = "linux")]
 mod vault;
 #[cfg(target_os = "linux")]
 mod vault_checkout;
@@ -78,6 +82,7 @@ use std::process::ExitCode;
 
 use clap::{CommandFactory, Parser, Subcommand};
 use ostena_common::config::LoggingConfig;
+use ostena_crypto::release_key::KeyUse;
 
 /// Ostena administration bastion.
 #[derive(Debug, Parser)]
@@ -115,6 +120,13 @@ enum Command {
     Release {
         #[command(subcommand)]
         command: ReleaseCommand,
+    },
+    /// Update from an offline bundle (Linux), checked against the release
+    /// keys pinned on this machine before anything is installed.
+    #[cfg(target_os = "linux")]
+    Update {
+        #[command(subcommand)]
+        command: update::UpdateCommand,
     },
     /// The core (Linux): run it, migrate its database, administer the agents.
     #[cfg(target_os = "linux")]
@@ -1535,6 +1547,11 @@ enum AuditCommand {
 
 #[derive(Debug, Subcommand)]
 enum ReleaseCommand {
+    /// The keys that sign the releases.
+    Key {
+        #[command(subcommand)]
+        command: ReleaseKeyCommand,
+    },
     /// Hash the files, write the manifest and its signature (`<OUT>.sig`)
     /// with a P-256 key from `ostena ca key new`; nothing is overwritten.
     Sign {
@@ -1563,6 +1580,38 @@ enum ReleaseCommand {
         /// Directory of the listed files; that of the manifest if left out.
         #[arg(long)]
         dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum ReleaseKeyCommand {
+    /// Draw a key (offline workstation, docs/exploitation/cle-de-publication.md).
+    New {
+        /// What it signs; a test key is refused in production.
+        #[arg(long = "use", value_parser = ["publication", "test"])]
+        key_use: String,
+        /// Private key file to create (PEM PKCS#8, mode 0600).
+        #[arg(long)]
+        key_out: PathBuf,
+        /// Public key file to create, to pin with `ostena update key add`.
+        #[arg(long)]
+        public_out: PathBuf,
+        /// The same key for `ostena release verify`.
+        #[arg(long)]
+        p256_out: Option<PathBuf>,
+    },
+    /// Approve the next key with the current one: machines that pinned the
+    /// current one then accept it.
+    Approve {
+        /// Current private key.
+        #[arg(long)]
+        key: PathBuf,
+        /// Next public key file.
+        #[arg(long)]
+        next: PathBuf,
+        /// Approval to create.
+        #[arg(long)]
+        out: PathBuf,
     },
 }
 
@@ -2126,6 +2175,8 @@ fn main() -> ExitCode {
         }) => login::config_ssh(dir.as_deref()),
         Some(Command::Release { command }) => run_release(command),
         #[cfg(target_os = "linux")]
+        Some(Command::Update { command }) => update::main(command),
+        #[cfg(target_os = "linux")]
         Some(Command::Core { command }) => run_core(command),
         #[cfg(target_os = "linux")]
         Some(Command::Vault { command }) => vault::main(command),
@@ -2238,6 +2289,27 @@ fn run_ca(command: CaCommand) -> ExitCode {
 
 fn run_release(command: ReleaseCommand) -> ExitCode {
     match command {
+        ReleaseCommand::Key {
+            command:
+                ReleaseKeyCommand::New {
+                    key_use,
+                    key_out,
+                    public_out,
+                    p256_out,
+                },
+        } => release::key_new(
+            if key_use == "test" {
+                KeyUse::Test
+            } else {
+                KeyUse::Publication
+            },
+            &key_out,
+            &public_out,
+            p256_out.as_deref(),
+        ),
+        ReleaseCommand::Key {
+            command: ReleaseKeyCommand::Approve { key, next, out },
+        } => release::key_approve(&key, &next, &out),
         ReleaseCommand::Sign { key, out, files } => release::sign(&key, &out, &files),
         ReleaseCommand::Verify {
             manifest,

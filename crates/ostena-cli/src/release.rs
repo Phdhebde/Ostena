@@ -3,7 +3,9 @@
 //! - `sign` hashes the given files, writes the manifest and its signature
 //!   (`<manifest>.sig`), never overwriting;
 //! - `verify` checks the signature with the trusted public keys, then the
-//!   SHA-256 of every listed file, offline and without any secret.
+//!   SHA-256 of every listed file, offline and without any secret;
+//! - `key` makes a signing key, declared for the releases or for tests, and
+//!   lets it approve its successor (`ostena update key` pins them).
 //!
 //! Exit codes of `verify`: 0 every file verified, 1 at least one error
 //! (`REL-E…`), 3 usage or input/output error (manifest, signature or key
@@ -16,17 +18,18 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ostena_common::secret::SecretBytes;
-use ostena_crypto::p256::VerifyingKey;
+use ostena_crypto::p256::{SigningKey, VerifyingKey};
 use ostena_crypto::pki;
 use ostena_crypto::release::{
     self, Entry, MAX_MANIFEST_LEN, MAX_SIGNATURE_LEN, MAX_TRUSTED_KEYS, Manifest, ReleaseError,
 };
+use ostena_crypto::release_key::{self, KeyUse, ReleaseKey};
 
 /// Exit code of a usage or input/output error.
 pub(crate) const USAGE_ERROR: u8 = 3;
 
 /// The signature file of `manifest`: its name followed by `.sig`.
-fn signature_path(manifest: &Path) -> PathBuf {
+pub(crate) fn signature_path(manifest: &Path) -> PathBuf {
     let mut name = manifest.as_os_str().to_owned();
     name.push(".sig");
     PathBuf::from(name)
@@ -54,16 +57,20 @@ pub(crate) fn sign(key: &Path, out: &Path, files: &[PathBuf]) -> ExitCode {
     }
 }
 
-fn try_sign(key: &Path, out: &Path, files: &[PathBuf]) -> Result<(Manifest, String), String> {
+fn read_signing_key(key: &Path) -> Result<SigningKey, String> {
     let pem = fs::read(key)
         .map(SecretBytes::from)
         .map_err(|e| format!("[REL-E007] clé de signature {} : {e}", key.display()))?;
-    let key = pki::signing_key_from_pem(&pem).map_err(|_| {
+    pki::signing_key_from_pem(&pem).map_err(|_| {
         format!(
             "[REL-E007] clé de signature {} : clé P-256 PKCS#8 en PEM attendue",
             key.display()
         )
-    })?;
+    })
+}
+
+fn try_sign(key: &Path, out: &Path, files: &[PathBuf]) -> Result<(Manifest, String), String> {
+    let key = read_signing_key(key)?;
     let mut entries = Vec::with_capacity(files.len());
     for path in files {
         let name = path
@@ -120,13 +127,93 @@ pub(crate) fn verify(args: &VerifyArgs<'_>) -> ExitCode {
     }
 }
 
+/// `ostena release key new`: the private key, the public half to pin and,
+/// for `verify` and the versions before `ostena update`, the bare one.
+pub(crate) fn key_new(
+    key_use: KeyUse,
+    key_out: &Path,
+    public_out: &Path,
+    p256_out: Option<&Path>,
+) -> ExitCode {
+    let made = || {
+        for path in [Some(key_out), Some(public_out), p256_out]
+            .into_iter()
+            .flatten()
+        {
+            if path.symlink_metadata().is_ok() {
+                return Err(format!(
+                    "[REL-E008] {} existe déjà : jamais écrasé",
+                    path.display()
+                ));
+            }
+        }
+        let failed = |e: String| format!("[REL-E007] {e}");
+        let (key, pkcs8) = SigningKey::generate().map_err(|e| failed(e.to_string()))?;
+        let public = ReleaseKey::declare(&key, key_use).map_err(|e| failed(e.to_string()))?;
+        // SECRET-EXPOSURE: the key goes to its own private file.
+        #[expect(clippy::disallowed_methods)]
+        crate::ca::create(key_out, pki::pem_private_key(&pkcs8).expose_secret(), true)?;
+        crate::ca::create(public_out, public.to_text().as_bytes(), false)?;
+        if let Some(path) = p256_out {
+            crate::ca::create(path, pki::encode_public_key(public.key()).as_bytes(), false)?;
+        }
+        Ok(public)
+    };
+    match made() {
+        Ok(public) => {
+            let _ = writeln!(
+                io::stdout(),
+                "Clé de {} {}\nEmpreinte SHA-256 : {}\nPrivée : {}\nÀ épingler : {}",
+                key_use.as_str(),
+                release::hex(&public.kid()),
+                release::hex(&public.fingerprint()),
+                key_out.display(),
+                public_out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+/// `ostena release key approve`: the current key signs the next one.
+pub(crate) fn key_approve(key: &Path, next: &Path, out: &Path) -> ExitCode {
+    let done = || {
+        let key = read_signing_key(key)?;
+        let shown = next.display();
+        let text = String::from_utf8(read_bounded(next, release_key::MAX_LINE_LEN)?)
+            .map_err(|_| format!("{shown} : UTF-8 invalide"))?;
+        let next = ReleaseKey::from_text(&text).map_err(|e| format!("{shown} : {e}"))?;
+        let line = release_key::endorse(&key, &next).map_err(|e| format!("[REL-E007] {e}"))?;
+        crate::ca::create(out, line.as_bytes(), false).map_err(|e| format!("[REL-E008] {e}"))?;
+        Ok(next)
+    };
+    match done() {
+        Ok(next) => {
+            let _ = writeln!(
+                io::stdout(),
+                "Clé de {} {} approuvée par {} : {}",
+                next.key_use().as_str(),
+                release::hex(&next.kid()),
+                key.display(),
+                out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            let e: String = e;
+            fail(&e)
+        }
+    }
+}
+
 struct Report {
     text: String,
     errors: usize,
 }
 
 /// Reads at most `max` bytes of `path`; a longer file is refused.
-fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
+pub(crate) fn read_bounded(path: &Path, max: usize) -> Result<Vec<u8>, String> {
     let file = File::open(path).map_err(|e| format!("{} : {e}", path.display()))?;
     let mut bytes = Vec::new();
     file.take(u64::try_from(max).unwrap_or(u64::MAX).saturating_add(1))
