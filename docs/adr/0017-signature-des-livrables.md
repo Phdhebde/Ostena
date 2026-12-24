@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté. Implémenté dans le lot M1, PR 9a, avec une clé de test tirée à chaque exécution de la CI.
 - **Date** : 2026-11-25
+- **Révision** : 2026-12-24, la signature et la clé de publication passent en ECDSA P-256 + ML-DSA-65 (jalon M5, PR 3 ; amendement en fin de document)
 
 ## Contexte
 
@@ -32,6 +33,8 @@ ostena-release-manifest-v1
 
 ### La signature
 
+> Remplacée par la double signature de l'[amendement du 2026-12-24](#amendement-du-2026-12-24--double-signature-m5-pr-3) : lignes v2, clé hybride. Le reste de cette section (choix par `kid`, ordre des contrôles) tient toujours.
+
 - **ECDSA P-256 / SHA-256** (ADR-0009), par `ostena_crypto::p256`, sur `ostena/release-manifest/v1\0 ‖ manifeste`. Le préfixe empêche de réutiliser la signature d'un autre message du projet.
 - Fichier `<manifeste>.sig`, une ligne : `ostena-release-signature-v1:<kid>:<signature>`. Le `kid` donne en 16 chiffres hexadécimaux les 8 premiers octets du SHA-256 de la clé publique, comme pour les grants et les têtes d'audit. La signature est encodée en base64url sans remplissage, sous sa forme canonique uniquement.
 - La clé est une paire P-256 ordinaire, produite par `ostena ca key new` (PEM PKCS#8 en 0600, clé publique `ostena-p256-public-key-v1`).
@@ -44,7 +47,7 @@ Alternative écartée : signer chaque binaire dans son format (Authenticode, sig
 Elles sont dans le binaire `ostena`, parce que le client vérifie avec l'outil qu'il installe :
 
 ```bash
-ostena ca key new --key-out release.key --public-out release.pub
+ostena release key new --use publication --key-out release.key --public-out release.pub
 ostena release sign --key release.key --out ostena-release.manifest ostena ostena.exe *.cdx.json
 ostena release verify ostena-release.manifest --key release.pub [--signature …] [--dir …]
 ```
@@ -70,7 +73,7 @@ Le binaire vérifie ses pairs mais ne se prouve pas lui-même. En pratique, le c
 
 ### En CI : une clé de test, jetable
 
-Le job `release-sign` reprend le binaire Linux musl, le binaire Windows et les SBOM de la même exécution. Il tire une **clé de test éphémère** avec `ostena ca key new`, signe, détruit la clé privée, vérifie, puis s'assure qu'une copie modifiée est refusée (code 1). L'artefact `ostena-test-signed` contient les fichiers, le manifeste, sa signature et la clé publique de test.
+Le job `release-sign` reprend le binaire Linux musl, le binaire Windows et les SBOM de la même exécution. Il tire une **clé de test éphémère** avec `ostena release key new --use test`, signe, détruit la clé privée, vérifie, puis s'assure qu'une copie modifiée est refusée (code 1). L'artefact `ostena-test-signed` contient les fichiers, le manifeste, sa signature et la clé publique de test.
 
 Cette signature prouve l'intégrité de l'artefact, **pas son origine** : n'importe qui peut tirer une telle clé. Nous n'avons pas voulu d'une clé privée de test versionnée, parce que dans un dépôt public elle deviendrait vite une clé « connue » qu'on finit par croire.
 
@@ -78,7 +81,7 @@ Cette signature prouve l'intégrité de l'artefact, **pas son origine** : n'impo
 
 - Un client vérifie un livrable hors ligne avec `ostena release verify` et la clé publique du projet. `sha256sum` reste un recoupement possible.
 - La **clé de publication** réelle n'existe pas encore (voir l'amendement ci-dessous pour son usage). Elle viendra avec l'industrialisation (lot L15, mises à jour signées) : génération hors ligne en cérémonie, clé privée hors de la CI, publication de la clé publique et de son `kid`. D'ici là, aucun artefact de la CI ne doit être présenté comme signé par le projet.
-- La signature reste ECDSA P-256 seule. L'ADR-0009 prévoit ECDSA P-256 + ML-DSA-65 pour les signatures durables. Un manifeste v2 portera les deux signatures quand `ostena-crypto` offrira ML-DSA-65. Le préfixe de domaine et la version du format le permettent sans casser la v1.
+- La signature reste ECDSA P-256 seule. L'ADR-0009 prévoit ECDSA P-256 + ML-DSA-65 pour les signatures durables. C'est fait depuis l'amendement « double signature » ci-dessous.
 - La reproductibilité bit à bit (ADR-0002) n'est pas vérifiée : la signature atteste « ce que la CI a construit », pas « ce que le source produit ».
 
 ## Amendement du 2026-12-24 : contrôle avant toute mise à jour (M4, PR 22)
@@ -127,3 +130,31 @@ Le dossier provisoire est en 0700 jusqu'à la vérification de chaque fichier. `
 - L'historique est local et modifiable par root. Il n'est pas dans la chaîne d'audit : la commande sert aussi sur des machines sans core, et le core est souvent arrêté à ce moment. L'envoi du journal du système au SIEM en garde une copie.
 - L'agent Windows et son MSI ne sont pas couverts : ils se vérifient avec `ostena release verify`.
 - La cérémonie, la garde, la rotation et la compromission sont dans [clé de publication](../exploitation/cle-de-publication.md).
+
+## Amendement du 2026-12-24 : double signature (M5, PR 3)
+
+### Contexte
+
+L'ADR-0009 demande ECDSA P-256 **et** ML-DSA-65 pour les signatures durables, et l'[ADR-0044](0044-signatures-durables-hybrides.md) les a données à la chaîne d'audit. Une clé de publication vit des années et se remplace machine par machine, sans réseau : c'est elle qu'il faut protéger en premier d'un calculateur quantique. La clé réelle n'existe pas encore ; après la cérémonie, ce changement coûterait une rotation chez chaque exploitant.
+
+### Décision
+
+**Seule la signature change.** Le manifeste garde son format et son en-tête v1 : `sha256sum` le recoupe comme avant. Les trois lignes signées passent en v2, avec la signature hybride d'`ostena_crypto::hybrid::signature`, valide seulement si ses deux moitiés le sont :
+
+| Ligne | Contexte signé |
+|---|---|
+| `ostena-release-signature-v2:<kid>:<signature>` | `ostena/release-manifest/v2` |
+| `ostena-release-key-v2:<usage>:<clé publique>:<signature>` | `ostena/release-key/v2` |
+| `ostena-release-key-endorsement-v2:<kid>:<signature>` | `ostena/release-key-endorsement/v2` |
+
+Le `kid` et l'empreinte viennent du SHA-256 de la clé hybride encodée. Une signature fait 4,5 Kio en base64url, une ligne de clé 7,2 Kio.
+
+**La v1 est refusée, sans repli** (`REL-E002`, `UPD-E002`) : aucune version n'a été publiée avec une clé P-256 du projet, il n'y a donc rien à ménager, et un second format accepté serait un chemin de rétrogradation. Une clé v1 épinglée arrête la commande avec la marche à suivre, au lieu d'être ignorée.
+
+**Une seule façon de tirer la clé** : `ostena release key new`. Le fichier privé est celui des clés hybrides (`ostena-hybrid-private-key-v1`) ; `ostena release sign` refuse une clé P-256 (`REL-E007`). `ostena release verify --key` prend la ligne de clé, `publication.pub`, dont l'usage est signé. L'option `--p256-out` disparaît.
+
+### Conséquences
+
+- Un binaire antérieur à la 1.0 ne vérifie pas un bundle de la 1.0. Pour cette mise à jour-là, le [guide](../guide-installation.md#2-nouveau-bundle) compare l'archive à une empreinte obtenue par un autre canal, avant d'en lancer quoi que ce soit : la même confiance que pour une première installation. Les suivantes n'ont plus besoin de rien.
+- Un retour à une version antérieure à la 1.0 compare l'ancien bundle à l'empreinte gardée avant la mise à jour.
+- La procédure de cérémonie ne change pas, hors l'option retirée.
