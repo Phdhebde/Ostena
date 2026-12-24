@@ -127,6 +127,7 @@ impl Authorizer for ViaGateway {
                     target: session.session.target,
                     target_host_key: session.target_host_key,
                     account: session.account,
+                    credentials: None,
                     max_session: Duration::from_secs(session.session.max_session_secs.into()),
                     transcript,
                     rights: session.session.grant.claims.rights,

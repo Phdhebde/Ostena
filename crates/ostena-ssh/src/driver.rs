@@ -6,6 +6,11 @@
 //! control (anti-SSRF by type, no name resolution here). They are tried in
 //! order within the deadline.
 //!
+//! An account that the vault serves is joined with a certificate made for the
+//! session instead ([`Credentials`], ADR-0038): asked before the target is
+//! dialled, and without it the target is not joined at all. The key of the
+//! agent never serves in its place.
+//!
 //! [`SshDriver`] is the [`Driver`] of the session manager (ADR-0018).
 //!
 //! A target opens channels towards the agent only for what the user asked
@@ -19,20 +24,23 @@
 //! (`SSH-E016`), `ssh.target_channel_refused` (`SSH-E017`: a channel opened
 //! by the target, which the library would accept by default).
 
+use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
+use ostena_common::secret::SecretBytes;
 use ostena_crypto::p256::VerifyingKey;
 use ostena_scope::PinnedTarget;
 use ostena_session::{Driver, DriverConnection, Protocol};
 use russh::client::{self, Handle};
-use russh::keys::{PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
+use russh::keys::{Certificate, PrivateKey, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{Channel, Disconnect};
 use tokio::net::TcpStream;
 
 use crate::config;
 use crate::error::SshError;
+use crate::keys;
 use crate::precheck::Role;
 use crate::precheck::stream::Prechecked;
 
@@ -86,6 +94,58 @@ pub trait TargetChannels: std::fmt::Debug + Send + Sync + 'static {
         channel: Channel<client::Msg>,
         reply: client::ChannelOpenHandle,
     ) -> Result<(), client::ChannelOpenHandle>;
+}
+
+/// The key and the certificate of one session. No `Debug` of the key.
+#[derive(Clone)]
+pub struct SessionCredential {
+    key: Arc<PrivateKey>,
+    certificate: Certificate,
+}
+
+impl std::fmt::Debug for SessionCredential {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionCredential")
+            .field("key_id", &self.certificate.key_id())
+            .finish_non_exhaustive()
+    }
+}
+
+impl SessionCredential {
+    /// A private key file ([`keys::generate`]) and the certificate of its
+    /// public half, in its binary form.
+    ///
+    /// # Errors
+    ///
+    /// [`SshError::NoCredential`] if the SSH library reads neither.
+    pub fn new(key: &SecretBytes, certificate: &[u8]) -> Result<Self, SshError> {
+        Ok(Self {
+            key: keys::load(key)
+                .map(Arc::new)
+                .map_err(|e| SshError::NoCredential(e.code().into()))?,
+            certificate: Certificate::from_bytes(certificate)
+                .map_err(|_| SshError::NoCredential("certificat illisible".into()))?,
+        })
+    }
+}
+
+/// Where the credential of a session comes from: asked once, before the
+/// target is dialled.
+pub trait Credentials: std::fmt::Debug + Send + Sync + 'static {
+    /// Gets it.
+    ///
+    /// # Errors
+    ///
+    /// [`SshError::NoCredential`]: the target is not joined.
+    fn obtain(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<SessionCredential, SshError>> + Send + '_>>;
+}
+
+/// What the agent authenticates with.
+enum Proof {
+    Agent(Arc<PrivateKey>),
+    Session(Box<SessionCredential>),
 }
 
 /// The SEC1 point of an ECDSA P-256 public key, if it is one.
@@ -397,6 +457,18 @@ pub async fn connect(
     label: &str,
     channels: Option<Arc<dyn TargetChannels>>,
 ) -> Result<TargetSession, SshError> {
+    let proof = Proof::Agent(agent_key);
+    join(target, (host_key, account, label), proof, timeout, channels).await
+}
+
+/// [`connect`], with the key of the agent or the certificate of the session.
+async fn join(
+    target: &PinnedTarget,
+    (host_key, account, label): (&VerifyingKey, &str, &str),
+    proof: Proof,
+    timeout: Duration,
+    channels: Option<Arc<dyn TargetChannels>>,
+) -> Result<TargetSession, SshError> {
     let attempt = async {
         let tcp = dial(target).await?;
         let stream = Prechecked::new(tcp, Role::Client, label, timeout);
@@ -425,10 +497,19 @@ pub async fn connect(
                 )));
             }
         };
-        let auth = handle
-            .authenticate_publickey(account, PrivateKeyWithHashAlg::new(agent_key, None))
-            .await
-            .map_err(|e| SshError::TargetUnreachable(e.to_string()))?;
+        let auth = match proof {
+            Proof::Agent(key) => {
+                handle
+                    .authenticate_publickey(account, PrivateKeyWithHashAlg::new(key, None))
+                    .await
+            }
+            Proof::Session(own) => {
+                handle
+                    .authenticate_openssh_cert(account, own.key, own.certificate)
+                    .await
+            }
+        }
+        .map_err(|e| SshError::TargetUnreachable(e.to_string()))?;
         if !auth.success() {
             let error = SshError::TargetAuth;
             tracing::warn!(
@@ -461,6 +542,9 @@ pub async fn connect(
 pub struct TargetParams {
     /// Takes the channels the target opens (none: all refused).
     pub channels: Option<Arc<dyn TargetChannels>>,
+    /// Gives the certificate of the session; none: the key of the agent
+    /// serves.
+    pub credentials: Option<Arc<dyn Credentials>>,
     /// The target host key, pinned in the inventory.
     pub host_key: VerifyingKey,
     /// Account on the target.
@@ -470,7 +554,7 @@ pub struct TargetParams {
 }
 
 /// The SSH driver of the session manager: joins the targets with the key
-/// of the agent ([`connect`]).
+/// of the agent ([`connect`]), or with a certificate of the session.
 #[derive(Clone)]
 pub struct SshDriver {
     key: Arc<PrivateKey>,
@@ -504,16 +588,12 @@ impl Driver for SshDriver {
     ) -> impl Future<Output = Result<TargetSession, SshError>> + Send {
         let key = self.key.clone();
         async move {
-            connect(
-                target,
-                &params.host_key,
-                &params.account,
-                key,
-                timeout,
-                &params.label,
-                params.channels,
-            )
-            .await
+            let proof = match &params.credentials {
+                None => Proof::Agent(key),
+                Some(credentials) => Proof::Session(Box::new(credentials.obtain().await?)),
+            };
+            let target_is = (&params.host_key, &*params.account, &*params.label);
+            join(target, target_is, proof, timeout, params.channels).await
         }
     }
 }

@@ -116,11 +116,16 @@ pub fn public_line(key: &VerifyingKey, comment: &str) -> String {
 /// The fingerprint of `key` as `ssh-keygen -l` shows it: `SHA256:` and
 /// the SHA-256 of its blob in base64 without padding.
 pub fn fingerprint(key: &VerifyingKey) -> String {
-    let digest = ostena_crypto::sha256::digest(&public_blob(&key.to_bytes()));
+    let digest = fingerprint_sha256(key);
     format!(
         "SHA256:{}",
         base64::engine::general_purpose::STANDARD_NO_PAD.encode(digest)
     )
+}
+
+/// The same fingerprint, raw.
+pub fn fingerprint_sha256(key: &VerifyingKey) -> [u8; 32] {
+    ostena_crypto::sha256::digest(&public_blob(&key.to_bytes()))
 }
 
 /// The key of an OpenSSH public key line `ecdsa-sha2-nistp256 AAAA…
