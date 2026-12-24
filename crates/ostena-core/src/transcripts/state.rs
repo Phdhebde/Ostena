@@ -188,6 +188,10 @@ impl StateFile {
     /// Keeps a state sealed by the other node, that of a file of which this
     /// one has `len` bytes; `false` if it is not authentic, beyond them or
     /// behind the last.
+    #[cfg_attr(
+        not(any(target_os = "linux", test)),
+        expect(dead_code, reason = "a pair")
+    )]
     pub(crate) fn put_sealed(&mut self, sealed: &SealedState, len: u64) -> io::Result<bool> {
         let Some(state) = self.key.open(sealed) else {
             return Ok(false);
