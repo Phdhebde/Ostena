@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE scim_user SET departed_at = NULL WHERE user_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c3dd6078a5fbcdde5a3bb4f2a9e64f856ec94e2c37fff726e653c37282deaf06"
+}

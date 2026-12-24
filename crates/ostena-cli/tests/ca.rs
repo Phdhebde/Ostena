@@ -164,6 +164,30 @@ fn full_ceremony() {
         "{}",
         String::from_utf8_lossy(&server.stderr)
     );
+    // A node of a pair (ADR-0041): its name is checked, and its
+    // fingerprint shown for the configuration of the other node.
+    for (node, accepted) in [("a", true), ("A.example", false)] {
+        let out = ostena(
+            &[
+                "ca",
+                "pair",
+                "sign",
+                "--root",
+                s(&media),
+                "--public-key",
+                s(&dir.join("server.pub")),
+                "--node",
+                node,
+                "--out",
+                s(&dir.join(format!("pair-{node}.pem"))),
+            ],
+            &format!("{}\n{}\n\n", shares[0], shares[1]),
+        );
+        assert_eq!(out.status.success(), accepted, "{node}");
+        assert_eq!(dir.join(format!("pair-{node}.pem")).exists(), accepted);
+        let shown = String::from_utf8_lossy(&out.stdout).contains("Empreinte SHA-256 : ");
+        assert_eq!(shown, accepted, "{node}");
+    }
     // The publisher of the `.rdp` files (ADR-0028).
     let publisher = ostena(
         &[

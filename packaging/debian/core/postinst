@@ -24,6 +24,9 @@ configure)
     install -d -m 0700 /etc/ostena/credentials
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
+        # The relay of a pair (ADR-0041), only where it runs: it was not
+        # stopped, the replication is interrupted for this restart alone.
+        systemctl try-restart ostena-pair.service || true
     fi
     if [ -n "$2" ] && [ -f "$CONFIG" ] && [ -d /run/systemd/system ] \
         && systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then

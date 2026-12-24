@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM scim_group\n               WHERE source = $1\n                 AND ($2::text IS NULL OR lower(display_name) = lower($2))\n                 AND ($3::text IS NULL OR external_id = $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "69d6f2012cc44fa7a2bfc288b42c4816098a2f2fce7db2bc93acb01a009f81e9"
+}

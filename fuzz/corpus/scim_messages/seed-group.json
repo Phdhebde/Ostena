@@ -1,0 +1,1 @@
+{"schemas": ["urn:ietf:params:scim:schemas:core:2.0:Group"], "displayName": "Admins", "externalId": "g-1", "members": [{"value": "0f8fad5b-d9cb-469f-a165-70867728950e"}]}

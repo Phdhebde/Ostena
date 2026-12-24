@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE scim_token SET expires_at = LEAST(expires_at, $2)\n         WHERE client_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8a46d7f868a7eb94411e6e44283c5e63c45e4a732f03103c84a9ca3069cde24a"
+}

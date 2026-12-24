@@ -29,6 +29,7 @@ members = [
     "crates/ostena-radius",
     "crates/ostena-core",
     "crates/ostena-vault",
+    "crates/ostena-pair",
     "crates/ostena-cli",
     "xtask",
 ]
@@ -54,6 +55,7 @@ ostena-grant = { path = "crates/ostena-grant" }
 ostena-kerberos = { path = "crates/ostena-kerberos" }
 ostena-radius = { path = "crates/ostena-radius" }
 ostena-ldap = { path = "crates/ostena-ldap" }
+ostena-pair = { path = "crates/ostena-pair" }
 ostena-platform = { path = "crates/ostena-platform" }
 ostena-policy = { path = "crates/ostena-policy" }
 ostena-rdp = { path = "crates/ostena-rdp" }

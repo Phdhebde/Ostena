@@ -886,6 +886,86 @@ pub(crate) fn resource_display_name(
     }))
 }
 
+/// `ostena core resource farm add`.
+pub(crate) fn farm_add(
+    path: &Path,
+    resource: &str,
+    member: &str,
+    certificate_sha256: Option<&str>,
+    replace: bool,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed =
+            inventory::set_farm_member(&pool, resource, member, certificate_sha256, replace)
+                .await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource farm remove`.
+pub(crate) fn farm_remove(path: &Path, resource: &str, member: &str) -> ExitCode {
+    use inventory::FarmRemoval;
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        Ok(
+            match inventory::remove_farm_member(&pool, resource, member).await? {
+                FarmRemoval::Absent => "déjà absent".into(),
+                FarmRemoval::Removed => String::new(),
+                FarmRemoval::Last => format!(
+                    "dernier membre retiré : « {resource} » n'a plus de ferme, ses redirections \
+                     sont refusées"
+                ),
+            },
+        )
+    }))
+}
+
+/// `ostena core resource farm load-balance-info`.
+pub(crate) fn farm_load_balance_info(path: &Path, resource: &str, info: Option<&str>) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed = inventory::set_load_balance_info(&pool, resource, info).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource farm list`: one line per host.
+pub(crate) fn farm_list(path: &Path, resource: Option<&str>) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async move |pool| {
+            inventory::list_farms(&pool, resource).await
+        })
+        .map(|farms| {
+            let mut out =
+                String::from("ressource\tmembre\tport\tempreinte\tinformation de répartition");
+            for farm in farms {
+                for member in &farm.members {
+                    let _ = write!(
+                        out,
+                        "\n{}\t{}\t{}\t{}\t{}",
+                        farm.resource,
+                        member.name,
+                        farm.port,
+                        member.certificate_sha256.as_deref().unwrap_or("pki"),
+                        farm.load_balance_info.as_deref().unwrap_or("-"),
+                    );
+                }
+            }
+            out
+        }),
+    )
+}
+
 /// `ostena core account-group create`: prints the group identifier.
 pub(crate) fn account_group_create(path: &Path, name: &str) -> ExitCode {
     init_admin_logging(path);

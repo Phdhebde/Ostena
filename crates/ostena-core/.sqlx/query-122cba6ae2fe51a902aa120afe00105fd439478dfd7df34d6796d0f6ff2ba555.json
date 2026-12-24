@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", name, display_name, state, source, external_id,\n                  directory_dn, directory_disabled, synced_at,\n                  extract(epoch FROM created_at)::bigint AS \"created_at!\",\n                  extract(epoch FROM disabled_at)::bigint AS disabled_at\n           FROM app_user WHERE name = $1 AND erased_at IS NULL",
+  "query": "SELECT id::text AS \"id!\", name, display_name, state, source, external_id,\n                  directory_dn, directory_disabled, synced_at,\n                  extract(epoch FROM created_at)::bigint AS \"created_at!\",\n                  extract(epoch FROM disabled_at)::bigint AS disabled_at,\n                  s.user_name AS \"scim_user_name?\", s.departed_at, s.deleted_at\n           FROM app_user LEFT JOIN scim_user s ON s.user_id = id\n           WHERE name = $1 AND erased_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -108,6 +108,39 @@
         "name": "disabled_at",
         "type_info": "Int8",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "scim_user_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "scim_user",
+            "name": "user_name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "departed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "scim_user",
+            "name": "departed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "deleted_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "scim_user",
+            "name": "deleted_at"
+          }
+        }
       }
     ],
     "parameters": {
@@ -126,8 +159,11 @@
       false,
       true,
       null,
-      null
+      null,
+      true,
+      true,
+      true
     ]
   },
-  "hash": "73658063a1deac4f39e361bd16a04a5031382c26b1e83d1fedccf2c3bf9288f2"
+  "hash": "122cba6ae2fe51a902aa120afe00105fd439478dfd7df34d6796d0f6ff2ba555"
 }

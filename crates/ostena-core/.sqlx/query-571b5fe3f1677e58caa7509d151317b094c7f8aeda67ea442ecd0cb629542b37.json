@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scim_client (id, name, source, addresses, created_by)\n         VALUES ($1::text::uuid, $2, $3, $4, $5)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "571b5fe3f1677e58caa7509d151317b094c7f8aeda67ea442ecd0cb629542b37"
+}

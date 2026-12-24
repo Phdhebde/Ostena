@@ -216,6 +216,9 @@ pub struct Ended {
     pub bytes_to_target: u64,
     /// Bytes received from the target.
     pub bytes_from_target: u64,
+    /// RDP: the member of the farm the target redirected the session to
+    /// (ADR-0042).
+    pub redirected_to: Option<String>,
 }
 
 /// What serves browser sessions on the agent: the protocol drivers that
@@ -243,6 +246,7 @@ impl BrowserDriver for NoDriver {
             reason: "protocole non servi dans le navigateur".into(),
             bytes_to_target: 0,
             bytes_from_target: 0,
+            redirected_to: None,
         })
     }
 }
@@ -305,11 +309,12 @@ pub async fn serve<S: ReplayStore, D: BrowserDriver>(
         ended.reason
     );
     gateway
-        .report_closed(
+        .report_closed_on(
             session_id,
             ended.reason,
             ended.bytes_to_target,
             ended.bytes_from_target,
+            ended.redirected_to.as_deref(),
         )
         .await;
 }

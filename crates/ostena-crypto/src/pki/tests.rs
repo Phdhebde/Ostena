@@ -132,6 +132,24 @@ fn invalid_server_names_are_refused() {
 }
 
 #[test]
+fn a_pair_certificate_carries_a_reserved_name_only() {
+    let pki = TestPki::new("t").unwrap();
+    let cert = pki.root.sign_pair(&key(), "bastion-a", validity()).unwrap();
+    let needle = b"bastion-a.pair.ostena.invalid";
+    assert!(cert.windows(needle.len()).any(|w| w == needle));
+    let long = "a".repeat(41);
+    for node in ["", "A", "a.b", "-a", "a-", "a_b", "é", long.as_str()] {
+        assert!(
+            matches!(
+                pki.root.sign_pair(&key(), node, validity()),
+                Err(PkiError::Name(_))
+            ),
+            "{node}"
+        );
+    }
+}
+
+#[test]
 fn a_wildcard_names_one_label_of_the_web_applications() {
     let pki = TestPki::new("t").unwrap();
     let cert = pki

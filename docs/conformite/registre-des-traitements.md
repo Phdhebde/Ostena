@@ -42,7 +42,7 @@ Exclusions à inscrire dans la fiche et la charte : le dispositif n'a pas pour f
 
 Détail champ par champ : [inventaire](inventaire-des-donnees.md).
 
-- identification : identifiant de connexion, nom d'affichage, identifiant interne, identifiant dans l'annuaire ou chez le fournisseur d'identité, DN ;
+- identification : identifiant de connexion, nom d'affichage, identifiant interne, identifiant dans l'annuaire ou chez le fournisseur d'identité, nom annoncé par SCIM (`userName`, souvent une adresse de courriel), DN ;
 - authentification : empreinte de mot de passe, secret TOTP chiffré, clés publiques WebAuthn, historique d'échecs et de verrouillage ;
 - vie professionnelle : rôles, groupes, droits, demandes d'accès et motifs ;
 - connexion : adresses IP des postes, dates et durées des sessions, cibles et comptes utilisés, volumes échangés ;

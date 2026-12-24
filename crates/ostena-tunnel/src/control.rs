@@ -78,6 +78,12 @@ pub enum AgentMessage {
         /// When it ended, Unix seconds (clock of the agent): the report may
         /// arrive later.
         closed_at: u64,
+        /// RDP: the member of the farm the target redirected the session
+        /// to, where it lived (ADR-0042). Absent otherwise, and from an
+        /// older agent; an older core, which has no farm to redirect in,
+        /// never receives it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redirected_to: Option<String>,
     },
     /// Reports dropped because the queue of the agent was full, or lost
     /// with an unreadable queue file (ADR-0012).
@@ -450,7 +456,7 @@ fn pem_certificates(certificate: &str, max: usize) -> Result<(), TunnelError> {
 }
 
 /// A DNS name: labels of letters, digits and dashes, at most 253 bytes.
-fn dns_name(value: &str) -> Result<(), TunnelError> {
+pub(crate) fn dns_name(value: &str) -> Result<(), TunnelError> {
     let valid = !value.is_empty()
         && value.len() <= 253
         && value.split('.').all(|l| {
@@ -546,10 +552,14 @@ impl AgentMessage {
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::SessionClosed {
-                session_id, reason, ..
+                session_id,
+                reason,
+                redirected_to,
+                ..
             } => {
                 uuid("session_id", session_id)?;
-                text("reason", reason, 128)
+                text("reason", reason, 128)?;
+                redirected_to.as_deref().map_or(Ok(()), dns_name)
             }
             Self::Renew { request } => {
                 if request.len() > 1024 || URL_SAFE_NO_PAD.decode(request).is_err() {
@@ -655,6 +665,50 @@ pub struct RdpTargetParams {
     pub width: u16,
     /// Desktop height.
     pub height: u16,
+    /// The farm behind the target (ADR-0042), when the inventory declares
+    /// one: an agent older than it refuses the session (`RDP-E017`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub farm: Option<RdpFarmParams>,
+}
+
+/// Most hosts in a farm (ADR-0042): with their names and fingerprints,
+/// they fit in [`MAX_RDP_PARAMS`].
+pub const MAX_FARM_MEMBERS: usize = 64;
+/// Longest load balancing information, in bytes: the routing token of an
+/// X.224 connection request.
+pub const MAX_LOAD_BALANCE_INFO: usize = 238;
+
+/// Whether the driver of the agent can present `info` as a routing token:
+/// 1 to [`MAX_LOAD_BALANCE_INFO`] printable ASCII characters.
+#[must_use]
+pub fn is_load_balance_info(info: &str) -> bool {
+    !info.is_empty()
+        && info.len() <= MAX_LOAD_BALANCE_INFO
+        && info.bytes().all(|b| (0x20..=0x7E).contains(&b))
+}
+
+/// The hosts a redirection of the target may lead to (ADR-0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpFarmParams {
+    /// The declared members, 1 to [`MAX_FARM_MEMBERS`], on the port of the
+    /// target.
+    pub members: Vec<RdpFarmMemberParams>,
+    /// Presented in the first connection, for a broker of several
+    /// collections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_balance_info: Option<String>,
+}
+
+/// One host of a farm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpFarmMemberParams {
+    /// Its DNS name.
+    pub name: String,
+    /// Pinned SHA-256 of its DER certificate, lower-case hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
 }
 
 impl RdpTargetParams {

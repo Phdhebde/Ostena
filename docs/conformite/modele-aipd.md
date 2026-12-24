@@ -20,7 +20,7 @@
 
 **Cycle de vie** :
 
-1. **Collecte** : création du compte (administrateur, ou synchronisation d'un annuaire LDAPS, ou première connexion par un fournisseur OIDC/SAML) ; connexion (`ostena login` ou portail), avec l'adresse du poste ; demande d'accès éventuelle, avec motif ; ouverture de session par l'agent passerelle.
+1. **Collecte** : création du compte (administrateur, ou synchronisation d'un annuaire LDAPS, ou première connexion par un fournisseur OIDC/SAML, ou annonce SCIM de ce fournisseur) ; connexion (`ostena login` ou portail), avec l'adresse du poste ; demande d'accès éventuelle, avec motif ; ouverture de session par l'agent passerelle.
 2. **Enregistrement** : l'agent capte l'écran (RDP, VNC), la sortie du terminal (SSH) ou le journal des requêtes (web) et l'envoie au core par le tunnel mTLS, sans rien écrire sur son disque ; le core chiffre et écrit le fichier en ajout seul, puis le scelle dans la chaîne d'audit.
 3. **Consultation** : la personne rejoue ses propres sessions ; le rôle `audit` rejoue toute session (motif obligatoire pour celle d'autrui, tracé dans `recording.viewed`) et lit la chaîne.
 4. **Copies** : export SIEM au fil de l'eau ; exports de la chaîne et des époques ; export par personne ; sauvegardes.

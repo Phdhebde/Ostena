@@ -1,7 +1,8 @@
 # ADR-0041 : Haute disponibilité, paire de nœuds core
 
 - **Statut** : Proposé
-  - PR 5 du [plan M4](../plan-m4.md) (lot L15, exigence NF-04) : essai et décision. Aucun code.
+  - PR 5 du [plan M4](../plan-m4.md) (lot L15, exigence NF-04) : essai et décision.
+  - PR 12a (`pair-relay`), 2026-12-23 : relais, `[pair]`, certificats de paire, transfert des clés, préparation de PostgreSQL et mode « seul » livrés ; voir [État après la PR 12a](#état-après-la-pr-12a). **Aucune bascule n'est livrée**, ni automatique, ni par commande.
   - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
@@ -263,8 +264,8 @@ Sans section `[pair]`, rien ne change : ni relais, ni second compte, ni écouteu
 
 | PR | Contenu |
 |---|---|
-| **12a** | crate du relais, `[pair]`, certificats de paire, `ostena core pair init, status, solo, promote, rejoin`, transfert des clés |
-| **12b** | rôle actif ou passif du core, barrière d'activation, mandat, arrêt à la perte du rôle, `access.session_closed` accordant |
+| **12a** | crate du relais, `[pair]`, certificats de paire, `ostena core pair init, status, solo`, transfert des clés |
+| **12b** | `ostena core pair promote` et `rejoin`, rôle actif ou passif du core, barrière d'activation, mandat, arrêt à la perte du rôle, `access.session_closed` accordant |
 | **12c** | listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages |
 | **12d** | témoin : version choisie, paquet, réglages contrôlés ; laboratoire à trois nœuds ; essais de partition en CI |
 | **13a** | copie des enregistrements avant l'accusé, rattrapage, purge sur les deux nœuds |
@@ -274,6 +275,28 @@ Sans section `[pair]`, rien ne change : ni relais, ni second compte, ni écouteu
 | **22** | mise à jour ordonnée d'une paire, retour arrière, en plus du manifeste signé |
 
 Sans la PR 13, une bascule coupe encore toutes les sessions : la PR 12 seule ne tient que « aucun enregistrement acquitté perdu » et « une seule chaîne ».
+
+### État après la PR 12a
+
+**Livré.**
+
+- Crate `ostena-pair`, sans SQL : le relais (`ostena pair run`) et l'enveloppe des clés. Le SQL est dans `ostena_core::pair`.
+- Protocole : ALPN `ostena-pair/1`, un octet de destination (`0x01` réplication ; `0x02` témoin et `0x03` enregistrements réservés, refusés), un octet de réponse (accepté, refusé, indisponible, occupé), puis les octets de PostgreSQL. Au plus 32 poignées de main à la fois, 8 par source, 10 s chacune ; 2 à 16 connexions relayées par sens ; tampons fixes de 32 Kio, avec contre-pression ; 300 s sans aucun octet ferment une connexion.
+- Certificats : `ostena ca pair sign`, signés directement par la racine, au nom réservé `<nœud>.pair.ostena.invalid`. Un certificat de paire ne peut donc pas passer pour le core auprès d'un agent. La racine **et** l'empreinte sont exigées, dans les deux sens.
+- Sockets locaux : celui de la réplication n'accepte que le compte de PostgreSQL, et le relais vérifie que c'est bien ce compte qui sert le socket de la base. PostgreSQL vérifie le relais par `requirepeer`. Un second socket donne l'état du lien : la clé de paire n'est lisible que du relais.
+- `ostena core pair init` règle PostgreSQL mais ne touche jamais à `pg_hba.conf` ni à `pg_ident.conf` : il les contrôle et dit quelles lignes manquent.
+- `ostena core pair solo` refuse si la réplique suit ou si son PostgreSQL répond encore, puis demande de taper le nom de l'autre nœud. `solo --end` exige de nouveau la réplique, une fois qu'elle suit. **Une paire naît « seule »** : la même commande l'active après la première copie.
+- Événements `core.pair_solo`, `core.pair_restored`, `core.pair_keys_exported`. Le dernier est écrit avant l'enveloppe. Les deux premiers suivent le changement : `core.pair_solo` ne peut pas être acquitté avant lui, et `core.pair_restored` est la première écriture confirmée par les deux nœuds.
+- Codes : `CFG-V029`, `CFG-P039`, `PAIR-E001` (démarrage), `PAIR-E002` (écoute), `PAIR-E003` (relais local injoignable), `PAIR-E004` (transfert des clés refusé).
+
+**Attend la PR 12b, et pourquoi.**
+
+- `promote` et `rejoin` : les commandes n'existent pas. Sans verrou d'activation ni mandat, un ancien actif relancé reprendrait les agents, et `promote` donnerait l'illusion d'une garde qu'il n'a pas. Le guide décrit la promotion manuelle, avec ses conditions.
+- Le core ne connaît pas encore son rôle : `ostena-core.service` reste **désactivé** sur la réplique, à la main.
+- `core pair status` ne montre ni mandat, ni écarts de clés et de configuration (`pair.mismatch`), ni retard des enregistrements. `pair.replication_stalled` et `GET /api/v1/health` ne sont pas livrés non plus.
+- Rien n'empêche encore de promouvoir une réplique laissée en arrière par un passage « seul » : la commande l'annonce, la chaîne du primaire le garde, l'opérateur doit le savoir.
+
+**Vérifié** par `crates/ostena-cli/tests/pair.rs`, avec deux PostgreSQL 16 et le vrai binaire : copie puis réplication synchrone par les deux relais, relais tué puis relancé, certificat de la même racine mais non nommé refusé, aucun marqueur en clair sur le réseau, `kill -9` du primaire et de son relais sous charge puis promotion manuelle. Les deux nœuds sont sur la même machine : ni coupure de courant, ni latence de réseau, ni les partitions des essais ci-dessous.
 
 ## Essais exigés
 

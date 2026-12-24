@@ -236,6 +236,7 @@ impl BrowserDriver for Lifeline {
             reason: "fin de la ligne de vie".into(),
             bytes_to_target: 0,
             bytes_from_target: 0,
+            redirected_to: None,
         }
     }
 }

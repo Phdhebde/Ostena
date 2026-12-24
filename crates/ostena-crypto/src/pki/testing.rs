@@ -99,6 +99,17 @@ impl TestPki {
         Identity::new(vec![cert], pkcs8).map_err(|_| PkiError::Issuance)
     }
 
+    /// The identity of the relay of the pair node `node` (ADR-0041).
+    ///
+    /// # Errors
+    ///
+    /// If a key or a certificate cannot be produced.
+    pub fn pair(&self, node: &str, validity: Validity) -> Result<Identity, PkiError> {
+        let (key, pkcs8) = p256::SigningKey::generate().map_err(|_| PkiError::Issuance)?;
+        let cert = self.root.sign_pair(&key.verifying_key(), node, validity)?;
+        Identity::new(vec![cert], pkcs8).map_err(|_| PkiError::Issuance)
+    }
+
     /// An agent identity of `group`, issued by the issuing CA.
     ///
     /// # Errors

@@ -60,7 +60,7 @@ Celles de M3, avec ce que M3 a appris :
 | 4 | `policy-history` | L11 | Historique des droits et commande « qui avait le droit à cet instant ? », comparée en test à une reconstitution depuis l'audit. | 0040 | — | en revue |
 | 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | en revue |
 | 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | en revue (driver seul) |
-| 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | à faire |
+| 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | en revue |
 
 ### Vague 2 : coffre, accès dans le temps, deux nœuds
 
@@ -72,8 +72,8 @@ Celles de M3, avec ce que M3 a appris :
 | 9 | `vault-release` | L12 | Libération pour une session (RDP, VNC, applications web) sur présentation du grant ; effacement après l'authentification ; les quatre refus du critère 1 ; rapprochement des deux journaux. | 0038 | 8 | à faire |
 | 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | à faire |
 | 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | à faire |
-| 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair`, transfert des clés. | 0041 | 5 | à faire |
-| 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Fini et essayé sans témoin. | 0041 | 12a | à faire |
+| 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair init`, `status` et `solo`, transfert des clés. Aucune bascule encore. | 0041 | 5 | en revue |
+| 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Commandes `ostena core pair promote` et `rejoin`. Fini et essayé sans témoin. | 0041 | 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair init`, `status` et `solo`, transfert des clés. Aucune bascule encore. | 0041 | 5 | en revue |
 | 12c | `agent-addresses` | L15 | Listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages du tunnel. | 0041 | 12b | à faire |
 | 12d | `pair-witness` | L15 | Bascule automatique par un témoin, isolée dans un seul module et remplaçable ; laboratoire à trois nœuds, partitions réseau en CI. | 0041 | 12b | à faire |
 | 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | à faire |
@@ -81,7 +81,7 @@ Celles de M3, avec ce que M3 a appris :
 | 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | à faire |
 | 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | à faire |
 | 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | à faire |
-| 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | à faire |
+| 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | en revue |
 | 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | à faire |
 | 18 | `rds-licences` | L13 | Licence d'accès conservée et présentée à la connexion suivante, par ferme ; ferme du laboratoire (Broker, deux hôtes, serveur de licences). | 0042 | 6b | à faire |
 

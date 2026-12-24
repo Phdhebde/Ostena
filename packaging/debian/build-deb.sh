@@ -5,7 +5,8 @@
 #   ostena        the binary, shared by the roles (ADR-0032)
 #   ostena-agent  the gateway agent: system user, service set up by the
 #                 binary (ADR-0024)
-#   ostena-core   the core: system users, hardened unit, example
+#   ostena-core   the core: system users, hardened units (the one of a
+#                 pair of nodes stays disabled, ADR-0041), example
 #                 configuration (ADR-0032)
 #
 #   packaging/debian/build-deb.sh <ostena (x86_64 musl)> <output directory>
@@ -69,6 +70,7 @@ install -d -m 0755 "$work/ostena-agent/usr"
 build ostena-agent "$here/agent"
 
 install -d -m 0755 "$work/ostena-core/usr/lib/systemd/system" "$work/ostena-core/usr/share/ostena"
-install -m 0644 "$here/core/ostena-core.service" "$work/ostena-core/usr/lib/systemd/system/"
+install -m 0644 "$here/core/ostena-core.service" "$here/core/ostena-pair.service" \
+    "$work/ostena-core/usr/lib/systemd/system/"
 install -m 0644 "$here/core/core.toml.example" "$work/ostena-core/usr/share/ostena/"
 build ostena-core "$here/core"

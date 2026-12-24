@@ -62,6 +62,22 @@ fn fit_reason(reason: &str) -> String {
     }
     out
 }
+
+/// The host as the core accepts it. The driver only reports the name of a
+/// declared member, so another text is a defect: it is logged and left out,
+/// since the core would close the tunnel at every resend of the report.
+pub(crate) fn fit_host(host: &str) -> Option<String> {
+    if crate::control::dns_name(host).is_ok() {
+        return Some(host.to_owned());
+    }
+    tracing::error!(
+        event = "agent.report_host_invalid",
+        host = ?host.chars().take(64).collect::<String>(),
+        "hôte final de la session illisible, omis du bilan"
+    );
+    None
+}
+
 /// Associated data of the envelope: the format of the file.
 const AAD: &[u8] = b"ostena-report-queue-v1";
 
@@ -81,6 +97,12 @@ pub struct Report {
     pub bytes_from_target: u64,
     /// When it ended, Unix seconds.
     pub closed_at: u64,
+    /// The member of the farm the session lived on (ADR-0042). A queue
+    /// written before this field existed is read without it; a report
+    /// without redirection is written as before, so that an older agent
+    /// still reads the queue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub redirected_to: Option<String>,
 }
 
 /// Reports dropped, not yet acknowledged by the core.
@@ -284,13 +306,15 @@ impl ReportQueue {
         }
     }
 
-    /// Queues the report of a session that ended now.
+    /// Queues the report of a session that ended now, on the host
+    /// `redirected_to` of a farm if the target redirected it (ADR-0042).
     pub fn push(
         &self,
         session_id: Uuid,
         reason: &str,
         bytes_to_target: u64,
         bytes_from_target: u64,
+        redirected_to: Option<&str>,
     ) -> Pushed {
         let now = now_secs();
         let Ok(id) = new_id() else {
@@ -307,6 +331,7 @@ impl ReportQueue {
                 bytes_to_target,
                 bytes_from_target,
                 closed_at: now,
+                redirected_to: redirected_to.and_then(fit_host),
             });
             Pushed::Queued
         } else {
@@ -422,6 +447,7 @@ impl ReportQueue {
                     bytes_to_target: report.bytes_to_target,
                     bytes_from_target: report.bytes_from_target,
                     closed_at: report.closed_at,
+                    redirected_to: report.redirected_to.clone(),
                 });
             }
         }

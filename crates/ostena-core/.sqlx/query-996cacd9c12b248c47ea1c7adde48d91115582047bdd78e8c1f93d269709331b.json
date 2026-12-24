@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.name AS resource, r.rdp_port, r.rdp_load_balance_info,\n                  m.name AS member, m.certificate_sha256\n           FROM rdp_farm_member m JOIN resource r ON r.id = m.resource_id\n           WHERE r.disabled_at IS NULL AND ($1::text IS NULL OR r.name = $1)\n           ORDER BY r.name, m.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rdp_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_port"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rdp_load_balance_info",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_load_balance_info"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "member",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "rdp_farm_member",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "certificate_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "rdp_farm_member",
+            "name": "certificate_sha256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "996cacd9c12b248c47ea1c7adde48d91115582047bdd78e8c1f93d269709331b"
+}

@@ -173,6 +173,7 @@ fn ended(reason: impl Into<String>, bytes: u64) -> Ended {
         reason: reason.into(),
         bytes_to_target: 0,
         bytes_from_target: bytes,
+        redirected_to: None,
     }
 }
 
