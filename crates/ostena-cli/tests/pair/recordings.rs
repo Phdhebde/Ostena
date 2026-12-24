@@ -15,6 +15,9 @@ use super::*;
 
 #[path = "desktops.rs"]
 mod desktops;
+#[cfg(all(feature = "ssh", feature = "vnc", feature = "web"))]
+#[path = "handover.rs"]
+mod handover;
 
 const LINKED: &str = "\"pair.recordings_linked\"";
 

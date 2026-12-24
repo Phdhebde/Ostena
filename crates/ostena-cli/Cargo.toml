@@ -115,6 +115,9 @@ ostena-recorder.workspace = true
 # the test plays the browser (WebSocket). Workspace crate, linked by
 # ostena-core.
 ostena-ws = { workspace = true, features = ["client"] }
+# The sessions of the portal across two nodes (`pair`): the test plays the
+# page with the very client of the portal. Workspace crate, test only.
+ostena-web-client = { path = "../ostena-web-client" }
 
 # The RDP sessions of the portal through the real agent (`agent_rdp`):
 # the test plays the browser (frames) and reads the recording received by
