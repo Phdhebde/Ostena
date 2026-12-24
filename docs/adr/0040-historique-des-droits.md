@@ -3,7 +3,8 @@
 - **Statut** : Proposé
   - PR 4 du [plan M4](../plan-m4.md) (lot L11) : table `access_history`, `ostena audit access-at`, `access_history.read`, migration 35.
   - PR 16 : SCIM 2.0 entrant, section 9
-  - À venir, qui s'appuient sur elle : PR 17 (recertification, droits dormants), PR 23 (pseudonymes). Rien n'en existe aujourd'hui ; la section 8 dit ce qu'elles trouvent.
+  - PR 17 : revue des droits et droits dormants, section 10, migration 39
+  - À venir, qui s'appuie sur elle : PR 23 (pseudonymes). Rien n'en existe aujourd'hui ; la section 8 dit ce qu'elle trouve.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0022 (PDP et rôles), ADR-0012 (chaîne d'audit), ADR-0033 (conservation et effacement), ADR-0039 (approbations)
 
@@ -105,8 +106,8 @@ Le coût est celui de la compilation de toute la politique d'alors, quelle que s
 
 ### 8. Ce que trouvent les PR suivantes
 
-- **Recertification (PR 17)** : la liste à confirmer est la réponse à « qui avait accès » à la date d'ouverture de la campagne, figée par construction même si la campagne dure des semaines. Il reste à enregistrer les décisions. Un droit non confirmé se révoque comme aujourd'hui, et l'historique le montre.
-- **Droits dormants (PR 17)** : l'historique dit depuis quand une personne a un accès, `access_session` et la chaîne disent quand elle s'en est servie. **Manque** : la date de dernière utilisation par droit au-delà de `sessions_days`, à ajouter là-bas.
+- **Recertification (PR 17)** : la liste à confirmer est la réponse à « qui avait accès » à l'ouverture de la campagne. Section 10.
+- **Droits dormants (PR 17)** : l'historique dit depuis quand une personne a un accès ; la date de dernière utilisation, gardée au-delà de `sessions_days`, est ajoutée par la section 10.
 - **SCIM (PR 16)** : un départ, un retour, un changement de groupe passent par les mêmes tables ; les déclencheurs les historisent sans code de plus. Section 9.
 - **Pseudonymes (PR 23)** : la table ne contient que des UUID ; les noms sont résolus à l'affichage.
 
@@ -144,12 +145,57 @@ Dès qu'une personne est annoncée, **SCIM seul** la nomme, l'active et choisit 
 
 **Limites.** Avec Entra ID en OIDC, `sub` est propre à l'application et SCIM ne le connaît pas : la correspondance exige SAML avec un NameID persistant égal à l'`externalId`, ou une option à venir qui lirait `oid`. Aucun essai n'a été fait contre un fournisseur réel : les formes viennent de leur documentation publique. La session du portail d'une personne qui perd son dernier groupe reste ouverte, sans aucun accès.
 
+### 10. Revue des droits et droits dormants
+
+Un droit donné reste : la personne change d'équipe, le projet finit, la règle demeure. Deux réponses : des **campagnes**, où un relecteur confirme ou retire chaque droit, et la détection des droits dont **personne ne se sert**.
+
+**L'unité est une personne sous une règle** d'autorisation (ou un droit direct de l'ADR-0014). Demander « cette règle est-elle encore utile ? » cacherait dix personnes derrière un groupe. Les règles nées d'une approbation, 12 h au plus, ne sont pas revues. Les rôles d'administration ne sont pas des droits : aucune campagne n'y touche.
+
+**Un retrait est une suspension** (`right_suspension`) : la règle cesse de valoir pour cette personne, et pour elle seule. Le PDP la lit et refuse comme sans règle (`POL-E001`). La règle vaut toujours pour les autres, les groupes ne changent pas, une autre règle ou une approbation donne encore l'accès. Supprimer la ligne rend le droit. L'historique (section 1) en garde la période, donc « qui avait accès » en tient compte. La suspension dure autant que la règle : quitter puis rejoindre le groupe ne l'efface pas.
+
+**Ouverture.** Par un administrateur (portail, `ostena core review open`) ou aux dates de `[[core.rights_review.campaign]]`. Portée : tout, un groupe de comptes, ou un groupe d'utilisateurs ; une seule campagne à la fois par portée. La liste est la réponse à « qui avait accès » au début de la seconde d'ouverture (section 4), écrite dans la transaction qui ouvre. Un déclencheur refuse ensuite d'y ajouter ou d'en retirer une ligne : ce qui est accordé pendant la campagne attend la suivante.
+
+**Relecteurs.** Le rôle `policy`, qui accorde déjà les droits, et dans la campagne les personnes nommées s'il y en a. Une contrainte de la base interdit de décider de son propre droit ; l'ouverture est refusée si un droit n'aurait aucun relecteur possible (`RVW-E005`). Une décision est écrite une fois, avec son auteur et son enregistrement d'audit. Un lot de décisions passe en entier ou pas du tout.
+
+**À l'échéance**, un droit non confirmé est suspendu. C'est le but de la revue, et le cas où une erreur coupe tout le monde. Les protections :
+
+| Risque | Protection |
+|---|---|
+| personne n'a vu la campagne | annoncée à mi-parcours, 7 jours et 24 h avant (audit, journal, portail des relecteurs) |
+| personne n'a répondu, ou trop peu | échéance repoussée **une fois** de `grace_days` (7) si aucune décision n'est prise, si plus de `postpone_percent` (20 %) des droits, et plus de 5, restent sans réponse, ou si la dernière semaine n'a jamais été annoncée (core arrêté) |
+| plus aucun administrateur ne peut entrer | si plus aucun compte actif du rôle `admin` ne gardait un droit, ceux des administrateurs concernés sont épargnés, et l'enregistrement le dit (`spared`) |
+| la coupure était une erreur | `ostena core suspended-right restore --campaign` rend d'un coup ce que l'échéance a suspendu ; ce qu'un relecteur a retiré le reste |
+
+Une seconde échéance sans réponse suspend : sans cela, ne rien faire suffirait à tout garder. Un droit confirmé entre-temps dans une autre campagne n'est pas suspendu. Une campagne entièrement décidée finit avant son échéance.
+
+**Coupure des sessions.** Rien de nouveau : la suspension change la version de la politique, le core redécide les sessions ouvertes et l'agent coupe après l'avertissement (ADR-0031).
+
+**Droits dormants.** `right_activity` garde, par personne et par règle, le **jour** de la dernière session, au-delà de `sessions_days` : ni heure, ni cible, ni nombre. Un déclencheur l'écrit à l'ouverture d'une session ; le service ne peut pas fixer cette date. Un droit sans session depuis `dormant_after_days` (90) est **signalé**. Une confirmation ou un rétablissement remet le compteur à zéro, et rien n'est dit dormant avant que les usages soient connus depuis assez longtemps. La **suspension** est désactivée par défaut ; `suspend_after_days` l'active, comptée depuis le signalement, à raison de 5 % des droits par 24 h au plus (5 au moins), derniers administrateurs épargnés. Un administrateur rétablit, sauf son propre droit depuis le portail.
+
+**Audit.** `recertification.*`, `right.confirmed`, `right.suspended`, `right.restored`, `right.dormant`. Le retrait par un relecteur est aussi un `right.suspended` : son acteur le distingue de ce que fait le core. Le retrait par un relecteur est protecteur ; une suspension par le core est accordante, donc sans enregistrement possible le droit reste (ADR-0012).
+
+**Conservation.** Une campagne et ses décisions partent `sessions_days` après leur fin ; la suspension reste avec la règle. L'effacement d'une personne retire tout ce qui la concerne ; ses décisions sur d'autres gardent son UUID. L'export d'une personne contient ses droits revus et suspendus ; il ne dit pas qui en a décidé et, pour les revues qu'elle a faites, donne seulement des nombres (ADR-0033).
+
+**Bornes.** 200 000 droits par campagne, 10 campagnes ouvertes, 90 jours au plus, 20 relecteurs nommés. Codes `RVW-E001` à `RVW-E013`.
+
+**Retour au schéma 38.** Le PDP précédent ne lit pas les suspensions : la migration descendante remplace chacune, encore en vigueur, par une interdiction équivalente pour cette personne. Un retour arrière ne rend donc aucun accès retiré. Campagnes, décisions et derniers usages sont perdus.
+
+**Limites.**
+
+- Les personnes concernées ne sont pas prévenues ; elles voient l'accès disparaître de leur catalogue.
+- Retirer un droit retire la règle entière pour la personne, même si elle dépasse la portée de la campagne.
+- Un droit couvert par une autre règle compte comme inutilisé : c'est celle qui a servi qui est datée.
+- Remplacer une règle par une autre crée un droit nouveau, sans suspension.
+- Les décisions se prennent au portail seulement : la ligne de commande n'identifie pas une personne.
+
 ## Preuve
 
 Le test `the_history_tells_what_the_audit_chain_tells` joue des changements aléatoires (comptes locaux et fédérés, groupes, rôles, droits, règles, interdictions, fuseaux, exigences, demandes approuvées, effacements) étalés sur plusieurs mois simulés, exporte la chaîne d'audit, reconstruit l'état depuis ce seul export, et compare les deux réponses pour toutes les personnes et toutes les ressources, juste avant, à, et entre les changements. Il a demandé trois champs absents de la chaîne (ADR-0012) : `valid_from` dans `right.granted` et `access_rule.created`, `ssh_host_sha256` dans `resource.created`. Les anciens enregistrements restent lisibles ; pour eux, le début de validité est l'heure de l'enregistrement.
 
 Limites du test : les deux côtés décident par le même PDP (vérifié ailleurs) ; ce qui est comparé est l'état reconstruit. Le temps simulé s'obtient en déplaçant les dates en base, et l'heure de chaque enregistrement est celle du changement qui l'a écrit. Les désactivations de ressources et de comptes cibles n'y sont pas : aucune commande ne les pose aujourd'hui.
 **SCIM** (`crates/ostena-core/tests/scim.rs`, HTTPS et PostgreSQL) : isolement entre sources, jetons, seuil des départs, connexions d'une personne annoncée. Le délai est mesuré avec le vrai core, un lien d'agent et son gestionnaire de sessions dans un même processus : 53 ms après `active: false`, 25,1 s après un retrait de groupe avec l'avertissement le plus long.
+
+**Revue** (`crates/ostena-core/tests/review.rs`, PostgreSQL) : liste figée pendant que les droits changent, décision unique sous concurrence, report, administrateurs épargnés, rétablissement, droits dormants, purge et effacement. Le test de l'historique ci-dessus joue aussi des suspensions et des rétablissements. Les dates (`periods.rs`) ont des tests de propriétés.
 
 ## Conséquences
 
@@ -159,9 +205,12 @@ Limites du test : les deux côtés décident par le même PDP (vérifié ailleur
 - Les droits et règles d'un administrateur, révoqués depuis longtemps, ne sont toujours pas purgés (ADR-0033) ; ils restent invisibles des réponses avant `known_since`.
 - La migration descendante perd l'historique.
 - Le fournisseur d'identité peut désormais couper des accès : son jeton est un secret d'exploitation, borné par la source et le seuil.
+- Un droit que personne ne confirme finit par être suspendu : ouvrir une campagne engage à y répondre.
 
 ## Écarté
 
+- **Retirer un droit en révoquant la règle** : coupe toutes les autres personnes du groupe. **En sortant la personne du groupe** : sa source l'y remet, et elle perd aussi d'autres accès. **Par une interdiction** : elle bloquerait aussi les approbations.
+- **Ne rien couper à l'échéance** : la campagne ne serait qu'un rapport.
 - **Rejouer la chaîne à chaque question** : coût proportionnel à toute la vie du bastion, et réponse impossible après le retrait d'une époque.
 - **Copier chaque état dans une table d'historique** (périodes ouvertes comprises), ou une photo quotidienne de la politique : deux sources pour le présent ; une photo rate ce qui se passe entre deux.
 - **Tables temporelles par une extension PostgreSQL** : une dépendance de plus à installer hors ligne chez l'exploitant.

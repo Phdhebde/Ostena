@@ -8,6 +8,7 @@
   - Amendement du 2026-12-22 (R11, décision du mainteneur du projet) : effacement des comptes (§ 7), `accounts_days`, `ostena core user erase`, facteurs supprimés à la désactivation, `user.erased`, `user.factors_erased`, `CFG-W002`, migration 31.
   - Amendement du 2026-12-23 (jalon M4, PR 3, ADR-0039) : approbations et ticket d'une demande (§ 4, 5 et 7), migration 34.
   - Amendement du 2026-12-23 (jalon M4, PR 4, ADR-0040) : historique des droits (§ 4 et 7), migration 35.
+  - Amendement du 2026-12-24 (jalon M4, PR 17, ADR-0040, section 10) : campagnes de revue et derniers usages (§ 4 et 7), migration 39.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit, stockage en ajout seul), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP)
 
@@ -72,7 +73,8 @@ Dans la même passe, par lots, avec le même verrou, et `retention.purged` (acco
 2. les **grants** échus avant la limite qui n'ont pas (ou plus) de session ;
 3. les **sessions de connexion** échues avant la limite qui n'ont plus de grant, avec leur session du portail (`web_session`) et leurs flux de fournisseur d'identité ;
 4. les **demandes d'accès** (`access_request`, ADR-0031) terminées avant la limite, avec leurs motifs, leur numéro de ticket, toutes leurs approbations (`access_request_approval`, ADR-0039) et la règle née de la dernière. La fin est le refus, l'annulation, l'expiration ou, pour une demande approuvée, la fin de sa plage. Une demande reste tant qu'un grant émis sous sa règle existe : une session non purgée, ou gelée, garde ainsi le motif qui l'a permise ;
-5. l'**historique des droits** (`access_history`, ADR-0040) : son début avance à la limite, première instruction du lot, et la base supprime les appartenances, rôles, désactivations, fuseaux et exigences terminés avant (compteur `purged_history`). Il suit `sessions_days` parce que ses réponses citent les demandes et les règles du point 4, purgées à ce terme. La règle d'une approbation ne part jamais avant que l'historique ne couvre plus sa plage.
+5. l'**historique des droits** (`access_history`, ADR-0040) : son début avance à la limite, première instruction du lot, et la base supprime les appartenances, rôles, désactivations, fuseaux et exigences terminés avant (compteur `purged_history`). Il suit `sessions_days` parce que ses réponses citent les demandes et les règles du point 4, purgées à ce terme. La règle d'une approbation ne part jamais avant que l'historique ne couvre plus sa plage ;
+6. les **campagnes de revue** (`review_campaign`, ADR-0040, section 10) closes avant la limite, avec leurs listes et leurs décisions (compteur `purged_reviews`). Les suspensions qu'elles laissent restent avec la règle, comme le jour du dernier usage (`right_activity`).
 
 Une session d'accès dont l'enregistrement n'est pas encore purgé (`sessions_days` plus court que `recordings_days`, ou core sans `[core.ssh]` qui ne peut pas retirer le fichier) est gardée : la ligne est l'index du fichier.
 
@@ -114,6 +116,8 @@ Les 72 heures couvrent une fin de semaine. Pendant ce délai, le compte est inac
 La fiche vide n'existe que parce que des sessions, des grants ou des décisions encore gardés la désignent ; elle est supprimée dès que plus rien ne le fait (au plus tard avec `sessions_days`). Le nom est libre aussitôt : une personne de même nom reçoit un nouvel UUID, sans aucun lien avec l'ancien compte.
 
 **Historique des droits** (ADR-0040). Les groupes, rôles et désactivations passés de la personne partent dans la même transaction. Une réponse sur un instant antérieur signale que des personnes peuvent manquer, sans dire lesquelles.
+
+**Revue des droits** (ADR-0040, section 10). Les lignes de campagne, suspensions, derniers usages et signalements de la personne partent dans la même transaction. Ses décisions sur les droits d'autres personnes gardent son UUID jusqu'à la purge de la campagne ; sa fiche vide reste jusque-là. Un relecteur nommé effacé n'ouvre pas la campagne aux autres.
 
 **Refus.** Un compte n'est pas effacé :
 

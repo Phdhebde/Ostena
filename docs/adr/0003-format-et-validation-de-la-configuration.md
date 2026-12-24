@@ -28,6 +28,7 @@
 - **Révisé** : 2026-12-23 — `CFG-V029` et `CFG-P039`, section `[pair]` du relais entre deux nœuds core (ADR-0041, PR 12a) ; `CFG-P038` reste réservé par l'ADR-0038
 - **Révisé** : 2026-12-24 — `CFG-V030`, section `[core.scim]` (ADR-0040, section 9)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `vault.listen`, `[core.vault]` et `[agent.vault]` (ADR-0038, PR 8)
+- **Révisé** : 2026-12-24 — bornes de `[core.rights_review]` sous `CFG-V012` (ADR-0040, section 10)
 
 ## Contexte
 

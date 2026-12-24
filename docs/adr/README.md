@@ -42,6 +42,6 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0037](0037-parcours-du-portail-et-noms-affiches.md) | Parcours du portail et noms affichés | Accepté |
 | [0038](0038-coffre-fort.md) | Coffre-fort séparé | Proposé |
 | [0039](0039-approbations-multiples-et-tickets.md) | Approbations multiples et tickets | Proposé |
-| [0040](0040-historique-des-droits.md) | Historique des droits, départs automatiques par SCIM | Proposé |
+| [0040](0040-historique-des-droits.md) | Historique des droits, départs automatiques par SCIM, revue des droits | Proposé |
 | [0041](0041-haute-disponibilite.md) | Haute disponibilité | Proposé |
 | [0042](0042-fermes-rds.md) | Fermes RDS et redirection par le Connection Broker | Proposé |

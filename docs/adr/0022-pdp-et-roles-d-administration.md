@@ -7,6 +7,7 @@
   - PR 16a (ADR-0020) : catalogue de l'utilisateur pour le portail.
   - 2026-12-23 : fonctions des bureaux (migration `0033_desktop_functions`), voir « Fonctions des bureaux ».
   - 2026-12-23 : décisions sur un instant passé, par le même PDP (ADR-0040) : `decisions_of_user`, `decisions_on_account`. Sur `access_right`, le service ne modifie plus que la révocation (migration 35).
+  - 2026-12-24 : une règle suspendue pour une personne ne vaut plus pour elle (ADR-0040, section 10, migration 39). Le rôle `policy` revoit les droits, le rôle `admin` ouvre les campagnes et rétablit.
 - **Date** : 2026-11-26
 
 ## Contexte
