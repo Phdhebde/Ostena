@@ -1118,7 +1118,8 @@ fn a_transcript_lost_before_the_start_is_logged_as_lost() {
 }
 
 /// `ssh -tt` without `TERM` in its environment: the terminal is requested
-/// with an empty type, relayed as it is and recorded as `dumb`.
+/// with an empty type, relayed as it is and recorded as `dumb`. The client
+/// of Windows never leaves it empty: it says `xterm-256color` by itself.
 #[test]
 fn a_terminal_without_a_type_is_relayed() {
     let runtime = runtime();
@@ -1137,11 +1138,16 @@ fn a_terminal_without_a_type_is_relayed() {
     );
     assert!(out.status.success(), "{}", stderr(&out));
     let closed = wait_closed(&n, 1);
+    let recorded = if cfg!(windows) {
+        "xterm-256color"
+    } else {
+        "dumb"
+    };
     let frames = n.agent.authorizer.transcript(&closed[0].session_id);
     assert!(
         frames.iter().any(|f| matches!(
             &f.event,
-            ostena_recorder::Event::Start { term, cols, .. } if term == "dumb" && *cols > 0
+            ostena_recorder::Event::Start { term, cols, .. } if term == recorded && *cols > 0
         )),
         "{frames:?}"
     );
