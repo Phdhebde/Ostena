@@ -66,10 +66,22 @@ impl Link {
         link
     }
 
-    fn socket() -> TcpSocket {
-        let socket = TcpSocket::new_v4().unwrap();
-        socket.set_reuseaddr(true).unwrap();
-        socket
+    /// A socket bound to the port of this link. A process that another test
+    /// is starting holds a copy of the former listener until its `exec`.
+    async fn bound(&self) -> TcpSocket {
+        let start = Instant::now();
+        loop {
+            let socket = TcpSocket::new_v4().unwrap();
+            socket.set_reuseaddr(true).unwrap();
+            match socket.bind(self.address()) {
+                Ok(()) => return socket,
+                Err(e) if e.kind() == std::io::ErrorKind::AddrInUse => {
+                    assert!(start.elapsed() < WAIT, "{e}");
+                    tokio::time::sleep(Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("{e}"),
+            }
+        }
     }
 
     fn address(&self) -> std::net::SocketAddr {
@@ -86,8 +98,7 @@ impl Link {
 
     async fn open(&mut self) {
         self.close().await;
-        let socket = Self::socket();
-        socket.bind(self.address()).unwrap();
+        let socket = self.bound().await;
         let listener = socket.listen(64).unwrap();
         let to = self.to;
         self.tasks.push(tokio::spawn(async move {
@@ -114,14 +125,14 @@ impl Link {
     /// whose queue is full does the same.
     async fn silence(&mut self) {
         self.close().await;
-        let socket = Self::socket();
-        socket.bind(self.address()).unwrap();
+        let socket = self.bound().await;
         let listener = socket.listen(0).unwrap();
-        let filler = TcpStream::connect(self.address()).await.unwrap();
-        self.silent = vec![
-            listener.into_std().unwrap().into(),
-            filler.into_std().unwrap().into(),
-        ];
+        self.silent = vec![listener.into_std().unwrap().into()];
+        // A probe of the relay may have filled the queue first: as good.
+        let filler = TcpStream::connect(self.address());
+        if let Ok(filler) = tokio::time::timeout(Duration::from_secs(1), filler).await {
+            self.silent.push(filler.unwrap().into_std().unwrap().into());
+        }
     }
 }
 
