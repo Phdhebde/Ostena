@@ -16,7 +16,7 @@
 mod common;
 mod web_stub;
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -70,12 +70,17 @@ fn now() -> u64 {
     ostena_grant::unix_now()
 }
 
+/// A port free for QUIC and TCP, below those the system gives to outgoing
+/// connections: a core stopped and started again must find its port, which
+/// one of them would hold for a minute once closed.
 fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
+    (0..100)
+        .map(|_| 20_000 + u16::from_be_bytes(ostena_crypto::rand::array().unwrap()) % 12_000)
+        .find(|port| {
+            UdpSocket::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()
+                && TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()
+        })
         .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 struct Dir(PathBuf);
@@ -793,6 +798,8 @@ struct Page {
     /// Frames sent and received, the numbers of its sequences.
     ws: Ws,
     received: u64,
+    /// Resumptions the core recorded for it.
+    resumed: i64,
 }
 
 fn ticket() -> String {
@@ -1010,6 +1017,7 @@ impl Bench {
             ticket,
             ws,
             received: 0,
+            resumed: 0,
         };
         let hello = Payload::Hello {
             versions: 1,
@@ -1042,18 +1050,32 @@ impl Bench {
         Ok(ws)
     }
 
-    /// Resumes `page`, trying again while it is told to.
+    /// Resumes `page`, trying again while it is told to. As the portal does
+    /// (ADR-0041), it goes on with the other ticket if an attempt that
+    /// failed had used up the first one: the core decided and recorded the
+    /// resumption, then did not reach the agent.
     async fn go_on(&self, page: &mut Page) {
         let deadline = Instant::now() + WAIT;
-        let next = ticket();
+        let mut next = ticket();
+        let mut tried = false;
         let mut ws = loop {
             match self.resume(&page.cookie, &page.ticket, &next).await {
                 Ok(ws) => break ws,
-                Err((4005, _)) => assert!(Instant::now() < deadline, "reprise trop longue"),
+                Err((4005, code)) => {
+                    assert!(Instant::now() < deadline, "reprise trop longue : {code}");
+                    tried = true;
+                }
+                Err((4004, code)) if tried && code == "GTW-E008" => {
+                    page.ticket = std::mem::replace(&mut next, ticket());
+                    page.resumed += 1;
+                    tried = false;
+                    continue;
+                }
                 Err(e) => panic!("{e:?}"),
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
+        page.resumed += 1;
         let frame =
             ostena_frame::resume::resume_frame(Direction::ToGateway, 1, page.received - 1).unwrap();
         ws.send(Opcode::Binary, &frame).await;
@@ -1173,14 +1195,14 @@ fn a_session_is_resumed_by_its_page_only() {
         let answer = b.resume(&alice, &first, &ticket()).await;
         assert_eq!(answer.map(|_| ()), refused("GTW-E008"));
         page.ping(3).await;
-        assert_eq!(b.count("gateway.resumed").await, 1);
+        assert_eq!(b.count("gateway.resumed").await, page.resumed);
 
         // Another core on the same database, while the page is open.
         b.core().await;
         page.cut().await;
         b.go_on(&mut page).await;
         page.ping(4).await;
-        assert_eq!(b.count("gateway.resumed").await, 2);
+        assert_eq!(b.count("gateway.resumed").await, page.resumed);
         assert_eq!(b.count("access.session_opened").await, 1);
         let open: i64 =
             sqlx::query_scalar("SELECT count(*) FROM access_session WHERE closed_at IS NULL")
@@ -1215,6 +1237,7 @@ fn a_session_is_resumed_by_its_page_only() {
         b.allow("alice").await;
 
         // A page left on purpose ends its session: nothing to resume.
+        let resumed = page.resumed;
         let mut page = b.open(&alice).await;
         page.ws.send(Opcode::Close, &1000u16.to_be_bytes()).await;
         let deadline = Instant::now() + WAIT;
@@ -1243,7 +1266,7 @@ fn a_session_is_resumed_by_its_page_only() {
         assert!(reply.status.is_success(), "{}", reply.code());
         let answer = b.resume(&alice, &page.ticket, &ticket()).await;
         assert_eq!(answer.map(|_| ()), refused("WEB-E001"));
-        assert_eq!(b.count("gateway.resumed").await, 2);
+        assert_eq!(b.count("gateway.resumed").await, resumed);
         b.end().await;
     });
 }
