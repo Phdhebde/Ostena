@@ -38,6 +38,8 @@ mod rd_gateway;
 mod rdp_secret;
 mod release;
 #[cfg(target_os = "linux")]
+mod review;
+#[cfg(target_os = "linux")]
 mod scim;
 mod sessions;
 mod setup;
@@ -338,6 +340,19 @@ enum CoreCommand {
     Rule {
         #[command(subcommand)]
         command: CoreRuleCommand,
+    },
+    /// Campaigns of review of the rights (ADR-0040): open, follow, put off,
+    /// stop. The rights are confirmed or withdrawn in the portal only, by
+    /// the role `policy`.
+    Review {
+        #[command(subcommand)]
+        command: review::ReviewCommand,
+    },
+    /// Rights suspended for one person, by a review or for want of use:
+    /// list, restore.
+    SuspendedRight {
+        #[command(subcommand)]
+        command: review::SuspendedCommand,
     },
     /// Groups of target accounts (ADR-0022).
     AccountGroup {
@@ -2178,6 +2193,8 @@ fn run_core(command: CoreCommand) -> ExitCode {
             command: CoreDbCommand::Init { config, superuser },
         } => core::db_init(&config, &superuser),
         CoreCommand::Scim { command } => scim::run(command),
+        CoreCommand::Review { command } => review::run(command),
+        CoreCommand::SuspendedRight { command } => review::run_suspended(command),
         CoreCommand::Agent { command } => match command {
             CoreAgentCommand::Token {
                 config,
@@ -2427,6 +2444,25 @@ fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
 }
 
 #[cfg(target_os = "linux")]
+fn run_right(command: CoreRightCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreRightCommand::Grant(grant) => inv::right_grant(
+            &grant.config,
+            &grant.user,
+            &grant.resource,
+            &grant.account,
+            grant.days,
+            grant.max_session_mins,
+            &grant.allow,
+            grant.max_file_mib,
+        ),
+        CoreRightCommand::List { config } => inv::right_list(&config),
+        CoreRightCommand::Revoke { config, right } => inv::right_revoke(&config, &right),
+    }
+}
+
+#[cfg(target_os = "linux")]
 fn run_core_inventory(command: CoreCommand) -> ExitCode {
     use core_inventory as inv;
     match command {
@@ -2457,20 +2493,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                     name,
                 },
         } => inv::account_add(&config, &resource, &name),
-        CoreCommand::Right { command } => match command {
-            CoreRightCommand::Grant(grant) => inv::right_grant(
-                &grant.config,
-                &grant.user,
-                &grant.resource,
-                &grant.account,
-                grant.days,
-                grant.max_session_mins,
-                &grant.allow,
-                grant.max_file_mib,
-            ),
-            CoreRightCommand::List { config } => inv::right_list(&config),
-            CoreRightCommand::Revoke { config, right } => inv::right_revoke(&config, &right),
-        },
+        CoreCommand::Right { command } => run_right(command),
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
         CoreCommand::Schedule { command } => run_schedule(command),
@@ -2517,6 +2540,8 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         | CoreCommand::Vault { .. }
         | CoreCommand::Agent { .. }
         | CoreCommand::Scim { .. }
+        | CoreCommand::Review { .. }
+        | CoreCommand::SuspendedRight { .. }
         | CoreCommand::Audit { .. }
         | CoreCommand::PortalManifest => ExitCode::FAILURE,
     }
