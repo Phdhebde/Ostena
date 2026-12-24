@@ -126,6 +126,16 @@ impl SigningKey {
         &self.public
     }
 
+    /// The scalar of the ECDSA half, only to check that no other key of the
+    /// machine repeats it.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError::InvalidKey`] if the library cannot give it.
+    pub fn classical_scalar(&self) -> Result<SecretBytes, CryptoError> {
+        self.classical.scalar()
+    }
+
     /// Signs `message` for the use named by `context`.
     ///
     /// # Errors
@@ -191,6 +201,13 @@ impl VerifyingKey {
             &self.classical.to_bytes(),
         ]
         .concat()
+    }
+
+    /// The ECDSA half, only to check that no other key repeats it: what it
+    /// verifies alone is never a hybrid signature.
+    #[must_use]
+    pub fn classical(&self) -> &p256::VerifyingKey {
+        &self.classical
     }
 
     /// The identifier of the key: SHA-256 of its encoding.
