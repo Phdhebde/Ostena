@@ -135,9 +135,10 @@ Les clés privées sont tirées sur le nœud et n'en sortent pas. Seules les deu
 . /root/ostena-installation.env
 install -d -m 0700 /root/ostena-cles /root/transfert
 cd /root/ostena-cles
-for key in server issuing grant audit ssh-user-ca ssh-host-ca; do
+for key in server issuing grant ssh-user-ca ssh-host-ca; do
   ostena ca key new --key-out "$key.key" --public-out "$key.pub" > /dev/null
 done
+ostena ca key new --hybrid --key-out audit.key --public-out audit.pub > /dev/null
 for key in ssh-command-mac totp recording; do
   ostena ca key new-mac --out "$key.key" > /dev/null
 done

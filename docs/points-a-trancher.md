@@ -6,13 +6,6 @@ Questions ouvertes laissées volontairement en suspens, avec le lot où elles se
 
 Points soulevés par l'[ADR-0012](adr/0012-chaine-d-audit-du-core.md) (chaîne d'audit du core).
 
-### Têtes hybrides post-quantiques
-
-**Situation en M1.** Les têtes sont signées par ECDSA P-256 seul. Une tête doit rester vérifiable des années, et l'ADR-0009 prévoit ECDSA P-256 + ML-DSA-65 pour les têtes de chaîne d'audit.
-
-**Piste :** une tête de version 2, avec son propre identifiant d'algorithme, portant les deux signatures concaténées ; les enregistrements ne changent pas, le vérificateur accepte les deux versions.
-- Bloquant : ML-DSA n'est exposé par `aws-lc-rs` que derrière une fonctionnalité instable (ADR-0009).
-
 ### Ancrage externe des têtes : syslog, SIEM
 
 **Situation en M1.** Les têtes sortent du core par le journal (`audit.head_signed`) et par `ostena core audit head`, relevée à la main ([procédure](exploitation/audit-verification.md)). Rien ne garantit qu'une copie existe hors du bastion.

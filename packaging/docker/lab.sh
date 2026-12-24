@@ -99,9 +99,10 @@ cmd_init() {
     --out /etc/ostena/keys/issuing.pem < "$run/shares.txt" > /dev/null
 
   echo "== Clés du core"
-  for key in grant audit ssh-user-ca ssh-host-ca; do
+  for key in grant ssh-user-ca ssh-host-ca; do
     ostena_tool ca key new --key-out "/etc/ostena/keys/$key.key" --public-out "$key.pub" > /dev/null
   done
+  ostena_tool ca key new --hybrid --key-out /etc/ostena/keys/audit.key --public-out audit.pub > /dev/null
   ostena_tool ca key new-mac --out /etc/ostena/keys/ssh-command-mac.key > /dev/null
   ostena_tool ca key new-mac --out /etc/ostena/keys/totp.key > /dev/null
   ostena_tool ca key new-mac --out /etc/ostena/keys/recording.key > /dev/null

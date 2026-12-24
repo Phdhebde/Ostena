@@ -47,6 +47,7 @@
 - **Révision** : 2026-12-24, reprise d'un enregistrement (jalon M4, PR 13b, [ADR-0041](0041-haute-disponibilite.md)) : champs `segment` et `final` de `transcript.sealed`, absents d'un enregistrement d'un seul fichier ; `AUD-W013` ; `AUD-E019` et `AUD-E020` couvrent les segments. Un vérificateur plus ancien refuse une telle chaîne (`AUD-E020`) au lieu de la dire intacte
 - **Révision** : 2026-12-24, reprise d'une session du portail (jalon M4, PR 14, [ADR-0041](0041-haute-disponibilite.md)) : `gateway.resumed` (accordant)
 - **Révision** : 2026-12-24, remplacement de l'autorité SSH du coffre (jalon M4, ligne 10, [ADR-0038](0038-coffre-fort.md), section 11), dans la chaîne du coffre seulement : `vault.ssh_authority_prepared`, `vault.ssh_access_checked`, `vault.ssh_authority_switched`, `vault.ssh_authority_destroyed` (accordants)
+- **Révision** : 2026-12-24, têtes en double signature (jalon M5, PR 1, [ADR-0044](0044-signatures-durables-hybrides.md)) : tête v2 (ECDSA P-256 et ML-DSA-65), champs `hybrid_public_1` à `hybrid_public_8` d'`audit.signing_started` et d'`audit.epoch_started`, `AUD-E029`
 
 ## Contexte
 
@@ -147,7 +148,7 @@ Le vérificateur reçoit, dans l'ordre de la chaîne, l'ancre éventuelle, les e
 
 Il continue après une erreur (un enregistrement illisible est supposé occuper la place attendue) et garde au plus 1000 constats, les autres étant comptés. Options : têtes externes, tolérance d'horloge (5 s par défaut), tolérance de retard d'une tête au-delà de son battement (60 s par défaut).
 
-Commande : `ostena audit verify <export> --key <fichier de clé publique>... [--head <texte ou fichier>]... [--json]`, sur toutes les plateformes. Les clés sont les fichiers `ostena-p256-public-key-v1` écrits par `ostena ca key new`. Codes de sortie :
+Commande : `ostena audit verify <export> --key <fichier de clé publique>... [--head <texte ou fichier>]... [--json]`, sur toutes les plateformes. Les clés sont les fichiers `ostena-p256-public-key-v1` et `ostena-hybrid-public-key-v1` écrits par `ostena ca key new`. Codes de sortie :
 
 | Code | Signification |
 |---|---|
@@ -202,18 +203,19 @@ Codes stables, jamais renumérotés ni réutilisés. Chaque message commence par
 | `AUD-W012` | avertissement | copie d'un SIEM : messages d'une autre chaîne, non comparés |
 | `AUD-W013` | avertissement | premiers fichiers d'un enregistrement scellés avant le début de l'export (époques, ADR-0034) |
 | `AUD-E028` | erreur | répertoire des noms (ADR-0036) mal formé |
+| `AUD-E029` | erreur | tête en ECDSA P-256 seul après une tête en double signature (ADR-0044) |
 
 ### Place réservée
 
 - **Horodatage RFC 3161** : réalisé par la PR 11b (voir la suite), dans des enregistrements de la chaîne et non dans une trame d'export. La trame de type 3 reste réservée et refusée.
-- **Têtes hybrides v2** : ECDSA P-256 + ML-DSA-65 par concaténation, comme prévu par l'ADR-0009 pour les têtes de chaîne d'audit, dans une tête de version 2 avec son propre algorithme. Les enregistrements ne changent pas. Bloquant : ML-DSA n'est exposé par `aws-lc-rs` que derrière une fonctionnalité instable (ADR-0009).
+- **Têtes hybrides v2** : réalisées ([ADR-0044](0044-signatures-durables-hybrides.md)). Les enregistrements ne changent pas.
 
 ### Intégration au core
 
 #### Schéma (migration `0002_audit_chain`)
 
 - `audit_record` : `seq` (clé, au moins 1), `body` (le corps encodé, de 73 à 8192 octets : `MIN_RECORD_LEN` et `MAX_RECORD_LEN`), `hash` (32 octets), `event` (nom, pour l'index `(event, seq)`), `recorded_at`.
-- `audit_head` : `head_no` (clé, au moins 1), `record_seq` (référence `audit_record`), `body` (182 octets), `hash` (32 octets), `signed_at` ; index sur `record_seq`.
+- `audit_head` : `head_no` (clé, au moins 1), `record_seq` (référence `audit_record`), `body` (182 octets, ou 3 499 pour une tête v2 depuis la migration 47), `hash` (32 octets), `signed_at` ; index sur `record_seq`.
 - **Ajout seul** : déclencheurs `BEFORE UPDATE OR DELETE` (par ligne) et `BEFORE TRUNCATE` sur les deux tables, qui lèvent `insufficient_privilege` ; `REVOKE UPDATE, DELETE, TRUNCATE … FROM PUBLIC`. Depuis la migration 25 (ADR-0034), seule exception : le retrait d'une époque close par le propriétaire du schéma.
 - **Contiguïté** : un déclencheur `BEFORE INSERT` impose `seq = max + 1`, `head_no = max + 1` et une tête qui ne dépasse pas le dernier enregistrement.
 - **Rôles séparés** (ADR-0011, amendement du 2026-11-26) : le rôle du service, `ostena_app`, n'a que `SELECT` et `INSERT` sur ces tables, sans en être propriétaire : il ne peut ni modifier, ni supprimer, ni vider, ni désactiver un déclencheur, et le core refuse de démarrer si un tel droit lui est accordé (`CORE-E013`). Seul le propriétaire du schéma, `ostena_owner`, pris par `ostena core migrate`, le peut encore, comme tout administrateur de la base. **L'intégrité reste cryptographique** (chaînage, têtes signées, contrôle du core et `ostena audit verify`) : en M1, avec un rôle unique propriétaire, ces protections n'arrêtaient que les erreurs.
