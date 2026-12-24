@@ -269,7 +269,9 @@ struct Buffer {
     bytes: VecDeque<u8>,
     /// Offset of the end of the transcript queued so far.
     len: u64,
-    /// Bytes written on the current stream, from the start.
+    /// Bytes handed to the current stream, from the start: the chunk being
+    /// written counts whole, for the core acknowledges its first bytes
+    /// while the window holds back the others.
     sent: u64,
     /// Bytes the core acknowledged.
     acked: u64,
@@ -570,10 +572,10 @@ async fn stream(channel: &mut Channel, state: &State, write_timeout: Duration) -
                 })
                 .await;
             let Some(chunk) = next else { break };
+            state.with(|b| b.sent += chunk.len() as u64);
             if let Err(e) = send.write_all(&chunk).await {
                 return classify_write(e);
             }
-            state.with(|b| b.sent += chunk.len() as u64);
         }
         if let Err(e) = send.finish() {
             return Outcome::Lost(e.to_string());

@@ -22,7 +22,9 @@ use std::ffi::OsString;
 use std::fmt::Write as _;
 use std::fs::{self, File};
 use std::io::{self, Read, Write as _};
-use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _};
+use std::os::unix::fs::{
+    DirBuilderExt as _, MetadataExt as _, OpenOptionsExt as _, PermissionsExt as _,
+};
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -327,14 +329,32 @@ fn trusted(root: &Path) -> Result<Vec<VerifyingKey>> {
     Ok(keys.iter().map(|(_, k)| *k.key()).collect())
 }
 
+fn own_uid() -> Result<u32> {
+    let path = Path::new("/proc/self");
+    Ok(fs::metadata(path).map_err(io_error(path))?.uid())
+}
+
 /// Refuses what another account than this one, or root, can change.
 fn private(path: &Path) -> Result<()> {
     let meta = fs::symlink_metadata(path).map_err(io_error(path))?;
-    let own = fs::metadata("/proc/self")
-        .map_err(io_error(Path::new("/proc/self")))?
-        .uid();
+    let own = own_uid()?;
     if meta.is_symlink() || (meta.uid() != own && meta.uid() != 0) || meta.mode() & 0o022 != 0 {
         return Err(UpdateError::Writable(path.display().to_string()));
+    }
+    Ok(())
+}
+
+/// Refuses a directory that another account can replace by another one: each
+/// directory above, `dir` included, must be one that only this account, or
+/// root, can write, or a sticky one, as `/tmp`. `dir` is canonical.
+fn sheltered(dir: &Path) -> Result<()> {
+    let own = own_uid()?;
+    for above in dir.ancestors() {
+        let meta = fs::symlink_metadata(above).map_err(io_error(above))?;
+        let shared = meta.mode() & 0o022 != 0 && meta.mode() & 0o1000 == 0;
+        if !meta.is_dir() || (meta.uid() != own && meta.uid() != 0) || shared {
+            return Err(UpdateError::Writable(above.display().to_string()));
+        }
     }
     Ok(())
 }
@@ -721,6 +741,16 @@ impl<R: Read, W: io::Write> Read for Tee<R, W> {
 
 fn open(bundle: &Bundle, to: &Path) -> Result<()> {
     let verified = check(bundle)?;
+    let parent = match to.parent() {
+        Some(parent) if parent != Path::new("") => parent,
+        _ => Path::new("."),
+    };
+    let parent = fs::canonicalize(parent).map_err(io_error(parent))?;
+    sheltered(&parent)?;
+    let name = to
+        .file_name()
+        .ok_or_else(|| UpdateError::Unpack(format!("{} : nom attendu", to.display())))?;
+    let to = &parent.join(name);
     // Beside its place until it is whole.
     let partial = crate::pair::beside(to, ".partiel");
     for path in [to, &partial] {
@@ -731,12 +761,19 @@ fn open(bundle: &Bundle, to: &Path) -> Result<()> {
             )));
         }
     }
+    // Closed to the others while it is not verified: the archive may have
+    // been changed since its check, and root unpacks it.
     fs::DirBuilder::new()
-        .mode(0o755)
+        .mode(0o700)
         .create(&partial)
         .map_err(io_error(&partial))?;
     let done = unpack(&verified, &partial)
         .and_then(|()| check_dir(&partial, &bundle.machine.root).map(drop))
+        .and_then(|()| {
+            // apt reads it under its own account.
+            fs::set_permissions(&partial, fs::Permissions::from_mode(0o755))
+                .map_err(io_error(&partial))
+        })
         .and_then(|()| {
             record(
                 &bundle.machine.root,
@@ -870,6 +907,8 @@ fn check_dir(dir: &Path, root: &Path) -> Result<Description> {
 
 fn apt(dir: &Path, rollback: &Rollback, root: &Path, args: &[OsString]) -> Result<ExitCode> {
     let dir = fs::canonicalize(dir).map_err(io_error(dir))?;
+    // apt reads it again, later, by its name.
+    sheltered(&dir)?;
     let description = check_dir(&dir, root)?;
     not_older(&description, rollback, root)?;
     let shown = dir
