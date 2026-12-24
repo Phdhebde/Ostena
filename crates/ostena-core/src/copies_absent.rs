@@ -1,6 +1,7 @@
 //! No copy of the recordings outside Linux, where no pair exists
 //! (ADR-0041): there is never a value of these types.
 
+use std::future::Ready;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -27,7 +28,12 @@ pub(crate) struct Source {
 
 pub(crate) fn file_id(_: Uuid, _: u16, _: Format) {}
 
-pub(crate) fn seal_of(_: &ostena_recorder::Sealed) {}
+/// The seal of a file.
+pub(crate) struct Seal;
+
+pub(crate) fn seal_of(_: &ostena_recorder::Sealed) -> Seal {
+    Seal
+}
 
 impl Copies {
     pub(crate) fn follow(
@@ -43,15 +49,13 @@ impl Copies {
         match *self {}
     }
 
-    #[expect(clippy::unused_async, reason = "as on Linux")]
-    pub(crate) async fn remove(&self, _: Uuid, _: Format) -> bool {
+    pub(crate) fn remove(&self, _: Uuid, _: Format) -> Ready<bool> {
         match *self {}
     }
 }
 
 impl Following {
-    #[expect(clippy::unused_async, reason = "as on Linux")]
-    pub(crate) async fn finish(self, (): ()) -> Option<[u8; 16]> {
+    pub(crate) fn finish(self, _: Seal) -> Ready<Option<[u8; 16]>> {
         match self {}
     }
 }

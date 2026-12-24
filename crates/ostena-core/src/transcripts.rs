@@ -479,6 +479,7 @@ impl Transcripts {
     }
 
     /// Whether the files are append only, then immutable.
+    #[cfg(target_os = "linux")]
     pub(crate) fn worm(&self) -> bool {
         self.worm
     }

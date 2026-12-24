@@ -45,3 +45,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0040](0040-historique-des-droits.md) | Historique des droits, départs automatiques par SCIM, revue des droits | Proposé |
 | [0041](0041-haute-disponibilite.md) | Haute disponibilité | Proposé |
 | [0042](0042-fermes-rds.md) | Fermes RDS et redirection par le Connection Broker | Proposé |
+| [0043](0043-sauvegarde-et-restauration.md) | Sauvegarde et restauration | Proposé |
