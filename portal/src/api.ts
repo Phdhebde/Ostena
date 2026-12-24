@@ -1,6 +1,7 @@
 // Calls of the REST API of the core (ADR-0020, § 3). Same origin only; the
 // session is the HttpOnly cookie, never seen by this code. The portal shows
 // stable codes, never a free text from the server.
+import type { ShownPassword } from "./envelope";
 import * as webauthn from "./webauthn";
 import type { WebAuthnAssertion } from "./webauthn";
 
@@ -321,6 +322,9 @@ export interface CatalogAccess {
   /** Granted by a rule whose window is closed now: no session (0 s), an
    *  access request instead (ADR-0031). */
   window_closed?: boolean;
+  /** Out of its window, the user may open it at once as an emergency
+   *  access, for this long at most (ADR-0039). */
+  emergency_secs?: number;
 }
 
 /** One account of the catalogue. */
@@ -366,6 +370,8 @@ export interface AccessSession {
   /** The user of the session: in the list of the audit role only. */
   user?: string;
   display_name?: string;
+  /** Opened under an emergency access, without approver (ADR-0039). */
+  emergency?: boolean;
 }
 
 /** The sessions of the user, most recent first. */
@@ -643,6 +649,17 @@ export interface NewAccessRequest {
   starts_at?: number;
   duration_secs: number;
   reason: string;
+  /** Functions beyond the bare access, those of the protocol. */
+  functions?: string[];
+  /** The number of its ticket, under a format of the core. */
+  ticket?: string;
+}
+
+/** One approval of a request (ADR-0039). */
+export interface RequestApproval {
+  approver: string;
+  approved_at: number;
+  reason: string | null;
 }
 
 /** An access request and its decision. */
@@ -666,25 +683,41 @@ export interface AccessRequestItem {
   decision_reason: string | null;
   valid_from: number | null;
   valid_until: number | null;
+  /** Approvals by different people it needs: 1 or 2. */
+  approvals_required: number;
+  /** Those given; while it is pending, those that still count. */
+  approvals: RequestApproval[];
+  ticket?: string;
 }
 
-async function requestList(path: string, background: boolean): Promise<AccessRequestItem[]> {
+interface RequestList {
+  requests: AccessRequestItem[];
+  ticket_formats?: string[];
+}
+
+async function requestList(path: string, background: boolean): Promise<RequestList> {
   const response = await call("GET", path, undefined, background);
   if (!response.ok) {
     throw await refusal(response);
   }
-  return ((await response.json()) as { requests: AccessRequestItem[] }).requests;
+  return (await response.json()) as RequestList;
 }
 
 /** The requests of the user, most recent first. `background` for the
  *  polling of the notifications, which is not an activity. */
-export function accessRequests(background = false): Promise<AccessRequestItem[]> {
-  return requestList("/api/v1/access-requests", background);
+export async function accessRequests(background = false): Promise<AccessRequestItem[]> {
+  return (await requestList("/api/v1/access-requests", background)).requests;
 }
 
-/** The pending requests the user may decide (role policy), not its own. */
-export function approvals(background = false): Promise<AccessRequestItem[]> {
-  return requestList("/api/v1/approvals", background);
+/** The formats of the ticket numbers; none, no request takes a ticket. */
+export async function ticketFormats(): Promise<string[]> {
+  return (await requestList("/api/v1/access-requests", true)).ticket_formats ?? [];
+}
+
+/** The pending requests that wait for the user (role policy): neither its
+ *  own nor those it approved. */
+export async function approvals(background = false): Promise<AccessRequestItem[]> {
+  return (await requestList("/api/v1/approvals", background)).requests;
 }
 
 /** Asks for an access; its identifier. */
@@ -701,8 +734,8 @@ export function cancelAccessRequest(id: string): Promise<void> {
   return change("POST", `/api/v1/access-requests/${encodeURIComponent(id)}/cancel`, undefined);
 }
 
-/** Approves a request (a recent authentication, WEB-E007): the core adds a
- *  temporary rule. */
+/** Approves a request (a recent authentication, WEB-E007): with the last
+ *  approval it needs, the core adds a temporary rule. */
 export function approveRequest(id: string, reason: string | null): Promise<void> {
   return change(
     "POST",
@@ -714,4 +747,299 @@ export function approveRequest(id: string, reason: string | null): Promise<void>
 /** Denies a request, with a reason. */
 export function denyRequest(id: string, reason: string): Promise<void> {
   return change("POST", `/api/v1/approvals/${encodeURIComponent(id)}/deny`, { reason });
+}
+
+/** A campaign of review of the rights (ADR-0040, section 10). */
+export interface ReviewItem {
+  id: string;
+  schedule: string | null;
+  account_group: string | null;
+  user_group: string | null;
+  state: "open" | "expiring" | "closed" | "cancelled";
+  opened_at: number;
+  /** What is not confirmed then is suspended. */
+  deadline_at: number;
+  postponed: boolean;
+  closed_at: number | null;
+  /** Empty: every holder of the role policy. */
+  reviewers: string[];
+  rights: number;
+  /** For a reviewer, without their own rights. */
+  undecided: number;
+  confirmed: number;
+  withdrawn: number;
+  expired: number;
+}
+
+/** A right and its holder, as the core names them. */
+export interface RightRef {
+  user_id: string;
+  right: string;
+}
+
+/** A right, for whoever decides on it. */
+export interface ReviewedRight extends RightRef {
+  user: string;
+  display_name: string;
+  /** The group of users that gives it; null: given to the person. */
+  user_group: string | null;
+  target: string;
+  target_group: boolean;
+  protocols: Protocol[];
+  functions: string[];
+  schedule: string | null;
+  valid_until: number;
+  /** The start of the day of its last use, if any is known. */
+  last_used_at: number | null;
+  dormant: boolean;
+}
+
+/** One page of the rights to decide on. */
+export interface ReviewedRights {
+  rights: ReviewedRight[];
+  next: string | null;
+}
+
+/** A right suspended for its holder. */
+export interface SuspendedRight {
+  right: ReviewedRight;
+  origin: "review" | "expiry" | "dormant";
+  review: string | null;
+  suspended_at: number;
+}
+
+/** A right flagged: unused for long. */
+export interface DormantRight {
+  right: ReviewedRight;
+  flagged_at: number;
+  /** When it is suspended; null: never by itself. */
+  suspended_from: number | null;
+}
+
+export interface SuspendedRights {
+  suspended: SuspendedRight[];
+  suspended_total: number;
+  dormant: DormantRight[];
+  dormant_total: number;
+}
+
+/** A campaign to open; neither group: every right. */
+export interface NewReview {
+  duration_days: number;
+  account_group?: string;
+  user_group?: string;
+  reviewers?: string[];
+}
+
+/** Bounds of the core. */
+export const REVIEW_DAYS_MIN = 7;
+export const REVIEW_DAYS_MAX = 90;
+export const REVIEW_RIGHTS_MAX = 200;
+
+async function read<T>(path: string, background = false): Promise<T> {
+  const response = await call("GET", path, undefined, background);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as T;
+}
+
+/** The open campaigns the user decides on (role policy). */
+export async function reviews(background = false): Promise<ReviewItem[]> {
+  return (await read<{ reviews: ReviewItem[] }>("/api/v1/reviews", background)).reviews;
+}
+
+/** One page of what the user may still decide on, after `after`. */
+export function rightsToReview(id: string, after: string | null = null): Promise<ReviewedRights> {
+  const query = after === null ? "" : `?after=${encodeURIComponent(after)}`;
+  return read(`/api/v1/reviews/${encodeURIComponent(id)}/rights${query}`);
+}
+
+/** Confirms rights (a recent authentication, WEB-E007), or withdraws them:
+ *  all of them, or none. */
+export function decideRights(id: string, decision: "confirm" | "withdraw", rights: readonly RightRef[]): Promise<void> {
+  return change("POST", `/api/v1/reviews/${encodeURIComponent(id)}/${decision}`, { rights });
+}
+
+/** The campaigns and the suspended rights, for the role admin. */
+export const adminReviews = {
+  list: async () => (await read<{ reviews: ReviewItem[] }>("/api/v1/admin/reviews")).reviews,
+  open: (review: NewReview) => change("POST", "/api/v1/admin/reviews", review),
+  extend: (id: string, days: number) =>
+    change("POST", `/api/v1/admin/reviews/${encodeURIComponent(id)}/extend`, { days }),
+  cancel: (id: string) => change("POST", `/api/v1/admin/reviews/${encodeURIComponent(id)}/cancel`, {}),
+  suspended: () => read<SuspendedRights>("/api/v1/admin/suspended-rights"),
+  restore: (right: RightRef) => change("POST", "/api/v1/admin/suspended-rights/restore", right),
+};
+
+/** What the ticket system said of the ticket at the opening. */
+export type TicketCheck = "none" | "unchecked" | "valid" | "refused" | "unavailable";
+export type Verdict = "justified" | "not_justified";
+
+/** An access to open at once: the rule decides how long and what. */
+export interface NewEmergency {
+  resource: string;
+  account: string;
+  protocol: Protocol;
+  reason: string;
+  ticket?: string;
+}
+
+/** An emergency access (ADR-0039, section 11). */
+export interface EmergencyItem {
+  id: string;
+  user: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocol: Protocol;
+  reason: string;
+  ticket?: string;
+  ticket_check: TicketCheck;
+  state: "active" | "to_review" | "reviewed";
+  opened_at: number;
+  until: number;
+  ended_by?: string;
+  sessions: number;
+  review_due_at: number;
+  overdue: boolean;
+  review?: { by: string; at: number; verdict: Verdict; note: string };
+}
+
+/** The emergency accesses of the user, those to review first. */
+export async function emergencies(background = false): Promise<EmergencyItem[]> {
+  return (await read<{ accesses: EmergencyItem[] }>("/api/v1/emergency-accesses", background)).accesses;
+}
+
+/** Those of the others, for the role policy. */
+export async function emergencyReviews(background = false): Promise<EmergencyItem[]> {
+  return (await read<{ accesses: EmergencyItem[] }>("/api/v1/emergency-reviews", background)).accesses;
+}
+
+/** Opens an access at once, without approver: an authentication of less
+ *  than two minutes for a local account (WEB-E007). */
+export function openEmergency(request: NewEmergency): Promise<void> {
+  return change("POST", "/api/v1/emergency-accesses", request);
+}
+
+/** Ends an emergency access before its time, with its sessions. */
+export function endEmergency(id: string): Promise<void> {
+  return change("POST", `/api/v1/emergency-accesses/${encodeURIComponent(id)}/end`, {});
+}
+
+/** Reviews an ended emergency access (a recent authentication). */
+export function reviewEmergency(id: string, verdict: Verdict, note: string): Promise<void> {
+  return change("POST", `/api/v1/emergency-reviews/${encodeURIComponent(id)}`, { verdict, note });
+}
+
+/** Where a request to see a password stands (ADR-0038, section 13). */
+export type CheckoutState = "pending" | "approved" | "denied" | "cancelled" | "expired" | "shown";
+
+/** A request to see a password of the vault. */
+export interface CheckoutItem {
+  id: string;
+  requester: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  reason: string;
+  ticket?: string;
+  state: CheckoutState;
+  created_at: number;
+  /** To be decided before, then, once approved, to be shown before. */
+  expires_at: number;
+  approvals_required: number;
+  approvals: { approver: string; approved_at: number; reason: string | null }[];
+  denied_by?: string;
+  denial_reason?: string;
+  shown_at?: number;
+  /** When the vault changes the password shown. */
+  rotates_at?: number;
+}
+
+/** `enabled`: passwords can be shown on this core. */
+export interface CheckoutList {
+  enabled: boolean;
+  checkouts: CheckoutItem[];
+}
+
+/** An account whose password the user may ask to see. */
+export interface RequestableAccount {
+  resource: string;
+  display_name?: string;
+  account: string;
+  approvals_required: number;
+  ticket_required: boolean;
+  shown_for_mins: number;
+}
+
+export interface RequestableList {
+  /** The vault answered. */
+  available: boolean;
+  accounts: RequestableAccount[];
+  ticket_formats?: string[];
+}
+
+/** What the vault says of an account: never anything of its value. */
+export interface VaultAccountState {
+  status: "absent" | "altered" | "ready" | "rotating" | "incident";
+  certificate: boolean;
+  rotation: boolean;
+  changed_at?: number;
+  every_days?: number;
+  failures: number;
+  shown_for_mins?: number;
+  rotates_at?: number;
+}
+
+export interface VaultAccount {
+  resource: string;
+  display_name?: string;
+  account: string;
+  state?: VaultAccountState;
+}
+
+export interface VaultAccountList {
+  configured: boolean;
+  /** Why the vault did not answer. */
+  unavailable?: string;
+  accounts: VaultAccount[];
+  truncated: boolean;
+}
+
+const checkout = (id: string, action: string) => `/api/v1/vault/checkouts/${encodeURIComponent(id)}/${action}`;
+
+/** The vault in the portal (ADR-0038, section 13). */
+export const vault = {
+  /** The accounts kept there and where they stand (role admin). */
+  accounts: () => read<VaultAccountList>("/api/v1/vault/accounts"),
+  requestable: () => read<RequestableList>("/api/v1/vault/requestable"),
+  /** The requests of the user. */
+  mine: (background = false) => read<CheckoutList>("/api/v1/vault/checkouts", background),
+  /** Those of the others to decide (role policy). */
+  toApprove: (background = false) => read<CheckoutList>("/api/v1/vault/checkout-approvals", background),
+  /** Asks (a recent authentication, WEB-E007). */
+  ask: (request: { resource: string; account: string; reason: string; ticket?: string }) =>
+    change("POST", "/api/v1/vault/checkouts", request),
+  cancel: (id: string) => change("POST", checkout(id, "cancel"), {}),
+  decide: (id: string, decision: "approve" | "deny", reason: string | null) =>
+    change("POST", `/api/v1/vault/checkout-approvals/${encodeURIComponent(id)}/${decision}`, { reason }),
+};
+
+/** Shows the password of an approved request, once: a key made for this
+ *  display, the envelope of the vault, opened here. An authentication of
+ *  less than two minutes for a local account (WEB-E007). */
+export async function showPassword(id: string): Promise<{ password: string; rotates_at: number }> {
+  const { newPageKey, openEnvelope } = await import("./envelope");
+  const key = await newPageKey();
+  const response = await call("POST", checkout(id, "show"), { public_key: key.publicKey });
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const shown = (await response.json()) as ShownPassword;
+  try {
+    return { password: await openEnvelope(key, id, shown), rotates_at: shown.rotates_at };
+  } catch {
+    throw new ApiError("PORTAL-E008");
+  }
 }

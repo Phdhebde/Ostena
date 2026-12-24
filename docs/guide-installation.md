@@ -12,7 +12,8 @@ Le nœud tourne en **mode production** : clés en credentials systemd chiffrés,
 |---|---|
 | **Nœud** | Debian 12 (bookworm) amd64 installé, sans environnement graphique, avec systemd ; 2 vCPU, 4 Gio de mémoire, 20 Gio de disque. `/var/lib/ostena-core` et `/var/lib/postgresql` sur un volume chiffré (LUKS2), système de fichiers ext4, XFS ou Btrfs ([chiffrement au repos](exploitation/core-installation.md#chiffrement-au-repos-et-sauvegardes)). Un TPM 2.0 est recommandé : il lie les credentials à la machine. |
 | **Poste de cérémonie** | Le poste isolé de la [cérémonie de la racine](exploitation/ceremonie-racine.md), avec le binaire `ostena` ; deux supports amovibles chiffrés, trois dépositaires et un témoin. |
-| **Bundle** | `ostena-bundle-<version>-debian12-amd64.tar` et son empreinte `.tar.sha256`, sur un support de transfert. L'empreinte se vérifie contre le manifeste signé de la version ([ADR-0017](adr/0017-signature-des-livrables.md)). |
+| **Bundle** | `ostena-bundle-<version>-debian12-amd64.tar`, avec ses fichiers `.tar.sha256`, `.update`, `.manifest` et `.manifest.sig`, et la clé publique du projet `publication.pub`, sur un support de transfert ([ADR-0017](adr/0017-signature-des-livrables.md)). |
+| **Empreinte de la clé de publication** | 64 chiffres hexadécimaux, obtenus **par un autre canal** que le bundle ([clé de publication](exploitation/cle-de-publication.md)). |
 | **Cible** | Un serveur SSH (OpenSSH, clé d'hôte ECDSA P-256) joignable depuis le nœud, avec un compte d'exploitation. |
 | **Poste d'administrateur** | Linux, client OpenSSH 9.x. |
 
@@ -48,7 +49,13 @@ chmod 600 /root/ostena-installation.env
 
 ## 2. Bundle
 
-Copiez le bundle et son empreinte dans `/root`. L'empreinte `.tar.sha256` doit être celle du manifeste signé de la version : `ostena release verify` la vérifie sur un poste connecté avec la clé publique du projet, avant le transfert.
+**Avant le transfert**, sur une machine qui a déjà un binaire `ostena` de confiance, vérifiez la signature (`publication.p256` est la même clé, dans le format de cette commande) :
+
+```bash
+ostena release verify ostena-bundle-<version>-debian12-amd64.manifest --key publication.p256
+```
+
+Sans une telle machine, la première installation ne repose que sur l'empreinte `.tar.sha256`, à comparer à celle que publie le projet : un binaire ne prouve pas sa propre origine. Copiez ensuite tous les fichiers dans `/root`.
 
 <!-- aio: node bundle -->
 ```bash
@@ -61,7 +68,7 @@ tar -xf ostena-bundle-*-debian12-amd64.tar -C /opt/ostena-bundle --strip-compone
 echo "deb [trusted=yes] file:/opt/ostena-bundle ./" > /etc/apt/sources.list.d/ostena-bundle.list
 ```
 
-Le dépôt local est marqué `trusted=yes` parce qu'il n'a pas de signature APT : son intégrité vient de l'empreinte vérifiée ci-dessus, qui couvre `SHA256SUMS`, donc chaque paquet et l'index.
+Le dépôt local est marqué `trusted=yes` parce qu'APT ne sait pas lire la signature du projet : son intégrité vient de l'empreinte vérifiée ci-dessus, qui couvre `SHA256SUMS`, donc chaque paquet et l'index. L'étape 3 retire cette source : rien ne reste qu'APT croirait sans contrôle.
 
 ## 3. Paquets
 
@@ -78,11 +85,27 @@ apt_bundle update
 # L'instance PostgreSQL créée par le paquet prend cette locale : UTF-8.
 export LC_ALL=C.UTF-8
 DEBIAN_FRONTEND=noninteractive apt_bundle install -y --no-install-recommends ostena-core ostena-agent
+rm /etc/apt/sources.list.d/ostena-bundle.list
 ostena --version
 psql --version
 ```
 
 Le paquet `ostena-core` crée les comptes système `ostena_core` (le service) et `ostena_admin` (les migrations) ; `ostena-agent` crée `ostena` (l'agent). Rien ne démarre encore. PostgreSQL 16 crée son instance `16/main` et démarre.
+
+### Clé de publication
+
+Épinglez maintenant la clé qui signera les mises à jour : cette machine n'en acceptera aucune autre. La commande demande l'empreinte ; tapez celle de l'autre canal, **pas** celle d'un fichier copié avec le bundle. Le bundle est ensuite vérifié avec cette clé et déballé de nouveau, avec son manifeste : c'est cette copie que reprendrait un retour arrière.
+
+<!-- aio: node cle -->
+```bash
+cd /root
+ostena update key add publication.pub
+ostena update key list
+rm -rf /opt/ostena-bundle
+ostena update open ostena-bundle-*-debian12-amd64.manifest --to /opt/ostena-bundle
+```
+
+Si le bundle est refusé ici, **la machine est à réinstaller** : ses paquets ne viennent pas du projet.
 
 ## 4. PostgreSQL : socket Unix et `peer` seulement
 
@@ -394,7 +417,9 @@ La session passe par l'agent du nœud, qui l'ouvre vers la cible avec sa propre 
 
 ## Mise à jour
 
-Une mise à jour se fait elle aussi **sans réseau**, depuis le bundle de la nouvelle version. La CI la joue à chaque modification, blocs ci-dessous tels qu'ils sont écrits : une version antérieure installée par son propre guide, des données réelles, la mise à jour, puis le retour arrière (voir « Ce que vérifie la CI »).
+**Pour une paire de nœuds**, l'ordre est dans [Mettre à jour la paire](exploitation/paire-de-noeuds.md#mettre-à-jour-la-paire) ; les blocs ci-dessous n'en sont que des morceaux.
+
+Une mise à jour se fait elle aussi **sans réseau**, depuis le bundle **signé** de la nouvelle version. Rien n'est installé avant que sa signature, sa version et chacun de ses fichiers aient été vérifiés avec la clé épinglée sur la machine ([refus possibles](#refus-dune-mise-à-jour)). La CI la joue à chaque modification, blocs ci-dessous tels qu'ils sont écrits : une version antérieure installée par son propre guide, des données réelles, la mise à jour, puis le retour arrière (voir « Ce que vérifie la CI »).
 
 **Prévoyez une coupure.** Le core s'arrête pendant que les paquets se remplacent et que le schéma est migré, puis l'agent redémarre : les sessions **en cours sont coupées** (leur enregistrement s'arrête à la coupure et peut être scellé « incomplet », avertissement `AUD-W006` de `ostena-verify` ; une session ouverte à l'instant même de la coupure, que l'agent n'a pas pu commencer, n'en a pas : `AUD-W007`, puis `AUD-E019`), les nouvelles sont refusées. En CI, sur un nœud presque vide (4 cœurs, trois migrations à passer), un poste qui ouvre des sessions SSH à la suite reste **1,4 à 1,8 s** sans pouvoir en ouvrir une, et 1,3 à 1,8 s au retour arrière. Une base plus grosse allonge la migration : annoncez quelques minutes.
 
@@ -412,6 +437,7 @@ runuser -u postgres -- psql -d ostena -tAc 'SELECT max(version) FROM _sqlx_migra
 cp -p /etc/ostena/core.toml /etc/ostena/ostena.toml /root/ostena-maj/
 runuser -u ostena_core -- ostena core audit head > /root/ostena-maj/tete-audit
 (umask 077; runuser -u postgres -- pg_dump --format=custom ostena > /root/ostena-maj/ostena.dump)
+sha256sum /opt/ostena-bundle/SHA256SUMS > /root/ostena-maj/precedent.sha256
 echo "version $(cat /root/ostena-maj/version), schéma $(cat /root/ostena-maj/schema)"
 ```
 
@@ -419,16 +445,37 @@ Copiez `tete-audit` **hors du nœud** : elle prouvera après la mise à jour qu'
 
 ### 2. Nouveau bundle
 
-Copiez le nouveau bundle et son empreinte, vérifiée comme à l'étape 2 de l'installation, dans `/root/ostena-maj`. Il s'ouvre à côté du précédent, que l'on garde pour le retour arrière. Le nouveau binaire est aussi extrait à part, pour contrôler la configuration sans rien installer.
+Copiez dans `/root/ostena-maj` les fichiers `.tar`, `.update`, `.manifest` et `.manifest.sig` du nouveau bundle.
+
+**Première mise à jour signée seulement** : une version installée sans la commande `ostena update` n'a pas de clé épinglée. Copiez aussi `publication.pub` et `publication.p256`. Le bloc demande l'empreinte de la clé, obtenue par un autre canal ; le binaire **déjà installé** vérifie alors le manifeste, et le nouveau n'est lancé qu'après. Si la clé est déjà épinglée, il ne fait rien.
+
+<!-- maj: node cle -->
+```bash
+cd /root/ostena-maj
+if ! ostena update key list 2>/dev/null | grep -q .; then
+  read -r -p "Empreinte SHA-256 de la clé de publication : " EMPREINTE
+  LUE=$( { sed -n 2p publication.p256 | tr -d '\n' | tr '_-' '/+'; echo '='; } | base64 -d | sha256sum | cut -d' ' -f1)
+  [ "$LUE" = "$EMPREINTE" ] || { echo "ERREUR : la clé reçue a pour empreinte $LUE" >&2; exit 1; }
+  ostena release verify ostena-bundle-*-debian12-amd64.manifest --key publication.p256
+  rm -rf /opt/ostena-controle
+  install -d -m 0755 /opt/ostena-controle
+  tar -xOf ostena-bundle-*-debian12-amd64.tar --wildcards '*/debs/ostena_*_amd64.deb' > ostena.deb
+  dpkg-deb -x ostena.deb /opt/ostena-controle
+  /opt/ostena-controle/usr/bin/ostena update key add publication.pub --fingerprint "$EMPREINTE"
+fi
+```
+
+Le bundle vérifié s'ouvre à côté du précédent, que l'on garde pour le retour arrière. Le nouveau binaire est aussi extrait à part, pour contrôler la configuration sans rien installer.
 
 <!-- maj: node bundle -->
 ```bash
 cd /root/ostena-maj
-sha256sum -c ostena-bundle-*-debian12-amd64.tar.sha256
-rm -rf /opt/ostena-bundle.nouveau /opt/ostena-controle
-install -d -m 0755 /opt/ostena-bundle.nouveau /opt/ostena-controle
-tar -xf ostena-bundle-*-debian12-amd64.tar -C /opt/ostena-bundle.nouveau --strip-components=1 --no-same-owner
-(cd /opt/ostena-bundle.nouveau && sha256sum --quiet -c SHA256SUMS)
+OSTENA=ostena
+ostena update key list > /dev/null 2>&1 || OSTENA=/opt/ostena-controle/usr/bin/ostena
+rm -rf /opt/ostena-bundle.nouveau
+"$OSTENA" update open ostena-bundle-*-debian12-amd64.manifest --to /opt/ostena-bundle.nouveau
+rm -rf /opt/ostena-controle
+install -d -m 0755 /opt/ostena-controle
 dpkg-deb -x /opt/ostena-bundle.nouveau/debs/ostena_*_amd64.deb /opt/ostena-controle
 ```
 
@@ -466,6 +513,8 @@ Seule réponse attendue : `migrations en attente : […]` (ou aucune). Toute aut
 
 ### 4. Installation
 
+`ostena update apt` vérifie de nouveau la signature et chaque fichier du bundle déballé, puis lance `apt-get` sur ce seul dépôt. Une source `ostena-bundle.list` laissée par une version antérieure est retirée.
+
 Ici commence la coupure. Le paquet `ostena-core` arrête le service, le nouveau binaire migre le schéma sous `ostena_admin`, puis le service redémarre ; l'agent redémarre sur le nouveau binaire. PostgreSQL et les bibliothèques de Debian que le bundle apporte dans une version plus récente sont mis à jour en même temps : c'est ainsi qu'arrivent leurs correctifs de sécurité.
 
 <!-- maj: node installation -->
@@ -474,12 +523,9 @@ rm -rf /opt/ostena-bundle.precedent
 mv /opt/ostena-bundle /opt/ostena-bundle.precedent
 mv /opt/ostena-bundle.nouveau /opt/ostena-bundle
 mv /etc/ostena/core.toml.nouveau /etc/ostena/core.toml
-apt_bundle() {
-  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ostena-bundle.list \
-    -o Dir::Etc::sourceparts=- "$@"
-}
-apt_bundle update
-DEBIAN_FRONTEND=noninteractive apt_bundle upgrade -y --with-new-pkgs --no-install-recommends
+rm -f /etc/apt/sources.list.d/ostena-bundle.list
+/opt/ostena-controle/usr/bin/ostena update apt /opt/ostena-bundle -- \
+  upgrade -y --with-new-pkgs --no-install-recommends
 dpkg-query -W ostena ostena-core ostena-agent
 ```
 
@@ -510,8 +556,11 @@ Ouvrez une session SSH depuis un poste d'administrateur, puis [vérifiez l'audit
 
 Il ramène l'ancienne version **sans perdre les données**, y compris ce qui a été écrit depuis la mise à jour, hors ce que l'ancienne version ne connaît pas (par exemple un nom d'affichage de ressource). Le nouveau binaire, seul à connaître les migrations inverses, ramène d'abord le schéma ; l'ancien bundle est ensuite réinstallé. PostgreSQL et les bibliothèques de Debian restent dans leur version corrigée. La coupure est du même ordre (1,3 à 1,8 s en CI).
 
+Une version plus ancienne que l'installée est refusée (`UPD-E007`) sauf `--allow-rollback` avec un motif, écrit dans `/var/lib/ostena-update/history.jsonl` et au journal du système. Remplacez `MOTIF`. Si le bundle précédent date d'avant les bundles signés, le bloc le compare à l'empreinte gardée à l'étape 1.
+
 <!-- maj-retour: node retour -->
 ```bash
+MOTIF="retour arrière demandé par l'exploitant"
 VERSION=$(cat /root/ostena-maj/version)
 cd /
 systemctl stop ostena-core
@@ -519,13 +568,20 @@ runuser -u ostena_admin -- ostena core migrate --revert-to "$(cat /root/ostena-m
 cp -p /root/ostena-maj/core.toml /root/ostena-maj/ostena.toml /etc/ostena/
 mv /opt/ostena-bundle /opt/ostena-bundle.nouveau
 mv /opt/ostena-bundle.precedent /opt/ostena-bundle
-apt_bundle() {
-  apt-get -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ostena-bundle.list \
-    -o Dir::Etc::sourceparts=- "$@"
-}
-apt_bundle update
-DEBIAN_FRONTEND=noninteractive apt_bundle install -y --no-install-recommends --allow-downgrades \
-  "ostena=$VERSION" "ostena-core=$VERSION" "ostena-agent=$VERSION"
+PAQUETS=(install -y --no-install-recommends --allow-downgrades
+  "ostena=$VERSION" "ostena-core=$VERSION" "ostena-agent=$VERSION")
+if [ -e /opt/ostena-bundle/ostena-release.manifest ]; then
+  ostena update apt /opt/ostena-bundle --allow-rollback "$MOTIF" -- "${PAQUETS[@]}"
+else
+  sha256sum -c /root/ostena-maj/precedent.sha256
+  (cd /opt/ostena-bundle && sha256sum --quiet -c SHA256SUMS)
+  logger -t ostena-update "retour à $VERSION, bundle non signé : $MOTIF" || true
+  echo "deb [trusted=yes] file:/opt/ostena-bundle ./" > /run/ostena-retour.list
+  SOURCE=(-o Dir::Etc::sourcelist=/run/ostena-retour.list -o Dir::Etc::sourceparts=-)
+  apt-get "${SOURCE[@]}" update
+  DEBIAN_FRONTEND=noninteractive apt-get "${SOURCE[@]}" "${PAQUETS[@]}"
+  rm /run/ostena-retour.list
+fi
 for i in $(seq 1 60); do
   ostena agent status 2>/dev/null | grep -q '^Core : connecté' && break
   sleep 1
@@ -535,6 +591,25 @@ ostena agent status | grep '^Core : connecté'
 ```
 
 Le retour est écrit dans la chaîne d'audit (`core.migration_reverted`). L'export de la base ne sert que si la base elle-même est perdue : le restaurer efface tout ce qui a suivi, et la chaîne d'audit ne contiendrait plus les têtes signées depuis.
+
+### Refus d'une mise à jour
+
+`ostena update` refuse avant d'installer quoi que ce soit. Chaque refus porte un code et va au journal du système (`update.refused`) ; ce qui est épinglé, ouvert, installé ou ramené en arrière est gardé dans `/var/lib/ostena-update/history.jsonl`.
+
+| Code | Cause | À faire |
+|---|---|---|
+| `UPD-E001` | aucune clé épinglée | bloc « première mise à jour signée » |
+| `UPD-E002` | fichier de clé illisible ou modifié | recopiez `publication.pub` ; si le fichier épinglé est en cause, traitez-le comme un incident |
+| `UPD-E003` | **clé de test** sur une machine de production | ce bundle n'est pas une version du projet : ne l'installez pas |
+| `UPD-E004` | manifeste ou signature altéré, tronqué, absent, ou signé par une autre clé (le code `REL-E…` suit) | recopiez depuis l'original ; `REL-E003` persistant : la clé a changé ([rotation](exploitation/cle-de-publication.md#rotation)), ou le bundle est un faux |
+| `UPD-E005` | description de la version illisible | bundle construit par un autre outil |
+| `UPD-E006` | archive ou fichier déballé absent, tronqué, modifié ou en trop | recopiez, ou déballez de nouveau |
+| `UPD-E007` | version plus ancienne que l'installée | vérifiez le bundle ; retour arrière voulu : bloc ci-dessus |
+| `UPD-E008` | déballage impossible, ou dossier déjà présent | place disque, ou supprimez le dossier |
+| `UPD-E009` | clé, bundle ou dossier parent modifiable par un autre compte que root | corrigez les droits, cherchez qui a pu écrire, déballez de nouveau |
+| `UPD-E010` | empreinte ou approbation de la clé refusée | comparez avec le procès-verbal ; n'épinglez pas |
+| `UPD-E011` | lecture, écriture ou outil en échec | le message dit lequel |
+| `UPD-E012` | passage du service d'un nœud à l'autre refusé | [paire de nœuds](exploitation/paire-de-noeuds.md#mettre-à-jour-la-paire) |
 
 ## Désinstallation
 
@@ -551,7 +626,7 @@ cargo xtask offline-bundle --debs out/deb
 #                  --mirror pgdg=https://miroir/pgdg ; sans réseau, avec un cache rempli : --offline
 ```
 
-Les paquets Debian et PostgreSQL sont épinglés par `packaging/bundle/debian12-amd64.lock` (taille et SHA-256 de chacun) ; un paquet qui diffère est refusé. Deux constructions donnent la même archive, octet pour octet. Le verrou se met à jour avec `packaging/bundle/resolve.sh` (correctif de sécurité de PostgreSQL ou de Debian), par une PR.
+Les paquets Debian et PostgreSQL sont épinglés par `packaging/bundle/debian12-amd64.lock` (taille et SHA-256 de chacun) ; un paquet qui diffère est refusé. Deux constructions donnent la même archive, octet pour octet. Le bundle n'est **pas signé** à ce stade : la signature se fait à part, sur le poste qui détient la clé ([signer une version](exploitation/cle-de-publication.md#signer-une-version)). Le verrou se met à jour avec `packaging/bundle/resolve.sh` (correctif de sécurité de PostgreSQL ou de Debian), par une PR.
 
 ## Ce que vérifie la CI
 
@@ -563,10 +638,12 @@ Le job `all-in-one` (script `tests/packaging/all-in-one.sh`) :
 4. chronomètre chaque étape, publie le tableau dans le résumé du job, et **échoue si le total dépasse 30 minutes** ;
 5. vérifie la session SSH (sortie de la commande, compte de la cible) et `transcript.sealed` au journal du core.
 
+Les jobs signent eux-mêmes leur bundle avec une clé tirée pour l'exécution, puis perdue (`tests/packaging/sign-bundle.sh`). Elle est déclarée de publication, pour jouer ce guide en mode production ; aucune autre machine ne l'épingle.
+
 Le job `all-in-one-update` (script `tests/packaging/all-in-one-update.sh`) :
 
 1. installe, par son propre guide et sur les mêmes machines sans réseau, une **version antérieure** : le commit de `main` nommé par `tests/packaging/previous-commit`, reconstruit depuis ses sources, dont le schéma a moins de migrations ; y ajoute un second compte, un rôle, une plage horaire, une règle et une session SSH enregistrée ;
-2. exécute les blocs marqués `maj:` tels qu'ils sont écrits, pendant qu'un poste ouvre des sessions SSH à la suite : la coupure publiée est ce que ce poste voit ; vérifie au passage que la nouvelle version refuse la configuration sans `accounts_days` ;
+2. vérifie qu'un bundle altéré, tronqué, signé par une autre clé, signé par une clé de test ou plus ancien est refusé sans rien installer, puis exécute les blocs marqués `maj:` tels qu'ils sont écrits, pendant qu'un poste ouvre des sessions SSH à la suite : la coupure publiée est ce que ce poste voit ; vérifie au passage que la nouvelle version refuse la configuration sans `accounts_days` ;
 3. compare chaque ligne de chaque table avant et après, vérifie le schéma atteint, vérifie hors du nœud l'export de l'audit avec la tête gardée avant la mise à jour et tous les transcripts, relit par le portail l'enregistrement antérieur, ouvre une nouvelle session SSH ;
 4. exécute le bloc marqué `maj-retour:` et refait les mêmes preuves, avec ce qui a été écrit entre-temps ;
 5. refait la mise à jour en oubliant l'étape 3 : elle s'arrête sans changer la base, et se termine par `dpkg --configure -a` une fois la configuration corrigée.

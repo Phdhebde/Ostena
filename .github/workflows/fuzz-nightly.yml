@@ -34,7 +34,7 @@ jobs:
       fail-fast: false
       max-parallel: 8
       matrix:
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
     runs-on: ubuntu-24.04
     timeout-minutes: 80
     steps:
@@ -55,7 +55,7 @@ jobs:
           workspaces: |
             . -> target
             fuzz -> target
-      - run: cargo xtask fuzz "$SECONDS_PER_TARGET" --shard ${{ matrix.shard }}/16
+      - run: cargo xtask fuzz "$SECONDS_PER_TARGET" --shard ${{ matrix.shard }}/18
         env:
           SECONDS_PER_TARGET: ${{ inputs.seconds || '3600' }}
       # Crash inputs (crash-*, leak-*, timeout-*, oom-*), to reproduce with

@@ -10,6 +10,12 @@
 //! keeps them until the core acknowledges them, through a reconnection
 //! within the grace (ADR-0016).
 //!
+//! **Back-pressure.** Above [`FREEZE`] bytes in the queue, the session loop
+//! reads nothing more from the target and passes no input on
+//! ([`GraphicsObserver::backlog`]) until the pump took enough: the image
+//! stops, then goes on. This is what bounds the memory of a session while
+//! the core is slow, or gone within the grace.
+//!
 //! **Fail closed.** A PDU the recording cannot take (queue over its
 //! budget, [`Feed`] or pump gone) is refused: [`GraphicsObserver::pdu`]
 //! returns `false` and the session ends (`RDP-E020`); nothing is shown
@@ -18,12 +24,12 @@
 //! **No input** is seen nor recorded: the observer is on the graphics path
 //! only.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 pub use ostena_recorder::EndReason;
 use ostena_recorder::graphics::{GraphicsWriter, Header};
+use ostena_session::Backlog;
 use tokio::sync::mpsc;
 
 use crate::egfx::{GraphicsObserver, H264Sample};
@@ -35,6 +41,10 @@ pub const FLUSH: usize = 64 * 1024;
 /// Bytes the queue holds at most before the pump takes them (default of
 /// [`Options::budget`]): past it, the session is cut.
 pub const BUDGET: usize = 8 * 1024 * 1024;
+
+/// Bytes in the queue above which the session freezes ([`Backlog`]): the
+/// budget above it is for what one read of the target still gives.
+pub const FREEZE: usize = 1024 * 1024;
 
 /// `RDPGFX_CMDID_STARTFRAME`.
 const START_FRAME: u16 = 0x000b;
@@ -54,6 +64,8 @@ pub struct Options {
     pub height: u16,
     /// See [`BUDGET`].
     pub budget: usize,
+    /// See [`FREEZE`].
+    pub freeze: usize,
 }
 
 /// What a recording counted.
@@ -76,7 +88,7 @@ struct Inner {
     origin: Instant,
     pending: Vec<u8>,
     queue: Option<mpsc::UnboundedSender<Vec<u8>>>,
-    queued: Arc<AtomicUsize>,
+    queued: Arc<Backlog>,
     budget: usize,
     /// The surface whose H.264 goes to the video track.
     video: Option<u16>,
@@ -101,9 +113,9 @@ impl Inner {
             return true;
         }
         let len = self.pending.len();
-        let queued = self.queued.fetch_add(len, Ordering::AcqRel) + len;
+        let queued = self.queued.add(len);
         if within_budget && queued > self.budget {
-            self.queued.fetch_sub(len, Ordering::AcqRel);
+            self.queued.sub(len);
             tracing::warn!(
                 event = "rdp.recording_lost",
                 queued,
@@ -115,7 +127,7 @@ impl Inner {
         let piece = std::mem::replace(&mut self.pending, Vec::with_capacity(FLUSH));
         let sent = self.queue.as_ref().is_some_and(|q| q.send(piece).is_ok());
         if !sent {
-            self.queued.fetch_sub(len, Ordering::AcqRel);
+            self.queued.sub(len);
             self.failed = true;
             return false;
         }
@@ -141,7 +153,7 @@ impl std::fmt::Debug for Recording {
 #[derive(Debug)]
 pub struct Feed {
     queue: mpsc::UnboundedReceiver<Vec<u8>>,
-    queued: Arc<AtomicUsize>,
+    queued: Arc<Backlog>,
 }
 
 impl Feed {
@@ -154,7 +166,7 @@ impl Feed {
             if to.send(piece).await.is_err() {
                 return false;
             }
-            self.queued.fetch_sub(len, Ordering::AcqRel);
+            self.queued.sub(len);
         }
         true
     }
@@ -168,7 +180,7 @@ impl Recording {
     /// feeds the pump. The header is queued at once.
     pub fn start(options: Options) -> (Self, Box<dyn GraphicsObserver>, Feed) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let queued = Arc::new(AtomicUsize::new(0));
+        let queued = Arc::new(Backlog::new(options.freeze));
         let mut pending = Vec::with_capacity(FLUSH);
         let writer = GraphicsWriter::new(
             &Header {
@@ -226,6 +238,10 @@ impl Recording {
 }
 
 impl GraphicsObserver for Observer {
+    fn backlog(&self) -> Option<Arc<Backlog>> {
+        self.0.lock().ok().map(|inner| Arc::clone(&inner.queued))
+    }
+
     fn surface_deleted(&mut self, surface: u16) {
         if let Ok(mut inner) = self.0.lock()
             && inner.video == Some(surface)
@@ -316,6 +332,7 @@ mod tests {
             width: 64,
             height: 32,
             budget,
+            freeze: FREEZE,
         }
     }
 
@@ -398,7 +415,7 @@ mod tests {
     #[test]
     fn a_recording_over_its_budget_or_without_pump_refuses() {
         let (_, _, probe) = Recording::start(options(BUDGET));
-        let header = probe.queued.load(Ordering::Acquire);
+        let header = probe.queued.bytes();
         let (_recording, mut observer, feed) = Recording::start(options(header + 200));
         assert!(observer.pdu(&pdu(0x0004, &[0; 150])));
         assert!(!observer.pdu(&pdu(0x0004, &[0; 150])), "over the budget");

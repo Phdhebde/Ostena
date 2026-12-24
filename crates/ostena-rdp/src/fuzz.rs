@@ -64,6 +64,52 @@ pub fn license(data: &[u8]) {
     }
 }
 
+/// The body of the file that keeps a licence, and the fields of a licence a
+/// server issued (ADR-0042 section 8): what is accepted is read back the
+/// same. The first three bytes cut the fields.
+///
+/// The decoder of `ironrdp-pdu` 0.11.0 is left out: it panics on a licence
+/// cut after its scope, which a fuzzer finds at once. Only a target whose
+/// certificate is validated can send one, and in the agent that panic is
+/// contained to the task of the connection (`RDP-E099`).
+///
+/// # Panics
+///
+/// When a licence is not read back as it was written: the finding.
+pub fn license_file(data: &[u8]) {
+    use crate::license::StoredLicense;
+    if let Some(read) = StoredLicense::decode(data) {
+        assert_eq!(read.encode(), data);
+    }
+    let Some((cuts, mut rest)) = data.split_first_chunk::<3>() else {
+        return;
+    };
+    let mut text = |cut: u8| {
+        let (head, tail) = rest.split_at(usize::from(cut).min(rest.len()));
+        rest = tail;
+        String::from_utf8_lossy(head).into_owned()
+    };
+    let info = ironrdp_pdu::rdp::server_license::LicenseInformation {
+        version: u32::from(cuts[0]),
+        scope: text(cuts[0]),
+        company_name: text(cuts[1]),
+        product_id: text(cuts[2]),
+        license_info: rest.to_vec(),
+    };
+    if let Some(issued) = StoredLicense::from_issued(&info) {
+        assert_eq!(StoredLicense::decode(&issued.encode()), Some(issued));
+    }
+}
+
+/// The Server Redirection PDU (ADR-0042), as the user data of the I/O
+/// channel and inside an MCS indication.
+pub fn redirection(data: &[u8]) {
+    let _ = crate::redirect::decode(data);
+    if let Ok(indication) = ironrdp_pdu::mcs::decode_send_data_indication(data) {
+        let _ = crate::redirect::decode(indication.user_data);
+    }
+}
+
 /// The session demultiplexer: fast-path and slow-path frames, I/O channel
 /// (error information, deactivation, redirection), message channel
 /// (Auto-Detect), bitmap updates of the tile fallback. The first two bytes

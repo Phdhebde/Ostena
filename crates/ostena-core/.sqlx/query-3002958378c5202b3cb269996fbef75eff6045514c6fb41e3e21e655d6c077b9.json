@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.approver_id::text AS \"id!\" FROM password_checkout_approval a\n             JOIN app_user u ON u.id = a.approver_id AND u.state = 'active'\n             JOIN user_role r ON r.user_id = u.id AND r.role = 'policy'\n            WHERE a.checkout_id = $1::text::uuid ORDER BY a.approved_at, u.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3002958378c5202b3cb269996fbef75eff6045514c6fb41e3e21e655d6c077b9"
+}

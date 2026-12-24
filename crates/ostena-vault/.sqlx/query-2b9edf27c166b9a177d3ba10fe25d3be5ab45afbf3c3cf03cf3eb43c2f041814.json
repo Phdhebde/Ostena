@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO secret_version (secret, version, kid, sealed)\n         VALUES ($1::text::uuid, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2b9edf27c166b9a177d3ba10fe25d3be5ab45afbf3c3cf03cf3eb43c2f041814"
+}

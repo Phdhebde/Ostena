@@ -1,13 +1,17 @@
 //! Control plane protocol (ADR-0007): one JSON request, one JSON answer.
 //! Read-only commands only: `status`, `version`, `config_fingerprint`. A
 //! command that changes the agent state will require local authentication.
+//!
+//! `vault_pair` changes nothing in the agent: it carries a pairing to the
+//! vault through the core (`ostena agent vault-enroll`, ADR-0038), which
+//! proves its own origin by its token.
 
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ostena_platform::PlatformError;
 use ostena_platform::control::{
-    ControlListener, ExpectedServer, connect, read_message, write_message,
+    ControlListener, ExpectedServer, connect, read_message, read_message_within, write_message,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -19,6 +23,16 @@ use crate::sessions::Sessions;
 struct Request {
     command: String,
 }
+
+/// The one request with an argument.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields, tag = "command", rename_all = "snake_case")]
+enum Carry {
+    VaultPair { request: String },
+}
+
+/// Time given to the agent, the core and the vault for a pairing.
+const CARRY_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// What the control plane reports.
 pub(crate) struct AgentInfo {
@@ -98,7 +112,16 @@ pub(crate) async fn serve(listener: Arc<ControlListener>, info: Arc<AgentInfo>) 
         tokio::spawn(async move {
             let result = async {
                 let request = read_message(&mut *stream).await?;
-                let reply = serde_json::to_vec(&answer(&info, &request)).unwrap_or_default();
+                let answer = match serde_json::from_slice(&request) {
+                    Ok(Carry::VaultPair { request }) => {
+                        match crate::agent_vault::carry_pairing(&info.gateway, &request).await {
+                            Ok(answer) => json!({ "answer": answer }),
+                            Err(e) => json!({ "error": e }),
+                        }
+                    }
+                    Err(_) => answer(&info, &request),
+                };
+                let reply = serde_json::to_vec(&answer).unwrap_or_default();
                 write_message(&mut *stream, &reply).await
             }
             .await;
@@ -119,10 +142,40 @@ pub(crate) async fn query(
     expected: ExpectedServer,
     command: &str,
 ) -> Result<Value, PlatformError> {
+    let request = json!({ "command": command });
+    ask(
+        endpoint,
+        expected,
+        &request,
+        ostena_platform::control::IO_TIMEOUT,
+    )
+    .await
+}
+
+/// Has the agent carry a pairing `request` to the vault.
+///
+/// # Errors
+///
+/// As [`query`].
+pub(crate) async fn carry(
+    endpoint: &str,
+    expected: ExpectedServer,
+    request: &str,
+) -> Result<Value, PlatformError> {
+    let request = json!({ "command": "vault_pair", "request": request });
+    ask(endpoint, expected, &request, CARRY_TIMEOUT).await
+}
+
+async fn ask(
+    endpoint: &str,
+    expected: ExpectedServer,
+    request: &Value,
+    limit: Duration,
+) -> Result<Value, PlatformError> {
     let mut stream = connect(endpoint, expected).await?;
-    let request = serde_json::to_vec(&json!({ "command": command })).unwrap_or_default();
+    let request = serde_json::to_vec(request).unwrap_or_default();
     write_message(&mut *stream, &request).await?;
-    let reply = read_message(&mut *stream).await?;
+    let reply = read_message_within(&mut *stream, limit).await?;
     serde_json::from_slice(&reply).map_err(|e| {
         PlatformError::new(
             ostena_platform::Code::ControlIo,
@@ -171,6 +224,8 @@ mod tests {
         for request in [
             &br#"{"command":"stop"}"#[..],
             br#"{"command":"status","x":1}"#,
+            br#"{"command":"vault_pair"}"#,
+            br#"{"command":"vault_pair","request":"x","y":1}"#,
             b"not json",
             b"",
         ] {

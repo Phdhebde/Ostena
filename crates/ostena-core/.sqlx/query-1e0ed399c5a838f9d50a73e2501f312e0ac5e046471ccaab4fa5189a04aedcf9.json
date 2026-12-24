@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO rdp_farm_member (resource_id, name, certificate_sha256)\n                 VALUES ($1::text::uuid, $2, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1e0ed399c5a838f9d50a73e2501f312e0ac5e046471ccaab4fa5189a04aedcf9"
+}

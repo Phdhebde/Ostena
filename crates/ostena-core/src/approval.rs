@@ -10,11 +10,17 @@
 //! session at the end of the range) and a refusal still wins over it. A
 //! request not decided expires after `core.approval.request_ttl_secs`.
 //!
+//! Some accesses require two approvals, by different people, or a ticket
+//! number (ADR-0039, [`crate::inventory::set_requirement`]). What a request
+//! requires is set at its creation and read again at each approval, only to
+//! raise it. The last approval creates the rule; the earlier ones count if
+//! their authors are still active and still hold the role.
+//!
 //! Audit: `access_request.approved` is granting, written in the
-//! transaction of the rule; the others are written at best. The reasons
-//! stay in the database: the records carry their length and their keyed
-//! hash (the command key of the transcripts, as the SSH commands,
-//! ADR-0016).
+//! transaction of the rule, and so is `access_request.approval_added`; the
+//! others are written at best. The reasons and the ticket number stay in
+//! the database: the records carry their length and their keyed hash (the
+//! command key of the transcripts, as the SSH commands, ADR-0016).
 
 use std::num::NonZeroU16;
 use std::sync::Arc;
@@ -22,10 +28,11 @@ use std::sync::Arc;
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::approval::{
-    AccessRequestItem, MAX_AHEAD_SECS, MAX_LISTED_REQUESTS, NewAccessRequest, RequestBasis,
-    RequestState,
+    AccessRequestItem, MAX_AHEAD_SECS, MAX_LISTED_APPROVALS, MAX_LISTED_REQUESTS, NewAccessRequest,
+    RequestApproval, RequestBasis, RequestState,
 };
 use ostena_common::api::portal::Protocol as WireProtocol;
+use ostena_common::ticket::TicketFormat;
 use ostena_policy::{AccountId, Code, Decision, Protocol, Request, UserId};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -33,8 +40,10 @@ use sqlx::PgPool;
 use crate::audit::{self, Recorder, Tx};
 use crate::error::CoreError;
 use crate::functions::Functions;
+use crate::inventory::{Requirement, requirement_of};
 use crate::policy::{self, Policies, id128};
 use crate::store::{i64_of, notify_audit, uuid};
+use crate::ticket_webhook::{Purpose, TicketAnswer, TicketQuestion, TicketWebhook};
 use crate::transcripts::Transcripts;
 
 /// Most pending requests of one user.
@@ -75,11 +84,25 @@ pub enum ApprovalCode {
     NotApprover,
     /// A request for the same account and protocol is already pending.
     AlreadyPending,
+    /// The access requires a ticket number, and the request has none.
+    TicketRequired,
+    /// The ticket number follows none of the formats of the core.
+    BadTicket,
+    /// The caller already approved this request: another person must.
+    AlreadyApproved,
+    /// The access requires a ticket number, but the core has no format to
+    /// check it against.
+    NoTicketFormat,
+    /// The ticket system does not know this ticket for this access.
+    TicketRefused,
+    /// The ticket system did not answer: without it, nothing is created nor
+    /// approved.
+    TicketUnavailable,
 }
 
 impl ApprovalCode {
     /// Every code.
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 18] = [
         Self::UnknownRequest,
         Self::UnknownAccount,
         Self::Forbidden,
@@ -92,6 +115,12 @@ impl ApprovalCode {
         Self::ReasonRequired,
         Self::NotApprover,
         Self::AlreadyPending,
+        Self::TicketRequired,
+        Self::BadTicket,
+        Self::AlreadyApproved,
+        Self::NoTicketFormat,
+        Self::TicketRefused,
+        Self::TicketUnavailable,
     ];
 
     /// The code, e.g. `APR-E001`.
@@ -109,6 +138,12 @@ impl ApprovalCode {
             Self::ReasonRequired => "APR-E010",
             Self::NotApprover => "APR-E011",
             Self::AlreadyPending => "APR-E012",
+            Self::TicketRequired => "APR-E013",
+            Self::BadTicket => "APR-E014",
+            Self::AlreadyApproved => "APR-E015",
+            Self::NoTicketFormat => "APR-E016",
+            Self::TicketRefused => "APR-E017",
+            Self::TicketUnavailable => "APR-E018",
         }
     }
 
@@ -117,10 +152,18 @@ impl ApprovalCode {
         match self {
             Self::UnknownRequest | Self::UnknownAccount => StatusCode::NOT_FOUND,
             Self::Forbidden | Self::SelfDecision | Self::NotApprover => StatusCode::FORBIDDEN,
-            Self::AlreadyAllowed | Self::NotPending | Self::AlreadyPending => StatusCode::CONFLICT,
-            Self::BadRange | Self::ReasonRequired => StatusCode::BAD_REQUEST,
+            Self::AlreadyAllowed
+            | Self::NotPending
+            | Self::AlreadyPending
+            | Self::AlreadyApproved
+            | Self::TicketRefused => StatusCode::CONFLICT,
+            Self::BadRange | Self::ReasonRequired | Self::TicketRequired | Self::BadTicket => {
+                StatusCode::BAD_REQUEST
+            }
             Self::TooMany => StatusCode::TOO_MANY_REQUESTS,
-            Self::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
+            Self::Unavailable | Self::NoTicketFormat | Self::TicketUnavailable => {
+                StatusCode::SERVICE_UNAVAILABLE
+            }
         }
     }
 
@@ -140,6 +183,20 @@ impl ApprovalCode {
             Self::NotApprover => "approbation réservée au rôle policy",
             Self::AlreadyPending => {
                 "une demande est déjà en attente pour ce compte et ce protocole"
+            }
+            Self::TicketRequired => "cet accès exige un numéro de ticket",
+            Self::BadTicket => "numéro de ticket hors des formats admis",
+            Self::AlreadyApproved => {
+                "vous avez déjà approuvé cette demande : une autre personne doit l'approuver"
+            }
+            Self::NoTicketFormat => {
+                "cet accès exige un numéro de ticket, mais aucun format n'est configuré"
+            }
+            Self::TicketRefused => {
+                "le système de tickets ne reconnaît pas ce ticket pour cet accès"
+            }
+            Self::TicketUnavailable => {
+                "le système de tickets ne répond pas : la demande n'est pas prise en compte"
             }
         }
     }
@@ -162,11 +219,59 @@ impl From<sqlx::Error> for ApprovalError {
     }
 }
 
+/// `event` with the length and the keyed hash of `reason`, about the
+/// request or the emergency access `id`.
+pub(crate) fn tag_reason(
+    tagger: Option<&Transcripts>,
+    event: Event,
+    id: Uuid,
+    reason: &str,
+) -> Event {
+    let event = event.u64(field::LENGTH, reason.chars().count() as u64);
+    match tagger {
+        Some(t) => event
+            .bytes(field::REASON_HMAC, t.reason_tag(id, reason))
+            .text(field::KID, t.key_id()),
+        None => event,
+    }
+}
+
+/// `event` with the length and the keyed hash of `ticket`, if any. The key
+/// is named with the reason, always given with a ticket.
+pub(crate) fn tag_ticket(
+    tagger: Option<&Transcripts>,
+    event: Event,
+    id: Uuid,
+    ticket: Option<&str>,
+) -> Event {
+    let Some(ticket) = ticket else { return event };
+    let event = event.u64(field::TICKET_LENGTH, ticket.len() as u64);
+    match tagger {
+        Some(t) => event.bytes(field::TICKET_HMAC, t.ticket_tag(id, ticket)),
+        None => event,
+    }
+}
+
+/// Decides `request` with a policy no older than the database; `None`
+/// without one.
+pub(crate) async fn decide_fresh(
+    policies: &Policies,
+    pool: &PgPool,
+    tx: &mut Tx<'_>,
+    request: &Request,
+) -> Result<Option<Decision>, CoreError> {
+    let stored = policy::stored_version(tx).await?;
+    if policies.version() != Some(stored) && policies.reload(pool, request.now).await.is_err() {
+        return Ok(None);
+    }
+    Ok(Some(policies.decide(request)))
+}
+
 fn refused<T>(code: ApprovalCode) -> Result<T, ApprovalError> {
     Err(ApprovalError::Refused(code))
 }
 
-const fn protocol_of(p: WireProtocol) -> Protocol {
+pub(crate) const fn protocol_of(p: WireProtocol) -> Protocol {
     match p {
         WireProtocol::Ssh => Protocol::Ssh,
         WireProtocol::Rdp => Protocol::Rdp,
@@ -175,7 +280,7 @@ const fn protocol_of(p: WireProtocol) -> Protocol {
     }
 }
 
-fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
+pub(crate) fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event {
     Event::new(kind, outcome, ActorKind::User, user.to_string()).text(field::CHANNEL, "web")
 }
 
@@ -189,9 +294,11 @@ async fn kept_limit(
         Decision::Allow(a) => Ok(a.max_file_mib),
         Decision::Deny(d) => match (d.code, d.rule) {
             (Code::DeniedByRule, _) => Err(ApprovalCode::Forbidden),
-            (Code::NoRule, _) | (Code::OutsideWindow, None) => Ok(None),
-            (Code::OutsideWindow, Some(closed)) => {
-                Ok(limit_of(tx, policy::uuid_of(closed.0)).await?)
+            (Code::NoRule | Code::OutsideWindow, None) => Ok(None),
+            // Out of its window, or suspended for the requester: an approval
+            // gives no more than the rule did.
+            (Code::NoRule | Code::OutsideWindow, Some(rule)) => {
+                Ok(limit_of(tx, policy::uuid_of(rule.0)).await?)
             }
             _ => Err(ApprovalCode::Unavailable),
         },
@@ -264,7 +371,68 @@ async fn admit(
     Ok(account)
 }
 
+/// What an approval did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Approval {
+    /// It counts, and others are required: nothing is granted yet.
+    Added {
+        /// Approvals that count, this one included.
+        given: u8,
+        /// Approvals required.
+        required: u8,
+    },
+    /// It was the last one required: the rule it created.
+    Granted(Uuid),
+}
+
+/// Locks the accounts of `approver` and of the earlier approvers of the
+/// request `id`, itself locked, and returns those whose approval counts:
+/// active, with the role `policy`. A change of role or a disabling waits
+/// for the lock, or was seen.
+async fn counted_approvers(
+    tx: &mut Tx<'_>,
+    approver: Uuid,
+    id: Uuid,
+) -> Result<Vec<Uuid>, ApprovalError> {
+    let mut people = sqlx::query_scalar!(
+        r#"SELECT approver_id::text AS "id!" FROM access_request_approval
+           WHERE request_id = $1::text::uuid"#,
+        id.to_string(),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let me = approver.to_string();
+    if people.contains(&me) {
+        return refused(ApprovalCode::AlreadyApproved);
+    }
+    people.push(me);
+    sqlx::query!(
+        "SELECT 1 AS one FROM app_user WHERE id = ANY($1::text[]::uuid[])
+         ORDER BY id FOR NO KEY UPDATE",
+        &people,
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let counted = sqlx::query_scalar!(
+        r#"SELECT u.id::text AS "id!" FROM app_user u
+           JOIN user_role r ON r.user_id = u.id AND r.role = 'policy'
+           WHERE u.id = ANY($1::text[]::uuid[]) AND u.state = 'active'
+           ORDER BY u.id"#,
+        &people,
+    )
+    .fetch_all(&mut **tx)
+    .await?
+    .iter()
+    .map(|u| uuid(u))
+    .collect::<Result<Vec<_>, _>>()?;
+    if !counted.contains(&approver) {
+        return refused(ApprovalCode::NotApprover);
+    }
+    Ok(counted)
+}
+
 /// The record of a new request (at best).
+#[expect(clippy::too_many_arguments, reason = "the fields of the record")]
 fn created_event(
     id: Uuid,
     requester: Uuid,
@@ -273,6 +441,7 @@ fn created_event(
     functions: Functions,
     expires_at: u64,
     code: &'static str,
+    approvals_required: u8,
 ) -> Event {
     let mut event = user_event(EventKind::AccessRequestCreated, Outcome::Success, requester)
         .uuid(field::ACCESS_REQUEST, id.to_bytes())
@@ -284,7 +453,8 @@ fn created_event(
         .text(field::FUNCTIONS, functions.label())
         .u64(field::DURATION_SECS, u64::from(r.duration_secs))
         .u64(field::EXPIRES_AT, expires_at)
-        .text(field::CODE, code);
+        .text(field::CODE, code)
+        .u64(field::APPROVALS_REQUIRED, u64::from(approvals_required));
     if let Some(start) = r.starts_at {
         event = event.u64(field::VALID_FROM, start);
     }
@@ -300,6 +470,10 @@ pub struct Approvals {
     /// reasons; without `[core.ssh]`, the records carry their length only.
     tagger: Option<Arc<Transcripts>>,
     ttl_secs: u64,
+    /// `core.approval.ticket_formats`.
+    tickets: Vec<TicketFormat>,
+    /// The ticket system asked about them, if any (ADR-0039, section 12).
+    webhook: Option<Arc<TicketWebhook>>,
 }
 
 impl std::fmt::Debug for Approvals {
@@ -320,6 +494,20 @@ struct Pending {
     duration_secs: u32,
     state: String,
     expires_at: u64,
+    /// What was required when it was created, or since.
+    approvals_required: i16,
+    ticket: Option<String>,
+}
+
+/// An approval checked and about to be written.
+struct Accepted<'a> {
+    id: Uuid,
+    request: &'a Pending,
+    approver: Uuid,
+    reason: Option<&'a str>,
+    /// The approvers that count, this one included.
+    counted: &'a [Uuid],
+    required: u8,
 }
 
 impl Approvals {
@@ -338,65 +526,85 @@ impl Approvals {
             policies,
             tagger,
             ttl_secs,
+            tickets: Vec::new(),
+            webhook: None,
         }
     }
 
-    /// `event` with the length and the keyed hash of `reason`.
+    /// With the ticket system that says whether a ticket is valid, at the
+    /// request and at each approval. Closed: without its answer, neither.
+    #[must_use]
+    pub fn with_ticket_webhook(mut self, webhook: Option<Arc<TicketWebhook>>) -> Self {
+        self.webhook = webhook;
+        self
+    }
+
+    /// With the formats of the ticket numbers (ADR-0039): without them, no
+    /// request takes a ticket.
+    #[must_use]
+    pub fn with_ticket_formats(mut self, tickets: Vec<TicketFormat>) -> Self {
+        self.tickets = tickets;
+        self
+    }
+
+    /// The formats of the ticket numbers, as written.
+    pub fn ticket_formats(&self) -> Vec<String> {
+        self.tickets.iter().map(|t| t.text().to_owned()).collect()
+    }
+
+    /// Whether the `ticket` of a request does for `requirement`.
+    fn check_ticket(&self, requirement: Requirement, ticket: Option<&str>) -> Option<ApprovalCode> {
+        (requirement.ticket && ticket.is_none()).then_some(if self.tickets.is_empty() {
+            ApprovalCode::NoTicketFormat
+        } else {
+            ApprovalCode::TicketRequired
+        })
+    }
+
+    /// [`tag_ticket`].
+    fn with_ticket(&self, event: Event, request: Uuid, ticket: Option<&str>) -> Event {
+        tag_ticket(self.tagger.as_deref(), event, request, ticket)
+    }
+
+    /// [`tag_reason`].
     fn with_reason(&self, event: Event, request: Uuid, reason: &str) -> Event {
-        let event = event.u64(field::LENGTH, reason.chars().count() as u64);
-        match &self.tagger {
-            Some(t) => event
-                .bytes(field::REASON_HMAC, t.reason_tag(request, reason))
-                .text(field::KID, t.key_id()),
-            None => event,
-        }
+        tag_reason(self.tagger.as_deref(), event, request, reason)
     }
 
     /// Decides `request` with a policy no older than the database.
     async fn decide(&self, tx: &mut Tx<'_>, request: &Request) -> Result<Decision, ApprovalError> {
-        let stored = policy::stored_version(tx).await?;
-        if self.policies.version() != Some(stored)
-            && self.policies.reload(&self.pool, request.now).await.is_err()
-        {
-            return refused(ApprovalCode::Unavailable);
+        match decide_fresh(&self.policies, &self.pool, tx, request).await? {
+            Some(decision) => Ok(decision),
+            None => refused(ApprovalCode::Unavailable),
         }
-        Ok(self.policies.decide(request))
     }
 
-    /// Creates the request `r` of `requester` at `now`; returns its
-    /// identifier.
-    ///
-    /// # Errors
-    ///
-    /// [`ApprovalError::Refused`] (`APR-E002`, `-E003`, `-E004`, `-E005`,
-    /// `-E008`, `-E009`, `-E012`), [`ApprovalError::Core`].
-    pub async fn create(
+    /// Why `r` is needed, once `requester` may make it: the account, what
+    /// it requires, and the basis.
+    async fn admissible(
         &self,
+        tx: &mut Tx<'_>,
         requester: Uuid,
         r: &NewAccessRequest,
+        functions: Functions,
         now: u64,
-    ) -> Result<Uuid, ApprovalError> {
-        if let Some(start) = r.starts_at
-            && (start.saturating_add(START_TOLERANCE_SECS) < now
-                || start > now.saturating_add(MAX_AHEAD_SECS))
-        {
-            return refused(ApprovalCode::BadRange);
-        }
-        let functions = Functions::parse(&r.functions)?;
+    ) -> Result<(Uuid, Requirement, RequestBasis), ApprovalError> {
         let protocol = protocol_of(r.protocol);
-        let mut tx = self.pool.begin().await?;
-        let account = admit(&mut tx, requester, r, protocol, now).await?;
-        let at = r.starts_at.map_or(now, |s| s.max(now));
+        let account = admit(tx, requester, r, protocol, now).await?;
+        let requirement = requirement_of(tx, account).await?;
+        if let Some(code) = self.check_ticket(requirement, r.ticket.as_deref()) {
+            return refused(code);
+        }
         let decision = self
             .decide(
-                &mut tx,
+                tx,
                 &Request {
                     user: UserId(id128(requester)),
                     account: AccountId(id128(account)),
                     protocol,
                     wanted: policy::functions(functions),
                     wanted_file_mib: 0,
-                    now: at,
+                    now: r.starts_at.map_or(now, |s| s.max(now)),
                 },
             )
             .await?;
@@ -413,6 +621,140 @@ impl Approvals {
                 _ => return refused(ApprovalCode::Unavailable),
             },
         };
+        Ok((account, requirement, basis))
+    }
+
+    /// Asks the ticket system, if any, about the ticket of a request that
+    /// would be admitted. No transaction is held while it answers: what was
+    /// checked is checked again afterwards.
+    async fn ask_at_creation(
+        &self,
+        requester: Uuid,
+        r: &NewAccessRequest,
+        functions: Functions,
+        now: u64,
+    ) -> Result<(), ApprovalError> {
+        let (Some(webhook), Some(ticket)) = (&self.webhook, r.ticket.as_deref()) else {
+            return Ok(());
+        };
+        let mut tx = self.pool.begin().await?;
+        self.admissible(&mut tx, requester, r, functions, now)
+            .await?;
+        let name = sqlx::query_scalar!(
+            "SELECT name FROM app_user WHERE id = $1::text::uuid",
+            requester.to_string(),
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let question = TicketQuestion {
+            ticket,
+            purpose: Purpose::Request,
+            resource: &r.resource,
+            account: &r.account,
+            protocol: protocol_of(r.protocol).name(),
+            requester: &name,
+        };
+        self.ask(webhook, &question, requester, None, now).await
+    }
+
+    /// Asks the ticket system, if any, about the ticket of the request `id`
+    /// that `approver` could approve: a ticket closed since the request
+    /// opens nothing.
+    async fn ask_at_approval(
+        &self,
+        approver: Uuid,
+        id: Uuid,
+        now: u64,
+    ) -> Result<(), ApprovalError> {
+        let Some(webhook) = &self.webhook else {
+            return Ok(());
+        };
+        let mut tx = self.pool.begin().await?;
+        let p = self.lock_pending(&mut tx, approver, id, now).await?;
+        counted_approvers(&mut tx, approver, id).await?;
+        let Some(ticket) = p.ticket.as_deref() else {
+            return Ok(());
+        };
+        let names = sqlx::query!(
+            "SELECT u.name AS requester, r.name AS resource, a.name AS account
+             FROM app_user u, target_account a JOIN resource r ON r.id = a.resource_id
+             WHERE u.id = $1::text::uuid AND a.id = $2::text::uuid",
+            p.requester.to_string(),
+            p.account.to_string(),
+        )
+        .fetch_one(&mut *tx)
+        .await?;
+        tx.rollback().await?;
+        let question = TicketQuestion {
+            ticket,
+            purpose: Purpose::Approval,
+            resource: &names.resource,
+            account: &names.account,
+            protocol: p.protocol.name(),
+            requester: &names.requester,
+        };
+        self.ask(webhook, &question, approver, Some(id), now).await
+    }
+
+    /// The answer of the ticket system: anything but « valid » refuses, and
+    /// is recorded (best effort).
+    async fn ask(
+        &self,
+        webhook: &TicketWebhook,
+        question: &TicketQuestion<'_>,
+        by: Uuid,
+        request: Option<Uuid>,
+        now: u64,
+    ) -> Result<(), ApprovalError> {
+        let code = match webhook.check(question, now, None).await {
+            TicketAnswer::Valid => return Ok(()),
+            TicketAnswer::Refused => ApprovalCode::TicketRefused,
+            TicketAnswer::Unavailable => ApprovalCode::TicketUnavailable,
+        };
+        let mut event = user_event(EventKind::TicketRefused, Outcome::Refused, by)
+            .text(field::RESOURCE, question.resource)
+            .text(field::ACCOUNT, question.account)
+            .text(field::PROTOCOL, question.protocol)
+            .text(field::CODE, code.as_str());
+        if let Some(id) = request {
+            event = event.uuid(field::ACCESS_REQUEST, id.to_bytes());
+        }
+        self.recorder.emit(event);
+        refused(code)
+    }
+
+    /// Creates the request `r` of `requester` at `now`; returns its
+    /// identifier.
+    ///
+    /// # Errors
+    ///
+    /// [`ApprovalError::Refused`] (`APR-E002`, `-E003`, `-E004`, `-E005`,
+    /// `-E008`, `-E009`, `-E012`, `-E013`, `-E014`, `-E016` to `-E018`),
+    /// [`ApprovalError::Core`].
+    pub async fn create(
+        &self,
+        requester: Uuid,
+        r: &NewAccessRequest,
+        now: u64,
+    ) -> Result<Uuid, ApprovalError> {
+        if let Some(start) = r.starts_at
+            && (start.saturating_add(START_TOLERANCE_SECS) < now
+                || start > now.saturating_add(MAX_AHEAD_SECS))
+        {
+            return refused(ApprovalCode::BadRange);
+        }
+        let ticket = r.ticket.as_deref();
+        if ticket.is_some_and(|t| !self.tickets.iter().any(|f| f.accepts(t))) {
+            return refused(ApprovalCode::BadTicket);
+        }
+        let functions = Functions::parse(&r.functions)?;
+        let protocol = protocol_of(r.protocol);
+        self.ask_at_creation(requester, r, functions, now).await?;
+        let mut tx = self.pool.begin().await?;
+        let (account, requirement, basis) = self
+            .admissible(&mut tx, requester, r, functions, now)
+            .await?;
         let duration = u64::from(r.duration_secs);
         let mut expires_at = now.saturating_add(self.ttl_secs);
         if let Some(start) = r.starts_at {
@@ -422,9 +764,9 @@ impl Approvals {
         sqlx::query!(
             "INSERT INTO access_request (id, requester_id, account_id, protocol, functions,
                                          starts_at, duration_secs, reason, basis, created_at,
-                                         expires_at)
+                                         expires_at, approvals_required, ticket)
              VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5, $6, $7, $8, $9,
-                     $10, $11)",
+                     $10, $11, $12, $13)",
             id.to_string(),
             requester.to_string(),
             account.to_string(),
@@ -436,6 +778,8 @@ impl Approvals {
             basis.as_str(),
             i64_of(now),
             i64_of(expires_at),
+            i16::from(requirement.approvals),
+            ticket,
         )
         .execute(&mut *tx)
         .await?;
@@ -444,16 +788,22 @@ impl Approvals {
             RequestBasis::OutsideWindow => "POL-E007",
             RequestBasis::NoRule => "POL-E001",
         };
-        self.recorder.emit(self.with_reason(
-            created_event(id, requester, account, r, functions, expires_at, code),
+        let event = created_event(
             id,
-            &r.reason,
-        ));
+            requester,
+            account,
+            r,
+            functions,
+            expires_at,
+            code,
+            requirement.approvals,
+        );
+        self.recorder
+            .emit(self.with_reason(self.with_ticket(event, id, ticket), id, &r.reason));
         tracing::info!(
             event = "access_request.created",
             access_request = %id,
             user = %requester,
-            account = %account,
             protocol = protocol.name(),
             code,
         );
@@ -483,7 +833,8 @@ impl Approvals {
         let Some(row) = sqlx::query!(
             r#"SELECT q.requester_id::text AS "requester!", q.account_id::text AS "account!",
                       q.protocol, q.functions, q.starts_at, q.duration_secs, q.state,
-                      q.expires_at, u.state = 'active' AS "active!"
+                      q.expires_at, q.approvals_required, q.ticket,
+                      u.state = 'active' AS "active!"
                FROM access_request q JOIN app_user u ON u.id = q.requester_id
                WHERE q.id = $1::text::uuid FOR UPDATE OF q"#,
             id.to_string()
@@ -502,6 +853,8 @@ impl Approvals {
             duration_secs: u32::try_from(row.duration_secs).unwrap_or(0),
             state: row.state,
             expires_at: u64::try_from(row.expires_at).unwrap_or(0),
+            approvals_required: row.approvals_required,
+            ticket: row.ticket,
         };
         if pending.requester == approver {
             return refused(ApprovalCode::SelfDecision);
@@ -516,22 +869,36 @@ impl Approvals {
     }
 
     /// Approves the request `id` as `approver` at `now`, with `reason` if
-    /// given: creates its rule and returns its identifier.
+    /// given. The last approval required creates the rule; an earlier one is
+    /// recorded and leaves the request pending.
+    ///
+    /// Approvals of one request wait for each other (its row is locked).
+    /// What the access requires is read again: more than at the creation
+    /// raises the request, less changes nothing.
     ///
     /// # Errors
     ///
     /// [`ApprovalError::Refused`] (`APR-E001`, `-E003`, `-E006`, `-E007`,
-    /// `-E009`, `-E011`), [`ApprovalError::Core`] (`CORE-E010` if the
-    /// record cannot be written: no record, no approval).
+    /// `-E009`, `-E011`, `-E013`, `-E015` to `-E018`),
+    /// [`ApprovalError::Core`] (`CORE-E010` if the record cannot be written:
+    /// no record, no approval).
     pub async fn approve(
         &self,
         approver: Uuid,
         id: Uuid,
         reason: Option<&str>,
         now: u64,
-    ) -> Result<Uuid, ApprovalError> {
+    ) -> Result<Approval, ApprovalError> {
+        self.ask_at_approval(approver, id, now).await?;
         let mut tx = self.pool.begin().await?;
         let p = self.lock_pending(&mut tx, approver, id, now).await?;
+        let counted = counted_approvers(&mut tx, approver, id).await?;
+        let current = requirement_of(&mut tx, p.account).await?;
+        if let Some(code) = self.check_ticket(current, p.ticket.as_deref()) {
+            return refused(code);
+        }
+        let stored = crate::inventory::requirement(p.approvals_required, false);
+        let required = stored.approvals.max(current.approvals);
         let duration = u64::from(p.duration_secs);
         let valid_from = p.starts_at.map_or(now, |s| s.max(now));
         let valid_until = p.starts_at.unwrap_or(now).saturating_add(duration);
@@ -563,9 +930,111 @@ impl Approvals {
             }),
             Err(code) => return refused(code),
         };
+        sqlx::query!(
+            "INSERT INTO access_request_approval (request_id, requester_id, approver_id,
+                                                  approved_at, reason)
+             VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5)",
+            id.to_string(),
+            p.requester.to_string(),
+            approver.to_string(),
+            i64_of(now),
+            reason,
+        )
+        .execute(&mut *tx)
+        .await?;
+        let accepted = Accepted {
+            id,
+            request: &p,
+            approver,
+            reason,
+            counted: &counted,
+            required,
+        };
+        if counted.len() < usize::from(required) {
+            return self.add(tx, &accepted).await;
+        }
+        self.grant(tx, &accepted, (valid_from, valid_until), max_file_mib, now)
+            .await
+    }
+
+    /// The fields shared by the records of an approval.
+    fn approval_event(kind: EventKind, a: &Accepted<'_>) -> Event {
+        let p = a.request;
+        user_event(kind, Outcome::Success, a.approver)
+            .uuid(field::ACCESS_REQUEST, a.id.to_bytes())
+            .uuid(field::USER_ID, p.requester.to_bytes())
+            .uuid(field::ACCOUNT_ID, p.account.to_bytes())
+            .text(field::PROTOCOL, p.protocol.name())
+            .text(field::FUNCTIONS, p.functions.label())
+            .u64(field::APPROVALS, a.counted.len() as u64)
+            .u64(field::APPROVALS_REQUIRED, u64::from(a.required))
+    }
+
+    /// Writes the record of an approval, last statement before the commit:
+    /// no record, no approval.
+    async fn seal_approval(
+        &self,
+        mut tx: Tx<'_>,
+        event: Event,
+        a: &Accepted<'_>,
+    ) -> Result<(), ApprovalError> {
+        let event = match a.reason {
+            Some(reason) => self.with_reason(event, a.id, reason),
+            None => event,
+        };
+        notify_audit(&mut tx).await?;
+        let appended = audit::append(&mut tx, event).await?;
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
+        self.recorder.critical(&[appended]);
+        Ok(())
+    }
+
+    /// An approval that leaves others to come: the request stays pending,
+    /// raised to what is required now.
+    async fn add(&self, mut tx: Tx<'_>, a: &Accepted<'_>) -> Result<Approval, ApprovalError> {
+        let required = i16::from(a.required);
+        if a.request.approvals_required < required {
+            sqlx::query!(
+                "UPDATE access_request SET approvals_required = $2 WHERE id = $1::text::uuid",
+                a.id.to_string(),
+                required,
+            )
+            .execute(&mut *tx)
+            .await?;
+        }
+        let event = Self::approval_event(EventKind::AccessRequestApprovalAdded, a);
+        self.seal_approval(tx, event, a).await?;
+        let given = u8::try_from(a.counted.len()).unwrap_or(u8::MAX);
+        tracing::info!(
+            event = "access_request.approval_added",
+            access_request = %a.id,
+            approver = %a.approver,
+            given,
+            required = a.required,
+        );
+        Ok(Approval::Added {
+            given,
+            required: a.required,
+        })
+    }
+
+    /// The last approval: creates the rule for `range` and closes the
+    /// request.
+    async fn grant(
+        &self,
+        mut tx: Tx<'_>,
+        a: &Accepted<'_>,
+        range: (u64, u64),
+        max_file_mib: Option<NonZeroU16>,
+        now: u64,
+    ) -> Result<Approval, ApprovalError> {
+        let (id, p) = (a.id, a.request);
+        let (valid_from, valid_until) = range;
         let rule = Uuid::random().map_err(|e| CoreError::Keys(format!("aléa : {e}")))?;
         let max_session_secs = p.duration_secs.clamp(60, 43_200);
-        let actor = format!("user:{approver}");
+        let actor = format!("user:{}", a.approver);
         sqlx::query!(
             "INSERT INTO access_rule (id, user_id, account_id, protocols, effect, functions,
                                       max_session_secs, valid_from, valid_until, created_by,
@@ -586,51 +1055,51 @@ impl Approvals {
         )
         .execute(&mut *tx)
         .await?;
+        // The database counts the approvals again (migration 34).
         sqlx::query!(
             "UPDATE access_request SET state = 'approved', decided_by = $2::text::uuid,
-                    decided_at = $3, decision_reason = $4
+                    decided_at = $3, decision_reason = $4,
+                    approvals_required = GREATEST(approvals_required, $5)
              WHERE id = $1::text::uuid",
             id.to_string(),
-            approver.to_string(),
+            a.approver.to_string(),
             i64_of(now),
-            reason,
+            a.reason,
+            i16::from(a.required),
         )
         .execute(&mut *tx)
         .await?;
-        let mut event = user_event(EventKind::AccessRequestApproved, Outcome::Success, approver)
-            .uuid(field::ACCESS_REQUEST, id.to_bytes())
-            .uuid(field::USER_ID, p.requester.to_bytes())
-            .uuid(field::ACCOUNT_ID, p.account.to_bytes())
+        let mut event = Self::approval_event(EventKind::AccessRequestApproved, a)
             .uuid(field::RULE_ID, rule.to_bytes())
-            .text(field::PROTOCOL, p.protocol.name())
-            .text(field::FUNCTIONS, p.functions.label())
             .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
             .u64(field::VALID_FROM, valid_from)
             .u64(field::VALID_UNTIL, valid_until);
         event = crate::inventory::with_file_limit(event, max_file_mib);
-        if let Some(reason) = reason {
-            event = self.with_reason(event, id, reason);
+        let earlier: Vec<String> = a
+            .counted
+            .iter()
+            .filter(|u| **u != a.approver)
+            .map(ToString::to_string)
+            .collect();
+        if !earlier.is_empty() {
+            event = event.text(field::EARLIER_APPROVERS, earlier.join(","));
         }
-        // Granting: no record, no approval; the record is the last
-        // statement before the commit.
-        notify_audit(&mut tx).await?;
-        let appended = audit::append(&mut tx, event).await?;
-        tx.commit()
-            .await
-            .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
-        self.recorder.critical(&[appended]);
+        self.seal_approval(tx, event, a).await?;
         tracing::info!(
             event = "access_request.approved",
             access_request = %id,
-            approver = %approver,
+            approver = %a.approver,
             rule = %rule,
+            approvals = a.counted.len(),
             valid_from,
             valid_until,
         );
-        Ok(rule)
+        Ok(Approval::Granted(rule))
     }
 
-    /// Denies the request `id` as `approver` at `now`, for `reason`.
+    /// Denies the request `id` as `approver` at `now`, for `reason`: one
+    /// denial ends it, whatever the approvals given, even by the same
+    /// person.
     ///
     /// # Errors
     ///
@@ -773,8 +1242,8 @@ impl Approvals {
         list(&self.pool, Some(requester), None, 0).await
     }
 
-    /// The pending requests that `approver` may decide at `now` (not its
-    /// own), most recent first.
+    /// The pending requests that wait for `approver` at `now` (neither its
+    /// own nor those it approved), most recent first.
     ///
     /// # Errors
     ///
@@ -788,8 +1257,8 @@ impl Approvals {
     }
 }
 
-/// The requests of `requester`, or the pending ones not of `approver` at
-/// `now`, or every pending one when both are absent (administration).
+/// The requests of `requester`, or the pending ones that wait for
+/// `approver` at `now`, or every pending one when both are absent (administration).
 ///
 /// # Errors
 ///
@@ -825,6 +1294,10 @@ async fn select(
                   r.display_name, a.name AS account, q.protocol, q.functions, q.starts_at, q.duration_secs,
                   q.reason, q.basis, q.state, q.created_at, q.expires_at,
                   d.name AS "decided_by?", q.decided_at, q.decision_reason,
+                  q.approvals_required, q.ticket,
+                  COALESCE(p.names, '{}') AS "approvers!",
+                  COALESCE(p.times, '{}') AS "approved_at!",
+                  COALESCE(p.reasons, '{}') AS "approval_reasons!: Vec<Option<String>>",
                   ar.valid_from AS "valid_from?", ar.valid_until AS "valid_until?"
            FROM access_request q
            JOIN app_user u ON u.id = q.requester_id
@@ -832,9 +1305,25 @@ async fn select(
            JOIN resource r ON r.id = a.resource_id
            LEFT JOIN app_user d ON d.id = q.decided_by
            LEFT JOIN access_rule ar ON ar.request_id = q.id
+           LEFT JOIN LATERAL (
+               SELECT array_agg(l.name ORDER BY l.approved_at, l.name) AS names,
+                      array_agg(l.approved_at ORDER BY l.approved_at, l.name) AS times,
+                      array_agg(l.reason ORDER BY l.approved_at, l.name) AS reasons
+               FROM (SELECT w.name, v.approved_at, v.reason
+                     FROM access_request_approval v JOIN app_user w ON w.id = v.approver_id
+                     WHERE v.request_id = q.id
+                       AND (q.state <> 'pending'
+                            OR (w.state = 'active'
+                                AND EXISTS (SELECT 1 FROM user_role x
+                                            WHERE x.user_id = w.id AND x.role = 'policy')))
+                     ORDER BY v.approved_at DESC, w.name LIMIT $6) l) p ON true
            WHERE $5::bool OR CASE WHEN $1::text IS NOT NULL THEN q.requester_id = $1::text::uuid
                       ELSE q.state = 'pending' AND q.expires_at > $3
-                           AND ($2::text IS NULL OR q.requester_id <> $2::text::uuid)
+                           AND ($2::text IS NULL
+                                OR (q.requester_id <> $2::text::uuid
+                                    AND NOT EXISTS (SELECT 1 FROM access_request_approval m
+                                                    WHERE m.request_id = q.id
+                                                      AND m.approver_id = $2::text::uuid)))
                  END
            ORDER BY q.created_at DESC, q.id
            LIMIT $4"#,
@@ -843,6 +1332,7 @@ async fn select(
         i64_of(now),
         i64_of(MAX_LISTED_REQUESTS as u64),
         all,
+        i64_of(MAX_LISTED_APPROVALS as u64),
     )
     .fetch_all(pool)
     .await?;
@@ -869,6 +1359,20 @@ async fn select(
                 decision_reason: r.decision_reason,
                 valid_from: r.valid_from.map(secs),
                 valid_until: r.valid_until.map(secs),
+                approvals_required: crate::inventory::requirement(r.approvals_required, false)
+                    .approvals,
+                approvals: r
+                    .approvers
+                    .into_iter()
+                    .zip(r.approved_at)
+                    .zip(r.approval_reasons)
+                    .map(|((approver, at), reason)| RequestApproval {
+                        approver,
+                        approved_at: secs(at),
+                        reason,
+                    })
+                    .collect(),
+                ticket: r.ticket,
             })
         })
         .collect()

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM emergency_access WHERE id = ANY($1::text[]::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "96ecc35eee955363cee678684e71d222d7549d1bdeea9c896e0609b74f7caa87"
+}

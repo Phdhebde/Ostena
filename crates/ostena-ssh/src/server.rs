@@ -85,7 +85,7 @@ use tokio::task::JoinHandle;
 use crate::cert::{self, UserIdentity, format_uuid};
 use crate::config;
 use crate::driver::{
-    SshDriver, TargetChannel, TargetChannels, TargetParams, TargetSession, sec1_point,
+    Credentials, SshDriver, TargetChannel, TargetChannels, TargetParams, TargetSession, sec1_point,
 };
 use crate::error::SshError;
 use crate::login::parse_login;
@@ -101,6 +101,8 @@ use ostena_recorder::{EndReason, Exit, NoteKind};
 pub const MAX_COMMAND: usize = 32 * 1024;
 /// Longest terminal type.
 const MAX_TERM: usize = 64;
+/// Recorded type of a terminal requested without one.
+const NO_TERM: &str = "dumb";
 /// Largest terminal, in characters.
 const MAX_CELLS: u32 = 10_000;
 /// Largest terminal, in pixels.
@@ -125,10 +127,6 @@ const MAX_ADDRESS: usize = 255;
 const MAX_X11_TEXT: usize = 128;
 /// Longest text of a note built from what the client asked.
 const MAX_LABEL: usize = 200;
-
-/// How long the end of a transcript may take: a start and an end frame,
-/// each waiting at most [`crate::transcript::SEND_TIMEOUT`], and the lock.
-const END_TIMEOUT: Duration = Duration::from_secs(40);
 
 /// Bounds and delays of the server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -279,6 +277,9 @@ pub struct Authorized {
     pub target_host_key: VerifyingKey,
     /// Account on the target.
     pub account: String,
+    /// Gives the certificate of the session, for an account that the vault
+    /// serves; none: the key of the agent serves.
+    pub credentials: Option<Arc<dyn Credentials>>,
     /// Maximum length of the session.
     pub max_session: Duration,
     /// Its transcript, towards the core: no access without one.
@@ -1137,6 +1138,7 @@ impl<A: Authorizer> Handler<A> {
         self.inbound = Some(inbound.clone());
         let params = TargetParams {
             channels: Some(inbound),
+            credentials: authorized.credentials.clone(),
             host_key: authorized.target_host_key,
             account: authorized.account.clone(),
             label: format!(
@@ -1234,14 +1236,18 @@ impl<A: Authorizer> Handler<A> {
             Ok(target) => target.open_session().await,
             Err(e) => Err(e),
         };
-        let Ok(target_channel) = opened else {
-            reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
-            session.disconnect(
-                Disconnect::ByApplication,
-                "cible injoignable ou refusée",
-                "fr",
-            )?;
-            return Ok(());
+        let target_channel = match opened {
+            Ok(channel) => channel,
+            Err(e) => {
+                reply.reject(russh::ChannelOpenFailure::ConnectFailed).await;
+                let why = match &e {
+                    // The code of the vault, for the support.
+                    SshError::NoCredential(_) => e.to_string(),
+                    _ => "cible injoignable ou refusée".to_owned(),
+                };
+                session.disconnect(Disconnect::ByApplication, &why, "fr")?;
+                return Ok(());
+            }
         };
         let id = channel.id();
         reply.accept().await;
@@ -1787,8 +1793,8 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
         modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        let bounded = !term.is_empty()
-            && term.len() <= MAX_TERM
+        // Empty when the client has no `TERM`: relayed as it is.
+        let bounded = term.len() <= MAX_TERM
             && term.bytes().all(|b| b.is_ascii_graphic())
             && col_width <= MAX_CELLS
             && row_height <= MAX_CELLS
@@ -1808,8 +1814,9 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
         {
             return session.channel_failure(channel);
         }
+        // A recorded terminal has a type (it tells a terminal from none).
         self.terminal = Some(Terminal {
-            term: term.to_owned(),
+            term: if term.is_empty() { NO_TERM } else { term }.to_owned(),
             cols: col_width,
             rows: row_height,
         });
@@ -2443,7 +2450,7 @@ async fn connection<A: Authorizer>(
         session: authorized.session_id,
     };
     // Bounded: the permit and the report below are always given back.
-    let ended = tokio::time::timeout(END_TIMEOUT, async {
+    let ended = tokio::time::timeout(transcript.end_timeout(), async {
         if reason != TRANSCRIPT_LOST {
             following.finish().await;
         }

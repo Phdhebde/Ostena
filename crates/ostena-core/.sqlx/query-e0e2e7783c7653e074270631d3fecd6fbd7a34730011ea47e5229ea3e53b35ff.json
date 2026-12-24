@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE scim_client SET extra_departures = $2, extra_until = $3\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e0e2e7783c7653e074270631d3fecd6fbd7a34730011ea47e5229ea3e53b35ff"
+}

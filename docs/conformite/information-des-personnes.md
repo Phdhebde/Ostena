@@ -90,7 +90,8 @@ Modèle à intégrer à la charte d'administration ou à remettre aux prestatair
 > **Ce qui est enregistré.**
 > - Votre compte : identifiant, nom d'affichage, source (annuaire, fournisseur d'identité ou compte local), rôles, groupes et droits, et les éléments de votre second facteur (secret TOTP chiffré, clés WebAuthn, jamais en clair).
 > - Vos connexions et sessions : date, durée, adresse IP de votre poste, cible et compte utilisés, volumes échangés, raison de fin.
-> - Vos demandes d'accès et leur motif, et la décision de l'approbateur.
+> - Vos demandes d'accès, leur motif et leur numéro de ticket, et la décision de chaque approbateur, dont le nom vous est montré.
+> - Vos accès d'urgence, leur motif, et la revue qu'une autre personne en fait ensuite, dont le nom et l'avis vous sont montrés.
 > - Le contenu de vos sessions : pour SSH, ce que le terminal affiche (y compris les commandes lancées directement et les noms des fichiers transférés, pas leur contenu) ; pour RDP et VNC, l'image de l'écran ; pour les applications web, l'adresse des pages demandées, sans leur contenu. **Vos frappes au clavier, vos mouvements de souris et leurs instants ne sont jamais enregistrés.** Ce qui s'affiche à l'écran, y compris ce que vous tapez lorsqu'il s'affiche, figure dans l'image ou le texte.
 > - Un journal d'audit scellé de ces événements, dont l'intégrité peut être vérifiée.
 >

@@ -110,6 +110,8 @@ jobs:
       - run: bash tests/docs/demo-m2-refs.sh
       # Same for M3, and each requirement has its state.
       - run: bash tests/docs/demo-m3-refs.sh
+      # And for M4.
+      - run: bash tests/docs/demo-m4-refs.sh
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
       # The glue tool of ostena-web-client: its own lockfile (ADR-0020).
@@ -302,6 +304,8 @@ jobs:
     timeout-minutes: 25
     env:
       OSTENA_TEST_DB_SOCKET: /var/run/postgresql
+      # The test of the pair of nodes runs, never skipped (ADR-0041).
+      OSTENA_REQUIRE_PAIR: "1"
       OSTENA_REQUIRE_DB: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -323,7 +327,7 @@ jobs:
           # check that production refuses it (CORE-E014, ADR-0011).
           sudo -u postgres createuser --createdb --createrole "$USER"
           echo "OSTENA_TEST_DB_USER=$USER" >> "$GITHUB_ENV"
-      - run: cargo test --locked -p ostena-core -p ostena-cli
+      - run: cargo test --locked -p ostena-core -p ostena-vault -p ostena-cli
       - name: Production, two system accounts (service and migrations)
         run: |
           # As in production (ADR-0011): roles and database under the
@@ -377,6 +381,59 @@ jobs:
             echo "the service account migrated" >&2
             exit 1
           fi
+          # The vault, the same way, with roles and a database of its own
+          # (ADR-0038).
+          for account in ostena_ci_vault ostena_ci_vault_admin; do
+            sudo useradd --system --no-create-home --shell /usr/sbin/nologin "$account"
+          done
+          sudo tee "$dir/vault.toml" > /dev/null <<EOF
+          mode = "production"
+
+          [vault]
+          control_socket = "$dir/vault-run/control.sock"
+
+          [vault.database]
+          name = "ostena_ci_vault"
+          user = "ostena_ci_vault"
+          migration_user = "ostena_ci_vault_admin"
+          EOF
+          sudo chmod 0644 "$dir/vault.toml"
+          sudo install -d -m 0700 -o ostena_ci_vault "$dir/vault-run"
+          vault() {
+            local account="$1"; shift
+            sudo -u "$account" -- "$dir/ostena" vault "$@" --config "$dir/vault.toml"
+          }
+          vault postgres db init --superuser postgres
+          vault ostena_ci_vault_admin migrate
+          vault ostena_ci_vault_admin migrate --check
+          if vault ostena_ci_vault migrate; then
+            echo "the service account of the vault migrated" >&2
+            exit 1
+          fi
+          # In production: opened by three shares, its journal exported and
+          # verified. No swap on a machine that holds keys (VLT-E026).
+          sudo swapoff -a
+          vault ostena_ci_vault run > "$RUNNER_TEMP/vault.log" 2>&1 &
+          service=$!
+          for _ in $(seq 100); do
+            if vault root status > /dev/null 2>&1; then break; fi
+            sleep 0.2
+          done
+          vault root init | sed -n 's/^part [0-9]* : //p' > "$RUNNER_TEMP/shares"
+          for i in 1 2 3; do
+            sed -n "${i}p" "$RUNNER_TEMP/shares" | vault root unseal --stdin
+          done
+          vault root audit public-key | sudo tee "$dir/vault.pub" > /dev/null
+          vault root audit export --out "$dir/vault.export"
+          sudo "$dir/ostena" audit verify --key "$dir/vault.pub" \
+            --head "$(vault root audit head)" "$dir/vault.export"
+          sudo pkill -TERM -u ostena_ci_vault -x ostena
+          wait "$service"
+          if grep -qF -f "$RUNNER_TEMP/shares" "$RUNNER_TEMP/vault.log"; then
+            echo "a share in the log of the vault" >&2
+            exit 1
+          fi
+          rm "$RUNNER_TEMP/shares"
       - name: The offline query cache matches the migrations
         working-directory: crates/ostena-core
         run: |
@@ -390,6 +447,44 @@ jobs:
           export DATABASE_URL="postgres://$USER@localhost/ostena_prepare?host=/var/run/postgresql"
           cargo sqlx migrate run
           cargo sqlx prepare --check -- --all-targets
+      - name: The offline query cache of the vault matches its migrations
+        working-directory: crates/ostena-vault
+        run: |
+          # Its migrations grant to ostena_vault_app (ADR-0038).
+          psql -h /var/run/postgresql -d postgres -v ON_ERROR_STOP=1 -c "DO \$\$ BEGIN
+            IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'ostena_vault_app') THEN
+              CREATE ROLE ostena_vault_app NOLOGIN; END IF; END \$\$"
+          createdb -h /var/run/postgresql ostena_vault_prepare
+          export DATABASE_URL="postgres://$USER@localhost/ostena_vault_prepare?host=/var/run/postgresql"
+          cargo sqlx migrate run
+          cargo sqlx prepare --check -- --all-targets
+
+  # The automatic failover of a pair of nodes, decided by a witness
+  # (ADR-0041, « Essais exigés »): three machines as network namespaces, real
+  # PostgreSQL 16 and pg_auto_failover, losses and partitions under load. No
+  # acknowledged record may be lost, no two cores may be active. Ubuntu
+  # packages version 2.1; 2.2 was played by hand, with the same script.
+  pair-lab:
+    needs: changes
+    if: contains(needs.changes.outputs.jobs, ' pair-lab ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+        with:
+          save-if: ${{ github.event_name != 'pull_request' }}
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends postgresql-16 pg-auto-failover-cli postgresql-16-auto-failover
+      - name: Build the laboratory
+        run: |
+          cargo test --locked -p ostena-cli --test pair --no-run --message-format=json \
+            | jq -r 'select(.executable != null and .target.name == "pair") | .executable' > pair-binary
+          test -s pair-binary
+      - name: Losses and partitions
+        run: sudo tests/pair/witness-lab.sh "$(cat pair-binary)"
 
   # Static release binary, with the portal: the Linux release artifact.
   release-linux:
@@ -762,7 +857,7 @@ jobs:
         shell: pwsh
 
   # Packages (ADR-0024, ADR-0032), built offline on Linux: the .deb (ostena,
-  # ostena-agent, ostena-core) with dpkg-deb
+  # ostena-agent, ostena-core, ostena-witness, ostena-vault) with dpkg-deb
   # from the static musl binary (built twice: it must be reproducible), the
   # MSI with wixl (msitools) around the signed ostena.exe. The MSI is signed
   # by msi-sign.
@@ -794,7 +889,7 @@ jobs:
             dpkg-deb --info "$deb"
             dpkg-deb --contents "$deb"
           done
-          test "$(ls out/deb/*.deb | wc -l)" = 3
+          test "$(ls out/deb/*.deb | wc -l)" = 5
       - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1038,6 +1133,66 @@ jobs:
           bash tests/packaging/all-in-one-update.sh out/previous/ostena-bundle-*-debian12-amd64.tar
           out/guide-previous.md out/bundle/ostena-bundle-*-debian12-amd64.tar
 
+  # The vault (ADR-0038) added without network to a gateway group in service,
+  # by docs/exploitation/coffre-installation.md as written, timed: an SSH
+  # session opened before stays open, and the vault begins no connection.
+  vault-add:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' vault-add ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - run: cargo xtask offline-bundle --debs deb --out out/bundle
+      # The vault refuses to start beside a swap area (VLT-E026), and its
+      # container sees the one of the runner.
+      - run: sudo swapoff -a
+      - run: bash tests/packaging/vault-add.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
+
+  # The encrypted backups of the core and of the vault (ADR-0043), restored on
+  # new machines by docs/exploitation/sauvegarde.md as written; the audit
+  # chain is then checked against the heads kept before the loss.
+  backup:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' backup ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: bundle-${{ hashFiles('packaging/bundle/debian12-amd64.lock') }}
+      - run: cargo xtask offline-bundle --debs deb --out out/bundle
+      # The vault refuses to start beside a swap area (VLT-E026), and its
+      # container sees the one of the runner.
+      - run: sudo swapoff -a
+      - run: bash tests/packaging/backup-restore.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
+
   # Added latency and session setup of the accesses, held to their objectives
   # (docs/bancs.md): bench.yml, also played every night. Here for the pull
   # requests that change a bench, with the browser; and on dev, without it.
@@ -1091,7 +1246,17 @@ jobs:
           tool="$RUNNER_TEMP/ostena"
           cp signed/ostena "$tool"
           key="$RUNNER_TEMP/release-test.key"
-          "$tool" ca key new --key-out "$key" --public-out "$RUNNER_TEMP/release-test.pub"
+          "$tool" release key new --use test --key-out "$key" \
+            --public-out "$RUNNER_TEMP/release-test.key.pub" --p256-out "$RUNNER_TEMP/release-test.pub"
+          # A machine in production, the default, never pins it.
+          mkdir "$RUNNER_TEMP/machine"
+          if "$tool" update key add "$RUNNER_TEMP/release-test.key.pub" --root "$RUNNER_TEMP/machine" \
+              --fingerprint "$(cut -d: -f3 "$RUNNER_TEMP/release-test.key.pub" | { tr -d '\n' | tr '_-' '/+'; echo =; } \
+                | base64 -d | sha256sum | cut -d' ' -f1)" 2> "$RUNNER_TEMP/refused"; then
+            echo "::error::a test key was pinned in production"
+            exit 1
+          fi
+          grep -F '[UPD-E003]' "$RUNNER_TEMP/refused"
           "$tool" release sign --key "$key" --out "$RUNNER_TEMP/ostena-release.manifest" signed/*
           rm -f "$key"
           mv "$RUNNER_TEMP/ostena-release.manifest" "$RUNNER_TEMP/ostena-release.manifest.sig" \
@@ -1528,6 +1693,7 @@ jobs:
       - ssh-interop
       - vnc-interop
       - core-db
+      - pair-lab
       - release-linux
       - references-linux
       - agent-linux
@@ -1545,6 +1711,8 @@ jobs:
       - install-debian
       - all-in-one
       - all-in-one-update
+      - vault-add
+      - backup
       - offline-build
       - release-sign
       - demo-m1

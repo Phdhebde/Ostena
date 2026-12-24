@@ -54,6 +54,7 @@ use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::device::{
     DeviceAuthorizeRequest, DeviceAuthorizeResponse, DeviceTokenRequest,
 };
+use ostena_common::api::history::AccessAtRequest;
 use ostena_common::api::login::{
     self, LoginRequest, LoginResponse, LogoutRequest, NameHmacRequest, NameHmacResponse, SshAccess,
     SshHostsRequest, SshHostsResponse, UserExportRequest,
@@ -210,6 +211,7 @@ struct Attempt<'a> {
     channel: Channel,
 }
 
+mod access_at;
 mod federated;
 mod name_hmac;
 mod user_export;
@@ -920,7 +922,6 @@ impl PgAuthenticator {
         tracing::warn!(
             event = "login.locked",
             user = %user,
-            name,
             locked_until = until,
             "compte verrouillé après trop d'échecs"
         );
@@ -1062,9 +1063,7 @@ impl PgAuthenticator {
             user = %user,
             login_session = %session,
             expires_at,
-            client_addr = %peer,
             rehashed,
-            kerberos = kerberos.as_ref().map_or("", |k| k.principal.as_str()),
             enctype = kerberos.as_ref().map_or("", |k| k.enctype.as_str()),
             "session du portail ouverte"
         );
@@ -1109,7 +1108,6 @@ impl PgAuthenticator {
             event = "web_session.reauthenticated",
             user = %user,
             login_session = %session,
-            client_addr = %peer,
             "session du portail authentifiée de nouveau"
         );
         Ok(Opened::Web)
@@ -1170,7 +1168,6 @@ impl PgAuthenticator {
             user = %s.user,
             login_session = %session,
             expires_at = valid_before,
-            client_addr = %s.peer,
             rehashed = s.rehashed,
             "session de connexion ouverte"
         );
@@ -1385,9 +1382,7 @@ impl PgAuthenticator {
                 event = "login.refused",
                 channel = channel.as_str(),
                 user = %user,
-                name = %truncate(name).escape_debug(),
                 reason = cause.as_str(),
-                client_addr = %peer,
                 "connexion refusée"
             );
             return;
@@ -1675,7 +1670,7 @@ impl Authenticator for PgAuthenticator {
             event = "login.logout_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "déconnexion refusée"
         );
         Err(self.invalid_credentials(start).await)
@@ -1697,7 +1692,7 @@ impl Authenticator for PgAuthenticator {
             event = "login.ssh_hosts_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "liste des accès SSH refusée"
         );
         Err(self.invalid_credentials(start).await)
@@ -1719,7 +1714,7 @@ impl Authenticator for PgAuthenticator {
             event = "audit.name_hmac_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "empreinte d'un identifiant refusée"
         );
         Err(self.invalid_credentials(start).await)
@@ -1741,8 +1736,30 @@ impl Authenticator for PgAuthenticator {
             event = "audit.user_export_refused",
             user = ?user.map(|u| u.to_string()),
             reason = cause.as_str(),
-            client_addr = %peer,
+            client_addr = ?user.is_none().then_some(peer),
             "export des données d'une personne refusé"
+        );
+        Err(self.invalid_credentials(start).await)
+    }
+
+    async fn access_at(
+        &self,
+        request: AccessAtRequest,
+        peer: SocketAddr,
+    ) -> Result<Vec<u8>, ApiError> {
+        let start = tokio::time::Instant::now();
+        let (cause, user) = match self.read_access_at(&request, peer).await {
+            Ok(answer) => return answer,
+            Err(Failure::Broken(e)) => return Err(broken(&e)),
+            Err(Failure::Refused(cause, user)) => (cause, user),
+            Err(Failure::Recorded(cause, user)) => (cause, Some(user)),
+        };
+        tracing::info!(
+            event = "audit.access_at_refused",
+            user = ?user.map(|u| u.to_string()),
+            reason = cause.as_str(),
+            client_addr = ?user.is_none().then_some(peer),
+            "consultation des accès passés refusée"
         );
         Err(self.invalid_credentials(start).await)
     }

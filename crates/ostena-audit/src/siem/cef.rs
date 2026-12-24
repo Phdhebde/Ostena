@@ -20,9 +20,10 @@
 use std::fmt::Write as _;
 use std::net::{IpAddr, SocketAddr};
 
-use super::{HEAD_EVENT, hex, levels, outcome_name, user_type, uuid_text};
+use super::{HEAD_EVENT, hex, levels_of, outcome_name, user_type, uuid_text};
 use crate::event::field;
 use crate::head::Head;
+use crate::names::{Named, actor_reference};
 use crate::record::{ActorKind, Outcome, Record, Value};
 
 /// What precedes the product version, the only part of an event that
@@ -33,12 +34,13 @@ pub(super) const PREFIX: &str = "CEF:0|Ostena|Ostena|";
 /// and of the custom strings.
 const MAX_CUSTOM: usize = 4000;
 
-/// The CEF severity (0 to 10) of the OCSF one: Low, Medium, High.
-const fn severity(outcome: Outcome) -> u8 {
-    match levels(outcome).0 {
+/// The CEF severity (0 to 10) of the OCSF one: Low, Medium, High, Very-High.
+fn severity(event: &str, outcome: Outcome) -> u8 {
+    match levels_of(event, outcome).0 {
         ..=2 => 1,
         3 => 5,
-        _ => 8,
+        4 => 8,
+        _ => 10,
     }
 }
 
@@ -143,7 +145,7 @@ fn start<'a>(out: &'a mut String, c: &Common<'_>, version: &str) -> Extension<'a
     header(out, c.event);
     out.push('|');
     header(out, &c.event.replace(['.', '_'], " "));
-    let _ = write!(out, "|{}|", severity(c.outcome));
+    let _ = write!(out, "|{}|", severity(c.event, c.outcome));
     let mut x = Extension { out, first: true };
     x.number("rt", c.time_ms);
     x.number("externalId", c.sequence);
@@ -176,6 +178,9 @@ pub fn cef(record: &Record, version: &str) -> String {
     x.text("OstenaActorType", user_type(record.actor_kind).1, 63);
     let mut source = false;
     match record.actor_kind {
+        _ if actor_reference(&record.actor).is_some() => {
+            x.text("OstenaActor", &record.actor, 1023);
+        }
         ActorKind::User | ActorKind::Agent => x.text("suid", &record.actor, 1023),
         ActorKind::Admin => x.text("suser", &record.actor, 1023),
         ActorKind::Core => x.text("sproc", &record.actor, 1023),
@@ -231,6 +236,45 @@ pub fn cef(record: &Record, version: &str) -> String {
         }
     }
     out
+}
+
+/// What starts the names added to an event: no value holds it, `=` is
+/// escaped there.
+pub(super) const NAMES: &str = " OstenaNames=";
+
+/// The CEF event `event` with the names `added`, under the keys a record
+/// written before ADR-0036 has for them (the event has none of these: it
+/// has the references under keys of its own).
+pub(super) fn with_names(mut event: String, added: &[Named]) -> String {
+    if added.is_empty() {
+        return event;
+    }
+    event.push_str(NAMES);
+    let _ = write!(event, "{}", added.len());
+    let mut x = Extension {
+        out: &mut event,
+        first: false,
+    };
+    let mut source = false;
+    for n in added {
+        let text = n.text.as_deref().unwrap_or_default();
+        match n.field.as_deref() {
+            // An administrator; a peer is an address.
+            None if text.parse::<IpAddr>().is_err() => x.text("suser", text, 1023),
+            None => {
+                x.source(text);
+                source = true;
+            }
+            Some(name) if is_address(name) && !source => {
+                x.source(text);
+                source = true;
+            }
+            Some(field::ACCOUNT) => x.text("duser", text, 1023),
+            Some(field::REASON) => x.text("reason", text, 1023),
+            Some(name) => x.text(&format!("{}Text", own_key(name)), text, MAX_CUSTOM),
+        }
+    }
+    event
 }
 
 /// The CEF event of a signed head: event [`HEAD_EVENT`], `externalId` the

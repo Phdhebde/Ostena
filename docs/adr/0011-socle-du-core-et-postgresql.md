@@ -23,6 +23,7 @@ Jusqu'ici, seul le core de test (`ostena-tunnel`, fonctionnalité `testing`) jou
 - **En production, un seul chemin : le socket Unix local avec l'authentification `peer`**. Il n'y a ni mot de passe, ni réseau, ni TLS à configurer.
   - Au démarrage, le core lit `system_user`, qui vaut `peer:<compte>` en `peer` et `null` en `trust`. Toute autre méthode est refusée en production (`CORE-E003`). Si le serveur demande SCRAM ou MD5, la connexion échoue faute de mot de passe, puisqu'aucun n'est configurable en production.
   - TCP (`core.database.tcp`) est refusé en production (`CFG-P014`) et accepté en développement seulement, avec un mot de passe lu dans un fichier.
+  - Une paire avec témoin fait écouter PostgreSQL sur la boucle locale, pour le seul rôle de contrôle sans droit de l'outil de bascule ; le core n'y passe jamais (ADR-0041, état après la PR 12d).
   - PostgreSQL 16 au moins (`CORE-E002`).
 - **Pourquoi pas TLS** : quand on lui donne une CA, sqlx l'**ajoute** au magasin des racines publiques (`webpki-roots`) au lieu de la mettre seule. N'importe quelle autorité publique pourrait alors présenter le serveur. En plus, `webpki-roots` est sous licence CDLA-Permissive-2.0. Une base distante avec une TLS épinglée viendra après M1, avec un correctif amont (racines remplacées, pas ajoutées ; voir la [note des correctifs](../notes/russh-correctifs-amont.md)).
 - **Environnement** : chaque champ de connexion vient de la configuration. sqlx lit les variables `PG*` et aucun réglage ne peut ensuite effacer `PGPASSWORD` ni `PGOPTIONS` (options passées au serveur, par exemple `-c search_path=…`) : le core refuse de démarrer si l'une des deux est définie (`CORE-E008`). Les autres variables (`PGHOST`, `PGUSER`, `PGSSLMODE`…) sont sans effet, ce que vérifie un test lancé dans un sous-processus. `~/.pgpass` n'est jamais lu.
@@ -93,6 +94,7 @@ En M1, le core se connectait avec un seul rôle, propriétaire du schéma : un c
 | `CORE-E013` | rôles de la base absents ou mal attribués : rôle de groupe inaccessible au rôle de connexion, migration hors d'`ostena_owner`, objet du schéma possédé par le compte du service, ou droit de modification d'`ostena_app` sur la chaîne d'audit |
 | `CORE-E014` | séparation des rôles de la base affaiblie, refusée en production : rôle de connexion du service superutilisateur, membre d'`ostena_owner`, capable de créer des rôles, ou identique au rôle des migrations |
 | `CORE-E015` | source d'identités inutilisable : aucun serveur ne répond, TLS ou compte de service refusé, recherche en échec ; le message porte le code `IDN-…` de la cause (ADR-0021) |
+| `CORE-E016` | activation refusée : PostgreSQL d'une paire sans section `[pair]`, réplique non exigée sans passage « seul » déclaré, ou rôle perdu (ADR-0041) |
 
 Les refus d'accès (`ACC-E001` à `ACC-E009`) et d'inventaire (`INV-E001` à `INV-E006`) sont décrits dans l'ADR-0014.
 

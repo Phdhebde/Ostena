@@ -7,10 +7,13 @@
 //! - [`format`] — the 184-byte layout and its base64url text form;
 //! - [`keys`] — key set by kid (rotation, revocation) and issuer;
 //! - [`verify`] — verification policy and verifier;
+//! - [`checkout`] — the order to show a password of the vault to a person,
+//!   signed by the same key under a domain of its own;
 //! - [`replay`] — persistent anti-replay behind the [`ReplayStore`] trait.
 
 #![forbid(unsafe_code)]
 
+pub mod checkout;
 mod error;
 pub mod format;
 mod ids;
@@ -21,6 +24,7 @@ pub mod verify;
 #[doc(hidden)]
 pub mod fuzz;
 
+pub use checkout::{Checkout, SignedCheckout};
 pub use error::GrantError;
 pub use format::{Claims, GRANT_LEN, Grant, Protocol, Rights, SignedGrant, TEXT_LEN};
 pub use ids::{Binding, GatewayGroupId, Jti, Kid, ResourceId, SubjectId};

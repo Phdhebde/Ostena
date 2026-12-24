@@ -1156,14 +1156,13 @@ fn kerberos_ticket_opens_a_portal_session() {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-                bodies
+                ostena_core::testing::read_records(&pool, &bodies)
+                    .await
                     .iter()
-                    .map(
-                        |b| match ostena_audit::Record::decode(b).unwrap().field(name) {
-                            Some(ostena_audit::Value::Text(t)) => t.clone(),
-                            other => format!("{other:?}"),
-                        },
-                    )
+                    .map(|r| match r.field(name) {
+                        Some(ostena_audit::Value::Text(t)) => t.clone(),
+                        other => format!("{other:?}"),
+                    })
                     .collect::<Vec<_>>()
             }
         };
@@ -1323,14 +1322,13 @@ fn radius_code_replaces_the_totp() {
                 .fetch_all(&pool)
                 .await
                 .unwrap();
-                bodies
+                ostena_core::testing::read_records(&pool, &bodies)
+                    .await
                     .iter()
-                    .map(
-                        |b| match ostena_audit::Record::decode(b).unwrap().field(name) {
-                            Some(ostena_audit::Value::Text(t)) => t.clone(),
-                            other => format!("{other:?}"),
-                        },
-                    )
+                    .map(|r| match r.field(name) {
+                        Some(ostena_audit::Value::Text(t)) => t.clone(),
+                        other => format!("{other:?}"),
+                    })
                     .collect::<Vec<_>>()
             }
         };

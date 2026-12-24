@@ -155,8 +155,8 @@ fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the access requests and of the windows (ADR-0031).
 fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::approval::{
-        AccessRequestItem, AccessRequestList, NewAccessRequest, RequestBasis, RequestDecision,
-        RequestState, ScheduleItem, ScheduleList,
+        AccessRequestItem, AccessRequestList, NewAccessRequest, RequestApproval, RequestBasis,
+        RequestDecision, RequestState, ScheduleItem, ScheduleList,
     };
     Some(match name {
         "NewAccessRequest" => {
@@ -170,11 +170,20 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             AccessRequestList::parse(
                 &serde_json::to_vec(&AccessRequestList {
                     requests: vec![item.clone()],
+                    ticket_formats: vec![],
                 })
                 .unwrap(),
             )
             .unwrap();
             serde_json::to_value(item).unwrap()
+        }
+        "RequestApproval" => {
+            serde_json::to_value(serde_json::from_slice::<RequestApproval>(bytes).unwrap()).unwrap()
+        }
+        "Ticket" => {
+            let ticket: String = serde_json::from_slice(bytes).unwrap();
+            assert!(ostena_common::ticket::is_ticket(&ticket));
+            Value::String(ticket)
         }
         "RequestBasis" => {
             serde_json::to_value(serde_json::from_slice::<RequestBasis>(bytes).unwrap()).unwrap()
@@ -185,6 +194,109 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "RequestDecision" => serde_json::to_value(RequestDecision::parse(bytes).unwrap()).unwrap(),
         "ScheduleItem" => serde_json::to_value(ScheduleItem::parse(bytes).unwrap()).unwrap(),
         "ScheduleList" => serde_json::to_value(ScheduleList::parse(bytes).unwrap()).unwrap(),
+        _ => {
+            return emergency_round_trip(name, bytes)
+                .or_else(|| review_round_trip(name, bytes))
+                .or_else(|| vault_round_trip(name, bytes));
+        }
+    })
+}
+
+/// The messages of the emergency accesses (ADR-0039, section 11).
+fn emergency_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::emergency::{
+        EmergencyItem, EmergencyList, EmergencyReview, EmergencyReviewed, EmergencyState,
+        NewEmergency, TicketCheck, Verdict,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "NewEmergency" => serde_json::to_value(NewEmergency::parse(bytes).unwrap()).unwrap(),
+        "EmergencyReview" => serde_json::to_value(EmergencyReview::parse(bytes).unwrap()).unwrap(),
+        "EmergencyList" => serde_json::to_value(EmergencyList::parse(bytes).unwrap()).unwrap(),
+        "EmergencyItem" => {
+            let item: EmergencyItem = serde_json::from_slice(bytes).unwrap();
+            // Checked as a list of one.
+            EmergencyList::parse(
+                &serde_json::to_vec(&EmergencyList {
+                    accesses: vec![item.clone()],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "EmergencyReviewed" => strict::<EmergencyReviewed>(bytes),
+        "EmergencyState" => strict::<EmergencyState>(bytes),
+        "TicketCheck" => strict::<TicketCheck>(bytes),
+        "Verdict" => strict::<Verdict>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the vault (ADR-0038, section 13).
+fn vault_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::checkout::{
+        CheckoutItem, CheckoutList, CheckoutState, NewCheckout, RequestableAccount,
+        RequestableList, ShowCheckout, ShownPassword, VaultAccount, VaultAccountList,
+        VaultAccountState, VaultAccountStatus,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "NewCheckout" => serde_json::to_value(NewCheckout::parse(bytes).unwrap()).unwrap(),
+        "ShowCheckout" => serde_json::to_value(ShowCheckout::parse(bytes).unwrap()).unwrap(),
+        "ShownPassword" => serde_json::to_value(ShownPassword::parse(bytes).unwrap()).unwrap(),
+        "CheckoutList" => serde_json::to_value(CheckoutList::parse(bytes).unwrap()).unwrap(),
+        "CheckoutItem" => {
+            let item: CheckoutItem = serde_json::from_slice(bytes).unwrap();
+            // Checked as a list of one.
+            let list = CheckoutList {
+                enabled: true,
+                checkouts: vec![item.clone()],
+            };
+            CheckoutList::parse(&serde_json::to_vec(&list).unwrap()).unwrap();
+            serde_json::to_value(item).unwrap()
+        }
+        "RequestableList" => serde_json::to_value(RequestableList::parse(bytes).unwrap()).unwrap(),
+        "VaultAccountList" => {
+            serde_json::to_value(VaultAccountList::parse(bytes).unwrap()).unwrap()
+        }
+        "CheckoutState" => strict::<CheckoutState>(bytes),
+        "RequestableAccount" => strict::<RequestableAccount>(bytes),
+        "VaultAccount" => strict::<VaultAccount>(bytes),
+        "VaultAccountState" => strict::<VaultAccountState>(bytes),
+        "VaultAccountStatus" => strict::<VaultAccountStatus>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the review of the rights (ADR-0040, section 10).
+fn review_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::review::{
+        DormantRight, NewReview, ReviewDecision, ReviewExtension, ReviewItem, ReviewList,
+        ReviewState, ReviewedRight, ReviewedRights, RightRef, SuspendedRight, SuspendedRights,
+        SuspensionOrigin,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "NewReview" => serde_json::to_value(NewReview::parse(bytes).unwrap()).unwrap(),
+        "ReviewExtension" => serde_json::to_value(ReviewExtension::parse(bytes).unwrap()).unwrap(),
+        "RightRef" => serde_json::to_value(RightRef::parse(bytes).unwrap()).unwrap(),
+        "ReviewDecision" => serde_json::to_value(ReviewDecision::parse(bytes).unwrap()).unwrap(),
+        "ReviewState" => strict::<ReviewState>(bytes),
+        "ReviewItem" => strict::<ReviewItem>(bytes),
+        "ReviewList" => strict::<ReviewList>(bytes),
+        "ReviewedRight" => strict::<ReviewedRight>(bytes),
+        "ReviewedRights" => strict::<ReviewedRights>(bytes),
+        "SuspensionOrigin" => strict::<SuspensionOrigin>(bytes),
+        "SuspendedRight" => strict::<SuspendedRight>(bytes),
+        "DormantRight" => strict::<DormantRight>(bytes),
+        "SuspendedRights" => strict::<SuspendedRights>(bytes),
         _ => return None,
     })
 }

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO secret (id, sheet, kid, tag) VALUES ($1::text::uuid, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0b19bfb6ae3c972c5ea1172615b985d4c52f4373ca0f4648a8240c8e3cda3a80"
+}

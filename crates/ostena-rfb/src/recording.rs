@@ -19,15 +19,20 @@
 //! - **Fail closed**: a picture the recording cannot take (queue over its
 //!   budget, [`Feed`] or pump gone) makes [`ScreenRecording::picture`]
 //!   return `false`, and the session ends (`RFB-E016`).
+//! - **Back-pressure**: above [`FREEZE`] bytes in the queue, the bridge or
+//!   the relay reads nothing more from the target and passes no input on
+//!   until the pump took enough ([`ScreenRecording::room`]): the image
+//!   stops, then goes on. This is what bounds the memory of a session while
+//!   the core is slow, or gone within the grace.
 //! - **No input** is recorded.
 
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 pub use ostena_recorder::EndReason;
 use ostena_recorder::graphics::{GraphicsWriter, Header, MAX_MESSAGE, Profile};
 use ostena_recorder::h264::Encoder;
+use ostena_session::Backlog;
 use tokio::sync::mpsc;
 
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -42,6 +47,10 @@ pub const INTERVAL: Duration = Duration::from_millis(200);
 /// Bytes the queue holds at most before the pump takes them (default of
 /// [`Options::budget`]): past it, the session is cut.
 pub const BUDGET: usize = 16 * 1024 * 1024;
+
+/// Bytes in the queue above which the session freezes ([`Backlog`]): the
+/// budget above it is for the picture being recorded.
+pub const FREEZE: usize = 1024 * 1024;
 
 /// Bytes of one picture at most (within a block of the format).
 pub const PICTURE_BUDGET: usize = MAX_MESSAGE - 512 * 1024;
@@ -58,6 +67,8 @@ pub struct Options {
     pub started_ms: u64,
     /// See [`BUDGET`].
     pub budget: usize,
+    /// See [`FREEZE`].
+    pub freeze: usize,
 }
 
 /// What a recording counted.
@@ -86,7 +97,7 @@ struct Inner {
     picture: Vec<u8>,
     pending: Vec<u8>,
     queue: Option<mpsc::UnboundedSender<Vec<u8>>>,
-    queued: Arc<AtomicUsize>,
+    queued: Arc<Backlog>,
     last_picture: Option<Instant>,
     last_request: Option<Instant>,
     failed: bool,
@@ -130,9 +141,9 @@ impl Inner {
             return true;
         }
         let len = self.pending.len();
-        let queued = self.queued.fetch_add(len, Ordering::AcqRel) + len;
+        let queued = self.queued.add(len);
         if within_budget && queued > self.options.budget {
-            self.queued.fetch_sub(len, Ordering::AcqRel);
+            self.queued.sub(len);
             tracing::warn!(
                 event = "vnc.recording_lost",
                 queued,
@@ -144,7 +155,7 @@ impl Inner {
         let piece = std::mem::take(&mut self.pending);
         let sent = self.queue.as_ref().is_some_and(|q| q.send(piece).is_ok());
         if !sent {
-            self.queued.fetch_sub(len, Ordering::AcqRel);
+            self.queued.sub(len);
             self.failed = true;
             return false;
         }
@@ -170,7 +181,7 @@ impl std::fmt::Debug for ScreenRecording {
 #[derive(Debug)]
 pub struct Feed {
     queue: mpsc::UnboundedReceiver<Vec<u8>>,
-    queued: Arc<AtomicUsize>,
+    queued: Arc<Backlog>,
 }
 
 impl Feed {
@@ -182,7 +193,7 @@ impl Feed {
             if to.send(piece).await.is_err() {
                 return false;
             }
-            self.queued.fetch_sub(len, Ordering::AcqRel);
+            self.queued.sub(len);
         }
         true
     }
@@ -195,7 +206,7 @@ impl ScreenRecording {
     /// that never reached its target has a screen of 0 × 0).
     pub fn start(options: Options) -> (Self, Feed) {
         let (tx, rx) = mpsc::unbounded_channel();
-        let queued = Arc::new(AtomicUsize::new(0));
+        let queued = Arc::new(Backlog::new(options.freeze));
         let inner = Inner {
             options,
             origin: Instant::now(),
@@ -298,6 +309,7 @@ impl ScreenRecording {
     pub fn due(&self) -> bool {
         let mut inner = self.lock();
         let waiting = !inner.failed
+            && !inner.queued.full()
             && inner.queue.is_some()
             && inner.encoder.as_ref().is_some_and(Encoder::pending)
             && inner.last_picture.is_none_or(|t| t.elapsed() >= INTERVAL)
@@ -306,6 +318,12 @@ impl ScreenRecording {
             inner.last_request = Some(Instant::now());
         }
         waiting
+    }
+
+    /// Waits while the session is frozen ([`FREEZE`]).
+    pub async fn room(&self) {
+        let queued = Arc::clone(&self.lock().queued);
+        queued.room().await;
     }
 
     /// Whether the recording is lost.

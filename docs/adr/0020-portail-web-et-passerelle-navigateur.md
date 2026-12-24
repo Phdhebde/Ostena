@@ -15,6 +15,7 @@
 - **Révision** : 2026-11-30, PR 16a : catalogue (`GET /api/v1/catalog`, tiré du PDP) et sessions de l'utilisateur (`GET /api/v1/access-sessions`), lancement en deux clics depuis le catalogue, français et anglais, choix du thème, E2E du catalogue, du lancement, de la seconde langue, du clavier seul, de l'expiration et de la révocation (« Mise en œuvre de la PR 16 ») ; section 5 acceptée, sauf la préférence de langue enregistrée sur le core (écart ci-dessous)
 - **Révision** : 2026-12-22, refonte du parcours ([ADR-0037](0037-parcours-du-portail-et-noms-affiches.md)) : les pages, les libellés et les vues décrits ci-dessous sont ceux de la première version ; l'ADR-0037 donne leur correspondance. Le terminal, les bureaux et les relectures sont toujours sombres (section 5, écart au « même rang » des thèmes, qui reste la règle partout ailleurs)
 - **Révision** : 2026-11-30, PR 16b : administration minimale de l'inventaire (`/api/v1/admin/…`, rôle `admin`, changements audités avec le canal `web`, authentification récente pour ce qui accorde), vue « Administration » du portail et son E2E (« Mise en œuvre de la PR 16 »)
+- **Révision** : 2026-12-24, jalon M4, PR 14a à 14c ([ADR-0041](0041-haute-disponibilite.md#état-après-la-pr-14)) : reprise d'une session du portail par un ticket à usage unique, codes `GTW-E008` à `GTW-E010` et `APP-E006`, fermetures 4001, 4004 et 4005, événement `gateway.resumed` (« Mise en œuvre de la PR 14 du jalon M4 »)
 
 ## Contexte
 
@@ -335,13 +336,17 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `GTW-E004` | — | navigateur trop lent (fermeture 4003) |
 | `GTW-E005` | — | message WebSocket invalide : texte (fermeture 1003), trop grand (1009), trame refusée (1002), raison de fermeture hors UTF-8 (1007) |
 | `GTW-E006` | — | protocole non servi dans le navigateur par l'agent (refus de l'agent sur le flux navigateur ; le grant est consommé) |
+| `GTW-E008` | — | reprise refusée : ticket inconnu, déjà utilisé, ou d'une autre session de connexion (fermeture 4004) |
+| `GTW-E009` | — | reprise refusée : la session est terminée (fermeture 4004) |
+| `GTW-E010` | — | reprise impossible pour l'instant, la page réessaie (fermeture 4005) |
+| `APP-E006` | 503 | application web : la session change de core, réessayer (`Retry-After: 2`) |
 
 **Événements** :
 - connexion : `login.succeeded`, `login.refused` et `login.locked`, avec le champ `channel` (`cli` ou `web`) ;
 - session : `web_session.expired`, `web_session.source_changed`, `web_session.reauthenticated` ; `login_session.revoked` comme aujourd'hui ;
 - refus : `web.origin_refused` et `web.csrf_refused`, journalisés avec un débit limité ;
 - accès : `access.web_granted` (accordant, jti, agent choisi), `access.web_refused` (au mieux, code et cause) ;
-- passerelle : `gateway.opened` (accordant, jti, agent), `gateway.refused`, `gateway.closed` (cause, octets dans chaque sens).
+- passerelle : `gateway.opened` (accordant, jti, agent), `gateway.refused`, `gateway.closed` (cause, octets dans chaque sens) ; `gateway.resumed` (accordant, session reprise, agent).
 
 ### Mise en œuvre de la PR 8a
 
@@ -350,7 +355,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | Méthode et chemin | Accès | Particularités |
 |---|---|---|
 | `GET /` | public | `503` `WEB-E008` tant que le portail n'est pas embarqué (PR 8c) |
-| `GET /api/v1/health` | public | `204`, sans corps |
+| `GET /api/v1/health` | public | `204` ; `503` si les écritures attendent l'autre nœud d'une paire (ADR-0041) ; sans corps |
 | `POST /api/v1/csp-report` | public | 8 Kio au plus, sans contrôle CSRF (le navigateur l'envoie de lui-même, sans les en-têtes d'une requête du portail ; la route n'a aucun effet), journalisé avec un débit limité |
 | `POST /api/v1/session` | public | connexion ; `Origin` vérifiée ; limite des tentatives partagée |
 | `GET /api/v1/session` | session | la session courante (utilisateur, rôles, échéances) |
@@ -560,6 +565,16 @@ La PR 16 est livrée en deux parties : l'API et le portail de l'utilisateur, lan
 - **Portail** : l'entrée « Administration » de la navigation (`#admin`) n'apparaît que pour le rôle `admin` (le core refuse de toute façon, `WEB-E004`) ; deux tableaux (ressources, groupes de comptes avec un bouton « Retirer » nommé par compte et groupe) et quatre formulaires étiquetés. Le résultat est annoncé dans une zone `role="status"`, qui prend le focus après une confirmation ou un retrait ; un refus en `role="alert"`.
 - **E2E** (`portal/e2e/tests/admin.spec.ts`, utilisateur 12, rôle `admin`) : création d'un groupe de comptes ; le harnais vieillit de 10 minutes l'authentification dans la base, la création suivante demande les deux facteurs, puis s'applique ; ajout et retrait d'un membre ; nom déjà pris annoncé avec `CORE-E012` ; axe dans les deux thèmes. Le parcours du catalogue vérifie qu'un utilisateur sans rôle n'a pas l'entrée.
 - **Budget** (2026-11-30, après 16b) : page de connexion 77,8 Ko, total 178,5 Ko (brotli, polices comprises).
+
+### Mise en œuvre de la PR 14 du jalon M4
+
+Reprise d'une session du portail après la perte de sa WebSocket. Le mécanisme, ses mesures et ses limites sont dans l'[ADR-0041](0041-haute-disponibilite.md#état-après-la-pr-14). Côté passerelle :
+
+- **Ouverture** : un troisième sous-protocole, `ostena-ticket.<ticket>`, annonce le ticket de reprise (256 bits en base64url, tirés par la page). Sans lui, la session s'ouvre et ne se reprend pas.
+- **Reprise** : `ostena-frame.v1`, `ostena-resume.<ticket>` et `ostena-ticket.<suivant>`, sans grant. `Origin` refusée : `403` `WEB-E002` ; en-têtes mal formés : `400` `GTW-E002`. Tout autre refus arrive **après** le `101`, dans la fermeture, parce qu'un navigateur ne montre pas à la page le statut d'une poignée de main refusée. La raison est le code.
+- **Fermetures** ajoutées : 4004 (refus définitif), 4005 (réessayer), et 4001, envoyée par la page qui quitte une liaison sans quitter la session. La fermeture de la page (1001) termine la session.
+- **La page** envoie un `Ping` après 5 s sans rien recevoir et tient la liaison pour perdue 7 s plus tard. Elle réessaie après 100 ms, puis de plus en plus lentement jusqu'à 2 s, pendant 310 s au plus. L'état est annoncé aux lecteurs d'écran.
+- **Rien n'est écrit** dans le stockage du navigateur : le ticket vit dans la mémoire de la page.
 
 ## Conséquences
 

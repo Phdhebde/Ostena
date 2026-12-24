@@ -32,7 +32,14 @@ use zeroize::Zeroizing;
 use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
+use ostena_common::api::checkout::{
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
+};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
+use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
+use ostena_common::api::review::{
+    NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
+};
 
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
@@ -271,6 +278,12 @@ pub enum InventoryChange {
 
 /// The store of the browser sessions, and the authentication behind them.
 pub trait WebBackend: Send + Sync + 'static {
+    /// Whether this core opens accesses now (`GET /api/v1/health`): not
+    /// while its writes wait for the other node of the pair (ADR-0041).
+    fn serving(&self) -> bool {
+        true
+    }
+
     /// Checks the two factors of `request` and opens a browser session of
     /// `session_secs` bound to `source`, whose cookie has the SHA-256
     /// `cookie_sha256`. Every refusal is `AUTH-E001`.
@@ -457,7 +470,10 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
     ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
         let _ = session;
-        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+        std::future::ready(Ok(AccessRequestList {
+            requests: vec![],
+            ticket_formats: vec![],
+        }))
     }
 
     /// Records the access request of the user of `session`
@@ -482,6 +498,125 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
+    /// The emergency accesses of the user of `session`, or those of the
+    /// `others` for the role `policy` (ADR-0039, section 11). A store
+    /// without emergency access has none.
+    fn emergencies(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> impl Future<Output = Result<EmergencyList, WebError>> + Send {
+        let _ = (session, others);
+        std::future::ready(Ok(EmergencyList { accesses: vec![] }))
+    }
+
+    /// Opens an emergency access for the user of `session`, whose
+    /// authentication is fresh. A store without emergency access refuses.
+    fn open_emergency(
+        &self,
+        session: &SessionRecord,
+        request: NewEmergency,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Ends the emergency access `id` before its time.
+    fn end_emergency(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reviews the emergency access `id` of someone else as the user of
+    /// `session` (role `policy`).
+    fn review_emergency(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        review: EmergencyReview,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, review);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The accounts of the vault and where they stand (ADR-0038).
+    fn vault_accounts(&self) -> impl Future<Output = Result<VaultAccountList, WebError>> + Send {
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The accounts whose password the user of `session` may ask to see.
+    fn requestable(
+        &self,
+        session: &SessionRecord,
+    ) -> impl Future<Output = Result<RequestableList, WebError>> + Send {
+        let _ = session;
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The requests of the user of `session` to see a password (ADR-0038,
+    /// section 13), or those of the `others` to decide.
+    fn checkouts(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> impl Future<Output = Result<CheckoutList, WebError>> + Send {
+        let _ = (session, others);
+        std::future::ready(Ok(CheckoutList {
+            enabled: false,
+            checkouts: vec![],
+        }))
+    }
+
+    /// Asks to see a password, for the user of `session`, whose
+    /// authentication is fresh.
+    fn create_checkout(
+        &self,
+        session: &SessionRecord,
+        request: NewCheckout,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Gives up the request `id` of the user of `session`.
+    fn cancel_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Shows the password of the request `id` to the user of `session`,
+    /// encrypted to the key of their page.
+    fn show_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ShowCheckout,
+    ) -> impl Future<Output = Result<ShownPassword, WebError>> + Send {
+        let _ = (session, id, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Approves or refuses the request `id` of someone else, as the user of
+    /// `session` (role `policy`).
+    fn decide_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, approve, decision);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
     /// The pending requests that the user of `session` (role `policy`)
     /// may decide (`GET /api/v1/approvals`).
     fn approvals(
@@ -489,7 +624,10 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
     ) -> impl Future<Output = Result<AccessRequestList, WebError>> + Send {
         let _ = session;
-        std::future::ready(Ok(AccessRequestList { requests: vec![] }))
+        std::future::ready(Ok(AccessRequestList {
+            requests: vec![],
+            ticket_formats: vec![],
+        }))
     }
 
     /// Approves (`approve`) or denies the request `id` as the user of
@@ -522,6 +660,84 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
+    /// The campaigns of review that the user of `session` decides on, or all
+    /// of them for an administrator (`all`; ADR-0040, section 10).
+    fn reviews(
+        &self,
+        session: &SessionRecord,
+        all: bool,
+    ) -> impl Future<Output = Result<ReviewList, WebError>> + Send {
+        let _ = (session, all);
+        std::future::ready(Ok(ReviewList { reviews: vec![] }))
+    }
+
+    /// One page of the rights of the campaign `id` the user of `session`
+    /// may still decide on, after the right `after`.
+    fn review_rights(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        after: Option<(Uuid, Uuid)>,
+    ) -> impl Future<Output = Result<ReviewedRights, WebError>> + Send {
+        let _ = (session, id, after);
+        std::future::ready(Err(WebError::from(super::WebCode::NotFound)))
+    }
+
+    /// Confirms or withdraws rights of the campaign `id` as the user of
+    /// `session`: all of `decision`, or none.
+    fn decide_review(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        confirm: bool,
+        decision: ReviewDecision,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, confirm, decision);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Opens a campaign as the administrator of `session`.
+    fn open_review(
+        &self,
+        session: &SessionRecord,
+        review: NewReview,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, review);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Puts the deadline of the campaign `id` off by `days`, or stops it
+    /// (`None`), as the administrator of `session`.
+    fn change_review(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        days: Option<u32>,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, days);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The rights suspended, and those unused for long.
+    fn suspended_rights(&self) -> impl Future<Output = Result<SuspendedRights, WebError>> + Send {
+        std::future::ready(Ok(SuspendedRights {
+            suspended: vec![],
+            suspended_total: 0,
+            dormant: vec![],
+            dormant_total: 0,
+        }))
+    }
+
+    /// Gives a suspended right back as the administrator of `session`.
+    fn restore_right(
+        &self,
+        session: &SessionRecord,
+        right: RightRef,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, right);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
     /// Opens the gateway session of `grant`, presented by `session` from
     /// `peer` on the WebSocket `/api/v1/gateway`: the grant is checked and
     /// marked presented, then the agent opens the session on a browser
@@ -529,19 +745,91 @@ pub trait WebBackend: Send + Sync + 'static {
     /// (`GTW-E003`).
     /// `web_app`: the grant of a web application, presented by the core
     /// itself (ADR-0030); a grant of another protocol is refused there, and
-    /// a web grant is refused on the WebSocket.
+    /// a web grant is refused on the WebSocket. `ticket`: the digest of the
+    /// ticket of the page, with which it can resume the session.
     fn open_gateway(
         &self,
         session: &SessionRecord,
         grant: &str,
         peer: SocketAddr,
         web_app: bool,
+        ticket: Option<[u8; 32]>,
     ) -> impl Future<Output = Result<GatewayStream, WebError>> + Send {
-        let _ = (session, grant, peer, web_app);
+        let _ = (session, grant, peer, web_app, ticket);
         std::future::ready(Err(WebError::refused(
             hyper::StatusCode::SERVICE_UNAVAILABLE,
             crate::access::NO_AGENT,
             crate::access::label(crate::access::NO_AGENT),
+        )))
+    }
+
+    /// Resumes the session `ticket` is tied to, for `session` from `peer`
+    /// (ADR-0041, section 9): the ticket is used up and `next` takes its
+    /// place, the access is decided again, then the agent takes the new
+    /// stream.
+    fn resume_gateway(
+        &self,
+        session: &SessionRecord,
+        ticket: [u8; 32],
+        next: [u8; 32],
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<GatewayStream, super::resume::Refused>> + Send {
+        let _ = (session, ticket, next, peer);
+        std::future::ready(Err(super::resume::Refused::later(
+            super::resume::NOT_NOW,
+            "passerelle indisponible",
+        )))
+    }
+
+    /// Keeps what another core needs to go on relaying `app`.
+    fn keep_app(&self, app: &super::apps::AppSession) -> impl Future<Output = ()> + Send {
+        let _ = app;
+        std::future::ready(())
+    }
+
+    /// Keeps the digest of the cookie of host `index` of `app`.
+    fn keep_app_cookie(
+        &self,
+        app: &super::apps::AppSession,
+        index: usize,
+        cookie: [u8; 32],
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (app, index, cookie);
+        std::future::ready(())
+    }
+
+    /// Forgets the application of `session`, over for good.
+    fn forget_app(&self, session: Uuid) -> impl Future<Output = ()> + Send {
+        let _ = session;
+        std::future::ready(())
+    }
+
+    /// The application of `label` whose host `index` has `cookie`.
+    fn find_app(
+        &self,
+        label: &str,
+        index: usize,
+        cookie: [u8; 32],
+    ) -> impl Future<Output = Result<super::resume::FoundApp, super::resume::Refused>> + Send {
+        let _ = (label, index, cookie);
+        std::future::ready(Err(super::resume::Refused::later(
+            super::resume::NOT_NOW,
+            "passerelle indisponible",
+        )))
+    }
+
+    /// Resumes the application of `app_session` for `session`, as
+    /// [`WebBackend::resume_gateway`].
+    fn resume_app(
+        &self,
+        session: &SessionRecord,
+        app_session: Uuid,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<GatewayStream, super::resume::Refused>> + Send {
+        let _ = (session, app_session, peer);
+        std::future::ready(Err(super::resume::Refused::later(
+            super::resume::NOT_NOW,
+            "passerelle indisponible",
         )))
     }
 

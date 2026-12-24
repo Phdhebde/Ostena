@@ -23,6 +23,12 @@
 //! format. CEF cuts long texts: what is proved is that the message is the
 //! one the core writes for the record, not that it says all of it.
 //!
+//! The names added to an event ([`super::Names`]) are apart from it: the
+//! event is proved without them, so also once they are destroyed. With the
+//! directory of the names of the export ([`Received::with_names`]), they are
+//! compared too; those it does not open are counted
+//! ([`SiemReport::names_unproved`]).
+//!
 //! Memory: one digest and the `metadata.uid` per distinct event received,
 //! and the heads of the chain; the export itself is streamed.
 
@@ -31,18 +37,22 @@ use std::fmt;
 use std::io::Read;
 
 use super::{
-    MSGID_HEAD, MSGID_RECORD, PRODUCT_PREFIX, SiemError, cef, head_cef, head_ocsf, ocsf,
-    parse_message, pseudonymized,
+    ENRICHMENTS, Format, HIDDEN_TEXT, MSGID_HEAD, MSGID_RECORD, Names, PRODUCT_PREFIX, SiemError,
+    cef, event_named, head_cef, head_ocsf, hidden, ocsf, parse_message, pseudonymized,
 };
 use crate::AuditError;
 use crate::export::{ExportReader, Frame};
 use crate::head::{Head, TEXT_PREFIX, TrustedKeys};
 use crate::ids::ChainId;
+use crate::names::{Directory, named};
 use crate::record::{Digest, Record, record_hash};
 use crate::verify::{MAX_FINDINGS, Options, Report, Severity, Verifier};
 
 /// Length of the text form of a head.
 const HEAD_TEXT_LEN: usize = TEXT_PREFIX.len() + 2 * crate::HEAD_LEN;
+/// Versions of the names of one event compared: in clear, in pseudonyms,
+/// whole or after an erasure; more only from a forger.
+const MAX_NAMES: usize = 16;
 /// Longest `metadata.uid` kept for the report.
 const MAX_UID: usize = 96;
 
@@ -172,6 +182,8 @@ impl fmt::Display for SiemFinding {
 struct Event {
     count: u64,
     uid: Box<str>,
+    /// The distinct names added to it, by digest.
+    names: Vec<Digest>,
 }
 
 /// What a collector received, read message by message.
@@ -184,6 +196,7 @@ pub struct Received {
     /// Whether an event in CEF was received.
     cef: bool,
     heads: HashMap<(ChainId, u64), Head>,
+    directory: Option<Directory>,
     findings: Vec<SiemFinding>,
     errors: u64,
     warnings: u64,
@@ -199,10 +212,19 @@ impl Received {
             duplicates: 0,
             cef: false,
             heads: HashMap::new(),
+            directory: None,
             findings: Vec::new(),
             errors: 0,
             warnings: 0,
         }
+    }
+
+    /// The same, the names added to the events compared with those of
+    /// `directory`.
+    #[must_use]
+    pub fn with_names(mut self, directory: Directory) -> Self {
+        self.directory = Some(directory);
+        self
     }
 
     fn report(&mut self, finding: SiemFinding) {
@@ -244,12 +266,20 @@ impl Received {
         }
         match parsed.msg_id {
             MSGID_RECORD => {
-                let digest = event_digest(parsed.msg);
-                self.cef |= is_cef(parsed.msg);
+                let (msg, names) = split_names(parsed.msg);
+                let digest = event_digest(&msg);
+                self.cef |= is_cef(&msg);
                 let event = self.events.entry(digest).or_insert_with(|| Event {
                     count: 0,
-                    uid: uid_of(parsed.msg).into(),
+                    uid: uid_of(&msg).into(),
+                    names: Vec::new(),
                 });
+                if let Some(names) = names
+                    && !event.names.contains(&names)
+                    && event.names.len() < MAX_NAMES
+                {
+                    event.names.push(names);
+                }
                 event.count += 1;
                 if event.count > 1 {
                     self.duplicates += 1;
@@ -321,6 +351,9 @@ pub struct SiemReport {
     pub pending: u64,
     /// Events received of records before the start of a partial export.
     pub before_export: u64,
+    /// Events matched whose names were not compared: no directory, or one
+    /// that does not open them (an erased account).
+    pub names_unproved: u64,
     /// Findings, at most [`MAX_FINDINGS`].
     pub findings: Vec<SiemFinding>,
     /// Errors, counted beyond the findings kept.
@@ -386,6 +419,7 @@ pub fn check<R: Read>(
         duplicates,
         cef,
         heads,
+        directory,
         findings,
         errors,
         warnings,
@@ -401,6 +435,7 @@ pub fn check<R: Read>(
         matched: 0,
         pending: 0,
         before_export: 0,
+        names_unproved: 0,
         findings,
         errors,
         warnings,
@@ -464,6 +499,7 @@ pub fn check<R: Read>(
                         &body,
                         covered,
                         pseudonym,
+                        directory.as_ref().filter(|d| d.chain() == chain),
                         cef,
                     );
                 }
@@ -548,23 +584,84 @@ fn compare(
     body: &[u8],
     covered: u64,
     pseudonym: Option<&dyn Fn(&str) -> String>,
+    directory: Option<&Directory>,
     with_cef: bool,
 ) {
     compare_copies(report, copies, record.seq, &record_hash(body));
-    let hidden = pseudonym.map(|p| pseudonymized(record, p));
-    let sent = hidden.as_ref().unwrap_or(record);
-    let mut take = |event: String| events.remove(&event_digest(event.as_bytes())).is_some();
-    // Both, without stopping at the first: the same record may have been
-    // sent again after a change of format.
-    let in_ocsf = take(ocsf(sent, ""));
-    let in_cef = with_cef && take(cef(sent, ""));
-    if in_ocsf || in_cef {
+    // Every way the core may have sent it: the setting of the names may
+    // have changed, and the record may have been sent again since. With a
+    // key, a record whose texts are in clear must not have been received so.
+    let mut sent = vec![hidden(record, &|_| HIDDEN_TEXT.to_owned())];
+    match pseudonym {
+        Some(p) => sent.extend([pseudonymized(record, p), hidden(record, p)]),
+        None => sent.push(record.clone()),
+    }
+    sent.dedup();
+    let mut found = false;
+    for sent in &sent {
+        for format in [Format::Ocsf, Format::Cef] {
+            let event = match format {
+                Format::Ocsf => ocsf(sent, ""),
+                Format::Cef if with_cef => cef(sent, ""),
+                Format::Cef => continue,
+            };
+            let Some(event) = events.remove(&event_digest(event.as_bytes())) else {
+                continue;
+            };
+            found = true;
+            compare_names(report, &event, record, format, pseudonym, directory);
+        }
+    }
+    if found {
         report.matched += 1;
     } else if record.seq <= covered {
         report.report(SiemFinding::Missing { seq: record.seq });
     } else {
         report.pending += 1;
     }
+}
+
+/// The names received with the event of `record` against those that
+/// `directory` opens.
+fn compare_names(
+    report: &mut SiemReport,
+    event: &Event,
+    record: &Record,
+    format: Format,
+    pseudonym: Option<&dyn Fn(&str) -> String>,
+    directory: Option<&Directory>,
+) {
+    if event.names.is_empty() {
+        return;
+    }
+    let text = |d: &Digest| directory.and_then(|names| names.text(d));
+    if named(record, &text).iter().any(|n| n.text.is_none()) {
+        report.names_unproved += 1;
+        return;
+    }
+    let names = pseudonym.map_or(Names::Clear, Names::Pseudonyms);
+    let expected = event_named(format, record, "", names, &text);
+    let (_, expected) = split_names(expected.as_bytes());
+    if event.names.iter().any(|n| Some(*n) != expected) {
+        report.report(SiemFinding::Unmatched {
+            uid: event.uid.to_string(),
+        });
+    }
+}
+
+/// `event` without the names added to it, and their digest.
+fn split_names(event: &[u8]) -> (Vec<u8>, Option<Digest>) {
+    let (mark, end) = if is_cef(event) {
+        (cef::NAMES, "")
+    } else {
+        (ENRICHMENTS, "}")
+    };
+    let Some(at) = find(event, mark.as_bytes()) else {
+        return (event.to_vec(), None);
+    };
+    let (base, names) = event.split_at(at);
+    let digest = ostena_crypto::sha256::digest_concat(&[b"n\0", names]);
+    ([base, end.as_bytes()].concat(), Some(digest))
 }
 
 /// The heads received covering `seq` against its hash in the export.

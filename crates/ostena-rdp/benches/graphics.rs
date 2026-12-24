@@ -46,7 +46,7 @@ use ostena_rdp::browser::{Bridge, BridgeLink};
 use ostena_rdp::channels::{DRDYNVC, StaticChannels};
 use ostena_rdp::egfx::{CHANNEL, Egfx};
 use ostena_rdp::pipeline::GraphicsPipeline;
-use ostena_rdp::recording::{BUDGET, Options as RecordingOptions, Recording};
+use ostena_rdp::recording::{BUDGET, FREEZE, Options as RecordingOptions, Recording};
 use ostena_rdp::session::Demux;
 use ostena_rdp::testing::egfx::{confirm, create, end, rect, start, wrap};
 use ostena_rdp::testing::h264::Encoder;
@@ -163,6 +163,7 @@ async fn through(frames: &[Vec<u8>], recorded: bool) -> Vec<Duration> {
             width: WIDTH,
             height: HEIGHT,
             budget: BUDGET,
+            freeze: FREEZE,
         });
         egfx.set_observer(observer);
         let (to_pump, mut pump) = mpsc::channel::<Vec<u8>>(2);

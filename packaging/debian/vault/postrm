@@ -1,0 +1,23 @@
+#!/bin/sh
+# postrm of ostena-vault (ADR-0038). Idempotent.
+set -e
+
+case "$1" in
+remove)
+    if [ -d /run/systemd/system ]; then systemctl daemon-reload || true; fi
+    ;;
+purge)
+    # The secrets and the sealed journal are never deleted by the package
+    # manager: database, /var/lib/ostena-vault and configuration stay, as do
+    # the system accounts (Debian policy: their uid may own files elsewhere).
+    echo "ostena-vault : base, journal, état et configuration conservés (voir docs/exploitation/coffre-installation.md)." >&2
+    ;;
+upgrade | failed-upgrade | abort-install | abort-upgrade | disappear)
+    ;;
+*)
+    echo "postrm called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

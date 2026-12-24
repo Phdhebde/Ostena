@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.user_id::text AS \"user!\", i.source::text AS \"source!\",\n                  i.rule_id IS NOT NULL AS \"rule!\", i.decision IS NOT NULL AS \"decided!\"\n           FROM review_item i\n           WHERE i.campaign_id = $1::text::uuid\n             AND (i.user_id, i.source) IN (SELECT u::uuid, s::uuid\n                                             FROM unnest($2::text[], $3::text[]) AS w (u, s))\n           ORDER BY i.user_id, i.source FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "rule!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "decided!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "f66b0adb5908563de99c6b1c33cb1d62c3685e8d39779da652d8a641755d24bf"
+}

@@ -7,6 +7,9 @@
 //! the running core tells the agents concerned, as for `ostena login`.
 
 mod approval;
+mod checkout;
+mod emergency;
+mod review;
 mod saml;
 mod sso;
 mod views;
@@ -20,8 +23,15 @@ use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
+use ostena_common::api::checkout::{
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
+};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
+use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
+use ostena_common::api::review::{
+    NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
+};
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
     LoginSessionList, MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest,
@@ -32,10 +42,12 @@ use ostena_common::api::webauthn::{
     WebAuthnRegistration,
 };
 use ostena_common::secret::SecretBytes;
+use ostena_tunnel::browser::{Opening as AgentOpening, RESUMABLE_SINCE};
 use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
-use super::gateway::{self, GatewayStream, Opening as StreamOpening, Relayed, Relays};
+use super::gateway::{self, Continuity, GatewayStream, Opening as StreamOpening, Relayed, Relays};
+use super::resume::{self, Refused};
 use super::session::{InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend};
 use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
@@ -100,6 +112,20 @@ pub const DEVICE_REQUESTS: rate::Rate = rate::Rate {
     refill: std::time::Duration::from_secs(30),
 };
 
+/// Emergency accesses asked for by one user, refused ones included: 5 at
+/// once, then one every 30 s. The limits over 24 hours count those opened.
+pub const EMERGENCY_REQUESTS: rate::Rate = rate::Rate {
+    burst: 5,
+    refill: std::time::Duration::from_secs(30),
+};
+
+/// Passwords of the vault asked for and shown to one user, refused ones
+/// included: 10 at once, then one every 30 s.
+pub const CHECKOUT_REQUESTS: rate::Rate = rate::Rate {
+    burst: 10,
+    refill: std::time::Duration::from_secs(30),
+};
+
 /// The browser sessions in PostgreSQL.
 #[derive(Debug)]
 pub struct PgWebBackend {
@@ -115,10 +141,23 @@ pub struct PgWebBackend {
     transcripts: Option<Arc<Transcripts>>,
     /// The access requests (ADR-0031, § 8).
     approvals: Option<crate::approval::Approvals>,
+    /// The emergency accesses (ADR-0039, section 11), if there are any.
+    emergencies: Option<crate::emergency::Emergencies>,
+    /// Emergency accesses asked for, by person.
+    emergency_requests: rate::Limiter,
+    /// The accounts of the vault (ADR-0038, section 13), with `[core.vault]`.
+    checkouts: Option<crate::checkout::Checkouts>,
+    /// Their passwords asked for, by person.
+    checkout_requests: rate::Limiter,
+    /// `core.rights_review.suspend_after_days`, to tell when an unused right
+    /// goes (ADR-0040, section 10).
+    suspend_after_days: Option<u32>,
     /// The replays by windows opened (plan M3, PR 14b).
     openings: views::Openings,
     /// The bound of the reads of recordings (PT-M3-03).
     reads: views::ReadSlots,
+    /// Whether the writes wait for the other node of the pair (ADR-0041).
+    stalled: Option<tokio::sync::watch::Receiver<bool>>,
 }
 
 impl PgWebBackend {
@@ -134,15 +173,51 @@ impl PgWebBackend {
             saml: Arc::default(),
             transcripts: None,
             approvals: None,
+            emergencies: None,
+            emergency_requests: rate::Limiter::new(EMERGENCY_REQUESTS),
+            checkouts: None,
+            checkout_requests: rate::Limiter::new(CHECKOUT_REQUESTS),
+            suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
+            stalled: None,
         }
+    }
+
+    /// The same store, unavailable in the eyes of a load balancer while
+    /// `stalled` holds true.
+    #[must_use]
+    pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
+        self.stalled = Some(stalled);
+        self
     }
 
     /// The same store, with the access requests of `approvals`.
     #[must_use]
     pub fn with_approvals(mut self, approvals: crate::approval::Approvals) -> Self {
         self.approvals = Some(approvals);
+        self
+    }
+
+    /// The same store, with the emergency accesses of `emergencies`.
+    #[must_use]
+    pub fn with_emergencies(mut self, emergencies: crate::emergency::Emergencies) -> Self {
+        self.emergencies = Some(emergencies);
+        self
+    }
+
+    /// The same store, with the accounts of the vault, if there is one.
+    #[must_use]
+    pub fn with_checkouts(mut self, checkouts: Option<crate::checkout::Checkouts>) -> Self {
+        self.checkouts = checkouts;
+        self
+    }
+
+    /// The same store, where the unused rights are suspended `days` after
+    /// they are flagged.
+    #[must_use]
+    pub fn with_suspend_after_days(mut self, days: Option<u32>) -> Self {
+        self.suspend_after_days = days;
         self
     }
 
@@ -373,7 +448,153 @@ impl PgWebBackend {
     }
 }
 
+/// The page goes on; only another connection would miss it.
+fn not_kept(session: Uuid, result: Result<(), CoreError>) {
+    if let Err(e) = result {
+        tracing::warn!(
+            event = "web_app.not_kept",
+            session = %session,
+            code = e.code(),
+            "{e}"
+        );
+    }
+}
+
+/// The agent chosen at issue, or another agent of the group.
+fn agent_for(agents: &dyn Agents, agent: Uuid, group: Uuid) -> Option<(Uuid, Arc<CoreTunnel>)> {
+    if let Some(tunnel) = agents.tunnel(agent) {
+        return Some((agent, tunnel));
+    }
+    let agent = agents.pick(group)?;
+    Some((agent, agents.tunnel(agent)?))
+}
+
+impl PgWebBackend {
+    /// Keeps the ticket of a new session. It goes on without it: a lost
+    /// connection then ends it.
+    async fn ticket_kept(&self, session: Uuid, login_session: Uuid, ticket: [u8; 32]) {
+        if let Err(e) = resume::keep_ticket(self.auth.pool(), session, login_session, ticket).await
+        {
+            tracing::warn!(
+                event = "gateway.ticket_not_kept",
+                session = %session,
+                code = e.code(),
+                "{e}"
+            );
+        }
+    }
+
+    /// Decides a resumption with `take`, then hands a new stream to the
+    /// agent that holds the session.
+    async fn resume_with(
+        &self,
+        session: &SessionRecord,
+        peer: SocketAddr,
+        take: impl AsyncFnOnce(
+            &resume::Deciding<'_>,
+            &access::Presenter<'_>,
+        ) -> Result<resume::Resumed, Refused>,
+    ) -> Result<GatewayStream, Refused> {
+        let Some(web) = &self.access else {
+            return Err(Refused::later(
+                access::NO_AGENT,
+                "passerelle non configurée",
+            ));
+        };
+        let client = peer.to_string();
+        let by = access::Presenter {
+            subject: session.user,
+            login_session: session.login_session,
+            client_address: &client,
+        };
+        // Watched before the decision, as an opening.
+        let cut = web.relays.watch(session.login_session);
+        let deciding = resume::Deciding {
+            pool: self.auth.pool(),
+            policies: &web.policies,
+            connected: &|agent| web.agents.tunnel(agent).is_some(),
+            now: unix_now(),
+        };
+        let resumed = async {
+            let resumed = take(&deciding, &by).await?;
+            self.auth
+                .recorder()
+                .critical(std::slice::from_ref(&resumed.appended));
+            let tunnel = web.agents.tunnel(resumed.agent).ok_or_else(|| {
+                Refused::later(access::NO_AGENT, "agent de la session non connecté")
+            })?;
+            let attach = AgentOpening::Attach {
+                session: resumed.session,
+            };
+            match gateway::open_stream(&tunnel, resumed.jti, &attach).await {
+                Ok(StreamOpening::Opened(id, channel)) if id == resumed.session => {
+                    Ok(GatewayStream {
+                        session: id,
+                        jti: resumed.jti,
+                        agent: resumed.agent,
+                        channel,
+                        tunnel,
+                        cut,
+                        site: None,
+                        continuity: Continuity::Resumed,
+                    })
+                }
+                Ok(StreamOpening::Opened(..)) => Err(Refused::later(
+                    resume::NOT_NOW,
+                    "réponse de l'agent pour une autre session",
+                )),
+                Ok(StreamOpening::Refused(code)) => Err(Refused {
+                    refusal: Refusal {
+                        code: resume::SESSION_OVER,
+                        reason: format!("refus de l'agent {} : {code}", resumed.agent),
+                        pdp_version: None,
+                    },
+                    again: false,
+                }),
+                Err(e) => Err(Refused::later(
+                    resume::NOT_NOW,
+                    format!("flux vers l'agent {} : {e}", resumed.agent),
+                )),
+            }
+        }
+        .await;
+        match &resumed {
+            Ok(stream) => tracing::info!(
+                event = "gateway.resumed",
+                login_session = %session.login_session,
+                session = %stream.session,
+                jti = %stream.jti,
+                agent = %stream.agent,
+            ),
+            Err(refused) => {
+                tracing::warn!(
+                    event = "gateway.resume_refused",
+                    login_session = %session.login_session,
+                    code = refused.refusal.code,
+                    again = refused.again,
+                    "{}",
+                    refused.refusal.reason
+                );
+                // The page tries again every second or so: one record for
+                // the answer that ends it.
+                if !refused.again {
+                    self.auth
+                        .recorder()
+                        .emit(access::gateway_refused_event(&by, &refused.refusal));
+                }
+            }
+        }
+        resumed
+    }
+}
+
 impl WebBackend for PgWebBackend {
+    fn serving(&self) -> bool {
+        self.stalled
+            .as_ref()
+            .is_none_or(|stalled| !*stalled.borrow())
+    }
+
     async fn open(
         &self,
         request: SessionRequest,
@@ -701,6 +922,18 @@ impl WebBackend for PgWebBackend {
                 "{e}"
             );
         }
+        // The reviews of the emergency accesses still to be made (ADR-0039).
+        if let Some(emergencies) = &self.emergencies
+            && let Err(e) = emergencies.remind(now).await
+        {
+            tracing::warn!(event = "emergency.reminder_failed", code = e.code(), "{e}");
+        }
+        // The passwords asked for and not shown in time (ADR-0038).
+        if let Some(checkouts) = &self.checkouts
+            && let Err(e) = checkouts.sweep(now).await
+        {
+            tracing::warn!(event = "checkout.expiry_failed", code = e.code(), "{e}");
+        }
         let idle = sqlx::query!(
             r#"SELECT w.login_session_id::text AS "id!", w.last_activity_at
                FROM web_session w JOIN login_session l ON l.id = w.login_session_id
@@ -743,6 +976,7 @@ impl WebBackend for PgWebBackend {
         grant: &str,
         peer: SocketAddr,
         web_app: bool,
+        ticket: Option<[u8; 32]>,
     ) -> Result<GatewayStream, WebError> {
         let Some(web) = &self.access else {
             return Err(gateway_refused(access::NO_AGENT));
@@ -783,15 +1017,7 @@ impl WebBackend for PgWebBackend {
             Err(refusal) => return Err(refuse(refusal)),
         };
         self.auth.recorder().critical(&[presented.appended]);
-        // The agent chosen at issue, or another agent of the group.
-        let tunnel = web
-            .agents
-            .tunnel(presented.agent)
-            .map(|t| (presented.agent, t))
-            .or_else(|| {
-                let agent = web.agents.pick(presented.group)?;
-                web.agents.tunnel(agent).map(|t| (agent, t))
-            });
+        let tunnel = agent_for(&*web.agents, presented.agent, presented.group);
         let Some((agent, tunnel)) = tunnel else {
             return Err(refuse(Refusal {
                 code: access::NO_AGENT,
@@ -799,9 +1025,19 @@ impl WebBackend for PgWebBackend {
                 pdp_version: None,
             }));
         };
-        let opened = gateway::open_stream(&tunnel, presented.jti, grant).await;
+        // An agent that cannot hold a session is not asked to.
+        let holds = tunnel.peer_messages() >= RESUMABLE_SINCE;
+        let ticket = ticket.filter(|_| holds);
+        let opening = AgentOpening::Grant {
+            grant: grant.to_owned(),
+            resumable: ticket.is_some(),
+        };
+        let opened = gateway::open_stream(&tunnel, presented.jti, &opening).await;
         match opened {
             Ok(StreamOpening::Opened(id, channel)) => {
+                if let Some(ticket) = ticket {
+                    self.ticket_kept(id, session.login_session, ticket).await;
+                }
                 tracing::info!(
                     event = "gateway.opened",
                     login_session = %session.login_session,
@@ -817,6 +1053,11 @@ impl WebBackend for PgWebBackend {
                     tunnel,
                     cut,
                     site: presented.site,
+                    continuity: if ticket.is_some() || (web_app && holds) {
+                        Continuity::First
+                    } else {
+                        Continuity::Single
+                    },
                 })
             }
             Ok(StreamOpening::Refused(code)) => {
@@ -837,6 +1078,61 @@ impl WebBackend for PgWebBackend {
                 pdp_version: None,
             })),
         }
+    }
+
+    async fn resume_gateway(
+        &self,
+        session: &SessionRecord,
+        ticket: [u8; 32],
+        next: [u8; 32],
+        peer: SocketAddr,
+    ) -> Result<GatewayStream, Refused> {
+        self.resume_with(session, peer, async |deciding, by| {
+            resume::take_ticket(deciding, by, ticket, next).await
+        })
+        .await
+    }
+
+    async fn resume_app(
+        &self,
+        session: &SessionRecord,
+        app_session: Uuid,
+        peer: SocketAddr,
+    ) -> Result<GatewayStream, Refused> {
+        self.resume_with(session, peer, async |deciding, by| {
+            resume::take_app(deciding, by, app_session).await
+        })
+        .await
+    }
+
+    async fn keep_app(&self, app: &super::apps::AppSession) {
+        let kept = resume::KeptApp {
+            label: app.label.clone(),
+            hosts: app.hosts,
+            entry: app.entry.clone(),
+            source: app.source,
+            ends_at: app.ends_at,
+        };
+        let kept = resume::keep_app(self.auth.pool(), app.session, app.login_session, &kept);
+        not_kept(app.session, kept.await);
+    }
+
+    async fn keep_app_cookie(&self, app: &super::apps::AppSession, index: usize, cookie: [u8; 32]) {
+        let kept = resume::keep_cookie(self.auth.pool(), app.session, index, cookie);
+        not_kept(app.session, kept.await);
+    }
+
+    async fn forget_app(&self, session: Uuid) {
+        not_kept(session, resume::forget_app(self.auth.pool(), session).await);
+    }
+
+    async fn find_app(
+        &self,
+        label: &str,
+        index: usize,
+        cookie: [u8; 32],
+    ) -> Result<resume::FoundApp, Refused> {
+        resume::find_app(self.auth.pool(), label, index, cookie, unix_now()).await
     }
 
     async fn gateway_closed(
@@ -1054,6 +1350,82 @@ impl WebBackend for PgWebBackend {
         self.decide_request(session, id, approve, decision).await
     }
 
+    async fn vault_accounts(&self) -> Result<VaultAccountList, WebError> {
+        self.accounts_of_vault().await
+    }
+
+    async fn requestable(&self, session: &SessionRecord) -> Result<RequestableList, WebError> {
+        self.requestable_of(session).await
+    }
+
+    async fn checkouts(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> Result<CheckoutList, WebError> {
+        self.checkouts_of(session, others).await
+    }
+
+    async fn create_checkout(
+        &self,
+        session: &SessionRecord,
+        request: NewCheckout,
+    ) -> Result<Created, WebError> {
+        self.checkout_created(session, request).await
+    }
+
+    async fn cancel_checkout(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        self.checkout_cancelled(session, id).await
+    }
+
+    async fn show_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ShowCheckout,
+    ) -> Result<ShownPassword, WebError> {
+        self.checkout_shown(session, id, request).await
+    }
+
+    async fn decide_checkout(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        approve: bool,
+        decision: RequestDecision,
+    ) -> Result<(), WebError> {
+        self.checkout_decided(session, id, approve, decision).await
+    }
+
+    async fn emergencies(
+        &self,
+        session: &SessionRecord,
+        others: bool,
+    ) -> Result<EmergencyList, WebError> {
+        self.emergencies_of(session, others).await
+    }
+
+    async fn open_emergency(
+        &self,
+        session: &SessionRecord,
+        request: NewEmergency,
+    ) -> Result<Created, WebError> {
+        self.emergency_opened(session, request).await
+    }
+
+    async fn end_emergency(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        self.emergency_ended(session, id).await
+    }
+
+    async fn review_emergency(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        review: EmergencyReview,
+    ) -> Result<(), WebError> {
+        self.emergency_reviewed(session, id, review).await
+    }
+
     async fn schedules(&self) -> Result<ScheduleList, WebError> {
         self.schedule_list().await
     }
@@ -1064,6 +1436,58 @@ impl WebBackend for PgWebBackend {
         schedule: ScheduleItem,
     ) -> Result<Created, WebError> {
         self.create_schedule(session, schedule).await
+    }
+
+    async fn reviews(&self, session: &SessionRecord, all: bool) -> Result<ReviewList, WebError> {
+        self.review_list(session, all).await
+    }
+
+    async fn review_rights(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        after: Option<(Uuid, Uuid)>,
+    ) -> Result<ReviewedRights, WebError> {
+        self.rights_to_review(session, id, after).await
+    }
+
+    async fn decide_review(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        confirm: bool,
+        decision: ReviewDecision,
+    ) -> Result<(), WebError> {
+        self.decide_rights(session, id, confirm, decision).await
+    }
+
+    async fn open_review(
+        &self,
+        session: &SessionRecord,
+        review: NewReview,
+    ) -> Result<Created, WebError> {
+        self.open_campaign(session, review).await
+    }
+
+    async fn change_review(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        days: Option<u32>,
+    ) -> Result<(), WebError> {
+        self.change_campaign(session, id, days).await
+    }
+
+    async fn suspended_rights(&self) -> Result<SuspendedRights, WebError> {
+        self.suspended_list().await
+    }
+
+    async fn restore_right(
+        &self,
+        session: &SessionRecord,
+        right: RightRef,
+    ) -> Result<(), WebError> {
+        self.give_back(session, right).await
     }
 
     async fn grant_access(

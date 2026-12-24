@@ -1,0 +1,20 @@
+#!/bin/sh
+# prerm of ostena-witness (ADR-0041). Idempotent.
+set -e
+
+case "$1" in
+remove | deconfigure)
+    if [ -d /run/systemd/system ]; then
+        # The pair goes on, without any automatic failover.
+        systemctl disable --now ostena-witness.service ostena-pair.service 2>/dev/null || true
+    fi
+    ;;
+upgrade | failed-upgrade)
+    ;;
+*)
+    echo "prerm called with unknown argument '$1'" >&2
+    exit 1
+    ;;
+esac
+
+exit 0

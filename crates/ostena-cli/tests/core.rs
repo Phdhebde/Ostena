@@ -624,6 +624,36 @@ fn inventory_is_administered(lab: &Lab, agent: &mut Process) {
         ],
         config,
     );
+    // Its farm (ADR-0042).
+    let farm = |args: &[&str]| {
+        let mut all = vec!["core", "resource", "farm"];
+        all.extend_from_slice(args);
+        command(&all, config)
+    };
+    farm(&["add", "win-lab01", "RDSH1.corp.example"]);
+    let pin = "ab".repeat(32);
+    farm(&[
+        "add",
+        "win-lab01",
+        "rdsh1.corp.example",
+        "--certificate-sha256",
+        &pin,
+        "--replace",
+    ]);
+    farm(&["add", "win-lab01", "rdsh2.corp.example"]);
+    farm(&["load-balance-info", "win-lab01", "tsv://x.1.Admins"]);
+    let listed = farm(&["list"]);
+    assert!(
+        listed.contains(&format!(
+            "win-lab01\trdsh1.corp.example\t3389\t{pin}\ttsv://x.1.Admins\n\
+             win-lab01\trdsh2.corp.example\t3389\tpki\ttsv://x.1.Admins"
+        )),
+        "{listed}"
+    );
+    farm(&["remove", "win-lab01", "rdsh1.corp.example"]);
+    let last = farm(&["remove", "win-lab01", "rdsh2.corp.example"]);
+    assert!(last.contains("plus de ferme"), "{last}");
+    assert!(!farm(&["list", "win-lab01"]).contains("rdsh"));
     // A web application without SSH nor RDP (ADR-0030).
     command(
         &[
@@ -946,6 +976,48 @@ fn first_epoch_is_current(lab: &Lab) {
     assert!(!lab.dir.join("epoch-1.ostaud").exists());
 }
 
+/// An export and its directory of names (ADR-0036), read offline.
+fn the_names_are_apart(lab: &Lab) {
+    let (out, names) = (lab.dir.join("named.ostaud"), lab.dir.join("named.names"));
+    let (o, n) = (out.to_str().unwrap(), names.to_str().unwrap());
+    let said = command(
+        &["core", "audit", "export", "--out", o, "--names", n],
+        &lab.core_config,
+    );
+    assert!(said.contains("à détruire en premier"), "{said}");
+    let read = |more: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_ostena"))
+            .args(["audit", "read", o])
+            .args(more)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap()
+    };
+    // Alice was erased, bob is still there.
+    let created = |more: &[&str]| -> Vec<String> {
+        let text = read(more);
+        let lines = text.lines().filter(|l| l.contains("user.created"));
+        lines.map(str::to_owned).collect()
+    };
+    let hidden = created(&[]);
+    assert!(hidden.len() >= 2, "{hidden:?}");
+    assert!(
+        hidden.iter().all(|l| l.contains("  name=ref:")),
+        "{hidden:?}"
+    );
+    let opened = created(&["--names", n]);
+    assert!(opened[0].contains("  name=ref:"), "{opened:?}");
+    assert!(
+        opened.iter().any(|l| l.contains("  name=\"bob\"")),
+        "{opened:?}"
+    );
+    let directory = std::fs::read_to_string(&names).unwrap().to_lowercase();
+    assert!(directory.contains(" bob\n") && !directory.contains("alice"));
+    assert!(created(&["--names", n, "--json"])[0].starts_with('{'));
+    assert_eq!(verify(lab, &out).0 & 1, 0, "the names change nothing");
+}
+
 /// The audit chain of the demonstration: exported, then verified offline
 /// with the public key only; a graceful stop ends it with `core.stopped`
 /// and a last head; an edit by the database owner is found.
@@ -969,6 +1041,7 @@ fn audit_chain_is_exported_and_verified(lab: &Lab, db: &TestDb, core: &mut Proce
     };
     assert!(report.contains("Résultat : chaîne intacte"), "{report}");
     let again = lab.dir.join("audit-1.ostaud");
+    the_names_are_apart(lab);
     let refused = Command::new(env!("CARGO_BIN_EXE_ostena"))
         .args(["core", "audit", "export", "--out", again.to_str().unwrap()])
         .arg("--config")

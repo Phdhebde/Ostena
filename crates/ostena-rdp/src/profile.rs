@@ -1,5 +1,5 @@
-//! The target profile (REG-PERF-01, ADR-0019 section 4) and the RDS
-//! licence cache (REG-RDP-06).
+//! The target profile (REG-PERF-01, ADR-0019 section 4) and the identity
+//! of the client presented to a target (REG-RDP-06).
 //!
 //! After each successful session the agent returns a **profile** of the
 //! target in its report to the core, which keeps it in the inventory and
@@ -10,18 +10,13 @@
 //! error. The profile is an optimisation: absent or wrong, it slows the
 //! connection, it never authorises anything.
 //!
-//! The **licence** issued by the target is kept by the core, per agent and
-//! target, and presented at the next session, with a client name and a
-//! hardware identifier derived from the agent and the target (HMAC under a
-//! key of the agent), so that a per-device licence is not consumed at each
-//! session and the identifier of the agent is not revealed.
+//! The client name and the hardware identifier are derived from the agent and
+//! the target (HMAC under a key of the agent): stable, so that the licence of
+//! a farm ([`crate::license`]) stays that of the same device, and without
+//! revealing the identifier of the agent.
 
-use std::sync::{Arc, Mutex, PoisonError};
-
-use ironrdp_connector::{ConnectorResult, LicenseCache};
 use ironrdp_core::decode;
 use ironrdp_pdu::mcs::ConnectResponse;
-use ironrdp_pdu::rdp::server_license::LicenseInformation;
 use ironrdp_pdu::x224::{X224, X224Data};
 use serde::{Deserialize, Serialize};
 
@@ -122,78 +117,6 @@ pub fn server_settings(pdu: &[u8]) -> Option<ServerSettings> {
     })
 }
 
-/// An RDS licence kept by the core for one agent and target.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct StoredLicense {
-    /// Licence version.
-    pub version: u32,
-    /// Scope (licence server).
-    pub scope: String,
-    /// Company name.
-    pub company_name: String,
-    /// Product identifier.
-    pub product_id: String,
-    /// The licence blob, hexadecimal.
-    pub license: String,
-}
-
-/// The licence cache of one connection: presents the stored licence,
-/// captures a new one for the report.
-#[derive(Debug, Default)]
-pub struct Licenses {
-    stored: Option<StoredLicense>,
-    issued: Mutex<Option<StoredLicense>>,
-}
-
-impl Licenses {
-    /// A cache presenting `stored`.
-    pub fn new(stored: Option<StoredLicense>) -> Arc<Self> {
-        Arc::new(Self {
-            stored,
-            issued: Mutex::new(None),
-        })
-    }
-
-    /// The licence issued by the target during this connection, if any.
-    pub fn issued(&self) -> Option<StoredLicense> {
-        self.issued
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
-    }
-
-    /// Whether a stored licence was offered.
-    pub fn has_stored(&self) -> bool {
-        self.stored.is_some()
-    }
-}
-
-impl std::panic::RefUnwindSafe for Licenses {}
-
-impl LicenseCache for Licenses {
-    fn get_license(&self, info: LicenseInformation) -> ConnectorResult<Option<Vec<u8>>> {
-        Ok(self.stored.as_ref().and_then(|s| {
-            (s.scope == info.scope
-                && s.company_name == info.company_name
-                && s.product_id == info.product_id)
-                .then(|| from_hex(&s.license))
-                .flatten()
-        }))
-    }
-
-    fn store_license(&self, info: LicenseInformation) -> ConnectorResult<()> {
-        *self.issued.lock().unwrap_or_else(PoisonError::into_inner) = Some(StoredLicense {
-            version: info.version,
-            scope: info.scope,
-            company_name: info.company_name,
-            product_id: info.product_id,
-            license: to_hex(&info.license_info),
-        });
-        Ok(())
-    }
-}
-
 /// Lower-case hexadecimal.
 pub fn to_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
@@ -229,33 +152,6 @@ pub fn client_identity(key: &ostena_crypto::hmac::HmacKey, target: &str) -> (Str
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn info(blob: &[u8]) -> LicenseInformation {
-        LicenseInformation {
-            version: 0x0006_0000,
-            scope: "srv".into(),
-            company_name: "co".into(),
-            product_id: "A02".into(),
-            license_info: blob.to_vec(),
-        }
-    }
-
-    #[test]
-    fn issued_licence_is_captured_then_presented() {
-        let first = Licenses::new(None);
-        assert_eq!(first.get_license(info(b"")).unwrap(), None);
-        first.store_license(info(b"\x01\x02licence")).unwrap();
-        let stored = first.issued().unwrap();
-        let second = Licenses::new(Some(stored));
-        assert_eq!(
-            second.get_license(info(b"")).unwrap().unwrap(),
-            b"\x01\x02licence"
-        );
-        // Another licence server: not presented.
-        let mut other = info(b"");
-        other.scope = "other".into();
-        assert_eq!(second.get_license(other).unwrap(), None);
-    }
 
     #[test]
     fn hex_round_trip() {

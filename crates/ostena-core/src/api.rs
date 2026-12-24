@@ -41,6 +41,7 @@ use ostena_common::api::device::{
     DEVICE_AUTHORIZE_PATH, DEVICE_TOKEN_PATH, DeviceAuthorizeRequest, DeviceAuthorizeResponse,
     DeviceTokenRequest,
 };
+use ostena_common::api::history::{ACCESS_AT_PATH, AccessAtRequest};
 use ostena_common::api::login::{
     self, ErrorResponse, LoginRequest, LoginResponse, LogoutRequest, NameHmacRequest,
     NameHmacResponse, SshHostsRequest, SshHostsResponse, UserExportRequest, WireError,
@@ -239,6 +240,17 @@ pub trait Authenticator: Send + Sync + 'static {
         let _ = (request, peer);
         std::future::ready(Err(ApiError::unavailable()))
     }
+
+    /// Who had access to what at a past instant, a JSON document, for a
+    /// user of the audit role (`ostena audit access-at`, ADR-0040).
+    fn access_at(
+        &self,
+        request: AccessAtRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<Vec<u8>, ApiError>> + Send {
+        let _ = (request, peer);
+        std::future::ready(Err(ApiError::unavailable()))
+    }
 }
 
 /// Bounds of the listener (ADR-0015).
@@ -362,14 +374,14 @@ impl LogBudget {
     /// An event at `now` (Unix seconds): `Some(n)` to log it, `n` being the
     /// events left unlogged since the previous line; `None` to count it.
     pub fn take(&self, now: u64) -> Option<u64> {
-        let minute = now / 60;
         let mut state = self.0.lock().ok()?;
-        if state.0 == Some(minute) {
+        // A clock set back does not silence the event for longer.
+        if state.0.is_some_and(|last| now.abs_diff(last) < 60) {
             state.1 = state.1.saturating_add(1);
             return None;
         }
         let unlogged = state.1;
-        *state = (Some(minute), 0);
+        *state = (Some(now), 0);
         Some(unlogged)
     }
 }
@@ -808,6 +820,32 @@ async fn user_export<A: Authenticator>(
     }
 }
 
+/// `POST /v1/audit/access-at`: the document, as the core built it.
+async fn access_at<A: Authenticator>(
+    body: &[u8],
+    peer: SocketAddr,
+    shared: &Shared<A>,
+) -> Result<Response<Full<Bytes>>, ApiError> {
+    match AccessAtRequest::parse(body) {
+        Ok(r) => shared
+            .authenticator
+            .access_at(r, peer)
+            .await
+            .map(|document| json_response(StatusCode::OK, document)),
+        Err(e) => Err(wire_error(&e)),
+    }
+}
+
+/// Whether the body is announced as `application/json`, with or without a
+/// parameter.
+fn is_json(headers: &hyper::HeaderMap) -> bool {
+    headers
+        .get(CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.split(';').next())
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
+}
+
 async fn handle<A: Authenticator>(
     request: Request<Incoming>,
     peer: SocketAddr,
@@ -819,6 +857,7 @@ async fn handle<A: Authenticator>(
     let is_authorize = path == DEVICE_AUTHORIZE_PATH;
     let is_name_hmac = path == login::NAME_HMAC_PATH;
     let is_user_export = path == login::USER_EXPORT_PATH;
+    let is_access_at = path == ACCESS_AT_PATH;
     // A poll carries a random device code of 256 bits, and the core makes
     // it wait its interval: it does not spend the attempts of the address.
     let is_poll = path == DEVICE_TOKEN_PATH;
@@ -827,6 +866,7 @@ async fn handle<A: Authenticator>(
         && !is_authorize
         && !is_name_hmac
         && !is_user_export
+        && !is_access_at
         && !is_poll
         && path != login::LOGOUT_PATH
     {
@@ -838,16 +878,7 @@ async fn handle<A: Authenticator>(
             StatusCode::METHOD_NOT_ALLOWED,
         ));
     }
-    let json = request
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| {
-            v.split(';')
-                .next()
-                .is_some_and(|t| t.trim().eq_ignore_ascii_case("application/json"))
-        });
-    if !json {
+    if !is_json(request.headers()) {
         return Err(bad_request(
             "type de contenu application/json attendu",
             StatusCode::UNSUPPORTED_MEDIA_TYPE,
@@ -893,6 +924,7 @@ async fn handle<A: Authenticator>(
             .await
         }
         Ok(()) if is_user_export => user_export(&body, peer, shared).await,
+        Ok(()) if is_access_at => access_at(&body, peer, shared).await,
         Ok(()) if is_hosts => {
             json_answer(SshHostsRequest::parse(&body), |r| {
                 shared.authenticator.ssh_hosts(r, peer)

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM scim_token\n         WHERE client_id = $1::text::uuid\n           AND ($2 OR expires_at <= $3\n                OR digest <> (SELECT digest FROM scim_token WHERE client_id = $1::text::uuid\n                              ORDER BY issued_at DESC, expires_at DESC, digest LIMIT 1))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bool",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ab11ec90430f15f12160501dd8dfe07d9992697f724855933a5d9eb43d87b99e"
+}

@@ -1,0 +1,50 @@
+[package]
+name = "ostena-vault"
+description = "The vault: unsealing, secrets at rest, PostgreSQL store, control socket."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[features]
+# Test databases. Never in a release binary: `cargo xtask check-release`
+# fails if it is enabled for ostena-cli.
+testing = []
+
+[dependencies]
+ostena-common.workspace = true
+# The journal: format of the chain, signed heads, export (ADR-0012).
+ostena-audit.workspace = true
+ostena-crypto.workspace = true
+# The grants of the core, verified again here before a secret leaves.
+ostena-grant.workspace = true
+# The file of the certificate of the listener.
+ostena-platform.workspace = true
+ostena-vault-proto.workspace = true
+# The certificates of the SSH sessions (ADR-0038, section 11), without the
+# SSH library nor its cryptography.
+ostena-ssh = { path = "../ostena-ssh", default-features = false }
+serde.workspace = true
+serde_json.workspace = true
+# As in ostena-core (ADR-0011): the ASCII-only IDNA backend of url.
+idna_adapter.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+# macros: select! in the listener (already enabled by ostena-tunnel in the
+# binary).
+tokio = { workspace = true, features = ["macros"] }
+# TLS 1.3 over TCP: carries the configurations of ostena-crypto::tls::vault.
+tokio-rustls.workspace = true
+tracing.workspace = true
+zeroize.workspace = true
+
+[dev-dependencies]
+# The page that opens the envelope of a password.
+ostena-crypto = { workspace = true, features = ["testing"] }
+ostena-vault = { path = ".", features = ["testing"] }
+proptest.workspace = true
+
+[lints]
+workspace = true

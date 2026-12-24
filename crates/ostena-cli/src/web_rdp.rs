@@ -7,7 +7,8 @@
 //!   fingerprint, mode, desktop size) comes from the core; the agent adds
 //!   what it alone holds: the `[rdp]` bounds, the KDCs of `[agent.rdp]`
 //!   pinned by the scope control at each session, the key of the client
-//!   identity (licences) and the secrets of the accounts
+//!   identity, the RDS licences kept for each farm (ADR-0042) and the
+//!   secrets of the accounts
 //!   ([`ostena_platform::account_secrets`]).
 //! - A session is one of the agent's sessions, in the manager shared with
 //!   SSH: the same quotas, the same idle delay (the inputs of the browser
@@ -36,6 +37,7 @@ use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
+use crate::agent_vault::{self, AgentVault};
 use ostena_common::config::{self, AgentConfig, CertificateValidation, SecretStorage};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
@@ -49,6 +51,7 @@ use ostena_rdp::driver::{
 };
 use ostena_rdp::egfx::GraphicsObserver;
 use ostena_rdp::keyboard::KeyboardLayout;
+use ostena_rdp::license::LicenseFiles;
 use ostena_rdp::recording::{self as rdp_recording, Recording};
 use ostena_rdp::server::drive::DrivePolicy;
 use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
@@ -65,6 +68,8 @@ use tokio::sync::mpsc;
 pub(crate) const RDP_START_FAILED: &str = "AGT-E017";
 /// File of the key of the client identity, in the state directory.
 const IDENTITY_KEY: &str = "rdp_identity_key";
+/// Directory of the RDS licences, in the state directory.
+const LICENSES_DIR: &str = "rdp_licenses";
 /// Buffer between the tunnel stream and the bridge.
 const PIPE: usize = 256 * 1024;
 /// Frames of the pipeline queued towards the browser, and acknowledgements.
@@ -154,6 +159,27 @@ impl SecretSource for AccountSecrets {
     }
 }
 
+/// The secret the vault released for one session. It is kept until its end,
+/// not only until the authentication: a redirection to a host of the farm
+/// authenticates again, and the Windows session is logged off at the end
+/// with the same account (ADR-0026). Erased with the session.
+struct Released {
+    account: String,
+    secret: SecretString,
+}
+
+impl SecretSource for Released {
+    fn password(&self, account: &str) -> Result<SecretString, RdpError> {
+        if account != self.account {
+            return Err(RdpError::Secret("compte d'une autre session".into()));
+        }
+        // SECRET-EXPOSURE: a copy for one authentication, erased when
+        // dropped.
+        #[expect(clippy::disallowed_methods)]
+        Ok(SecretString::from(self.secret.expose_secret().to_owned()))
+    }
+}
+
 /// The names of the targets, resolved through the scope control of the
 /// gateway group (local policy and the policy of the core).
 struct GatewayNames(Arc<OnceLock<Gateway>>);
@@ -189,12 +215,16 @@ struct Shared {
     disconnected_sessions: config::DisconnectedSessions,
     realms: Vec<config::RdpKerberosRealm>,
     identity_key: SecretBytes,
+    licenses: Arc<LicenseFiles>,
     workstation: String,
     secrets: Arc<AccountSecrets>,
+    vault: Option<Arc<AgentVault>>,
     names: Arc<GatewayNames>,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
     connect_timeout: Duration,
+    /// How long a session survives the loss of the core.
+    grace: Duration,
     clipboard_max_size: u32,
 }
 
@@ -235,6 +265,7 @@ pub(crate) fn start(
     agent: &AgentConfig,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
+    vault: Option<Arc<AgentVault>>,
 ) -> Result<Option<WebRdp>, String> {
     let Some(rdp) = &agent.rdp else {
         return Ok(None);
@@ -264,6 +295,10 @@ pub(crate) fn start(
         }
     };
     let identity_key = identity_key(agent).map_err(failed)?;
+    let licenses = LicenseFiles::new(
+        agent.state_dir().join(LICENSES_DIR),
+        HmacKey::new(&identity_key).map_err(|e| failed(e.to_string()))?,
+    );
     let protection = match rdp.secret_storage {
         SecretStorage::Platform => Protection::Platform,
         SecretStorage::Plain => Protection::Plain,
@@ -277,15 +312,18 @@ pub(crate) fn start(
         disconnected_sessions: bounds.disconnected_sessions,
         realms: rdp.kerberos.clone(),
         identity_key,
+        licenses: Arc::new(licenses),
         workstation: rdp.workstation().to_owned(),
         secrets: Arc::new(AccountSecrets {
             dir: rdp.accounts_dir.clone(),
             protection,
         }),
+        vault,
         names,
         gateway,
         sessions,
         connect_timeout: Duration::from_secs(rdp.connect_timeout_secs),
+        grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
         clipboard_max_size: bounds.clipboard_max_size,
     };
     tracing::info!(
@@ -314,7 +352,14 @@ fn ended(reason: impl Into<String>) -> Ended {
         reason: reason.into(),
         bytes_to_target: 0,
         bytes_from_target: 0,
+        redirected_to: None,
     }
+}
+
+/// The host of the farm the session is on, when the target redirected it
+/// (ADR-0042): the last one, by its name in the inventory.
+fn final_host(report: &ostena_rdp::connect::ConnectReport) -> Option<String> {
+    report.redirected_to.last().cloned()
 }
 
 /// The end of a session as the recording writes it.
@@ -337,17 +382,11 @@ struct Pump {
 
 impl Pump {
     /// Sends what `feed` takes from the observer on `channel`, the
-    /// recording stream of the session. Without grace: the browser stream
-    /// goes through the same tunnel connection, and does not survive its
-    /// loss either.
-    fn start(feed: rdp_recording::Feed, channel: Channel) -> Self {
+    /// recording stream of the session.
+    fn start(feed: rdp_recording::Feed, channel: Channel, options: recording::Options) -> Self {
         let (to_pump, pieces) = mpsc::channel(recording::QUEUE);
         tokio::spawn(feed.forward(to_pump));
-        let task = tokio::spawn(recording::run(
-            pieces,
-            channel,
-            recording::Options::default(),
-        ));
+        let task = tokio::spawn(recording::run(pieces, channel, options));
         Self { task, result: None }
     }
 
@@ -407,6 +446,11 @@ impl SessionRecording {
 }
 
 impl WebRdp {
+    /// How long a desktop waits for its browser.
+    pub(crate) fn grace(&self) -> Duration {
+        self.0.grace
+    }
+
     /// The KDCs of every configured realm, pinned now by the scope control
     /// (a KDC refused by the scope is left out, logged).
     async fn realms(&self, gateway: &Gateway) -> Vec<Kdcs> {
@@ -436,7 +480,25 @@ impl WebRdp {
         out
     }
 
-    fn driver(&self, realms: Vec<Kdcs>) -> Result<RdpDriver, RdpError> {
+    /// Where the secret of `session` comes from: the core says it, and
+    /// there is no fallback from one to the other (ADR-0038, section 10).
+    async fn secrets_of(&self, session: &Session) -> Result<Arc<dyn SecretSource>, RdpError> {
+        let s = &self.0;
+        if !session.vault {
+            return Ok(s.secrets.clone());
+        }
+        let pinned = matches!(s.validation, Validation::Pinned);
+        let (account, secret) = agent_vault::rdp_secret(s.vault.as_deref(), session, pinned)
+            .await
+            .map_err(|e| RdpError::Secret(e.logged(session.session_id).to_string()))?;
+        Ok(Arc::new(Released { account, secret }))
+    }
+
+    fn driver(
+        &self,
+        realms: Vec<Kdcs>,
+        secrets: Arc<dyn SecretSource>,
+    ) -> Result<RdpDriver, RdpError> {
         let s = &self.0;
         let identity_key = HmacKey::new(&s.identity_key).map_err(|_| RdpError::Internal)?;
         let policy = RdpPolicy {
@@ -449,11 +511,8 @@ impl WebRdp {
             workstation: s.workstation.clone(),
             disconnected_sessions: s.disconnected_sessions,
         };
-        Ok(RdpDriver::new(
-            Arc::new(policy),
-            s.secrets.clone(),
-            s.names.clone(),
-        ))
+        Ok(RdpDriver::new(Arc::new(policy), secrets, s.names.clone())
+            .with_license_files(s.licenses.clone()))
     }
 
     /// Runs the browser session `session` on `channel`.
@@ -472,6 +531,11 @@ impl WebRdp {
                     &RdpError::Params("paramètres RDP absents ou invalides".into()),
                 );
             }
+        };
+        // While the grant is fresh: the vault refuses an expired one.
+        let secrets = match self.secrets_of(&session).await {
+            Ok(secrets) => secrets,
+            Err(e) => return refused(session_id, &e),
         };
         let resource = Uuid::from_bytes(session.grant.claims.resource.to_bytes()).to_string();
         let label = format!(
@@ -504,7 +568,10 @@ impl WebRdp {
         };
         // The recording first (ADR-0023): without it, nothing reaches the
         // target nor the browser.
-        let (mut recorder, observer) = match open_recording(gateway, session_id, &params).await {
+        // With the grace of the browser stream: both survive the loss of
+        // the connection (ADR-0041, sections 8 and 9).
+        let opened = open_recording(gateway, session_id, &params, self.0.grace).await;
+        let (mut recorder, observer) = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 managed.finish(EndReason::Error);
@@ -518,13 +585,14 @@ impl WebRdp {
             ClipboardPolicy::new(session.grant.claims.rights, self.0.clipboard_max_size);
         let bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
 
+        let mut reached = None;
         let outcome = self
             .session(
                 gateway,
                 &session,
-                (params, label, observer),
+                (params, label, observer, secrets),
                 (bridge, clipboard),
-                &mut managed,
+                (&mut managed, &mut reached),
                 &mut recorder.pump,
             )
             .await;
@@ -552,18 +620,25 @@ impl WebRdp {
             reason,
             bytes_to_target: 0,
             bytes_from_target: to_browser,
+            redirected_to: reached,
         }
     }
 
     /// Negotiates with the browser, connects to the target, then relays
     /// until the browser, the target or the manager ends the session.
+    /// `reached`: the host of the farm the session is on, if redirected.
     async fn session<R, W>(
         &self,
         gateway: &Gateway,
         session: &Session,
-        (params, label, observer): (RdpSessionParams, String, Box<dyn GraphicsObserver>),
+        (params, label, observer, secrets): (
+            RdpSessionParams,
+            String,
+            Box<dyn GraphicsObserver>,
+            Arc<dyn SecretSource>,
+        ),
         (mut bridge, clipboard): (Bridge<R, W>, ClipboardPolicy),
-        managed: &mut ostena_session::Session,
+        (managed, reached): (&mut ostena_session::Session, &mut Option<String>),
         pump: &mut Pump,
     ) -> Result<(String, EndReason), RdpError>
     where
@@ -572,7 +647,7 @@ impl WebRdp {
     {
         let negotiated = bridge.negotiate().await?;
         let keyboard = bridge.keyboard_layout(&negotiated).await?;
-        let driver = self.driver(self.realms(gateway).await)?;
+        let driver = self.driver(self.realms(gateway).await, secrets)?;
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let (width, height) = (params.width, params.height);
@@ -608,6 +683,7 @@ impl WebRdp {
         let connection = driver
             .connect(&session.target, target, self.0.connect_timeout)
             .await?;
+        *reached = final_host(connection.report());
         let activity = managed.activity();
         connection.set_activity(activity.clone());
         // The inputs of the browser are the activity of the session.
@@ -669,6 +745,8 @@ pub(crate) struct NativeEnded {
     pub inputs: u64,
     /// Added latency of the relay, p99, microseconds.
     pub latency_p99_us: u64,
+    /// The member of the farm the session was redirected to (ADR-0042).
+    pub redirected_to: Option<String>,
 }
 
 impl NativeEnded {
@@ -679,6 +757,7 @@ impl NativeEnded {
             bytes_to_client: 0,
             inputs: 0,
             latency_p99_us: 0,
+            redirected_to: None,
         }
     }
 }
@@ -740,6 +819,10 @@ impl WebRdp {
             Ok(params) => params,
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
+        let secrets = match self.secrets_of(session).await {
+            Ok(secrets) => secrets,
+            Err(e) => return NativeEnded::refused(session_id, &e),
+        };
         let resource = Uuid::from_bytes(session.grant.claims.resource.to_bytes()).to_string();
         let label = format!(
             "{}@{resource}",
@@ -776,6 +859,7 @@ impl WebRdp {
                     bytes_to_client: 0,
                     inputs: 0,
                     latency_p99_us: 0,
+                    redirected_to: None,
                 };
             }
         };
@@ -783,27 +867,30 @@ impl WebRdp {
             managed.finish(EndReason::Error);
             return NativeEnded::refused(session_id, &RdpError::Unreachable("core".into()));
         };
-        let (mut recorder, observer) = match open_recording(gateway, session_id, &params).await {
+        let opened = open_recording(gateway, session_id, &params, self.0.grace).await;
+        let (mut recorder, observer) = match opened {
             Ok(opened) => opened,
             Err(e) => {
                 managed.finish(EndReason::Error);
                 return NativeEnded::refused(session_id, &e);
             }
         };
+        let mut reached = None;
         let outcome = self
             .native_session(
                 gateway,
                 session,
-                (params, keyboard, label, observer),
+                (params, keyboard, label, observer, secrets),
                 (client, channels),
-                &mut managed,
+                (&mut managed, &mut reached),
                 &mut recorder.pump,
             )
             .await;
-        let (ended, end) = match outcome {
+        let (mut ended, end) = match outcome {
             Ok(pair) => pair,
             Err(e) => (NativeEnded::refused(session_id, &e), EndReason::Error),
         };
+        ended.redirected_to = reached;
         recorder.end(session_id, end).await;
         managed.finish(end);
         ended
@@ -811,21 +898,23 @@ impl WebRdp {
 
     /// Joins the target with the graphics the native client takes, then
     /// relays until the client, the target or the manager ends the session.
+    /// `reached`: as for the portal.
     async fn native_session(
         &self,
         gateway: &Gateway,
         session: &Session,
-        (params, keyboard, label, observer): (
+        (params, keyboard, label, observer, secrets): (
             RdpSessionParams,
             KeyboardLayout,
             String,
             Box<dyn GraphicsObserver>,
+            Arc<dyn SecretSource>,
         ),
         (client, (serve_clipboard, serve_drives)): (
             ostena_rdp::server::relay::NativeClient,
             (bool, bool),
         ),
-        managed: &mut ostena_session::Session,
+        (managed, reached): (&mut ostena_session::Session, &mut Option<String>),
         pump: &mut Pump,
     ) -> Result<(NativeEnded, EndReason), RdpError> {
         use ostena_rdp::server::relay::{RelayCause, RelayLink};
@@ -837,7 +926,7 @@ impl WebRdp {
             session_drives,
             relay_drives,
         } = ChannelLinks::new(serve_clipboard, serve_drives);
-        let driver = self.driver(self.realms(gateway).await)?;
+        let driver = self.driver(self.realms(gateway).await, secrets)?;
         let (to_client, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
         let target = TargetParams {
@@ -866,6 +955,7 @@ impl WebRdp {
         let connection = driver
             .connect(&session.target, target, self.0.connect_timeout)
             .await?;
+        *reached = final_host(connection.report());
         let activity = managed.activity();
         connection.set_activity(activity.clone());
         let (inputs, mut inputs_rx) = mpsc::channel::<Vec<u8>>(QUEUE);
@@ -896,6 +986,7 @@ impl WebRdp {
                     bytes_to_client: end.bytes_to_client,
                     inputs: end.inputs,
                     latency_p99_us: end.latency_p99_us,
+                    redirected_to: None,
                 };
                 let reason = if end.error.is_some() { EndReason::Error } else { EndReason::Closed };
                 Ok((ended, reason))
@@ -906,6 +997,7 @@ impl WebRdp {
                     bytes_to_client: 0,
                     inputs: 0,
                     latency_p99_us: 0,
+                    redirected_to: None,
                 },
                 reason,
             )),
@@ -965,11 +1057,14 @@ impl ChannelLinks {
 }
 
 /// Opens the recording stream of `session_id` and starts its recording:
-/// the handle and the pump, and the observer for the graphics pipeline.
+/// the handle and the pump, and the observer for the graphics pipeline. A
+/// lost connection to the core is survived for `grace`
+/// ([`crate::native_grace`]).
 async fn open_recording(
     gateway: &Gateway,
     session_id: Uuid,
     params: &RdpSessionParams,
+    grace: Duration,
 ) -> Result<(SessionRecording, Box<dyn GraphicsObserver>), RdpError> {
     let channel = gateway
         .open_recording(session_id)
@@ -984,8 +1079,13 @@ async fn open_recording(
         width: params.width,
         height: params.height,
         budget: rdp_recording::BUDGET,
+        freeze: rdp_recording::FREEZE,
     });
-    let pump = Pump::start(feed, channel);
+    let pump = Pump::start(
+        feed,
+        channel,
+        crate::native_grace::pump(gateway, session_id, grace),
+    );
     Ok((SessionRecording { handle, pump }, observer))
 }
 
@@ -1003,7 +1103,10 @@ fn refused(session: Uuid, e: &RdpError) -> Ended {
 mod tests {
     use ostena_common::api::portal::RdpMode as CoreMode;
     use ostena_rdp::driver::{RdpMode, RdpSessionParams};
-    use ostena_tunnel::control::RdpTargetParams;
+    use ostena_tunnel::control::{
+        MAX_FARM_MEMBERS, MAX_LOAD_BALANCE_INFO, RdpFarmMemberParams, RdpFarmParams,
+        RdpTargetParams,
+    };
 
     /// Every end of a session has its reason in the recording; an idle
     /// session is written as expired, as for SSH.
@@ -1038,6 +1141,7 @@ mod tests {
                 mode,
                 width: 1280,
                 height: 720,
+                farm: None,
             };
             let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
             read.validate().unwrap();
@@ -1046,7 +1150,8 @@ mod tests {
             assert_eq!(read.certificate_sha256, core.certificate_sha256);
             assert_eq!(read.mode, expected);
             assert_eq!((read.width, read.height), (1280, 720));
-            assert!(read.profile.is_none() && read.license.is_none());
+            assert!(read.profile.is_none());
+            assert_eq!(read.farm, None);
         }
         // Without the optional fields (PKI, target known by its address).
         let core = RdpTargetParams {
@@ -1056,8 +1161,34 @@ mod tests {
             mode: CoreMode::RestrictedAdmin,
             width: 200,
             height: 8192,
+            farm: None,
         };
         let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
         read.validate().unwrap();
+        // With the largest farm (ADR-0042): the same names, fingerprints
+        // and load balancing information, all of them kept, within the
+        // bound of the tunnel.
+        let core = RdpTargetParams {
+            farm: Some(RdpFarmParams {
+                members: (0..MAX_FARM_MEMBERS)
+                    .map(|n| RdpFarmMemberParams {
+                        name: format!("rdsh{n}.corp.example"),
+                        certificate_sha256: (n % 2 == 0).then(|| format!("{n:064x}")),
+                    })
+                    .collect(),
+                load_balance_info: Some("x".repeat(MAX_LOAD_BALANCE_INFO)),
+            }),
+            ..core
+        };
+        let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
+        read.validate().unwrap();
+        let (sent, read) = (core.farm.unwrap(), read.farm.unwrap());
+        assert_eq!(MAX_FARM_MEMBERS, ostena_rdp::farm::MAX_MEMBERS);
+        assert_eq!(read.load_balance_info, sent.load_balance_info);
+        assert_eq!(read.members.len(), sent.members.len());
+        for (read, sent) in read.members.iter().zip(&sent.members) {
+            assert_eq!(read.name, sent.name);
+            assert_eq!(read.certificate_sha256, sent.certificate_sha256);
+        }
     }
 }

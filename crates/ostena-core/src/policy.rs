@@ -71,7 +71,8 @@ fn protocols(names: &[String]) -> Protocols {
 /// The policy valid at `now` or later and its version, read in one
 /// repeatable-read transaction: the rights neither revoked nor ended, the
 /// access rules likewise, the members of the groups, the windows and the
-/// time zones of the resources (ADR-0031).
+/// time zones of the resources (ADR-0031), the rights taken from one person
+/// (ADR-0040, section 10).
 ///
 /// # Errors
 ///
@@ -83,7 +84,7 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         .await?;
     let version = stored_version(&mut tx).await?;
     let mut rules = rights(&mut tx, now).await?;
-    rules.extend(access_rules(&mut tx, now).await?);
+    let access_rules = access_rules(&mut tx, now).await?;
     let user_groups = sqlx::query!(
         r#"SELECT group_id::text AS "group!", user_id::text AS "user!" FROM user_group_member"#
     )
@@ -122,7 +123,21 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
     .into_iter()
     .map(|r| Ok((AccountId(id128(uuid(&r.account)?)), r.zone)))
     .collect::<Result<Vec<_>, CoreError>>()?;
+    let suspended = sqlx::query!(
+        r#"SELECT source::text AS "source!", user_id::text AS "user!" FROM right_suspension"#
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| suspended(&r.source, &r.user))
+    .collect::<Result<Vec<_>, CoreError>>()?;
     tx.commit().await?;
+    rules.extend(in_force(
+        &access_rules,
+        &user_groups,
+        &account_groups,
+        &suspended,
+    )?);
     Ok(Snapshot {
         version,
         user_groups,
@@ -130,13 +145,66 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         rules,
         schedules,
         account_zones,
+        suspended,
     })
+}
+
+/// The rules of `rows`, all in force at one instant with these members and
+/// suspensions. The rule of an emergency access counts only while the rule
+/// it comes from is one of them and still covers the person and the account
+/// (ADR-0039, section 11): revoked, suspended, or its groups changed, the
+/// emergency access goes with it.
+pub(crate) fn in_force(
+    rows: &[AccessRuleRow],
+    user_groups: &[(UserGroupId, UserId)],
+    account_groups: &[(AccountGroupId, AccountId)],
+    suspended: &[(RuleId, UserId)],
+) -> Result<Vec<Rule>, CoreError> {
+    let covered = |rule: &Rule, source: &str| -> Result<bool, CoreError> {
+        let (Subject::User(user), Target::Account(account)) = (rule.subject, rule.target) else {
+            return Ok(false);
+        };
+        let Some(source) = rows
+            .iter()
+            .find(|r| r.id == source)
+            .map(AccessRuleRow::rule)
+            .transpose()?
+            .flatten()
+        else {
+            return Ok(false);
+        };
+        let person = match source.subject {
+            Subject::User(u) => u == user,
+            Subject::Group(g) => user_groups.contains(&(g, user)),
+        };
+        let target = match source.target {
+            Target::Account(a) => a == account,
+            Target::AccountGroup(g) => account_groups.contains(&(g, account)),
+        };
+        Ok(person && target && !suspended.contains(&(source.id, user)))
+    };
+    let mut rules = Vec::with_capacity(rows.len());
+    for row in rows {
+        let Some(rule) = row.rule()? else { continue };
+        if match &row.emergency_source {
+            Some(source) => covered(&rule, source)?,
+            None => true,
+        } {
+            rules.push(rule);
+        }
+    }
+    Ok(rules)
+}
+
+/// A right or rule taken from one person, as stored.
+pub(crate) fn suspended(source: &str, user: &str) -> Result<(RuleId, UserId), CoreError> {
+    Ok((RuleId(id128(uuid(source)?)), UserId(id128(uuid(user)?))))
 }
 
 /// The windows and their ranges (ADR-0031). A range out of the CHECK
 /// constraints is kept as read: the compilation refuses it (`POL-E004`),
 /// never widens it.
-async fn schedules(conn: &mut sqlx::PgConnection) -> Result<Vec<Schedule>, CoreError> {
+pub(crate) async fn schedules(conn: &mut sqlx::PgConnection) -> Result<Vec<Schedule>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT s.id::text AS "id!", s.time_zone, s.target_zone,
                   coalesce(array_agg(l.days ORDER BY l.position)
@@ -189,83 +257,92 @@ pub(crate) fn stored_file_limit(mib: Option<i32>) -> Result<Option<NonZeroU16>, 
     .transpose()
 }
 
-/// The rights valid at `now` or later, as rules.
-async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, CoreError> {
-    let rows = sqlx::query!(
-        r#"SELECT id::text AS "id!", user_id::text AS "user!", account_id::text AS "account!",
-                  protocol, valid_from, valid_until, max_session_secs, functions,
-                  max_file_mib
-           FROM access_right WHERE revoked_at IS NULL AND valid_until > $1"#,
-        crate::store::i64_of(now),
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut rules = Vec::with_capacity(rows.len());
-    for r in rows {
-        // The CHECK constraints keep these in range; a row that is not is
-        // left out, never widened.
-        let Some(protocol) = Protocol::parse(&r.protocol) else {
-            continue;
+/// A right, as stored.
+pub(crate) struct RightRow {
+    pub(crate) id: String,
+    pub(crate) user: String,
+    pub(crate) account: String,
+    pub(crate) protocol: String,
+    pub(crate) valid_from: i64,
+    pub(crate) valid_until: i64,
+    pub(crate) max_session_secs: i32,
+    pub(crate) functions: Vec<String>,
+    pub(crate) max_file_mib: Option<i32>,
+}
+
+impl RightRow {
+    /// The right as a rule. The CHECK constraints keep the columns in
+    /// range; a row that is not is left out (`None`), never widened.
+    pub(crate) fn rule(&self) -> Result<Option<Rule>, CoreError> {
+        let Some(protocol) = Protocol::parse(&self.protocol) else {
+            return Ok(None);
         };
         let (Ok(valid_from), Ok(valid_until), Ok(max_session_secs), Ok(max_file_mib)) = (
-            u64::try_from(r.valid_from),
-            u64::try_from(r.valid_until),
-            u32::try_from(r.max_session_secs),
-            stored_file_limit(r.max_file_mib),
+            u64::try_from(self.valid_from),
+            u64::try_from(self.valid_until),
+            u32::try_from(self.max_session_secs),
+            stored_file_limit(self.max_file_mib),
         ) else {
-            continue;
+            return Ok(None);
         };
-        rules.push(Rule {
-            id: RuleId(id128(uuid(&r.id)?)),
-            subject: Subject::User(UserId(id128(uuid(&r.user)?))),
-            target: Target::Account(AccountId(id128(uuid(&r.account)?))),
+        Ok(Some(Rule {
+            id: RuleId(id128(uuid(&self.id)?)),
+            subject: Subject::User(UserId(id128(uuid(&self.user)?))),
+            target: Target::Account(AccountId(id128(uuid(&self.account)?))),
             protocols: Protocols::NONE.with(protocol),
             effect: Effect::Allow {
-                functions: functions(crate::functions::Functions::from_stored(&r.functions)),
+                functions: functions(crate::functions::Functions::from_stored(&self.functions)),
                 max_session_secs,
                 max_file_mib,
             },
             valid_from,
             valid_until,
             schedule: None,
-        });
+        }))
     }
-    Ok(rules)
 }
 
-/// The access rules valid at `now` or later. A refusal without an end
-/// lasts until `u64::MAX`.
-async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, CoreError> {
-    let rows = sqlx::query!(
-        r#"SELECT id::text AS "id!", user_id::text AS "user?", user_group_id::text AS "user_group?",
-                  account_id::text AS "account?", account_group_id::text AS "account_group?",
-                  protocols, effect, functions, max_session_secs, valid_from, valid_until,
-                  schedule_id::text AS "schedule?", max_file_mib
-           FROM access_rule
-           WHERE revoked_at IS NULL AND (valid_until IS NULL OR valid_until > $1)"#,
-        crate::store::i64_of(now),
-    )
-    .fetch_all(&mut *conn)
-    .await?;
-    let mut rules = Vec::with_capacity(rows.len());
-    for r in rows {
-        let subject = match (&r.user, &r.user_group) {
+/// An access rule, as stored.
+pub(crate) struct AccessRuleRow {
+    pub(crate) id: String,
+    pub(crate) user: Option<String>,
+    pub(crate) user_group: Option<String>,
+    pub(crate) account: Option<String>,
+    pub(crate) account_group: Option<String>,
+    pub(crate) protocols: Vec<String>,
+    pub(crate) effect: String,
+    pub(crate) functions: Vec<String>,
+    pub(crate) max_session_secs: Option<i32>,
+    pub(crate) valid_from: i64,
+    pub(crate) valid_until: Option<i64>,
+    pub(crate) schedule: Option<String>,
+    pub(crate) max_file_mib: Option<i32>,
+    /// The rule an emergency access was opened under (ADR-0039).
+    pub(crate) emergency_source: Option<String>,
+}
+
+impl AccessRuleRow {
+    /// The rule of the decision point. A refusal without an end lasts until
+    /// `u64::MAX`. `None` for an allowing rule out of the CHECK
+    /// constraints: left out, never widened.
+    pub(crate) fn rule(&self) -> Result<Option<Rule>, CoreError> {
+        let subject = match (&self.user, &self.user_group) {
             (Some(u), None) => Subject::User(UserId(id128(uuid(u)?))),
             (None, Some(g)) => Subject::Group(UserGroupId(id128(uuid(g)?))),
-            _ => continue,
+            _ => return Ok(None),
         };
-        let target = match (&r.account, &r.account_group) {
+        let target = match (&self.account, &self.account_group) {
             (Some(a), None) => Target::Account(AccountId(id128(uuid(a)?))),
             (None, Some(g)) => Target::AccountGroup(AccountGroupId(id128(uuid(g)?))),
-            _ => continue,
+            _ => return Ok(None),
         };
-        let named = functions(crate::functions::Functions::from_stored(&r.functions));
-        let effect = match (r.effect.as_str(), r.max_session_secs) {
+        let named = functions(crate::functions::Functions::from_stored(&self.functions));
+        let effect = match (self.effect.as_str(), self.max_session_secs) {
             ("allow", Some(secs)) => {
                 let (Ok(max_session_secs), Ok(max_file_mib)) =
-                    (u32::try_from(secs), stored_file_limit(r.max_file_mib))
+                    (u32::try_from(secs), stored_file_limit(self.max_file_mib))
                 else {
-                    continue;
+                    return Ok(None);
                 };
                 Effect::Allow {
                     functions: named,
@@ -275,33 +352,68 @@ async fn access_rules(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rul
             }
             ("deny_functions", None) => Effect::DenyFunctions(named),
             // Out of the CHECK constraints: an allowing rule is left out.
-            ("allow", None) | ("deny" | "deny_functions", Some(_)) => continue,
+            ("allow", None) | ("deny" | "deny_functions", Some(_)) => return Ok(None),
             // `deny`, and a refusal of an unknown kind: refuses everything.
             _ => Effect::Deny,
         };
-        let Ok(valid_from) = u64::try_from(r.valid_from) else {
-            continue;
+        let Ok(valid_from) = u64::try_from(self.valid_from) else {
+            return Ok(None);
         };
-        let valid_until = match r.valid_until {
+        let valid_until = match self.valid_until {
             None => u64::MAX,
             Some(until) => u64::try_from(until).unwrap_or(0),
         };
-        let schedule = match &r.schedule {
+        let schedule = match &self.schedule {
             Some(s) => Some(ScheduleId(id128(uuid(s)?))),
             None => None,
         };
-        rules.push(Rule {
-            id: RuleId(id128(uuid(&r.id)?)),
+        Ok(Some(Rule {
+            id: RuleId(id128(uuid(&self.id)?)),
             subject,
             target,
-            protocols: protocols(&r.protocols),
+            protocols: protocols(&self.protocols),
             effect,
             valid_from,
             valid_until,
             schedule,
-        });
+        }))
     }
-    Ok(rules)
+}
+
+/// The rights valid at `now` or later, as rules.
+async fn rights(conn: &mut sqlx::PgConnection, now: u64) -> Result<Vec<Rule>, CoreError> {
+    let rows = sqlx::query_as!(
+        RightRow,
+        r#"SELECT id::text AS "id!", user_id::text AS "user!", account_id::text AS "account!",
+                  protocol, valid_from, valid_until, max_session_secs, functions,
+                  max_file_mib
+           FROM access_right WHERE revoked_at IS NULL AND valid_until > $1"#,
+        crate::store::i64_of(now),
+    )
+    .fetch_all(&mut *conn)
+    .await?;
+    rows.iter().filter_map(|r| r.rule().transpose()).collect()
+}
+
+/// The access rules valid at `now` or later.
+async fn access_rules(
+    conn: &mut sqlx::PgConnection,
+    now: u64,
+) -> Result<Vec<AccessRuleRow>, CoreError> {
+    Ok(sqlx::query_as!(
+        AccessRuleRow,
+        r#"SELECT r.id::text AS "id!", r.user_id::text AS "user?",
+                  r.user_group_id::text AS "user_group?", r.account_id::text AS "account?",
+                  r.account_group_id::text AS "account_group?", r.protocols, r.effect,
+                  r.functions, r.max_session_secs, r.valid_from, r.valid_until,
+                  r.schedule_id::text AS "schedule?", r.max_file_mib,
+                  e.source_rule_id::text AS "emergency_source?"
+           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
+           WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)"#,
+        crate::store::i64_of(now),
+    )
+    .fetch_all(&mut *conn)
+    .await?)
 }
 
 /// What a reload installed.
@@ -489,8 +601,9 @@ pub async fn check_role_grant(
     })
 }
 
-/// The accounts that hold incompatible administration roles, with the
-/// first conflicting pair: checked at every start.
+/// The accounts that hold incompatible administration roles, by their UUID
+/// (the system journal names nobody, ADR-0036), with the first conflicting
+/// pair: checked at every start.
 ///
 /// # Errors
 ///
@@ -499,16 +612,16 @@ pub async fn role_cumulations(
     pool: &PgPool,
 ) -> Result<Vec<(String, roles::Cumulation)>, CoreError> {
     let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT u.name, array_agg(r.role ORDER BY r.role) FROM user_role r
-         JOIN app_user u ON u.id = r.user_id GROUP BY u.name ORDER BY u.name",
+        "SELECT user_id::text, array_agg(role ORDER BY role) FROM user_role
+         GROUP BY user_id ORDER BY user_id",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(name, names)| {
+        .filter_map(|(user, names)| {
             let held: Vec<AdminRole> = names.iter().filter_map(|n| AdminRole::parse(n)).collect();
-            roles::cumulation(&held).map(|c| (name, c))
+            roles::cumulation(&held).map(|c| (user, c))
         })
         .collect())
 }
@@ -527,10 +640,10 @@ pub async fn enforce_role_separation(
     mode: ostena_common::config::Mode,
 ) -> Result<(), CoreError> {
     let found = role_cumulations(pool).await?;
-    for (name, cumulation) in &found {
+    for (user, cumulation) in &found {
         tracing::warn!(
             event = "admin.role_cumulation",
-            user = %truncate(name),
+            user = %user,
             held = cumulation.held.name(),
             other = cumulation.asked.name(),
             allowed = separation == Separation::CumulationAllowed,
@@ -538,16 +651,15 @@ pub async fn enforce_role_separation(
         );
     }
     match found.first() {
-        Some((name, cumulation))
+        Some((user, cumulation))
             if separation == Separation::Strict
                 && mode == ostena_common::config::Mode::Production =>
         {
             Err(CoreError::Policy {
                 code: cumulation.code().as_str(),
                 message: format!(
-                    "{cumulation} (utilisateur {}, {} compte(s) en tout) ; retirez un rôle ou \
-                     voir core.admin.allow_role_cumulation (ADR-0022)",
-                    truncate(name),
+                    "{cumulation} (utilisateur {user}, {} compte(s) en tout) ; retirez un rôle \
+                     ou voir core.admin.allow_role_cumulation (ADR-0022)",
                     found.len()
                 ),
             })

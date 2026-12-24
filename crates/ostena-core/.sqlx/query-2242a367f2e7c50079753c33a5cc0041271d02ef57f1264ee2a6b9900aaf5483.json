@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT session_id::text AS \"session!\", format, segment FROM session_transcript\n               WHERE purged_at IS NOT NULL AND removed_at IS NULL\n               ORDER BY purged_at LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "segment",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "segment"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "2242a367f2e7c50079753c33a5cc0041271d02ef57f1264ee2a6b9900aaf5483"
+}

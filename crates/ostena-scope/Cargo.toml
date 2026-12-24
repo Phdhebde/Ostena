@@ -24,5 +24,9 @@ tracing-subscriber.workspace = true
 name = "decision"
 harness = false
 
+[[test]]
+name = "no_alloc"
+harness = false
+
 [lints]
 workspace = true

@@ -13,6 +13,10 @@
 //! - [`pseudonymized`] — the record as a pseudonymized collector receives
 //!   it (plan M3, R8): names, addresses, accounts and free texts replaced
 //!   by keyed pseudonyms, computed by the caller;
+//! - [`message_named`] — the message of a record as a collector is to read
+//!   it (ADR-0036): references only, or the names, or their pseudonyms,
+//!   added after the event of the record itself, which stays provable once
+//!   the names are gone;
 //! - [`frame`] and [`FrameDecoder`] — the octet-counting framing, written
 //!   and read back strictly;
 //! - [`parse_message`] — a strict reader of RFC 5424 headers, for the tests
@@ -28,8 +32,10 @@ use std::fmt::Write as _;
 
 use ostena_crypto::hmac::HmacKey;
 
+use crate::event::EventKind;
 use crate::head::Head;
-use crate::record::{ActorKind, Outcome, Record, Value};
+use crate::names::{self, Class, Named};
+use crate::record::{ActorKind, Digest, Outcome, Record, Value};
 
 /// The OCSF schema version written in `metadata.version`.
 pub const OCSF_VERSION: &str = "1.3.0";
@@ -54,6 +60,29 @@ pub enum SiemError {
     /// The RFC 5424 header is malformed.
     #[error("[AUD-E022] message syslog invalide : {0}")]
     Message(&'static str),
+}
+
+/// [`levels`] of the event `event`.
+fn levels_of(event: &str, outcome: Outcome) -> (u8, u8, &'static str) {
+    let (severity, syslog, status) = levels(outcome);
+    if is_alert(event) {
+        // Critical / critical, whatever the outcome.
+        (5, 2, status)
+    } else {
+        (severity, syslog, status)
+    }
+}
+
+/// The events a person must look at now (ADR-0039, section 11): critical at
+/// the collectors, and sent ahead of what still waits.
+pub const ALERTS: [EventKind; 2] = [
+    EventKind::EmergencyOpened,
+    EventKind::EmergencyReviewOverdue,
+];
+
+/// Whether `event`, the name of a record, is one of [`ALERTS`].
+pub fn is_alert(event: &str) -> bool {
+    ALERTS.iter().any(|a| a.name() == event)
 }
 
 /// The OCSF severity, syslog severity and status of an outcome.
@@ -140,7 +169,7 @@ struct Common<'a> {
 }
 
 fn common(out: &mut String, c: &Common<'_>, version: &str) {
-    let (severity_id, _, status) = levels(c.outcome);
+    let (severity_id, _, status) = levels_of(c.event, c.outcome);
     let (user_type_id, user_type) = user_type(c.actor_kind);
     out.push_str("{\"activity_id\":99,\"activity_name\":\"Other\",\"category_name\":\"Uncategorized\",\"category_uid\":0,\"class_name\":\"Base Event\",\"class_uid\":0");
     out.push_str(",\"message\":");
@@ -280,6 +309,145 @@ pub fn pseudonymized(record: &Record, pseudonym: &dyn Fn(&str) -> String) -> Rec
     out
 }
 
+/// What replaces a personal text in clear, in the records written before
+/// ADR-0036, for a collector that receives no name.
+pub const HIDDEN_TEXT: &str = "masqué";
+
+/// `record` with the personal texts it holds in clear (written before
+/// ADR-0036) replaced by `replace(text)`; the references and the fields
+/// that say nothing of a person ([`names::class`]) are kept. An address
+/// loses its port.
+pub fn hidden(record: &Record, replace: &dyn Fn(&str) -> String) -> Record {
+    let address = |text: &str| {
+        text.parse::<std::net::SocketAddr>()
+            .map_or_else(|_| replace(text), |a| replace(&a.ip().to_string()))
+    };
+    let mut out = record.clone();
+    if names::actor_reference(&record.actor).is_none()
+        && names::user_of(record.actor_kind, &record.actor).is_none()
+    {
+        match out.actor_kind {
+            ActorKind::Admin => out.actor = replace(&record.actor),
+            ActorKind::Peer => out.actor = address(&record.actor),
+            ActorKind::Core | ActorKind::Agent | ActorKind::User => {}
+        }
+    }
+    for field in &mut out.fields {
+        if let Value::Text(text) = &field.value {
+            field.value = match names::class(&record.event, &field.name) {
+                Class::Plain => continue,
+                Class::Personal => Value::Text(replace(text)),
+                Class::Address => Value::Text(address(text)),
+            };
+        }
+    }
+    out
+}
+
+/// What a collector reads of the people (ADR-0036).
+#[derive(Clone, Copy, Default)]
+pub enum Names<'a> {
+    /// References only: the names are resolved on the bastion.
+    #[default]
+    References,
+    /// Keyed pseudonyms, given by the function: the same text has the same
+    /// one whoever it is about.
+    Pseudonyms(&'a dyn Fn(&str) -> String),
+    /// The names themselves.
+    Clear,
+}
+
+/// The names added to the event of `record`, for a collector that reads
+/// `names`, opened by `text`: those that something still opens.
+pub fn added(
+    record: &Record,
+    names: Names<'_>,
+    text: &dyn Fn(&Digest) -> Option<String>,
+) -> Vec<Named> {
+    let mut out = match names {
+        Names::References => return Vec::new(),
+        Names::Pseudonyms(p) => names::named(record, &|d| text(d).map(|t| p(&t))),
+        Names::Clear => names::named(record, text),
+    };
+    out.retain(|n| n.text.is_some());
+    out
+}
+
+/// What starts the names added to an OCSF event (`enrichments`, its last
+/// attribute). No JSON string holds it: its quotes would be escaped.
+const ENRICHMENTS: &str = ",\"enrichments\":[";
+
+/// The OCSF event `event` with `added`: one enrichment per name, the
+/// attribute, its reference and its text.
+fn with_names(mut event: String, added: &[Named]) -> String {
+    if added.is_empty() || event.pop() != Some('}') {
+        return event;
+    }
+    event.push_str(ENRICHMENTS);
+    for (i, n) in added.iter().enumerate() {
+        if i > 0 {
+            event.push(',');
+        }
+        event.push_str("{\"data\":{\"text\":");
+        json_string(&mut event, n.text.as_deref().unwrap_or_default());
+        event.push_str("},\"name\":");
+        match &n.field {
+            None => json_string(&mut event, "actor.user.name"),
+            Some(field) => json_string(&mut event, &format!("unmapped.{field}")),
+        }
+        event.push_str(",\"value\":");
+        json_string(&mut event, &hex(&n.reference));
+        event.push('}');
+    }
+    event.push_str("]}");
+    event
+}
+
+/// The event of `record` in `format` for a collector that reads `names`:
+/// the event of the record (its clear texts replaced unless `names` is
+/// [`Names::Clear`]), then the names `text` opens.
+pub fn event_named(
+    format: Format,
+    record: &Record,
+    version: &str,
+    names: Names<'_>,
+    text: &dyn Fn(&Digest) -> Option<String>,
+) -> String {
+    let replaced;
+    let base = match names {
+        Names::References => {
+            replaced = hidden(record, &|_| HIDDEN_TEXT.to_owned());
+            &replaced
+        }
+        Names::Pseudonyms(p) => {
+            replaced = hidden(record, p);
+            &replaced
+        }
+        Names::Clear => record,
+    };
+    let added = added(record, names, text);
+    match format {
+        Format::Ocsf => with_names(ocsf(base, version), &added),
+        Format::Cef => cef::with_names(cef(base, version), &added),
+    }
+}
+
+/// The RFC 5424 message of [`event_named`], from `host`.
+pub fn message_named(
+    format: Format,
+    record: &Record,
+    host: &str,
+    version: &str,
+    names: Names<'_>,
+    text: &dyn Fn(&Digest) -> Option<String>,
+) -> Vec<u8> {
+    record_message(
+        record,
+        host,
+        &event_named(format, record, version, names, text),
+    )
+}
+
 /// RFC 3339 time of Unix milliseconds, UTC, three decimals.
 pub fn rfc3339_ms(ms: u64) -> String {
     let secs = ms / 1000;
@@ -338,16 +506,23 @@ pub fn message(record: &Record, host: &str, version: &str) -> Vec<u8> {
 /// The RFC 5424 message of `record`, from `host` (see [`hostname`]):
 /// `<PRI>1 TIMESTAMP HOSTNAME ostena - audit - EVENT`.
 pub fn message_as(format: Format, record: &Record, host: &str, version: &str) -> Vec<u8> {
-    let (_, severity, _) = levels(record.outcome);
-    let pri = u16::from(FACILITY) * 8 + u16::from(severity);
-    format!(
-        "<{pri}>1 {} {} ostena - {MSGID_RECORD} - {}",
-        rfc3339_ms(record.time_ms),
-        hostname(host),
-        match format {
+    record_message(
+        record,
+        host,
+        &match format {
             Format::Ocsf => ocsf(record, version),
             Format::Cef => cef(record, version),
-        }
+        },
+    )
+}
+
+fn record_message(record: &Record, host: &str, event: &str) -> Vec<u8> {
+    let (_, severity, _) = levels_of(&record.event, record.outcome);
+    let pri = u16::from(FACILITY) * 8 + u16::from(severity);
+    format!(
+        "<{pri}>1 {} {} ostena - {MSGID_RECORD} - {event}",
+        rfc3339_ms(record.time_ms),
+        hostname(host),
     )
     .into_bytes()
 }

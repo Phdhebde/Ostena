@@ -55,6 +55,8 @@ ostena-session = { workspace = true, optional = true }
 # only the feature `ssh` (the SSH server of the agent) links.
 ostena-ssh = { path = "../ostena-ssh", default-features = false }
 ostena-tunnel.workspace = true
+# The agent as a client of the vault (ADR-0038).
+ostena-vault-proto.workspace = true
 # The engine of the isolated web proxy (ADR-0030), on the agent.
 ostena-webproxy = { workspace = true, optional = true }
 serde.workspace = true
@@ -72,8 +74,17 @@ zeroize.workspace = true
 # which only runs the agent, does not link it nor PostgreSQL.
 [target.'cfg(target_os = "linux")'.dependencies]
 ostena-core.workspace = true
+# The relay between two core nodes (ADR-0041), a Linux role too: a
+# workspace crate whose dependencies are already linked.
+ostena-pair.workspace = true
 # The protocols of an access rule (ADR-0022), with the core.
 ostena-policy.workspace = true
+# The rotation of the passwords of a directory by the vault (ADR-0038,
+# section 12): a workspace crate, already linked by the core.
+ostena-ldap = { workspace = true, features = ["modify"] }
+# The vault (ADR-0038), a Linux role too: a workspace crate that adds
+# nothing outside the graph of the core.
+ostena-vault.workspace = true
 
 # The RDP driver of the agent (ADR-0019), in the Windows agent only: +3.23
 # MiB of binary (decision of the project lead, 2026-11-30 19:29 UTC) and up
@@ -89,6 +100,10 @@ ostena-tsgu = { workspace = true, optional = true }
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The demonstration test creates its own database.
 ostena-core = { workspace = true, features = ["testing"] }
+# The directory whose passwords the vault rotates (`vault_rotation`).
+ostena-ldap = { workspace = true, features = ["testing"] }
+# So does the test of the vault.
+ostena-vault = { workspace = true, features = ["testing"] }
 # The login tests run the core listener with a test PKI.
 ostena-crypto = { workspace = true, features = ["testing"] }
 # The VNC desktop of the portal through the real agent (`agent_vnc`): the
@@ -96,6 +111,13 @@ ostena-crypto = { workspace = true, features = ["testing"] }
 # test core. Workspace crates, linked by ostena-rfb.
 ostena-frame.workspace = true
 ostena-recorder.workspace = true
+# The terminal of the portal with a certificate of the vault (`vault_ssh`):
+# the test plays the browser (WebSocket). Workspace crate, linked by
+# ostena-core.
+ostena-ws = { workspace = true, features = ["client"] }
+# The sessions of the portal across two nodes (`pair`): the test plays the
+# page with the very client of the portal. Workspace crate, test only.
+ostena-web-client = { path = "../ostena-web-client" }
 
 # The RDP sessions of the portal through the real agent (`agent_rdp`):
 # the test plays the browser (frames) and reads the recording received by
@@ -133,6 +155,22 @@ required-features = ["rdp"]
 [[test]]
 name = "agent_vnc"
 required-features = ["vnc"]
+
+[[test]]
+name = "vault_release"
+required-features = ["vnc"]
+
+[[test]]
+name = "vault_web"
+required-features = ["web"]
+
+[[test]]
+name = "vault_ssh"
+required-features = ["ssh"]
+
+[[test]]
+name = "vault_rotation"
+required-features = ["ssh"]
 
 [lints]
 workspace = true

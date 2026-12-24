@@ -573,10 +573,8 @@ async fn refusal_actors(pool: &PgPool) -> Vec<String> {
     .fetch_all(pool)
     .await
     .unwrap();
-    bodies
-        .iter()
-        .map(|b| ostena_audit::Record::decode(b).unwrap().actor)
-        .collect()
+    let records = ostena_core::testing::read_records(pool, &bodies).await;
+    records.into_iter().map(|r| r.actor).collect()
 }
 
 /// For a known account, `login.refused` is written in the transaction that
@@ -816,8 +814,7 @@ fn enrolment_states_and_administration() {
                     .fetch_all(&f.pool)
                     .await
                     .unwrap();
-            for body in bodies {
-                let record = ostena_audit::Record::decode(&body).unwrap();
+            for record in ostena_core::testing::read_records(&f.pool, &bodies).await {
                 assert_eq!(record.actor_kind, ostena_audit::ActorKind::Admin, "{event}");
                 assert_eq!(record.actor, admin, "{event}");
             }

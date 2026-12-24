@@ -24,13 +24,31 @@ configure)
     install -d -m 0700 /etc/ostena/credentials
     if [ -d /run/systemd/system ]; then
         systemctl daemon-reload || true
+        # The relay of a pair (ADR-0041), only where it runs: it was not
+        # stopped, the replication is interrupted for this restart alone.
+        systemctl try-restart ostena-pair.service || true
+        # ostena-witness.service is left alone: it runs pg_autoctl, and a
+        # restart would stop PostgreSQL.
+        systemctl try-restart ostena-witness-follow.service || true
     fi
     if [ -n "$2" ] && [ -f "$CONFIG" ] && [ -d /run/systemd/system ] \
         && systemctl is-enabled --quiet "$UNIT" 2>/dev/null; then
         # Upgrade of a configured core: the prerm stopped it; the schema
         # follows the new binary (the core never migrates itself), then the
         # service starts again.
-        runuser -u ostena_admin -- /usr/bin/ostena core migrate --config "$CONFIG"
+        # Not on the passive node of a pair (ADR-0041), whose database is a
+        # copy: it gets the schema from the active one, and the core checks
+        # it before it becomes active.
+        cd /
+        copy=$(runuser -u ostena_admin -- psql -XAtq -d ostena \
+            -c 'SELECT pg_is_in_recovery()' 2>/dev/null || true)
+        if [ "$copy" = t ]; then
+            echo "ostena-core : base en réplique, schéma laissé au nœud actif."
+        elif [ -z "$copy" ] && grep -q '^\[pair\]' "$CONFIG"; then
+            echo "ostena-core : PostgreSQL arrêté, schéma non migré. Si ce nœud devient l'actif : ostena core migrate." >&2
+        else
+            runuser -u ostena_admin -- /usr/bin/ostena core migrate --config "$CONFIG"
+        fi
         systemctl start "$UNIT"
     elif [ ! -f "$CONFIG" ]; then
         cat <<'TXT'

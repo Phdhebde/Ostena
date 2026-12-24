@@ -16,6 +16,9 @@ pub const DEFAULT_MAX_WORKER_THREADS: usize = 4;
 /// Default port of the core enrolment listener.
 pub const DEFAULT_ENROLLMENT_PORT: u16 = 8444;
 
+/// Most addresses of the core.
+pub const MAX_CORE_ADDRESSES: usize = 4;
+
 const fn default_grace() -> u64 {
     DEFAULT_SHUTDOWN_GRACE_SECS
 }
@@ -26,8 +29,14 @@ const fn default_grace() -> u64 {
 pub struct AgentConfig {
     /// Gateway group (UUID), also the grant audience.
     pub gateway_group: String,
-    /// Core address, `host:port`.
-    pub core_address: String,
+    /// Core address, `host:port`; or [`Self::core_addresses`], never both.
+    #[serde(default)]
+    pub core_address: Option<String>,
+    /// Addresses of a pair of core nodes (ADR-0041), `host:port`, 1 to
+    /// [`MAX_CORE_ADDRESSES`]: the agent finds the active one by itself.
+    /// Their hosts are Ostena components, refused as targets.
+    #[serde(default)]
+    pub core_addresses: Option<Vec<String>>,
     /// Transport of the tunnel to the core (ADR-0008): `auto` (default,
     /// QUIC, and TLS 1.3 over TCP on the same port if QUIC does not answer
     /// within 1 s), `quic` or `tcp`.
@@ -37,6 +46,10 @@ pub struct AgentConfig {
     /// `core_address` on port 8444 (ADR-0008).
     #[serde(default)]
     pub enrollment_address: Option<String>,
+    /// Enrolment addresses of a pair, one per core address; default: each
+    /// host of `core_addresses` on port 8444.
+    #[serde(default)]
+    pub enrollment_addresses: Option<Vec<String>>,
     /// Agent certificate for mTLS (public).
     pub tls_certificate: PathBuf,
     /// Agent private key for mTLS, loaded into a `Secret`.
@@ -94,6 +107,9 @@ pub struct AgentConfig {
     /// listener (the default, never written by `ostena agent setup`).
     #[serde(default)]
     pub rd_gateway: Option<AgentRdGatewayConfig>,
+    /// The vault this agent is enrolled with (ADR-0038); absent: no vault.
+    #[serde(default)]
+    pub vault: Option<super::vault::VaultLinkConfig>,
 }
 
 /// `[agent.web]`: the isolated proxy of the web applications (ADR-0030).
@@ -401,6 +417,12 @@ pub struct AgentSessionsConfig {
     /// that long after the notice of the core, at most 25 s.
     #[serde(default = "default_end_warning")]
     pub end_warning_secs: u64,
+    /// How long a native desktop session (RDP, VNC) goes on while the link
+    /// to the core is lost, its recording buffered until it is resumed, 0 to
+    /// 300 s; 0 cuts it at once (ADR-0041). For SSH:
+    /// `agent.ssh.reconnect_grace_secs`.
+    #[serde(default = "default_ssh_reconnect_grace")]
+    pub desktop_grace_secs: u64,
 }
 
 impl Default for AgentSessionsConfig {
@@ -411,6 +433,7 @@ impl Default for AgentSessionsConfig {
             max_sessions_per_target: DEFAULT_MAX_SESSIONS_PER_TARGET,
             idle_timeout_secs: DEFAULT_IDLE_TIMEOUT_SECS,
             end_warning_secs: DEFAULT_END_WARNING_SECS,
+            desktop_grace_secs: DEFAULT_SSH_RECONNECT_GRACE_SECS,
         }
     }
 }
@@ -565,16 +588,38 @@ impl AgentConfig {
         }
     }
 
-    /// The enrolment address: `enrollment_address`, or the host of
-    /// `core_address` on [`DEFAULT_ENROLLMENT_PORT`].
-    pub fn enrollment_address(&self) -> String {
-        self.enrollment_address.clone().unwrap_or_else(|| {
-            let host = self
-                .core_address
-                .rsplit_once(':')
-                .map_or(self.core_address.as_str(), |(host, _)| host);
-            format!("{host}:{DEFAULT_ENROLLMENT_PORT}")
-        })
+    /// The addresses of the core, whichever way they are written.
+    pub fn cores(&self) -> &[String] {
+        listed(self.core_address.as_ref(), self.core_addresses.as_deref())
+    }
+
+    /// The enrolment addresses, in the order of [`Self::cores`]: those
+    /// written, or each host on [`DEFAULT_ENROLLMENT_PORT`].
+    pub fn enrollments(&self) -> Vec<String> {
+        let written = listed(
+            self.enrollment_address.as_ref(),
+            self.enrollment_addresses.as_deref(),
+        );
+        if !written.is_empty() {
+            return written.to_vec();
+        }
+        let default = |core: &String| format!("{}:{DEFAULT_ENROLLMENT_PORT}", host_part(core));
+        self.cores().iter().map(default).collect()
+    }
+
+    /// The Ostena components to refuse as targets: those declared, and
+    /// every host of `core_addresses`. With a list, one node forgotten in
+    /// `[[agent.infrastructure]]` would be reachable through the agent.
+    pub fn components(&self) -> Vec<InfrastructureEndpoint> {
+        let mut components = self.infrastructure.clone();
+        if let Some(cores) = &self.core_addresses {
+            let host = |core: &String| host_part(core).trim_matches(['[', ']']).to_owned();
+            components.push(InfrastructureEndpoint {
+                role: InfrastructureRole::Core,
+                addresses: cores.iter().map(host).collect(),
+            });
+        }
+        components
     }
 
     /// Reads the private key into a secret.
@@ -724,6 +769,11 @@ fn sessions_consistency(sessions: &AgentSessionsConfig, out: &mut Vec<Violation>
             Some(sessions.end_warning_secs),
             0..=MAX_END_WARNING_SECS,
         ),
+        (
+            "desktop_grace_secs",
+            Some(sessions.desktop_grace_secs),
+            0..=MAX_SSH_RECONNECT_GRACE_SECS,
+        ),
     ];
     for (field, value, range) in bounds {
         if let Some(value) = value
@@ -778,6 +828,16 @@ fn is_address_like(s: &str) -> bool {
     prefix_ok && addr_ok
 }
 
+/// One address or several, as a list.
+fn listed<'a>(one: Option<&'a String>, several: Option<&'a [String]>) -> &'a [String] {
+    several.unwrap_or_else(|| one.map_or(&[], std::slice::from_ref))
+}
+
+/// The host of `host:port`, brackets kept.
+fn host_part(address: &str) -> &str {
+    address.rsplit_once(':').map_or(address, |(host, _)| host)
+}
+
 pub(crate) fn path_rule(out: &mut Vec<Violation>, field: &str, path: &Path) {
     if path.as_os_str().is_empty() {
         out.push(Violation::new(
@@ -807,31 +867,24 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
             ),
         ));
     }
-    if parse_host_port(&agent.core_address).is_none() {
-        out.push(Violation::new(
-            Code::AgentCoreAddress,
-            format!(
-                "agent.core_address = « {} » : attendu hôte:port, ipv4:port ou [ipv6]:port.",
-                agent.core_address
-            ),
-        ));
-    }
-    if let Some(address) = &agent.enrollment_address
-        && parse_host_port(address).is_none()
-    {
-        out.push(Violation::new(
-            Code::AgentCoreAddress,
-            format!(
-                "agent.enrollment_address = « {address} » : attendu hôte:port, ipv4:port ou [ipv6]:port."
-            ),
-        ));
-    }
+    core_addresses_consistency(agent, out);
     path_rule(out, "agent.tls_certificate", &agent.tls_certificate);
     path_rule(out, "agent.tls_private_key", &agent.tls_private_key);
     if let Some(ca) = &agent.tls_core_ca {
         path_rule(out, "agent.tls_core_ca", ca);
     }
     path_rule(out, "agent.replay_journal", &agent.replay_journal);
+    if let Some(vault) = &agent.vault {
+        super::vault::link_consistency("agent.vault", vault, out);
+        let declared = |e: &InfrastructureEndpoint| e.role == InfrastructureRole::Vault;
+        if !agent.infrastructure.iter().any(declared) {
+            out.push(Violation::new(
+                Code::Vault,
+                "[agent.vault] sans [[agent.infrastructure]] de rôle « vault » : une session \
+                 pourrait viser le coffre lui-même.",
+            ));
+        }
+    }
     if !(1..=300).contains(&agent.shutdown_grace_secs) {
         out.push(Violation::new(
             Code::AgentBounds,
@@ -888,6 +941,65 @@ pub(crate) fn consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
     (agent.vnc_native.iter()).for_each(|native| vnc_native_consistency(agent, native, out));
     (agent.rd_gateway.iter()).for_each(|gateway| rd_gateway_consistency(agent, gateway, out));
     infrastructure_consistency(&agent.infrastructure, out);
+}
+
+/// The core has 1 to [`MAX_CORE_ADDRESSES`] addresses, and each one its
+/// enrolment address (`CFG-V007`).
+fn core_addresses_consistency(agent: &AgentConfig, out: &mut Vec<Violation>) {
+    let mut refuse = |text: String| out.push(Violation::new(Code::AgentCoreAddress, text));
+    let fields = [
+        ("core_address", &agent.core_address, &agent.core_addresses),
+        (
+            "enrollment_address",
+            &agent.enrollment_address,
+            &agent.enrollment_addresses,
+        ),
+    ];
+    for (name, one, several) in fields {
+        if one.is_some() && several.is_some() {
+            refuse(format!("agent.{name} et agent.{name}es : l'un ou l'autre."));
+            continue;
+        }
+        let addresses = listed(one.as_ref(), several.as_deref());
+        if several.is_some() && !(1..=MAX_CORE_ADDRESSES).contains(&addresses.len()) {
+            refuse(format!(
+                "agent.{name}es : 1 à {MAX_CORE_ADDRESSES} adresses attendues, {} données.",
+                addresses.len()
+            ));
+        }
+        for (i, address) in addresses.iter().enumerate() {
+            let field = if several.is_some() {
+                format!("{name}es[{i}]")
+            } else {
+                name.to_owned()
+            };
+            if parse_host_port(address).is_none() {
+                refuse(format!(
+                    "agent.{field} = « {address} » : attendu hôte:port, ipv4:port ou [ipv6]:port."
+                ));
+            } else if addresses[..i]
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(address))
+            {
+                refuse(format!("agent.{field} = « {address} » : donnée deux fois."));
+            }
+        }
+    }
+    if agent.cores().is_empty() && agent.core_addresses.is_none() {
+        refuse("agent.core_address ou agent.core_addresses attendu.".into());
+    }
+    let written = listed(
+        agent.enrollment_address.as_ref(),
+        agent.enrollment_addresses.as_deref(),
+    );
+    if !written.is_empty() && written.len() != agent.cores().len() {
+        refuse(format!(
+            "agent.enrollment_addresses : une adresse par adresse du core attendue ({} pour {}), \
+             sinon l'enrôlement échouerait quand l'autre nœud est actif.",
+            written.len(),
+            agent.cores().len()
+        ));
+    }
 }
 
 /// Every `[[agent.infrastructure]]` names at least one well-formed address

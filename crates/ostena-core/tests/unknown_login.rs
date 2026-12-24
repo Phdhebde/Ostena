@@ -304,11 +304,24 @@ fn an_unknown_name_is_recorded_by_its_keyed_hash_only() {
         assert!(!chain_contains(&f.pool, TYPED.as_bytes()).await);
         assert_eq!(logs.holding(TYPED), Vec::<String>::new());
 
-        // A known account: its name stays in clear, in the chain and the log.
+        // A known account: neither the chain nor the log names it (ADR-0036).
+        // The log has its UUID, the chain a reference that the core opens.
         let refused = cli_login(&auth, "alice", "wrong password", secret("123456"), &key).await;
         assert_eq!(refused.unwrap_err(), ApiCode::InvalidCredentials);
-        assert!(chain_contains(&f.pool, b"alice").await);
-        assert_ne!(logs.holding("name=alice"), Vec::<String>::new());
+        assert!(!chain_contains(&f.pool, b"alice").await);
+        assert_eq!(logs.holding("alice"), Vec::<String>::new());
+        let bodies: Vec<Vec<u8>> = sqlx::query_scalar(
+            "SELECT body FROM audit_record WHERE event = 'login.refused' ORDER BY seq DESC LIMIT 1",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        let read = ostena_core::testing::read_records(&f.pool, &bodies).await;
+        assert_eq!(
+            read[0].field("name"),
+            Some(&ostena_audit::Value::Text("alice".into()))
+        );
+        assert_ne!(logs.holding(&read[0].actor), Vec::<String>::new());
         assert_eq!(unknown_refusals(&f.pool).await.len(), 6);
 
         drop(backend);

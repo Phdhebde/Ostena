@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id::text AS \"id!\", r.id::text AS \"resource!\", a.secret_source\n             FROM target_account a JOIN resource r ON r.id = a.resource_id\n            WHERE r.name = $1 AND a.name = $2\n              AND r.disabled_at IS NULL AND a.disabled_at IS NULL FOR UPDATE OF a",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "resource!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "secret_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "secret_source"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false
+    ]
+  },
+  "hash": "2101acd87d36f5d2420e355c2b1957b9c7b558cefb4c0d21d51da9e292fa3e1e"
+}

@@ -28,7 +28,7 @@ use ostena_core::functions::Functions;
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::transcripts::{RecordingKeys, Transcripts};
+use ostena_core::transcripts::{RecordingKey, RecordingKeys, Transcripts};
 use ostena_core::{inventory, login};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
@@ -155,9 +155,11 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
 
 /// The master key of the recordings of [`encrypted_keys`].
 fn recording_master() -> ostena_crypto::recording::MasterKey {
-    let bytes: Vec<u8> = (1..=32).collect();
-    ostena_crypto::recording::MasterKey::new(&ostena_common::secret::SecretBytes::from(bytes))
-        .unwrap()
+    ostena_crypto::recording::MasterKey::new(&recording_secret()).unwrap()
+}
+
+fn recording_secret() -> ostena_common::secret::SecretBytes {
+    ostena_common::secret::SecretBytes::from((1..=32).collect::<Vec<u8>>())
 }
 
 /// [`keys`], with the recordings encrypted under [`recording_master`]
@@ -171,7 +173,10 @@ fn encrypted_keys(pki: TestPki, transcripts: &Path) -> Keys {
             worm_setting(transcripts),
         )
         .unwrap()
-        .with_recording_keys(RecordingKeys::new(recording_master(), Vec::new())),
+        .with_recording_keys(RecordingKeys::new(
+            RecordingKey::new(&recording_secret()).unwrap(),
+            Vec::new(),
+        )),
     ));
     keys
 }
@@ -260,7 +265,13 @@ fn agent_via(
     private_file::create(&private_key, key_pem, Reader::CurrentProcess).unwrap();
     let group = Uuid::parse(GROUP).unwrap();
     let link = Arc::new(AgentLink::spawn(LinkParams {
-        core_address: core_address.to_owned(),
+        core_addresses: vec![core_address.to_owned()],
+        known_term: Arc::new(
+            ostena_tunnel::term::KnownTerm::open(dir.join("core.term"), |path, bytes| {
+                private_file::create(path, bytes, Reader::CurrentProcess)
+            })
+            .unwrap(),
+        ),
         certificate,
         private_key,
         root: tls::TrustAnchor::from_der(keys.root.certificate().clone()),
@@ -487,8 +498,14 @@ fn ssh_access_and_login_revocation_end_to_end() {
         // The report of the session goes through the encrypted queue; the
         // next one overflows it and is reported lost. The core records both
         // and acknowledges them: the queue empties.
-        assert!(gateway.queue_closed(session_id, "fin normale", 10, 20));
-        assert!(gateway.queue_closed(Uuid::random().unwrap(), "x", 0, 0));
+        assert!(gateway.queue_closed(
+            session_id,
+            "fin normale",
+            10,
+            20,
+            Some("rdsh1.corp.example")
+        ));
+        assert!(gateway.queue_closed(Uuid::random().unwrap(), "x", 0, 0, None));
         let queue = gateway.reports().unwrap().clone();
         until("bilans acquittés", || {
             queue.pending() == 0 && queue.lost().is_none()
@@ -505,6 +522,25 @@ fn ssh_access_and_login_revocation_end_to_end() {
         assert_eq!(
             (reason.as_str(), to_target, from_target),
             ("fin normale", 10, 20)
+        );
+        // A final host (ADR-0042) crosses the queue and the tunnel; the
+        // resource has no farm, and the record says so.
+        let closed: Vec<u8> = sqlx::query_scalar(
+            "SELECT body FROM audit_record WHERE event = 'access.session_closed'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let closed = ostena_audit::Record::decode(&closed).unwrap();
+        assert_eq!(
+            (
+                closed.field("redirected_to"),
+                closed.field("redirected_to_declared")
+            ),
+            (
+                Some(&ostena_audit::Value::Text("rdsh1.corp.example".into())),
+                Some(&ostena_audit::Value::Bool(false))
+            )
         );
         let lost: Vec<u8> =
             sqlx::query_scalar("SELECT body FROM audit_record WHERE event = 'agent.reports_lost'")
@@ -1563,10 +1599,14 @@ fn an_encrypted_recording_is_sealed_over_its_ciphertext() {
         let format = ostena_core::transcripts::Format::Mkv;
         let size = on_disk.len() as u64;
         let seal = (ostena_crypto::sha256::digest(&on_disk), size);
-        assert!(transcripts.matches_seal(session_id, format, seal).unwrap());
+        assert!(
+            transcripts
+                .matches_seal((session_id, 1), format, seal)
+                .unwrap()
+        );
         let served = transcripts
             .read_window(
-                session_id,
+                (session_id, 1),
                 format,
                 (size, true),
                 Some((&wrapped, &kid)),
@@ -2293,6 +2333,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
                     functions: Functions::NONE,
                     max_session_secs: 3_600,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("short"),
@@ -2460,7 +2501,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
 
         // The end reported, the deadline is no longer repeated.
         drop((root, backup));
-        assert!(gateway.queue_closed(root_id, "révoquée", 0, 0));
+        assert!(gateway.queue_closed(root_id, "révoquée", 0, 0, None));
         until("bilan acquitté", || {
             gateway.reports().unwrap().pending() == 0
         })

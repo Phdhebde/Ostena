@@ -108,6 +108,15 @@ pub struct CoreConfig {
     /// The access requests and their approval (ADR-0031, § 8).
     #[serde(default)]
     pub approval: CoreApprovalConfig,
+    /// The vault this core is paired with (ADR-0038): absent, no vault.
+    #[serde(default)]
+    pub vault: Option<super::vault::CoreVaultConfig>,
+    /// Inbound SCIM 2.0 (ADR-0040, section 9): absent, nothing listens.
+    #[serde(default)]
+    pub scim: Option<super::scim::CoreScimConfig>,
+    /// The review of the rights (ADR-0040, section 10).
+    #[serde(default)]
+    pub rights_review: super::rights_review::CoreRightsReviewConfig,
 }
 
 /// Default life of an access request not decided, seconds (1 h).
@@ -125,12 +134,27 @@ pub struct CoreApprovalConfig {
     /// seconds.
     #[serde(default = "default_request_ttl_secs")]
     pub request_ttl_secs: u64,
+    /// The formats of the ticket numbers (ADR-0039, [`crate::ticket`]): a
+    /// number must follow one of them. Empty, no request takes a ticket, and
+    /// none can be required.
+    #[serde(default)]
+    pub ticket_formats: Vec<String>,
+    /// The emergency accesses (ADR-0039, section 11): absent, none.
+    #[serde(default)]
+    pub emergency: Option<super::emergency::CoreEmergencyConfig>,
+    /// The ticket system asked about the tickets (ADR-0039, section 12):
+    /// absent, nothing is sent.
+    #[serde(default)]
+    pub ticket_webhook: Option<super::emergency::TicketWebhookConfig>,
 }
 
 impl Default for CoreApprovalConfig {
     fn default() -> Self {
         Self {
             request_ttl_secs: DEFAULT_REQUEST_TTL_SECS,
+            ticket_formats: Vec::new(),
+            emergency: None,
+            ticket_webhook: None,
         }
     }
 }
@@ -179,16 +203,16 @@ impl CoreRetentionConfig {
     };
 
     /// The warning of accounts erased before the audit chain is retired
-    /// (`CFG-W002`): the chain keeps their names until then. Never a
-    /// refusal.
+    /// (`CFG-W002`): until then, its records say what was done, no longer by
+    /// whom. Never a refusal.
     pub fn accounts_warning(&self) -> Option<Violation> {
         (self.accounts_days < self.audit_days).then(|| {
             Violation::new(
                 Code::AccountsBeforeAudit,
                 format!(
-                    "core.retention.accounts_days = {} est plus court que audit_days = {} : un \
-                     compte effacé garde son nom dans la chaîne d'audit jusqu'au retrait de \
-                     l'époque qui le nomme (ADR-0033, ADR-0034).",
+                    "core.retention.accounts_days = {} est plus court que audit_days = {} : les \
+                     enregistrements d'audit d'un compte effacé restent, sans son nom, \
+                     jusqu'au retrait de leur époque (ADR-0033, ADR-0036).",
                     self.accounts_days, self.audit_days
                 ),
             )
@@ -654,11 +678,18 @@ pub struct CoreAuditConfig {
     /// (ADR-0012); none without this section.
     pub timestamping: Option<TimestampingConfig>,
     /// HMAC key (32 bytes) of the pseudonyms of the SIEM export: with it,
-    /// every `[[audit.outputs]]` receives names, addresses, accounts and
-    /// reasons as keyed pseudonyms, never in clear (plan M3, R8). The
-    /// chain itself is unchanged.
+    /// every `[[audit.outputs]]` receives a keyed pseudonym of the names,
+    /// addresses, accounts and reasons besides their references (plan M3,
+    /// R8). The chain itself is unchanged.
     #[serde(default)]
     pub siem_pseudonym_key: Option<KeySource>,
+    /// Whether every `[[audit.outputs]]` receives the names, addresses,
+    /// accounts and reasons in clear besides their references (ADR-0036).
+    /// By default it receives the references only: a collector keeps what
+    /// it was sent after the erasure of an account. Not with
+    /// `siem_pseudonym_key`.
+    #[serde(default)]
+    pub siem_names: bool,
 }
 
 /// Default interval between two time-stamps, seconds.
@@ -909,13 +940,21 @@ impl CoreConfig {
         {
             keys.push(("core.identity.saml_signing_key", key));
         }
+        if let Some(webhook) = &self.approval.ticket_webhook {
+            if let Some(key) = &webhook.hmac_key {
+                keys.push(("core.approval.ticket_webhook.hmac_key", key));
+            }
+            if let Some(key) = &webhook.private_key {
+                keys.push(("core.approval.ticket_webhook.private_key", key));
+            }
+        }
         keys
     }
 }
 
 /// A PostgreSQL identifier we accept unquoted: lower case, digits and `_`,
 /// not starting with a digit, at most 63 bytes.
-fn is_identifier(s: &str) -> bool {
+pub(crate) fn is_identifier(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 63
         && !s.starts_with(|c: char| c.is_ascii_digit())
@@ -937,8 +976,10 @@ fn bounds(out: &mut Vec<Violation>, field: &str, value: u64, min: u64, max: u64)
     }
 }
 
-/// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031).
-fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
+/// Bounds of `[core.approval]` (`CFG-V012`, ADR-0031, ADR-0039).
+fn approval_bounds(core: &CoreConfig, out: &mut Vec<Violation>) {
+    super::emergency::consistency(core, out);
+    let approval = &core.approval;
     bounds(
         out,
         "core.approval.request_ttl_secs",
@@ -946,6 +987,25 @@ fn approval_bounds(approval: &CoreApprovalConfig, out: &mut Vec<Violation>) {
         300,
         86_400,
     );
+    if approval.ticket_formats.len() > crate::ticket::MAX_FORMATS {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.approval.ticket_formats : {} formats, {} au plus.",
+                approval.ticket_formats.len(),
+                crate::ticket::MAX_FORMATS
+            ),
+        ));
+    }
+    if let Err((format, e)) = crate::ticket::parse_all(&approval.ticket_formats) {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            format!(
+                "core.approval.ticket_formats : « {} » : {e}.",
+                format.escape_debug()
+            ),
+        ));
+    }
 }
 
 /// Bounds of `[core.audit]` (`CFG-V012`).
@@ -978,6 +1038,13 @@ fn audit_bounds(audit: &CoreAuditConfig, out: &mut Vec<Violation>) {
         u64::from(EPOCH_DAYS.0),
         u64::from(EPOCH_DAYS.1),
     );
+    if audit.siem_names && audit.siem_pseudonym_key.is_some() {
+        out.push(Violation::new(
+            Code::CoreBounds,
+            "core.audit.siem_names = true avec siem_pseudonym_key : les collecteurs reçoivent \
+             les noms en clair ou leurs pseudonymes, pas les deux ; retirez l'un des réglages.",
+        ));
+    }
     if let Some(ts) = &audit.timestamping {
         if ts.target().is_none() {
             out.push(Violation::new(
@@ -1353,7 +1420,7 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
     }
     audit_bounds(&core.audit, out);
     retention_bounds(core.retention.as_ref(), out);
-    approval_bounds(&core.approval, out);
+    approval_bounds(core, out);
     if let Some(login) = &core.login {
         login_rules(core, login, out);
     }
@@ -1363,6 +1430,8 @@ pub(crate) fn consistency(core: &CoreConfig, out: &mut Vec<Violation>) {
     if let Some(identity) = &core.identity {
         super::identity::rules(identity, core.web.is_some(), out);
     }
+    super::scim::consistency(core, out);
+    super::rights_review::consistency(core, out);
     let db = &core.database;
     path_rule(out, "core.database.socket_dir", &db.socket_dir);
     for (field, value) in [

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM secret_use WHERE ends_at < clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "ac6cf209ca93239459eccd5b1921955992f4ad63f32697d817b4ab80cb156767"
+}

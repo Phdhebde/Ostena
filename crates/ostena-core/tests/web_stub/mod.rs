@@ -56,6 +56,8 @@ pub struct Stub {
     /// Revocations decided by the listener (idle time, source change).
     pub ended: Mutex<Vec<(Uuid, SessionEnd)>>,
     pub revoked: Mutex<Vec<(Uuid, String)>>,
+    /// The writes wait for the other node of a pair.
+    pub stalled: std::sync::atomic::AtomicBool,
 }
 
 pub fn user_of(name: &str) -> Option<(Uuid, Vec<Role>)> {
@@ -120,6 +122,10 @@ impl Stub {
 }
 
 impl WebBackend for Stub {
+    fn serving(&self) -> bool {
+        !self.stalled.load(Ordering::SeqCst)
+    }
+
     async fn open(
         &self,
         request: SessionRequest,
@@ -336,6 +342,9 @@ impl Connection {
         config: Arc<ClientConfig>,
     ) -> std::io::Result<Self> {
         let socket = TcpSocket::new_v4()?;
+        // Fixed, so that what is not read stays on the server, whatever the
+        // kernel would let its own buffers grow to.
+        socket.set_recv_buffer_size(32 * 1024)?;
         socket.bind(SocketAddr::new(from, 0))?;
         let tcp: TcpStream = socket.connect(addr).await?;
         tcp.set_nodelay(true)?;

@@ -59,7 +59,7 @@ use ostena_rdp::connect::{ConnectParams, establish};
 use ostena_rdp::credssp::{Authentication, Mechanism};
 use ostena_rdp::egfx::Egfx;
 use ostena_rdp::pipeline::Relayed;
-use ostena_rdp::recording::{BUDGET, Options as RecordingOptions, Recording};
+use ostena_rdp::recording::{BUDGET, FREEZE, Options as RecordingOptions, Recording};
 use ostena_rdp::server::accept::{GrantCheck, ListenerSettings, accept};
 use ostena_rdp::server::admission::{Admission, AdmissionBounds};
 use ostena_rdp::server::login::{self, DirectLogin};
@@ -114,7 +114,7 @@ fn params(name: &str, fingerprint: [u8; 32], user: &str, password: &str) -> Conn
         client_name: "OST-BENCH".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,
-        license: None,
+        licenses: ostena_rdp::license::Licenses::new(None),
         label: "bench".into(),
         graphics: true,
         clipboard: false,
@@ -145,6 +145,7 @@ fn recording() -> (Recording, Box<dyn ostena_rdp::egfx::GraphicsObserver>) {
         width: ECHO_DESKTOP.0,
         height: ECHO_DESKTOP.1,
         budget: BUDGET,
+        freeze: FREEZE,
     });
     let (to_pump, mut pump) = mpsc::channel::<Vec<u8>>(2);
     tokio::spawn(feed.forward(to_pump));

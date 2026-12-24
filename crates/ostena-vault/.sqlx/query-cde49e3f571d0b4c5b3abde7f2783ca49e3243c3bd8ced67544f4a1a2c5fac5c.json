@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rotation SET stage = $2 WHERE secret = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "cde49e3f571d0b4c5b3abde7f2783ca49e3243c3bd8ced67544f4a1a2c5fac5c"
+}

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE password_checkout SET state = 'denied', denied_by = $2::text::uuid,\n                    denial_reason = $3, ended_at = $4\n              WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ec60526ce9c8b8119d40c5b74790ca3bf53b97107fc7bcba9c09ab855c7213e3"
+}

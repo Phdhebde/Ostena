@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rdp_farm_member SET certificate_sha256 = $3\n                 WHERE resource_id = $1::text::uuid AND name = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c6d88fd126e15ffa9ee05075a5cf5ffffc3ead2ba92c61eb256c139b5fc8c779"
+}

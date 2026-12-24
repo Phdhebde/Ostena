@@ -3,6 +3,8 @@
 - **Statut** : Accepté, implémenté (jalon M1, PR 8) : format du flux, écrivain asciicast, primitives cryptographiques, capture par l'agent, réception, stockage et scellement par le core, vérification hors ligne.
 - **Date** : 2026-11-25
 - **Amendement** : 2026-12-07, jalon M3 (lot RGPD, R2) : empreinte à clé des identifiants inconnus dans `login.refused`, sous la clé des commandes, et `ostena audit hmac` pour le rôle audit (section « Amendement du 2026-12-07 »)
+- **Amendement** : 2026-12-24, jalon M4 (PR 13b et 13c, ADR-0041) : un enregistrement continue dans un nouveau fichier après l'arrêt du core ; un tampon plein fige la session au lieu de la couper (section « Amendement du 2026-12-24 »)
+- **Révision** : 2026-12-24, jalon M4 (PR 13a, ADR-0041) : avec une paire de nœuds, le core n'accuse à l'agent que ce qui est écrit sur les deux nœuds, et la purge attend les deux retraits ; `REC-E005` scelle aussi, sur le nœud promu, les transcripts en cours à la perte de l'actif
 - **Révision** : 2026-12-23, jalon M3 (F-09) : note 24 `file-digest`, taille et SHA-256 des fichiers transférés (ADR-0010)
 - **Révision** : 2026-12-22, jalon M3 (PR 14a) : rejeu des transcripts dans le portail (section « Rejeu dans le portail »)
 - **Révision** : 2026-12-07, jalon M3 (lot RGPD, R5b, ADR-0035) : transcripts chiffrés au repos par le core (AES-256-GCM par morceaux, clé par enregistrement enveloppée par `core.ssh.recording_key`) ; le sceau couvre le fichier chiffré, toujours vérifiable sans clé
@@ -154,6 +156,15 @@ La page « Mes sessions » ouvre le lecteur d'un transcript scellé, complet ou 
 - Les chaînes écrites avant cet amendement gardent les noms inconnus en clair : leur retrait relève des époques de la chaîne (lot RGPD, R4).
 - Rien ne change pour la vérification hors ligne : `ostena audit verify` ne lit pas les noms.
 
+### Amendement du 2026-12-24 : segments, et session figée
+
+Remplace, dans les sections ci-dessus, ce qui dit qu'un arrêt du core coupe les sessions et qu'un tampon plein les coupe pendant une coupure du lien.
+
+- **Reprise après l'arrêt du core.** Au démarrage, une ligne `recording` qui peut continuer attend l'agent pendant la grâce annoncée (`session_transcript.grace_secs`) plus 30 s. S'il revient, le fichier est scellé avec `REC-E007` (« poursuivi »), et la suite va dans `<session>.2.cast`, puis `.3`, chacun avec sa clé (ADR-0035). Sinon il est scellé incomplet (`REC-E005`). Le clair des fichiers mis bout à bout est l'enregistrement : même format, mêmes octets que sans arrêt.
+- **État de reprise** : `<session>[.n].state`, chiffré, voir l'ADR-0041 (« État après la PR 13b »). S'il manque alors que le fichier a un contenu, rien n'est coupé ni poursuivi : scellé incomplet.
+- **Vérification.** Un rang manquant, répété ou après le dernier fichier est `AUD-E020`. Une session dont le dernier sceau n'est pas final est `AUD-E019`, ou `AUD-W007` tant qu'elle peut durer. Un export qui commence au milieu d'une session donne `AUD-W013`.
+- **Session figée.** Tampon plein, la file attend, et la session avec elle, jusqu'à l'accusé du core ou la fin de la grâce. L'attente d'une trame est donc bornée par la grâce plus 20 s, et non plus par 15 s. La borne de ce qui est montré sans être écrit ne change pas en SSH : 1 Mio plus la file.
+
 ### Codes
 
 | Code | Signification |
@@ -164,15 +175,17 @@ La page « Mes sessions » ouvre le lecteur d'un transcript scellé, complet ou 
 | `REC-E004` | écriture du transcript impossible |
 | `REC-E005` | transcript incomplet : flux terminé sans trame de fin ou au milieu d'une trame, ou interrompu par l'arrêt du core |
 | `REC-E006` | répertoire des transcripts qui ne permet pas les fichiers en ajout seul puis immuables, avec `core.audit.worm = "required"` (ADR-0012) |
+| `REC-E007` | fichier clos par la reprise de l'enregistrement : la suite est dans le fichier suivant |
 | `SSH-E021` | session coupée par l'agent : transcript perdu |
 | `AUD-E017` | transcript scellé absent du répertoire vérifié |
 | `AUD-E018` | transcript modifié depuis son scellement |
 | `AUD-W005` | fichier de transcript sans scellé dans l'export |
 | `AUD-W006` | transcript scellé incomplet |
-| `AUD-E019` | session SSH ouverte dans l'export sans transcript scellé |
-| `AUD-E020` | sceau de transcript mal formé, ou second sceau pour la même session |
+| `AUD-E019` | session SSH ouverte dans l'export sans transcript scellé, ou dont le dernier fichier n'est pas scellé |
+| `AUD-E020` | sceau de transcript mal formé, second sceau pour le même fichier, ou rang qui ne suit pas |
 | `AUD-W007` | session SSH sans transcript scellé, peut-être encore ouverte |
 | `AUD-W008` | sceau de transcript non couvert par une tête signée |
+| `AUD-W013` | premiers fichiers d'un enregistrement scellés avant le début de l'export |
 | `CFG-P016` | répertoire des transcripts accessible au-delà du compte du service, ou parent modifiable par un autre compte |
 
 Événements : `access.ssh_exec`, `transcript.sealed`, `transcript.refused` (chaîne d'audit) ; `ssh.transcript_lost`, `agent.transcript_lost`, `agent.transcript_interrupted`, `agent.transcript_resumed`, `transcript.interrupted`, `transcript.resumed`, `transcript.recovered`, `transcript.write_failed`, `transcript.seal_failed`, `tunnel.channel_refused`, `tunnel.streams_limited` (journal).
@@ -189,7 +202,7 @@ Nouvelle crate `ostena-recorder`, prévue dans l'organisation du dépôt : évé
 - Le répertoire des transcripts grossissait sans limite ; depuis le jalon M3, les transcripts sont purgés à échéance de `core.retention.recordings_days`, scellés par `recording.purged` (ADR-0033). Depuis le jalon M2 (PR 11a, ADR-0012, « Stockage en ajout seul »), chaque transcript est en ajout seul pendant l'enregistrement et immuable une fois scellé (`core.audit.worm`, `REC-E006`, `CFG-P024`).
 - L'écriture du fichier se fait dans un écrivain dédié, par blocs ; un disque lent ralentit, par contre-pression, la seule session concernée, que l'agent coupe au bout de 15 s d'attente.
 - Les transcripts contiennent ce que la session a affiché, secrets compris, et la commande d'un `exec` en clair : ils sont aussi sensibles que la session elle-même.
-- Une panne du lien entre l'agent et le core plus longue que la grâce (60 s par défaut), ou pendant laquelle une session affiche plus d'1 Mio, coupe les sessions SSH en cours. C'est le prix de la traçabilité.
+- Une panne du lien entre l'agent et le core plus longue que la grâce (60 s par défaut), coupe les sessions SSH en cours ; une session qui affiche plus d'1 Mio pendant la panne se fige (amendement du 2026-12-24). C'est le prix de la traçabilité.
 - **Pendant la grâce, le core ne peut plus rien imposer à la session** : une révocation (session de connexion, agent) ne lui parvient qu'à la reconnexion, où le core la répète. La durée maximale de la session reste appliquée par l'agent. La grâce allonge donc d'autant le délai d'effet d'une révocation ; elle est bornée à 300 s, et 0 rend la coupure immédiate.
 - L'agent garde jusqu'à 1 Mio par session SSH (64 sessions par défaut, soit 64 Mio au pire), seulement pendant une coupure ou quand le core accuse lentement.
 - Le décodage UTF-8 avec remplacement perd les octets invalides ; leur nombre est scellé.

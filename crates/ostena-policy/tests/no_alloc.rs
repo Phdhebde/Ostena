@@ -1,6 +1,9 @@
 //! Proves that a decision does not allocate (dhat), through the PDP and on
 //! the compiled policy. Alone in its file: dhat counts every allocation of
 //! the process.
+//! Without the test harness, whose own thread would allocate at times.
+
+#![allow(clippy::unwrap_used, reason = "test setup")]
 
 use std::hint::black_box;
 use std::sync::Arc;
@@ -14,8 +17,7 @@ use ostena_policy::{
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
 
-#[test]
-fn decision_does_not_allocate() {
+fn main() {
     let rules = (0..200u128)
         .map(|i| Rule {
             id: RuleId(i),
@@ -77,6 +79,9 @@ fn decision_does_not_allocate() {
             },
         ],
         account_zones: vec![(AccountId(3), "Asia/Tokyo".to_owned())],
+        suspended: (0..20u128)
+            .map(|i| (RuleId(i * 3), UserId(i % 7)))
+            .collect(),
     };
     let policy = Arc::new(CompiledPolicy::compile(&snapshot).unwrap());
     let pdp = Pdp::new();

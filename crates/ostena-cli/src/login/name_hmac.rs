@@ -44,7 +44,7 @@ pub(crate) async fn name_hmac_in(dir: &Path, name: &str) -> Result<NameHmacRespo
     };
     let body = serde_json::to_vec(&request).map_err(|e| LoginError::Usage(e.to_string()))?;
     let (status, answer) = post(
-        &signer.settings.core,
+        &signer.settings.cores,
         &signer.root,
         NAME_HMAC_PATH,
         Bytes::from(body),

@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"id!\", r.created_at <= to_timestamp($2::bigint) AS \"existed!\",\n                  (COALESCE(r.disabled_at <= to_timestamp($2::bigint), false)\n                   OR EXISTS (SELECT 1 FROM access_history h\n                               WHERE h.kind = 'resource_disabled' AND h.subject = r.id\n                                 AND h.started_at <= to_timestamp($2::bigint)\n                                 AND h.ended_at > to_timestamp($2::bigint))) AS \"disabled!\",\n                  CASE WHEN z.subject IS NULL THEN r.time_zone ELSE z.value END AS time_zone\n           FROM resource r\n           LEFT JOIN LATERAL (SELECT h.subject, h.value FROM access_history h\n                               WHERE h.kind = 'resource_time_zone' AND h.subject = r.id\n                                 AND h.ended_at > to_timestamp($2::bigint)\n                               ORDER BY h.ended_at, h.id LIMIT 1) z ON true\n           WHERE r.name = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "existed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "disabled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "time_zone",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d77361ee48ae602d0ad0f581a2bb37c096e60cc7bee464380cb72c09edf5a47f"
+}

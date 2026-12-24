@@ -23,6 +23,12 @@
 //!   where the agent serves it with `ostena-webproxy`. A WebSocket accepted
 //!   by the application is copied byte for byte.
 //! - The prefix `/.ostena/` is the core's and never relayed.
+//! - A session whose lifeline is lost, the agent or the core gone, is held
+//!   by the agent for its grace (ADR-0041, section 9). The core that is
+//!   active then takes it up again at the first request that carries the
+//!   cookie of a host, from what the first one kept in the database
+//!   ([`super::resume`]). A request in progress when the connection is lost
+//!   fails: the bastion never plays a request twice.
 //! - A session ends with its login session (revocation, logout, idle), at
 //!   its maximum length, or when the agent closes its lifeline; its
 //!   cookies then open nothing.
@@ -97,6 +103,9 @@ pub enum AppCode {
     Reserved,
     /// `APP-E004`: the agent of the session cannot be reached.
     Agent,
+    /// `APP-E006`: the session is being taken up again, its agent is not
+    /// there yet.
+    Resuming,
     /// `APP-E005`: host or server name outside the domain of the web
     /// applications, or the other way round.
     Misdirected,
@@ -104,12 +113,13 @@ pub enum AppCode {
 
 impl AppCode {
     /// Every code.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::NoSession,
         Self::Launch,
         Self::Reserved,
         Self::Agent,
         Self::Misdirected,
+        Self::Resuming,
     ];
 
     /// The code, e.g. `APP-E001`.
@@ -120,6 +130,7 @@ impl AppCode {
             Self::Reserved => "APP-E003",
             Self::Agent => "APP-E004",
             Self::Misdirected => "APP-E005",
+            Self::Resuming => "APP-E006",
         }
     }
 
@@ -131,6 +142,7 @@ impl AppCode {
             Self::Reserved => StatusCode::NOT_FOUND,
             Self::Agent => StatusCode::BAD_GATEWAY,
             Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
+            Self::Resuming => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
@@ -146,6 +158,7 @@ impl AppCode {
             Self::Reserved => "chemin réservé au bastion",
             Self::Agent => "agent de la session injoignable",
             Self::Misdirected => "hôte hors du domaine attendu",
+            Self::Resuming => "reconnexion à l'application en cours : réessayez",
         }
     }
 }
@@ -355,7 +368,11 @@ impl AppSession {
 
 /// The web application sessions open, by label.
 #[derive(Debug, Default)]
-pub struct AppSessions(Mutex<HashMap<String, Arc<AppSession>>>);
+pub struct AppSessions {
+    open: Mutex<HashMap<String, Arc<AppSession>>>,
+    /// The labels being taken up again, one request at a time.
+    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
 
 /// What opens a session in the registry.
 #[derive(Debug)]
@@ -386,7 +403,54 @@ pub struct NewApp {
 
 impl AppSessions {
     fn lock(&self) -> std::sync::MutexGuard<'_, HashMap<String, Arc<AppSession>>> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What the requests of `label` hold to take it up again.
+    pub fn turn(&self, label: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut turns = self.turns.lock().unwrap_or_else(PoisonError::into_inner);
+        turns.retain(|_, turn| Arc::strong_count(turn) > 1);
+        turns.entry(label.to_owned()).or_default().clone()
+    }
+
+    /// Registers again the application `found`, of `login`, now served by
+    /// `stream`; `None` if its label is taken. Its cookies are those it
+    /// had; a launch code does not survive.
+    pub fn restore(
+        &self,
+        found: super::resume::FoundApp,
+        login: &super::session::SessionRecord,
+        stream: &super::gateway::GatewayStream,
+    ) -> Option<Arc<AppSession>> {
+        let hosts = found.app.hosts.clamp(1, ostena_webproxy::site::MAX_ORIGINS);
+        let state = Hosts::new(hosts);
+        for (index, digest) in found.cookies {
+            if let Some(host) = state.lock().get_mut(index) {
+                host.cookie = Some(digest);
+            }
+        }
+        let session = Arc::new(AppSession {
+            label: found.app.label,
+            hosts,
+            entry: found.app.entry,
+            session: stream.session,
+            jti: stream.jti,
+            agent: stream.agent,
+            user: login.user,
+            login_session: login.login_session,
+            source: found.app.source,
+            ends_at: found.app.ends_at,
+            tunnel: stream.tunnel.clone(),
+            state,
+            ended: watch::channel(false).0,
+        });
+        let mut map = self.lock();
+        map.retain(|_, s| !s.is_ended());
+        if map.contains_key(&session.label) {
+            return None;
+        }
+        map.insert(session.label.clone(), session.clone());
+        Some(session)
     }
 
     /// Registers `app` and returns it with the launch URL of its entry
@@ -500,6 +564,34 @@ pub fn refusal(code: AppCode) -> Response<AppBody> {
     )
 }
 
+/// The answer while the agent of the session is not back: a page tries again
+/// by itself, a script reads `Retry-After`. Nothing was relayed.
+pub fn resuming(method: &Method, headers: &HeaderMap) -> Response<AppBody> {
+    let code = AppCode::Resuming;
+    let page = method == Method::GET
+        && headers
+            .get("sec-fetch-mode")
+            .is_some_and(|m| m.as_bytes() == b"navigate");
+    let mut response = if page {
+        answer(
+            code.status(),
+            Bytes::from_static(
+                "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">\
+                 <meta http-equiv=\"refresh\" content=\"2\"><title>Ostena</title></head>\
+                 <body>Reconnexion…</body></html>\n"
+                    .as_bytes(),
+            ),
+            "text/html; charset=utf-8",
+        )
+    } else {
+        refusal(code)
+    };
+    response
+        .headers_mut()
+        .insert(hyper::header::RETRY_AFTER, HeaderValue::from_static("2"));
+    response
+}
+
 /// What a launch did, for the audit record.
 #[derive(Debug, Clone)]
 pub struct Launched {
@@ -507,6 +599,8 @@ pub struct Launched {
     pub app: Arc<AppSession>,
     /// The public host launched.
     pub host: String,
+    /// The digest of the cookie it was given.
+    pub cookie: [u8; 32],
 }
 
 /// Where the launch of an application leads: its first allowed path
@@ -595,6 +689,7 @@ pub fn launch(
         Launched {
             app: app.clone(),
             host,
+            cookie: ostena_crypto::sha256::digest(&raw[..]),
         },
     ))
 }
@@ -690,27 +785,43 @@ pub async fn relay(
 }
 
 /// Watches `app` until it ends: its login session revoked (`cut`), its
-/// maximum length, or its lifeline closed by the agent. Returns why.
+/// maximum length, or its lifeline closed by the agent. Returns why, and
+/// whether it is over: with `holds`, a lifeline lost is not.
 pub async fn watch_until_end(
     app: &AppSession,
     mut lifeline: ostena_tunnel::Channel,
     mut cut: watch::Receiver<bool>,
-) -> &'static str {
+    holds: bool,
+) -> (&'static str, bool) {
     let wait = Duration::from_secs(app.ends_at.saturating_sub(unix_now()));
     let mut ended = app.ended();
     let mut buf = [0u8; 64];
     let reason = tokio::select! {
-        _ = cut.wait_for(|c| *c) => "session du portail révoquée",
-        () = tokio::time::sleep(wait) => "durée maximale de la session atteinte",
-        _ = ended.wait_for(|e| *e) => "session fermée par le core",
-        () = async {
+        _ = cut.wait_for(|c| *c) => ("session du portail révoquée", true),
+        () = tokio::time::sleep(wait) => ("durée maximale de la session atteinte", true),
+        _ = ended.wait_for(|e| *e) => ("session fermée par le core", true),
+        lost = async {
             // The agent writes nothing more on the lifeline: its end is the
             // end of the session.
-            while let Ok(Some(_)) = lifeline.recv.read(&mut buf).await {}
-        } => "session terminée par l'agent",
+            loop {
+                match lifeline.recv.read(&mut buf).await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => return false,
+                    Err(_) => return true,
+                }
+            }
+        } => if lost && holds {
+            ("ligne de vie perdue, session gardée par l'agent", false)
+        } else {
+            ("session terminée par l'agent", true)
+        },
     };
     app.end();
-    let _ = lifeline.send.finish();
+    let _ = if reason.1 {
+        lifeline.send.finish()
+    } else {
+        lifeline.send.reset(ostena_tunnel::held::DETACHED)
+    };
     reason
 }
 

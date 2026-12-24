@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE ssh_replacement SET kid = $1, state = $2, tag = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6df006aa936af3f789012d16b016fddfa3c7fd439ae302e1e0189b258ff1baf3"
+}

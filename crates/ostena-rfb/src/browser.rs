@@ -823,6 +823,10 @@ where
         (cause, Err(e))
     };
     loop {
+        // Frozen while the recording is behind: nothing more is shown.
+        if let Some(r) = recording {
+            r.room().await;
+        }
         let event = match session.next_event().await {
             Ok(event) => event,
             Err(e) => return browser_or_target(e),

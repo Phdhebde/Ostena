@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO gateway_ticket (session_id, login_session_id, ticket_sha256)\n         VALUES ($1::text::uuid, $2::text::uuid, $3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e71a22ed4c73c1aae68090d89fa3dea0dd199d7e5f7eb96b24cf08f06a7be903"
+}

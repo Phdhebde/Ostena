@@ -44,6 +44,7 @@ pub fn decode(data: &[u8]) {
             }
         }
     }
+    names(data);
 }
 
 /// The trusted keys of the harness: [`FUZZ_KEY`].
@@ -139,5 +140,21 @@ pub fn siem_check(data: &[u8]) {
         for finding in &report.findings {
             let _ = finding.to_string();
         }
+    }
+}
+
+/// Reads untrusted bytes as a directory of names (ADR-0036). Must never
+/// panic; what is read and written again opens the same references.
+pub fn names(data: &[u8]) {
+    let Ok(directory) = crate::names::Directory::read(data) else {
+        return;
+    };
+    let mut again = Vec::new();
+    if directory.write(&mut again).is_ok() {
+        let read = crate::names::Directory::read(&again[..]);
+        assert!(
+            read.is_ok_and(|d| d == directory),
+            "a directory written again is the same"
+        );
     }
 }

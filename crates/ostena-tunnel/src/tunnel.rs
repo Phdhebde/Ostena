@@ -23,7 +23,9 @@ use crate::error::TunnelError;
 use crate::ids::Uuid;
 use crate::limits::Limits;
 use crate::mux::{self, Side};
-use crate::transport::{ChannelRecv, ChannelSend, Conn, Transport, TransportMode};
+use crate::transport::{
+    ChannelRecv, ChannelSend, Conn, LocalRecv, LocalSend, Transport, TransportMode,
+};
 
 /// Application protocol of the tunnel (ALPN).
 pub const ALPN: &[u8] = b"ostena-tunnel/1";
@@ -43,10 +45,21 @@ pub struct Channel {
     pub send: ChannelSend,
     /// From the peer.
     pub recv: ChannelRecv,
-    _open: OpenChannel,
+    /// Absent from the memory channel of a held session: the one of the
+    /// tunnel counts.
+    _open: Option<OpenChannel>,
 }
 
 impl Channel {
+    /// Two ends in memory ([`crate::held`]).
+    pub(crate) fn local(send: LocalSend, recv: LocalRecv) -> Self {
+        Self {
+            send: ChannelSend::Local(send),
+            recv: ChannelRecv::Local(recv),
+            _open: None,
+        }
+    }
+
     /// Refuses the channel: both directions are reset with an error.
     pub fn refuse(mut self) {
         let _ = self.recv.stop(CLOSE_ERROR);
@@ -71,6 +84,14 @@ impl Drop for OpenChannel {
     }
 }
 
+/// Whether a peer of version `peer` knows a message of version `needed`.
+fn understood(needed: u16, peer: u16) -> Result<(), TunnelError> {
+    if needed > peer {
+        return Err(TunnelError::PeerTooOld { needed, peer });
+    }
+    Ok(())
+}
+
 #[derive(Debug)]
 struct Shared {
     conn: Conn,
@@ -81,6 +102,8 @@ struct Shared {
     muted: AtomicBool,
     /// Session channels not dropped yet.
     open_channels: AtomicUsize,
+    /// [`control::MESSAGES_VERSION`] of the peer.
+    peer_messages: u16,
 }
 
 impl Shared {
@@ -95,6 +118,7 @@ impl Shared {
     }
 
     async fn send<M: Message>(&self, message: &M) -> Result<(), TunnelError> {
+        understood(message.since(), self.peer_messages)?;
         let frame = control::encode(message)?;
         self.control
             .lock()
@@ -144,6 +168,7 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
         heartbeat: Duration,
         timeout: Duration,
         endpoint: Option<Endpoint>,
+        peer_messages: u16,
     ) -> Self {
         let shared = Arc::new(Shared {
             conn,
@@ -152,6 +177,7 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
             last_pong: Mutex::new(Instant::now()),
             muted: AtomicBool::new(false),
             open_channels: AtomicUsize::new(0),
+            peer_messages,
         });
         let (tx, inbox) = mpsc::channel(INBOX);
 
@@ -232,9 +258,17 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
     /// # Errors
     ///
     /// [`TunnelError::Protocol`] if it is too long,
+    /// [`TunnelError::PeerTooOld`] if the peer would not understand it
+    /// (nothing is sent, the tunnel stays),
     /// [`TunnelError::ConnectionLost`] if the tunnel is gone.
     pub async fn send(&self, message: &Out) -> Result<(), TunnelError> {
         self.shared.send(message).await
+    }
+
+    /// The version of the messages the peer knows
+    /// ([`control::MESSAGES_VERSION`]), 0 if it announced none.
+    pub fn peer_messages(&self) -> u16 {
+        self.shared.peer_messages
     }
 
     /// The next control message from the peer (heartbeats excluded); `None`
@@ -263,7 +297,7 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
         Ok(Channel {
             send,
             recv,
-            _open: OpenChannel::new(&self.shared),
+            _open: Some(OpenChannel::new(&self.shared)),
         })
     }
 
@@ -302,7 +336,7 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
             Channel {
                 send,
                 recv,
-                _open: OpenChannel::new(&self.shared),
+                _open: Some(OpenChannel::new(&self.shared)),
             },
         ))
     }
@@ -433,6 +467,9 @@ pub struct AgentConfig {
     pub limits: Limits,
     /// Hello content.
     pub hello: Hello,
+    /// The highest term of a core the agent knows (ADR-0041), 0 for none:
+    /// a core of a lower term refuses, and is refused.
+    pub known_term: u64,
 }
 
 /// What the core answered to the hello.
@@ -440,6 +477,8 @@ pub struct AgentConfig {
 pub struct HelloAck {
     /// Heartbeat interval used.
     pub heartbeat: Duration,
+    /// The term of the core (ADR-0041); `None` from an older core.
+    pub term: Option<u64>,
 }
 
 async fn dial_quic(config: &AgentConfig) -> Result<(Conn, Endpoint), TunnelError> {
@@ -533,6 +572,8 @@ pub async fn connect(config: &AgentConfig) -> Result<(AgentTunnel, HelloAck), Tu
         agent_version: config.hello.agent_version.clone(),
         gateway_group: config.hello.gateway_group.to_string(),
         config_fingerprint: config.hello.config_fingerprint.clone(),
+        term: Some(config.known_term),
+        messages: Some(control::MESSAGES_VERSION),
     };
     let hello = control::encode(&hello)?;
     let opened = async {
@@ -551,13 +592,27 @@ pub async fn connect(config: &AgentConfig) -> Result<(AgentTunnel, HelloAck), Tu
     };
     let answer = within(limits.handshake_timeout, "réponse au hello", async {
         match read_frame(&mut recv, MAX_MESSAGE).await {
-            Ok(frame) => control::decode::<CoreMessage>(&frame),
+            Ok(frame) => control::decode_opening::<CoreMessage>(&frame),
             Err(e) => Err(refused(e).await),
         }
     })
     .await;
-    let heartbeat_secs = match answer {
-        Ok(CoreMessage::HelloAck { heartbeat_secs, .. }) => heartbeat_secs,
+    let (heartbeat_secs, term, messages) = match answer {
+        // A core that knows the terms checks it too: never trusted to.
+        Ok(CoreMessage::HelloAck { term, .. }) if term.unwrap_or(0) < config.known_term => {
+            let e = TunnelError::StaleTerm {
+                own: term.unwrap_or(0),
+                known: config.known_term,
+            };
+            conn.close(CLOSE_ERROR, &e);
+            return Err(e);
+        }
+        Ok(CoreMessage::HelloAck {
+            heartbeat_secs,
+            term,
+            messages,
+            ..
+        }) => (heartbeat_secs, term, messages),
         Ok(_) => {
             let e = TunnelError::Protocol("réponse au hello inattendue".into());
             conn.close(CLOSE_ERROR, &e);
@@ -579,13 +634,15 @@ pub async fn connect(config: &AgentConfig) -> Result<(AgentTunnel, HelloAck), Tu
         heartbeat,
         limits.heartbeat_timeout,
         endpoint,
+        messages.unwrap_or(0),
     );
     tracing::info!(
         event = "tunnel.connected",
         core = %config.core,
-        transport = transport.as_str()
+        transport = transport.as_str(),
+        term
     );
-    Ok((tunnel, HelloAck { heartbeat }))
+    Ok((tunnel, HelloAck { heartbeat, term }))
 }
 
 /// How long `auto` waits for QUIC before it dials TCP in parallel.
@@ -595,10 +652,7 @@ pub const FALLBACK_AFTER: Duration = Duration::from_secs(1);
 /// peer, refused. A TLS refusal (certificate, group, suite, ALPN) would be
 /// the same over TCP.
 fn worth_tcp(error: &TunnelError) -> bool {
-    matches!(
-        error,
-        TunnelError::ConnectionLost(_) | TunnelError::Io(_) | TunnelError::Handshake(_)
-    )
+    error.is_path_failure()
 }
 
 fn fell_back(config: &AgentConfig, why: &str) {
@@ -682,6 +736,13 @@ pub struct Accepted {
     pub tunnel: CoreTunnel,
     /// What the agent announced.
     pub hello: Hello,
+    /// The highest term it knows (ADR-0041); `None` from an older agent,
+    /// which must not be sent one.
+    pub term: Option<u64>,
+    /// The version of the messages it announced
+    /// ([`control::MESSAGES_VERSION`]); `None` from an older agent, which
+    /// must not be sent one.
+    pub messages: Option<u16>,
     /// SHA-256 of the agent certificate: its identity in the registry.
     pub fingerprint: [u8; 32],
 }
@@ -922,7 +983,7 @@ async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelErro
     let hello = within(limits.handshake_timeout, "hello de l'agent", async {
         let (send, mut recv) = conn.accept_bi().await?;
         let frame = read_frame(&mut recv, MAX_MESSAGE).await?;
-        let hello = control::decode::<AgentMessage>(&frame)?;
+        let hello = control::decode_opening::<AgentMessage>(&frame)?;
         Ok((send, recv, hello))
     })
     .await;
@@ -937,6 +998,8 @@ async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelErro
         agent_version,
         gateway_group,
         config_fingerprint,
+        term,
+        messages,
         ..
     } = hello
     else {
@@ -959,10 +1022,26 @@ async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelErro
         limits.heartbeat_interval,
         limits.heartbeat_timeout,
         None,
+        messages.unwrap_or(0),
     );
     Ok(Accepted {
         tunnel,
         hello,
+        term,
+        messages,
         fingerprint,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recent_message_is_not_sent_to_an_older_peer() {
+        assert_eq!(understood(0, 0), Ok(()));
+        assert_eq!(understood(1, u16::MAX), Ok(()));
+        let refused = understood(2, 1).unwrap_err();
+        assert_eq!(refused, TunnelError::PeerTooOld { needed: 2, peer: 1 });
+    }
 }

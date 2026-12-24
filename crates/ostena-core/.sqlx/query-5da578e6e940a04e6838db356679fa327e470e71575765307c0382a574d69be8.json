@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT session_id::text AS \"session!\", segment AS \"segment!\",\n                          format AS \"format!\", sha256 AS \"sha256!\", size AS \"size!\",\n                          sealed_at AS \"sealed_at!\", wrapped_key AS \"wrapped_key!\",\n                          key_kid AS \"key_kid!\"\n                   FROM (SELECT session_id, segment, format, sha256, size, sealed_at,\n                                wrapped_key, key_kid, copied_to\n                         FROM session_transcript\n                         WHERE state <> 'recording' AND purged_at IS NULL\n                         UNION ALL\n                         SELECT s.session_id, s.segment, t.format, s.sha256, s.size, s.sealed_at,\n                                s.wrapped_key, s.key_kid, s.copied_to\n                         FROM transcript_segment s JOIN session_transcript t USING (session_id)\n                         WHERE t.purged_at IS NULL) f\n                   WHERE sha256 IS NOT NULL AND wrapped_key IS NOT NULL\n                     AND copied_to IS DISTINCT FROM $1\n                     AND (sealed_at, session_id, segment) > ($2, $3::text::uuid, $4)\n                   ORDER BY sealed_at, session_id, segment LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "segment!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "format!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "sha256!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "size!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "sealed_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "wrapped_key!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "key_kid!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8",
+        "Text",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5da578e6e940a04e6838db356679fa327e470e71575765307c0382a574d69be8"
+}

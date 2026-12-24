@@ -48,10 +48,14 @@
       "get": {
         "operationId": "health",
         "summary": "Le core répond.",
+        "description": "Pour un répartiteur de niveau 4 devant une paire de nœuds (ADR-0041) : le nœud passif refuse la connexion.",
         "security": [],
         "responses": {
           "204": {
-            "description": "Le core répond ; aucun corps."
+            "description": "Le core est actif ; aucun corps."
+          },
+          "503": {
+            "description": "Le core est actif mais n'ouvre rien : ses écritures attendent l'autre nœud de la paire ; aucun corps."
           }
         }
       }
@@ -463,13 +467,13 @@
       "get": {
         "operationId": "openGateway",
         "summary": "Ouvre la WebSocket de la passerelle navigateur pour un grant obtenu par POST /api/v1/access.",
-        "description": "Poignée de main WebSocket (RFC 6455) avec deux sous-protocoles : ostena-frame.v1 et ostena-grant.<grant> ; le grant ne passe jamais dans l'URL. Le core vérifie dans l'ordre : Origin, cookie de session, poignée de main et ostena-frame.v1, puis la signature ECDSA du grant et sa ligne (canal web, cette session de connexion, non expiré, jamais présenté), qu'il marque présentée de façon atomique (gateway.opened, accordant). L'agent ouvre alors la session ; la réponse 101 ne sélectionne que ostena-frame.v1. Chaque message WebSocket est une trame ostena-frame (binaire, 32 Kio au plus). Fermetures : 1000 (fin), 1002 (trame refusée, GTW-E005), 1003 (texte), 1008 (session révoquée), 1009 (trop grand), 4003 (navigateur trop lent, GTW-E004).",
+        "description": "Poignée de main WebSocket (RFC 6455) avec deux sous-protocoles : ostena-frame.v1 et ostena-grant.<grant> ; le grant ne passe jamais dans l'URL. Le core vérifie dans l'ordre : Origin, cookie de session, poignée de main et ostena-frame.v1, puis la signature ECDSA du grant et sa ligne (canal web, cette session de connexion, non expiré, jamais présenté), qu'il marque présentée de façon atomique (gateway.opened, accordant). L'agent ouvre alors la session ; la réponse 101 ne sélectionne que ostena-frame.v1. Chaque message WebSocket est une trame ostena-frame (binaire, 32 Kio au plus). Un troisième sous-protocole, ostena-ticket.<ticket>, annonce un ticket de reprise tiré par la page (256 bits en base64url). WebSocket perdue, la page reprend sa session avec ostena-frame.v1, ostena-resume.<ticket> et ostena-ticket.<suivant>, sans grant : usage unique, même session de connexion, droits décidés de nouveau (gateway.resumed, accordant) ; un refus arrive après le 101, dans la fermeture. Fermetures : 1000 (fin), 1002 (trame refusée, GTW-E005), 1003 (texte), 1008 (session révoquée), 1009 (trop grand), 4001 (la page quitte la liaison, pas la session), 4003 (navigateur trop lent, GTW-E004), 4004 (reprise refusée : GTW-E008, GTW-E009 ou un code POL), 4005 (reprise à réessayer : GTW-E003, GTW-E010).",
         "parameters": [
           {
             "name": "Sec-WebSocket-Protocol",
             "in": "header",
             "required": true,
-            "description": "ostena-frame.v1, ostena-grant.<grant>",
+            "description": "ostena-frame.v1, ostena-grant.<grant>, ostena-ticket.<ticket> ; ou, pour une reprise, ostena-frame.v1, ostena-resume.<ticket>, ostena-ticket.<suivant>",
             "schema": {
               "type": "string"
             }
@@ -1696,7 +1700,7 @@
       "get": {
         "operationId": "listAccessRequests",
         "summary": "Les demandes d'accès de l'utilisateur, les plus récentes d'abord (ADR-0031).",
-        "description": "100 au plus. Le portail la sonde en arrière-plan (en-tête x-ostena-background: 1) pour annoncer les décisions.",
+        "description": "100 au plus. Le portail la sonde en arrière-plan (en-tête x-ostena-background: 1) pour annoncer les décisions. Porte aussi les formats de numéro de ticket admis (ADR-0039), pour le formulaire.",
         "responses": {
           "200": {
             "description": "Les demandes.",
@@ -1716,7 +1720,7 @@
       "post": {
         "operationId": "createAccessRequest",
         "summary": "Demande un accès hors fenêtre ou hors droit.",
-        "description": "Admise si le point de décision refuserait au début demandé hors fenêtre (POL-E007) ou faute de règle (POL-E001) ; jamais contre une interdiction (POL-E002 : APR-E003). La demande expire après core.approval.request_ttl_secs (1 h par défaut) si personne ne décide. Événement `access_request.created` (motif : longueur et HMAC).",
+        "description": "Admise si le point de décision refuserait au début demandé hors fenêtre (POL-E007) ou faute de règle (POL-E001) ; jamais contre une interdiction (POL-E002 : APR-E003). Les fonctions sont vérifiées contre le protocole. Le nombre d'approbations exigé (une ou deux) est fixé ici, à la valeur la plus stricte qui s'applique au compte ; un numéro de ticket peut être exigé (APR-E013) et suit un des formats configurés (APR-E014) ; ADR-0039. La demande expire après core.approval.request_ttl_secs (1 h par défaut) si personne ne décide. Événement `access_request.created` (motif et ticket : longueur et HMAC).",
         "requestBody": {
           "required": true,
           "content": {
@@ -1804,7 +1808,7 @@
       "get": {
         "operationId": "listApprovals",
         "summary": "Les demandes en attente des autres utilisateurs, à décider.",
-        "description": "Jamais celles de l'appelant. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
+        "description": "Jamais celles de l'appelant, ni celles qu'il a déjà approuvées. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
         "x-ostena-role": "policy",
         "responses": {
           "200": {
@@ -1829,8 +1833,8 @@
     "/api/v1/approvals/{id}/approve": {
       "post": {
         "operationId": "approveAccessRequest",
-        "summary": "Approuve une demande : une règle d'autorisation pour sa plage.",
-        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base). Crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou approbation, durée demandée), liée à la demande ; une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_request.approved` : pas d'enregistrement, pas d'approbation.",
+        "summary": "Approuve une demande ; la dernière approbation exigée crée sa règle.",
+        "description": "Par une personne qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base), et une seule fois par personne (APR-E015). Quand deux approbations sont exigées (ADR-0039), la première laisse la demande en attente : événement accordant `access_request.approval_added`. La dernière compte les approbations des personnes encore actives et encore dotées du rôle, relit l'exigence (elle ne peut que monter), puis crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou dernière approbation, durée demandée), liée à la demande : événement accordant `access_request.approved`. Une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007), à chaque approbation. Pas d'enregistrement, pas d'approbation.",
         "x-ostena-role": "policy",
         "x-ostena-fresh-authentication": true,
         "parameters": [
@@ -1856,7 +1860,7 @@
         },
         "responses": {
           "204": {
-            "description": "Approuvée."
+            "description": "Approbation enregistrée ; l'état de la demande dit si elle était la dernière."
           },
           "400": {
             "$ref": "#/components/responses/ApprovalBad"
@@ -1883,7 +1887,7 @@
       "post": {
         "operationId": "denyAccessRequest",
         "summary": "Refuse une demande, avec un motif.",
-        "description": "Par un second compte qui tient le rôle policy, jamais le demandeur. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
+        "description": "Par une personne qui tient le rôle policy, jamais le demandeur. Un seul refus termine la demande, même déjà approuvée une fois, y compris par la même personne. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
         "x-ostena-role": "policy",
         "parameters": [
           {
@@ -1927,6 +1931,544 @@
           },
           "503": {
             "$ref": "#/components/responses/ApprovalUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/emergency-accesses": {
+      "get": {
+        "operationId": "listEmergencyAccesses",
+        "summary": "Les accès d'urgence de l'utilisateur (ADR-0039, section 11).",
+        "description": "100 au plus : d'abord ceux dont la revue reste à faire, puis les plus récents. Servie aussi quand core.approval.emergency n'est plus configuré : ce qui a été ouvert reste à revoir.",
+        "responses": {
+          "200": {
+            "description": "Les accès d'urgence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      },
+      "post": {
+        "operationId": "openEmergencyAccess",
+        "summary": "Ouvre tout de suite, sans approbateur, un accès qu'une règle prévoit en urgence.",
+        "description": "Admis si le point de décision refuserait maintenant hors fenêtre (POL-E007) et si une règle active qui couvre la personne et le compte porte `emergency_secs`. La durée et les fonctions sont celles de la règle, bornées par la configuration : le corps ne les choisit pas. Jamais contre une interdiction (EMG-E003). Exige une authentification de moins de 2 minutes pour un compte local, de moins de 5 minutes pour une session ouverte par une source d'identité (WEB-E007). Un numéro de ticket est facultatif ; le système de tickets, s'il est configuré, est interrogé 2 s au plus et sa réponse ne bloque jamais l'ouverture : elle est montrée au relecteur. Événement accordant et critique `emergency.opened`, envoyé au SIEM sans attendre son tour : pas d'enregistrement, pas d'accès. Toutes les sessions ouvertes ainsi sont enregistrées et marquées. Limité à 5 demandes, puis une toutes les 30 s.",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewEmergency"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Accès d'urgence ouvert.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/EmergencyBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/EmergencyRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/EmergencyUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/EmergencyConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/EmergencyLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/EmergencyUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/emergency-accesses/{id}/end": {
+      "post": {
+        "operationId": "endEmergencyAccess",
+        "summary": "Met fin à un accès d'urgence avant son terme.",
+        "description": "Par la personne qui l'a ouvert, ou par une personne qui tient le rôle policy. Les sessions ouvertes sont coupées. La revue reste à faire. Le corps est ignoré (`{}`). Événement `emergency.ended`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "L'accès d'urgence, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Accès terminé."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/EmergencyUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/EmergencyConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/EmergencyUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/emergency-reviews": {
+      "get": {
+        "operationId": "listEmergencyReviews",
+        "summary": "Les accès d'urgence des autres utilisateurs, à revoir.",
+        "description": "Jamais ceux de l'appelant. 100 au plus : d'abord ceux qui restent à revoir, puis les plus récents.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les accès d'urgence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmergencyList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/emergency-reviews/{id}": {
+      "post": {
+        "operationId": "reviewEmergencyAccess",
+        "summary": "Revoit un accès d'urgence terminé.",
+        "description": "Par une personne qui tient le rôle policy, jamais celle qui l'a ouvert (EMG-E010, contrainte en base), une seule fois. La note est obligatoire. Un verdict `not_justified` ne retire aucun droit : il est journalisé en échec, de gravité élevée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `emergency.reviewed` : pas d'enregistrement, pas de revue.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "L'accès d'urgence, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EmergencyReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Revue enregistrée."
+          },
+          "400": {
+            "$ref": "#/components/responses/EmergencyBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/EmergencyRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/EmergencyUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/EmergencyConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/EmergencyUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/accounts": {
+      "get": {
+        "operationId": "listVaultAccounts",
+        "summary": "Les comptes dont le secret est au coffre, et leur état (ADR-0038).",
+        "description": "256 au plus, par ressource puis compte. L'état vient du coffre à chaque appel : rotation, incident, affichage permis, jamais rien de la valeur. Si le coffre ne répond pas, les comptes sont listés sans état et `unavailable` porte le code.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les comptes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultAccountList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/requestable": {
+      "get": {
+        "operationId": "listRequestablePasswords",
+        "summary": "Les comptes dont l'utilisateur peut demander à voir le mot de passe.",
+        "description": "64 au plus : ceux qu'une règle lui ouvre en ce moment, dont le secret est au coffre et dont l'administrateur du coffre permet l'affichage. Vide si `core.vault.checkout` n'est pas activé.",
+        "responses": {
+          "200": {
+            "description": "Les comptes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequestableList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkouts": {
+      "get": {
+        "operationId": "listCheckouts",
+        "summary": "Les demandes de l'utilisateur pour voir un mot de passe (ADR-0038, section 13).",
+        "description": "100 au plus, la plus récente d'abord.",
+        "responses": {
+          "200": {
+            "description": "Les demandes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          }
+        }
+      },
+      "post": {
+        "operationId": "createCheckout",
+        "summary": "Demande à voir le mot de passe d'un compte du coffre.",
+        "description": "Admise si une règle ouvre le compte à la personne en ce moment et si aucune interdiction ne s'applique : la demande ne donne aucun droit nouveau. Les exigences d'approbation du compte valent ici aussi (ADR-0039 : deux personnes, ticket). Exige une authentification de moins de 5 minutes (WEB-E007). Une demande en cours par compte, 10 en tout. Limité à 10 demandes ou affichages, puis un toutes les 30 s. Événement `checkout.created`.",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewCheckout"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Demande créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/CheckoutLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkouts/{id}/cancel": {
+      "post": {
+        "operationId": "cancelCheckout",
+        "summary": "Retire une demande en cours de l'utilisateur.",
+        "description": "Avant ou après l'accord, tant que le mot de passe n'a pas été affiché. Événement `checkout.cancelled`.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Retirée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkouts/{id}/show": {
+      "post": {
+        "operationId": "showCheckout",
+        "summary": "Affiche le mot de passe d'une demande approuvée, une seule fois.",
+        "description": "La page fabrique une clé P-256 pour ce seul affichage et n'en donne que la moitié publique. Le core contrôle de nouveau la demande, le droit et les approbations, écrit l'événement accordant `checkout.ordered`, puis signe un ordre qui nomme cette clé ; le coffre chiffre le mot de passe pour elle. Le core relaie l'enveloppe sans pouvoir la lire, après l'événement accordant `checkout.shown`. Exige une authentification de moins de 2 minutes pour un compte local, de moins de 5 minutes pour une session ouverte par une source d'identité (WEB-E007). Le coffre change le mot de passe à `rotates_at`.",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShowCheckout"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'enveloppe, que seule la page sait ouvrir.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShownPassword"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/CheckoutLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkout-approvals": {
+      "get": {
+        "operationId": "listCheckoutApprovals",
+        "summary": "Les demandes des autres qui attendent une décision.",
+        "description": "Ni celles de l'utilisateur, ni celles qu'il a déjà approuvées.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les demandes en attente.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CheckoutList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkout-approvals/{id}/approve": {
+      "post": {
+        "operationId": "approveCheckout",
+        "summary": "Approuve la demande d'une autre personne.",
+        "description": "Jamais la sienne (CKO-E013, contrainte en base). La dernière approbation nécessaire rend l'affichage possible pendant une heure. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `checkout.approved` ou `checkout.approval_added`.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Approuvée."
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/checkout-approvals/{id}/deny": {
+      "post": {
+        "operationId": "denyCheckout",
+        "summary": "Refuse la demande d'une autre personne, avec un motif.",
+        "description": "Motif obligatoire (CKO-E016). Événement `checkout.denied`.",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Refusée."
+          },
+          "400": {
+            "$ref": "#/components/responses/CheckoutBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CheckoutRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/CheckoutUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/CheckoutConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
           }
         }
       }
@@ -1999,6 +2541,422 @@
           }
         }
       }
+    },
+    "/api/v1/reviews": {
+      "get": {
+        "operationId": "listReviews",
+        "summary": "Les campagnes de revue ouvertes que l'appelant décide.",
+        "description": "Campagnes ouvertes à toute personne qui tient le rôle policy, ou qui la nomment (ADR-0040, section 10). `undecided` ne compte pas les droits de l'appelant, qu'une autre personne décide. Le portail la sonde en arrière-plan.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les campagnes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/{id}/rights": {
+      "get": {
+        "operationId": "listReviewRights",
+        "summary": "Les droits d'une campagne encore à décider.",
+        "description": "Un droit est une règle d'autorisation (ou un droit direct) pour une personne. 200 au plus par page, dans un ordre stable, sans ceux de l'appelant ; `next` donne le paramètre `after` de la page suivante. Une campagne close, échue ou qui n'est pas à l'appelant répond RVW-E001.",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "`next` de la page précédente.",
+            "schema": {
+              "type": "string",
+              "minLength": 73,
+              "maxLength": 73
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Une page de droits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewedRights"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/{id}/confirm": {
+      "post": {
+        "operationId": "confirmReviewRights",
+        "summary": "Confirme des droits.",
+        "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Le droit reste tel quel et compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Un événement accordant `right.confirmed` par droit.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Confirmés."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ReviewRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/{id}/withdraw": {
+      "post": {
+        "operationId": "withdrawReviewRights",
+        "summary": "Retire des droits.",
+        "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Chaque droit est suspendu aussitôt pour sa seule personne, dont les sessions ouvertes se terminent ; un administrateur peut le rétablir. Un événement protecteur `right.suspended` par droit (origine review).",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Retirés."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ReviewRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews": {
+      "get": {
+        "operationId": "adminListReviews",
+        "summary": "Toutes les campagnes de revue.",
+        "description": "100 au plus, les plus récentes d'abord, closes comprises tant qu'elles sont conservées (core.retention.sessions_days).",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les campagnes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminOpenReview",
+        "summary": "Ouvre une campagne de revue des droits.",
+        "description": "La liste à confirmer est celle des accès en vigueur à l'instant de l'ouverture, reconstruite par l'historique des droits et figée. À l'échéance, un droit non confirmé est suspendu. Refusée sans relecteur possible pour chaque droit (RVW-E005), si un relecteur nommé ne convient pas (RVW-E006), sans droit à revoir (RVW-E009), si une campagne est ouverte sur le même périmètre (RVW-E010), au-delà de 200 000 droits ou de 10 campagnes ouvertes (RVW-E011), pour un groupe inconnu (RVW-E013). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.opened`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Ouverte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ReviewBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews/{id}/extend": {
+      "post": {
+        "operationId": "adminExtendReview",
+        "summary": "Repousse l'échéance d'une campagne.",
+        "description": "À 90 jours au plus de l'instant présent (RVW-E012). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.extended`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewExtension"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Repoussée."
+          },
+          "400": {
+            "$ref": "#/components/responses/ReviewBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews/{id}/cancel": {
+      "post": {
+        "operationId": "adminCancelReview",
+        "summary": "Annule une campagne.",
+        "description": "Aucun droit non décidé n'est suspendu ; ceux qu'un relecteur a retirés le restent. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.cancelled`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Annulée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/suspended-rights": {
+      "get": {
+        "operationId": "adminListSuspendedRights",
+        "summary": "Les droits suspendus et les droits inutilisés.",
+        "description": "Suspendus par un relecteur, à une échéance ou faute d'usage, les plus récents d'abord ; puis ceux signalés inutilisés depuis core.rights_review.dormant_after_days, encore en vigueur. 500 au plus de chaque, avec leur nombre.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les droits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuspendedRights"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/suspended-rights/restore": {
+      "post": {
+        "operationId": "adminRestoreRight",
+        "summary": "Rétablit un droit suspendu.",
+        "description": "Jamais le sien (RVW-E004). Le droit compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `right.restored`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RightRef"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Rétabli."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ReviewRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2062,7 +3020,7 @@
     },
     "responses": {
       "NoSession": {
-        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée ; WEB-E009 : second facteur exigé (session ouverte par une source fédérée).",
+        "description": "WEB-E001 : session absente, inconnue, expirée ou révoquée ; WEB-E007 : authentification de moins de 5 minutes exigée (2 minutes pour ouvrir un accès d'urgence ou afficher un mot de passe du coffre avec un compte local) ; WEB-E009 : second facteur exigé (session ouverte par une source fédérée).",
         "content": {
           "application/json": {
             "schema": {
@@ -2282,7 +3240,7 @@
         }
       },
       "ApprovalConflict": {
-        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole.",
+        "description": "APR-E004 : accès déjà autorisé ; APR-E007 : demande déjà décidée, expirée, annulée ou plage passée ; APR-E012 : une demande est déjà en attente pour ce compte et ce protocole ; APR-E015 : déjà approuvée par l'appelant, une autre personne doit approuver ; APR-E017 : le système de tickets ne connaît pas ce ticket pour cet accès.",
         "content": {
           "application/json": {
             "schema": {
@@ -2302,7 +3260,7 @@
         }
       },
       "ApprovalBad": {
-        "description": "WEB-E006 : corps invalide ; APR-E005 : début dans le passé ou à plus de 7 jours ; APR-E010 : refus sans motif.",
+        "description": "WEB-E006 : corps invalide ; APR-E005 : début dans le passé ou à plus de 7 jours ; APR-E010 : refus sans motif ; APR-E013 : numéro de ticket exigé ; APR-E014 : numéro de ticket hors des formats admis.",
         "content": {
           "application/json": {
             "schema": {
@@ -2322,7 +3280,167 @@
         }
       },
       "ApprovalUnavailable": {
-        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation).",
+        "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation) ; APR-E016 : ticket exigé, mais aucun format configuré ; APR-E018 : système de tickets injoignable ou réponse inattendue (rien n'est accordé).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyBad": {
+        "description": "WEB-E006 : corps invalide ; EMG-E009 : numéro de ticket hors des formats admis.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyRefused": {
+        "description": "EMG-E003 : une interdiction s'applique (POL-E002), l'urgence ne la lève pas ; EMG-E005 : aucune règle ne prévoit d'accès d'urgence, ou il n'est pas configuré ; EMG-E010 : personne ne revoit son propre accès ; EMG-E011 : rôle policy absent ou compte inactif.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyUnknown": {
+        "description": "EMG-E001 : accès d'urgence inconnu, ou que l'appelant ne peut pas voir ; EMG-E002 : compte ou ressource inconnu.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyConflict": {
+        "description": "EMG-E004 : accès déjà autorisé ; EMG-E008 : la revue d'un accès d'urgence précédent de la personne est en retard ; EMG-E012 : déjà revu ; EMG-E013 : encore ouvert, y mettre fin avant de le revoir ; EMG-E014 : déjà terminé.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyLimited": {
+        "description": "EMG-E006 : nombre d'accès d'urgence permis à la personne sur 24 heures atteint ; EMG-E007 : nombre permis à tous atteint ; AUTH-E002 : demandes trop rapprochées (une toutes les 30 s après les 5 premières).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "EmergencyUnavailable": {
+        "description": "EMG-E015 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'accès).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutBad": {
+        "description": "WEB-E006 : corps invalide ; CKO-E008 : numéro de ticket hors des formats admis ; CKO-E009 : ticket exigé ; CKO-E016 : un refus demande un motif ; CKO-E020 : clé de la page invalide.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutRefused": {
+        "description": "CKO-E001 : affichage non activé sur ce core ; CKO-E003 : une interdiction s'applique (POL-E002) ; CKO-E004 : aucune règle n'ouvre ce compte à la personne en ce moment ; CKO-E010 : ticket refusé par le système de tickets ; CKO-E013 : personne n'approuve sa propre demande ; CKO-E014, WEB-E004 : rôle policy absent ou compte inactif ; WEB-E011 : reconnexion par la source d'identité.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutUnknown": {
+        "description": "CKO-E002 : compte ou ressource inconnu ; CKO-E012 : demande inconnue, ou que l'appelant ne peut pas voir.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutConflict": {
+        "description": "CKO-E005 : le secret du compte n'est pas au coffre ; CKO-E006 : une demande est déjà en cours ; CKO-E015 : demande déjà décidée, annulée ou expirée ; CKO-E017 : déjà approuvée par cette personne ; CKO-E018 : demande non approuvée, expirée ou déjà utilisée ; CKO-E019 : il manque des approbations valables. Refus du coffre : VLT-E001 (scellé), VLT-E005 (aucune fiche), VLT-E006 (plafond par heure), VLT-E007 (déjà affiché, ou coffre à peine descellé), VLT-E010 (mot de passe en changement ou déjà vu par quelqu'un), VLT-E035 (affichage non permis pour cette fiche).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutLimited": {
+        "description": "CKO-E007 : trop de demandes en cours ; AUTH-E002 : demandes trop rapprochées (une toutes les 30 s après les 10 premières).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "CheckoutUnavailable": {
+        "description": "CKO-E011 : système de tickets injoignable ; CKO-E021 : coffre injoignable ; CKO-E022 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'affichage).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewBad": {
+        "description": "Corps refusé (WEB-E001, WEB-E002), relecteur nommé inconnu, désactivé ou sans le rôle policy (RVW-E006), échéance trop lointaine (RVW-E012).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewRefused": {
+        "description": "Rôle absent ou authentification trop ancienne (WEB-E006, WEB-E007), l'appelant n'est pas relecteur (RVW-E003), ou le droit est le sien (RVW-E004).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewUnknown": {
+        "description": "Campagne inconnue (RVW-E001), droit absent de la campagne ou non suspendu (RVW-E002), groupe inconnu (RVW-E013).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewConflict": {
+        "description": "Aucun relecteur possible (RVW-E005), campagne terminée ou échue (RVW-E007), droit déjà décidé (RVW-E008), rien à revoir (RVW-E009), périmètre déjà en revue (RVW-E010), trop de droits ou de campagnes (RVW-E011).",
         "content": {
           "application/json": {
             "schema": {
@@ -3423,6 +4541,11 @@
           "window_closed": {
             "type": "boolean",
             "description": "Une règle l'autorise, hors de sa fenêtre maintenant (POL-E007, ADR-0031) : rien ne s'ouvre, l'utilisateur peut faire une demande d'accès (POST /api/v1/access-requests). Absent si faux."
+          },
+          "emergency_secs": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Hors de sa fenêtre, l'utilisateur peut l'ouvrir tout de suite en urgence, pour cette durée au plus (POST /api/v1/emergency-accesses, ADR-0039). Absent si la règle ne le prévoit pas."
           }
         },
         "examples": [
@@ -3444,10 +4567,19 @@
             "max_session_secs": 0,
             "valid_until": 1800086400,
             "window_closed": true
+          },
+          {
+            "protocol": "ssh",
+            "browser": true,
+            "max_session_secs": 0,
+            "valid_until": 1800086400,
+            "window_closed": true,
+            "emergency_secs": 3600
           }
         ],
         "x-ostena-optional": [
-          "window_closed"
+          "window_closed",
+          "emergency_secs"
         ]
       },
       "CatalogItem": {
@@ -3619,7 +4751,8 @@
         ],
         "x-ostena-optional": [
           "user",
-          "display_name"
+          "display_name",
+          "emergency"
         ],
         "properties": {
           "id": {
@@ -3677,6 +4810,10 @@
           },
           "display_name": {
             "$ref": "#/components/schemas/DisplayName"
+          },
+          "emergency": {
+            "type": "boolean",
+            "description": "Ouverte sous un accès d'urgence, sans approbateur (ADR-0039). Absent si faux."
           }
         },
         "examples": [
@@ -3713,6 +4850,18 @@
             "end": "closed",
             "recording": "sealed",
             "user": "alice"
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "web",
+            "opened_at": 1800000000,
+            "closed_at": null,
+            "end": null,
+            "recording": "recording",
+            "emergency": true
           }
         ]
       },
@@ -4808,17 +5957,23 @@
           },
           "functions": {
             "type": "array",
-            "maxItems": 4,
+            "maxItems": 6,
             "uniqueItems": true,
             "items": {
               "enum": [
                 "transfer",
                 "port-forwarding",
                 "agent-forwarding",
-                "x11-forwarding"
+                "x11-forwarding",
+                "clipboard-to-target",
+                "clipboard-from-target",
+                "drive-redirection",
+                "upload",
+                "download",
+                "write"
               ]
             },
-            "description": "Fonctions au-delà du terminal et des commandes ; aucune par défaut."
+            "description": "Fonctions au-delà du terminal, des commandes, du bureau et de la lecture d'une application web ; aucune par défaut. Selon le protocole : ssh, transfer, port-forwarding, agent-forwarding, x11-forwarding ; rdp, clipboard-to-target, clipboard-from-target, et drive-redirection avec transfer, upload ou download (l'un ne va pas sans l'autre) ; vnc, clipboard-to-target, clipboard-from-target ; web, upload, download, write."
           },
           "starts_at": {
             "type": "integer",
@@ -4836,6 +5991,9 @@
             "minLength": 10,
             "maxLength": 500,
             "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
           }
         },
         "examples": [
@@ -4851,16 +6009,30 @@
             "account": "adm",
             "protocol": "rdp",
             "functions": [
+              "clipboard-to-target",
+              "drive-redirection",
               "transfer"
             ],
             "starts_at": 1800000000,
             "duration_secs": 7200,
-            "reason": "Mise à jour planifiée, changement CHG-1234"
+            "reason": "Mise à jour planifiée du serveur de paie",
+            "ticket": "CHG-1234"
           }
         ],
         "x-ostena-optional": [
           "functions",
-          "starts_at"
+          "starts_at",
+          "ticket"
+        ]
+      },
+      "Ticket": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 64,
+        "pattern": "^[A-Za-z0-9._:/-]{1,64}$",
+        "description": "Numéro de ticket (ADR-0039).",
+        "examples": [
+          "INC0012345"
         ]
       },
       "RequestBasis": {
@@ -4885,6 +6057,39 @@
           "pending"
         ]
       },
+      "RequestApproval": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "approver",
+          "approved_at",
+          "reason"
+        ],
+        "properties": {
+          "approver": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "approved_at": {
+            "type": "integer",
+            "description": "Secondes Unix."
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Mot laissé par l'approbateur."
+          }
+        },
+        "examples": [
+          {
+            "approver": "bob",
+            "approved_at": 1800000060,
+            "reason": null
+          }
+        ],
+        "description": "Une approbation d'une demande (ADR-0039)."
+      },
       "AccessRequestItem": {
         "type": "object",
         "additionalProperties": false,
@@ -4906,10 +6111,13 @@
           "decided_at",
           "decision_reason",
           "valid_from",
-          "valid_until"
+          "valid_until",
+          "approvals_required",
+          "approvals"
         ],
         "x-ostena-optional": [
-          "display_name"
+          "display_name",
+          "ticket"
         ],
         "properties": {
           "id": {
@@ -4970,7 +6178,7 @@
                 "type": "null"
               }
             ],
-            "description": "Approbateur ou auteur du refus."
+            "description": "Dernier approbateur, ou auteur du refus."
           },
           "decided_at": {
             "type": [
@@ -5002,6 +6210,23 @@
           },
           "display_name": {
             "$ref": "#/components/schemas/DisplayName"
+          },
+          "approvals_required": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "Approbations exigées, par des personnes différentes : fixées à la création, elles ne peuvent que monter."
+          },
+          "approvals": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/RequestApproval"
+            },
+            "description": "Approbations données, les plus anciennes d'abord. Tant que la demande est en attente, seulement celles qui comptent encore (approbateur actif, rôle policy)."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
           }
         },
         "examples": [
@@ -5023,7 +6248,15 @@
             "decided_at": 1800000120,
             "decision_reason": null,
             "valid_from": 1800000120,
-            "valid_until": 1800003720
+            "valid_until": 1800003720,
+            "approvals_required": 1,
+            "approvals": [
+              {
+                "approver": "bob",
+                "approved_at": 1800000120,
+                "reason": null
+              }
+            ]
           },
           {
             "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
@@ -5043,7 +6276,9 @@
             "decided_at": null,
             "decision_reason": null,
             "valid_from": null,
-            "valid_until": null
+            "valid_until": null,
+            "approvals_required": 1,
+            "approvals": []
           },
           {
             "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
@@ -5063,7 +6298,38 @@
             "decided_at": 1800000300,
             "decision_reason": "Aucun incident ouvert sur ce serveur",
             "valid_from": null,
-            "valid_until": null
+            "valid_until": null,
+            "approvals_required": 1,
+            "approvals": []
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "functions": [],
+            "starts_at": null,
+            "duration_secs": 3600,
+            "reason": "Incident 4242 : redémarrage du service de paie",
+            "basis": "no_rule",
+            "state": "pending",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "decided_by": null,
+            "decided_at": null,
+            "decision_reason": null,
+            "valid_from": null,
+            "valid_until": null,
+            "approvals_required": 2,
+            "approvals": [
+              {
+                "approver": "bob",
+                "approved_at": 1800000060,
+                "reason": "Vu avec l'astreinte"
+              }
+            ],
+            "ticket": "INC0012345"
           }
         ]
       },
@@ -5080,6 +6346,16 @@
             "items": {
               "$ref": "#/components/schemas/AccessRequestItem"
             }
+          },
+          "ticket_formats": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64
+            },
+            "description": "Formats de numéro de ticket admis (core.approval.ticket_formats), sur les demandes de l'utilisateur ; absent : aucune demande ne porte de ticket. # : un chiffre ; @ : une lettre ; * : une lettre ou un chiffre ; {n} et {m,n} répètent ; le reste est littéral."
           }
         },
         "examples": [
@@ -5103,13 +6379,28 @@
                 "decided_at": 1800000120,
                 "decision_reason": null,
                 "valid_from": 1800000120,
-                "valid_until": 1800003720
+                "valid_until": 1800003720,
+                "approvals_required": 1,
+                "approvals": [
+                  {
+                    "approver": "bob",
+                    "approved_at": 1800000120,
+                    "reason": null
+                  }
+                ]
               }
             ]
           },
           {
-            "requests": []
+            "requests": [],
+            "ticket_formats": [
+              "INC#{7}",
+              "CHG-#{1,8}"
+            ]
           }
+        ],
+        "x-ostena-optional": [
+          "ticket_formats"
         ]
       },
       "RequestDecision": {
@@ -5134,6 +6425,966 @@
         ],
         "x-ostena-optional": [
           "reason"
+        ]
+      },
+      "NewEmergency": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "protocol",
+          "reason"
+        ],
+        "x-ostena-optional": [
+          "ticket"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté"
+          },
+          {
+            "resource": "win-lab01",
+            "account": "adm",
+            "protocol": "rdp",
+            "reason": "Contrôleur de domaine injoignable",
+            "ticket": "INC0012345"
+          }
+        ]
+      },
+      "TicketCheck": {
+        "enum": [
+          "none",
+          "unchecked",
+          "valid",
+          "refused",
+          "unavailable"
+        ],
+        "description": "Ce que le système de tickets a dit à l'ouverture : pas de ticket ; ticket non vérifié (aucun système configuré) ; reconnu ; refusé ; système injoignable.",
+        "examples": [
+          "none",
+          "unchecked",
+          "valid",
+          "refused",
+          "unavailable"
+        ]
+      },
+      "Verdict": {
+        "enum": [
+          "justified",
+          "not_justified"
+        ],
+        "description": "Avis du relecteur.",
+        "examples": [
+          "justified",
+          "not_justified"
+        ]
+      },
+      "EmergencyState": {
+        "enum": [
+          "active",
+          "to_review",
+          "reviewed"
+        ],
+        "description": "Utilisable ; terminé et à revoir ; revu.",
+        "examples": [
+          "active",
+          "to_review",
+          "reviewed"
+        ]
+      },
+      "EmergencyReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "verdict",
+          "note"
+        ],
+        "properties": {
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Ce qui a été vérifié, toujours exigé."
+          }
+        },
+        "examples": [
+          {
+            "verdict": "not_justified",
+            "note": "Aucune panne ce jour-là d'après la supervision"
+          }
+        ]
+      },
+      "EmergencyReviewed": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "by",
+          "at",
+          "verdict",
+          "note"
+        ],
+        "properties": {
+          "by": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "at": {
+            "type": "integer",
+            "description": "Instant de la revue."
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/Verdict"
+          },
+          "note": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          }
+        },
+        "examples": [
+          {
+            "by": "bob",
+            "at": 1800010000,
+            "verdict": "justified",
+            "note": "Enregistrement relu, panne confirmée"
+          }
+        ]
+      },
+      "EmergencyItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "user",
+          "resource",
+          "account",
+          "protocol",
+          "reason",
+          "ticket_check",
+          "state",
+          "opened_at",
+          "until",
+          "sessions",
+          "review_due_at",
+          "overdue"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "ticket",
+          "ended_by",
+          "review"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          "ticket_check": {
+            "$ref": "#/components/schemas/TicketCheck"
+          },
+          "state": {
+            "$ref": "#/components/schemas/EmergencyState"
+          },
+          "opened_at": {
+            "type": "integer",
+            "description": "Ouverture, secondes Unix."
+          },
+          "until": {
+            "type": "integer",
+            "description": "Fin de l'accès : les sessions sont coupées au plus tard alors."
+          },
+          "ended_by": {
+            "$ref": "#/components/schemas/Username",
+            "description": "Qui y a mis fin avant son terme."
+          },
+          "sessions": {
+            "type": "integer",
+            "description": "Sessions ouvertes sous cet accès.",
+            "minimum": 0
+          },
+          "review_due_at": {
+            "type": "integer",
+            "description": "Échéance de la revue."
+          },
+          "overdue": {
+            "type": "boolean",
+            "description": "La revue est en retard : l'accès n'est jamais clos sans elle, et la personne ne peut plus en ouvrir."
+          },
+          "review": {
+            "$ref": "#/components/schemas/EmergencyReviewed"
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté",
+            "ticket": "INC0012345",
+            "ticket_check": "unavailable",
+            "state": "active",
+            "opened_at": 1800000000,
+            "until": 1800003600,
+            "sessions": 1,
+            "review_due_at": 1800262800,
+            "overdue": false
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté",
+            "ticket": "INC0012345",
+            "ticket_check": "unavailable",
+            "state": "to_review",
+            "opened_at": 1800000000,
+            "until": 1800001200,
+            "sessions": 1,
+            "review_due_at": 1800262800,
+            "overdue": true,
+            "display_name": "Serveur de paie",
+            "ended_by": "bob"
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "reason": "Panne du stockage, service de paie arrêté",
+            "ticket_check": "none",
+            "state": "reviewed",
+            "opened_at": 1800000000,
+            "until": 1800003600,
+            "sessions": 1,
+            "review_due_at": 1800262800,
+            "overdue": false,
+            "review": {
+              "by": "bob",
+              "at": 1800010000,
+              "verdict": "justified",
+              "note": "Enregistrement relu, panne confirmée"
+            }
+          }
+        ]
+      },
+      "NewCheckout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "reason"
+        ],
+        "x-ostena-optional": [
+          "ticket"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500,
+            "description": "Motif : 10 à 500 caractères sans les blancs aux extrémités, sans caractère de contrôle sauf le saut de ligne."
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion"
+          },
+          {
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "ticket": "INC0012345"
+          }
+        ],
+        "description": "Une demande pour voir le mot de passe d'un compte du coffre."
+      },
+      "CheckoutState": {
+        "type": "string",
+        "enum": [
+          "pending",
+          "approved",
+          "denied",
+          "cancelled",
+          "expired",
+          "shown"
+        ],
+        "description": "approved : affichable une fois avant expires_at ; expired : ni décidée ni utilisée à temps.",
+        "examples": [
+          "pending",
+          "approved",
+          "denied",
+          "cancelled",
+          "expired",
+          "shown"
+        ]
+      },
+      "CheckoutItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "requester",
+          "resource",
+          "account",
+          "reason",
+          "state",
+          "created_at",
+          "expires_at",
+          "approvals_required",
+          "approvals"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "ticket",
+          "denied_by",
+          "denial_reason",
+          "shown_at",
+          "rotates_at"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "requester": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/Ticket"
+          },
+          "state": {
+            "$ref": "#/components/schemas/CheckoutState"
+          },
+          "created_at": {
+            "type": "integer",
+            "description": "Secondes Unix."
+          },
+          "expires_at": {
+            "type": "integer",
+            "description": "À décider avant, puis, une fois approuvée, à afficher avant."
+          },
+          "approvals_required": {
+            "type": "integer",
+            "description": "Approbations de personnes différentes nécessaires.",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "approvals": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/RequestApproval"
+            }
+          },
+          "denied_by": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "denial_reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 500
+          },
+          "shown_at": {
+            "type": "integer",
+            "description": "Affichage, secondes Unix."
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Changement du mot de passe par le coffre, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "state": "pending",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "approvals_required": 1,
+            "approvals": []
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "state": "denied",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "approvals_required": 1,
+            "approvals": [],
+            "display_name": "Serveur de paie",
+            "ticket": "INC0012345",
+            "denied_by": "bob",
+            "denial_reason": "Le portail suffit pour cela"
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "requester": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "reason": "Console du boîtier, hors du bastion",
+            "state": "shown",
+            "created_at": 1800000000,
+            "expires_at": 1800003600,
+            "approvals_required": 1,
+            "approvals": [
+              {
+                "approver": "bob",
+                "approved_at": 1800000060,
+                "reason": null
+              }
+            ],
+            "shown_at": 1800000120,
+            "rotates_at": 1800001020
+          }
+        ],
+        "description": "Une demande pour voir un mot de passe du coffre."
+      },
+      "CheckoutList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "checkouts"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "description": "`core.vault.checkout` : des mots de passe peuvent être affichés."
+          },
+          "checkouts": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/CheckoutItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "enabled": true,
+            "checkouts": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "requester": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "reason": "Console du boîtier, hors du bastion",
+                "state": "pending",
+                "created_at": 1800000000,
+                "expires_at": 1800003600,
+                "approvals_required": 1,
+                "approvals": []
+              }
+            ]
+          },
+          {
+            "enabled": false,
+            "checkouts": []
+          }
+        ],
+        "description": "Des demandes."
+      },
+      "RequestableAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account",
+          "approvals_required",
+          "ticket_required",
+          "shown_for_mins"
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "approvals_required": {
+            "type": "integer",
+            "description": "Approbations nécessaires.",
+            "minimum": 1,
+            "maximum": 2
+          },
+          "ticket_required": {
+            "type": "boolean"
+          },
+          "shown_for_mins": {
+            "type": "integer",
+            "description": "Le coffre change le mot de passe ce nombre de minutes après l'affichage."
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "display_name": "Serveur de paie",
+            "account": "root",
+            "approvals_required": 1,
+            "ticket_required": false,
+            "shown_for_mins": 15
+          }
+        ],
+        "description": "Un compte dont l'utilisateur peut demander à voir le mot de passe."
+      },
+      "RequestableList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "available",
+          "accounts"
+        ],
+        "x-ostena-optional": [
+          "ticket_formats"
+        ],
+        "properties": {
+          "available": {
+            "type": "boolean",
+            "description": "Le coffre a répondu ; sinon `accounts` est vide."
+          },
+          "accounts": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/RequestableAccount"
+            }
+          },
+          "ticket_formats": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "type": "string"
+            },
+            "description": "Formats admis des numéros de ticket."
+          }
+        },
+        "examples": [
+          {
+            "available": true,
+            "accounts": [
+              {
+                "resource": "srv-lab01",
+                "display_name": "Serveur de paie",
+                "account": "root",
+                "approvals_required": 1,
+                "ticket_required": false,
+                "shown_for_mins": 15
+              }
+            ],
+            "ticket_formats": [
+              "INC#{7}"
+            ]
+          },
+          {
+            "available": false,
+            "accounts": []
+          }
+        ],
+        "description": "Les comptes que l'utilisateur peut demander."
+      },
+      "ShowCheckout": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "public_key"
+        ],
+        "properties": {
+          "public_key": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{87}$",
+            "description": "Point P-256 non compressé (65 octets) en base64url, fabriqué par la page pour ce seul affichage."
+          }
+        },
+        "examples": [
+          {
+            "public_key": "BGsX0fLhLEJH-Lzm5WOkQPJ3A32BLeszoPShOUXYmMKWT-NC4v4af5uO5-tKfA-eFivOM1drMV7Oy7ZAaDe_UfU"
+          }
+        ],
+        "description": "La clé de la page."
+      },
+      "ShownPassword": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "secret",
+          "version",
+          "rotates_at",
+          "envelope"
+        ],
+        "properties": {
+          "secret": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "version": {
+            "type": "integer",
+            "description": "Version affichée.",
+            "minimum": 1
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Changement du mot de passe, secondes Unix."
+          },
+          "envelope": {
+            "type": "string",
+            "description": "base64url : suite 0x0002, point éphémère P-256, 512 octets chiffrés, étiquette AES-256-GCM (ADR-0038, section 13). Le core ne peut pas la lire."
+          }
+        },
+        "examples": [
+          {
+            "secret": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "version": 3,
+            "rotates_at": 1800001020,
+            "envelope": "AAIEXL7Z7zPY"
+          }
+        ],
+        "description": "Le mot de passe, chiffré par le coffre pour la page."
+      },
+      "VaultAccountStatus": {
+        "type": "string",
+        "enum": [
+          "absent",
+          "altered",
+          "ready",
+          "rotating",
+          "incident"
+        ],
+        "description": "absent : aucune fiche en service ; altered : la fiche ne s'authentifie pas ; incident : la cible refuse les mots de passe connus.",
+        "examples": [
+          "absent",
+          "altered",
+          "ready",
+          "rotating",
+          "incident"
+        ]
+      },
+      "VaultAccountState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "certificate",
+          "rotation",
+          "failures"
+        ],
+        "x-ostena-optional": [
+          "changed_at",
+          "every_days",
+          "shown_for_mins",
+          "rotates_at"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/VaultAccountStatus"
+          },
+          "certificate": {
+            "type": "boolean",
+            "description": "Certificats SSH, sans mot de passe."
+          },
+          "rotation": {
+            "type": "boolean",
+            "description": "Le coffre change lui-même ce mot de passe."
+          },
+          "changed_at": {
+            "type": "integer",
+            "description": "Dernier changement, secondes Unix."
+          },
+          "every_days": {
+            "type": "integer",
+            "description": "Âge du changement, jours."
+          },
+          "failures": {
+            "type": "integer",
+            "description": "Échecs de suite de la rotation.",
+            "minimum": 0
+          },
+          "shown_for_mins": {
+            "type": "integer",
+            "description": "Affichage permis, changé après ce nombre de minutes."
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Vu par une personne : changement prévu, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "status": "ready",
+            "certificate": false,
+            "rotation": true,
+            "failures": 0,
+            "changed_at": 1799000000,
+            "every_days": 30,
+            "shown_for_mins": 15,
+            "rotates_at": 1800001020
+          },
+          {
+            "status": "incident",
+            "certificate": false,
+            "rotation": true,
+            "failures": 4
+          }
+        ],
+        "description": "Ce que le coffre dit d'un compte, jamais rien de la valeur."
+      },
+      "VaultAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "account"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "state"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string"
+          },
+          "state": {
+            "$ref": "#/components/schemas/VaultAccountState"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-lab01",
+            "display_name": "Serveur de paie",
+            "account": "root",
+            "state": {
+              "status": "ready",
+              "certificate": false,
+              "rotation": true,
+              "failures": 0,
+              "changed_at": 1799000000,
+              "every_days": 30,
+              "shown_for_mins": 15,
+              "rotates_at": 1800001020
+            }
+          },
+          {
+            "resource": "srv-lab02",
+            "account": "svc"
+          }
+        ],
+        "description": "Un compte dont le secret est au coffre."
+      },
+      "VaultAccountList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "configured",
+          "accounts",
+          "truncated"
+        ],
+        "x-ostena-optional": [
+          "unavailable"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Ce core a un coffre."
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Code de l'erreur si le coffre n'a pas répondu."
+          },
+          "accounts": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "$ref": "#/components/schemas/VaultAccount"
+            }
+          },
+          "truncated": {
+            "type": "boolean"
+          }
+        },
+        "examples": [
+          {
+            "configured": true,
+            "accounts": [
+              {
+                "resource": "srv-lab01",
+                "display_name": "Serveur de paie",
+                "account": "root",
+                "state": {
+                  "status": "ready",
+                  "certificate": false,
+                  "rotation": true,
+                  "failures": 0,
+                  "changed_at": 1799000000,
+                  "every_days": 30,
+                  "shown_for_mins": 15,
+                  "rotates_at": 1800001020
+                }
+              },
+              {
+                "resource": "srv-lab02",
+                "account": "svc"
+              }
+            ],
+            "truncated": false
+          },
+          {
+            "configured": true,
+            "unavailable": "CKO-E021",
+            "accounts": [
+              {
+                "resource": "srv-lab02",
+                "account": "svc"
+              }
+            ],
+            "truncated": false
+          },
+          {
+            "configured": false,
+            "accounts": [],
+            "truncated": false
+          }
+        ],
+        "description": "Les comptes du coffre."
+      },
+      "EmergencyList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "accesses"
+        ],
+        "properties": {
+          "accesses": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/EmergencyItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "accesses": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "user": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "reason": "Panne du stockage, service de paie arrêté",
+                "ticket": "INC0012345",
+                "ticket_check": "unavailable",
+                "state": "active",
+                "opened_at": 1800000000,
+                "until": 1800003600,
+                "sessions": 1,
+                "review_due_at": 1800262800,
+                "overdue": false
+              }
+            ]
+          },
+          {
+            "accesses": []
+          }
         ]
       },
       "ScheduleItem": {
@@ -5208,6 +7459,686 @@
                 ]
               }
             ]
+          }
+        ]
+      },
+      "NewReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une campagne à ouvrir.",
+        "required": [
+          "duration_days"
+        ],
+        "properties": {
+          "account_group": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Seulement les règles qui atteignent un compte de ce groupe ; chacune est revue en entier."
+          },
+          "user_group": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Seulement les droits des membres de ce groupe d'utilisateurs."
+          },
+          "duration_days": {
+            "type": "integer",
+            "minimum": 7,
+            "maximum": 90,
+            "description": "Jours pour répondre."
+          },
+          "reviewers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Relecteurs nommés, actifs et porteurs du rôle policy ; absent : toute personne qui le tient."
+          }
+        },
+        "examples": [
+          {
+            "duration_days": 30
+          },
+          {
+            "account_group": "production",
+            "duration_days": 14,
+            "reviewers": [
+              "bob",
+              "carol"
+            ]
+          }
+        ],
+        "x-ostena-optional": [
+          "account_group",
+          "user_group",
+          "reviewers"
+        ]
+      },
+      "ReviewExtension": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "days"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90,
+            "description": "Jours ajoutés à l'échéance."
+          }
+        },
+        "examples": [
+          {
+            "days": 7
+          }
+        ]
+      },
+      "RightRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit d'une personne : l'unité de la revue.",
+        "required": [
+          "user_id",
+          "right"
+        ],
+        "properties": {
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+            "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+          }
+        ]
+      },
+      "ReviewDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les droits décidés, tous ou aucun.",
+        "required": [
+          "rights"
+        ],
+        "properties": {
+          "rights": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/RightRef"
+            }
+          }
+        },
+        "examples": [
+          {
+            "rights": [
+              {
+                "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+              }
+            ]
+          }
+        ]
+      },
+      "ReviewState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "expiring",
+          "closed",
+          "cancelled"
+        ],
+        "description": "open : les relecteurs décident ; expiring : échéance passée, suspensions en cours ; closed : terminée ; cancelled : annulée.",
+        "examples": [
+          "open"
+        ]
+      },
+      "ReviewItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une campagne de revue.",
+        "required": [
+          "id",
+          "schedule",
+          "account_group",
+          "user_group",
+          "state",
+          "opened_at",
+          "deadline_at",
+          "postponed",
+          "closed_at",
+          "reviewers",
+          "rights",
+          "undecided",
+          "confirmed",
+          "withdrawn",
+          "expired"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Campagne périodique de la configuration qui l'a ouverte."
+          },
+          "account_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Périmètre : un groupe de comptes."
+          },
+          "user_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Périmètre : un groupe d'utilisateurs."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewState"
+          },
+          "opened_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instant dont les accès sont revus, secondes Unix."
+          },
+          "deadline_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, secondes Unix."
+          },
+          "postponed": {
+            "type": "boolean",
+            "description": "L'échéance a été repoussée, faute de réponses."
+          },
+          "closed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Fin, secondes Unix."
+          },
+          "reviewers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string"
+            },
+            "description": "Relecteurs nommés ; vide : toute personne qui tient le rôle policy."
+          },
+          "rights": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Droits à confirmer."
+          },
+          "undecided": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pas encore décidés ; pour un relecteur, sans les siens."
+          },
+          "confirmed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Confirmés."
+          },
+          "withdrawn": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Retirés par un relecteur."
+          },
+          "expired": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Suspendus à l'échéance."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "schedule": "annuelle",
+            "account_group": null,
+            "user_group": null,
+            "state": "open",
+            "opened_at": 1800000000,
+            "deadline_at": 1802592000,
+            "postponed": false,
+            "closed_at": null,
+            "reviewers": [],
+            "rights": 42,
+            "undecided": 12,
+            "confirmed": 28,
+            "withdrawn": 2,
+            "expired": 0
+          }
+        ]
+      },
+      "ReviewList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reviews"
+        ],
+        "properties": {
+          "reviews": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/ReviewItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "reviews": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "schedule": "annuelle",
+                "account_group": null,
+                "user_group": null,
+                "state": "open",
+                "opened_at": 1800000000,
+                "deadline_at": 1802592000,
+                "postponed": false,
+                "closed_at": null,
+                "reviewers": [],
+                "rights": 42,
+                "undecided": 12,
+                "confirmed": 28,
+                "withdrawn": 2,
+                "expired": 0
+              }
+            ]
+          },
+          {
+            "reviews": []
+          }
+        ]
+      },
+      "ReviewedRight": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit, pour qui en décide.",
+        "required": [
+          "user_id",
+          "user",
+          "display_name",
+          "right",
+          "user_group",
+          "target",
+          "target_group",
+          "protocols",
+          "functions",
+          "schedule",
+          "valid_until",
+          "last_used_at",
+          "dormant"
+        ],
+        "properties": {
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Groupe d'utilisateurs qui le donne ; null : donné à la personne."
+          },
+          "target": {
+            "type": "string",
+            "description": "compte@ressource, ou le groupe de comptes."
+          },
+          "target_group": {
+            "type": "boolean",
+            "description": "target est un groupe de comptes."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fenêtre horaire."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin du droit, secondes Unix."
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Jour de la dernière session ouverte sous ce droit, à 0 h UTC, secondes Unix."
+          },
+          "dormant": {
+            "type": "boolean",
+            "description": "Signalé inutilisé depuis longtemps."
+          }
+        },
+        "examples": [
+          {
+            "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+            "user": "alice",
+            "display_name": "Alice Martin",
+            "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+            "user_group": "exploitation",
+            "target": "production",
+            "target_group": true,
+            "protocols": [
+              "ssh"
+            ],
+            "functions": [
+              "transfer"
+            ],
+            "schedule": null,
+            "valid_until": 1820000000,
+            "last_used_at": 1799971200,
+            "dormant": false
+          }
+        ]
+      },
+      "ReviewedRights": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rights",
+          "next"
+        ],
+        "properties": {
+          "rights": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/ReviewedRight"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Paramètre after de la page suivante ; null : dernière page."
+          }
+        },
+        "examples": [
+          {
+            "rights": [
+              {
+                "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                "user": "alice",
+                "display_name": "Alice Martin",
+                "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+                "user_group": "exploitation",
+                "target": "production",
+                "target_group": true,
+                "protocols": [
+                  "ssh"
+                ],
+                "functions": [
+                  "transfer"
+                ],
+                "schedule": null,
+                "valid_until": 1820000000,
+                "last_used_at": 1799971200,
+                "dormant": false
+              }
+            ],
+            "next": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f.9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+          },
+          {
+            "rights": [],
+            "next": null
+          }
+        ]
+      },
+      "SuspensionOrigin": {
+        "type": "string",
+        "enum": [
+          "review",
+          "expiry",
+          "dormant"
+        ],
+        "description": "review : retiré par un relecteur ; expiry : non confirmé à l'échéance ; dormant : inutilisé.",
+        "examples": [
+          "expiry"
+        ]
+      },
+      "SuspendedRight": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit suspendu pour une personne.",
+        "required": [
+          "right",
+          "origin",
+          "review",
+          "suspended_at"
+        ],
+        "properties": {
+          "right": {
+            "$ref": "#/components/schemas/ReviewedRight"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/SuspensionOrigin"
+          },
+          "review": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "La campagne, tant qu'elle est conservée."
+          },
+          "suspended_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Suspension, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "right": {
+              "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+              "user": "alice",
+              "display_name": "Alice Martin",
+              "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+              "user_group": "exploitation",
+              "target": "production",
+              "target_group": true,
+              "protocols": [
+                "ssh"
+              ],
+              "functions": [
+                "transfer"
+              ],
+              "schedule": null,
+              "valid_until": 1820000000,
+              "last_used_at": 1799971200,
+              "dormant": false
+            },
+            "origin": "expiry",
+            "review": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "suspended_at": 1802592060
+          }
+        ]
+      },
+      "DormantRight": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit signalé inutilisé, encore en vigueur.",
+        "required": [
+          "right",
+          "flagged_at",
+          "suspended_from"
+        ],
+        "properties": {
+          "right": {
+            "$ref": "#/components/schemas/ReviewedRight"
+          },
+          "flagged_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Signalement, secondes Unix."
+          },
+          "suspended_from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Suspension au plus tôt, si core.rights_review.suspend_after_days est réglé, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "right": {
+              "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+              "user": "alice",
+              "display_name": "Alice Martin",
+              "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+              "user_group": "exploitation",
+              "target": "production",
+              "target_group": true,
+              "protocols": [
+                "ssh"
+              ],
+              "functions": [
+                "transfer"
+              ],
+              "schedule": null,
+              "valid_until": 1820000000,
+              "last_used_at": null,
+              "dormant": true
+            },
+            "flagged_at": 1800000000,
+            "suspended_from": null
+          }
+        ]
+      },
+      "SuspendedRights": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "suspended",
+          "suspended_total",
+          "dormant",
+          "dormant_total"
+        ],
+        "properties": {
+          "suspended": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/SuspendedRight"
+            }
+          },
+          "suspended_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Droits suspendus en tout."
+          },
+          "dormant": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/DormantRight"
+            }
+          },
+          "dormant_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Droits signalés en tout."
+          }
+        },
+        "examples": [
+          {
+            "suspended": [
+              {
+                "right": {
+                  "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                  "user": "alice",
+                  "display_name": "Alice Martin",
+                  "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+                  "user_group": "exploitation",
+                  "target": "production",
+                  "target_group": true,
+                  "protocols": [
+                    "ssh"
+                  ],
+                  "functions": [
+                    "transfer"
+                  ],
+                  "schedule": null,
+                  "valid_until": 1820000000,
+                  "last_used_at": 1799971200,
+                  "dormant": false
+                },
+                "origin": "expiry",
+                "review": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "suspended_at": 1802592060
+              }
+            ],
+            "suspended_total": 1,
+            "dormant": [
+              {
+                "right": {
+                  "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                  "user": "alice",
+                  "display_name": "Alice Martin",
+                  "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+                  "user_group": "exploitation",
+                  "target": "production",
+                  "target_group": true,
+                  "protocols": [
+                    "ssh"
+                  ],
+                  "functions": [
+                    "transfer"
+                  ],
+                  "schedule": null,
+                  "valid_until": 1820000000,
+                  "last_used_at": null,
+                  "dormant": true
+                },
+                "flagged_at": 1800000000,
+                "suspended_from": null
+              }
+            ],
+            "dormant_total": 1
           }
         ]
       }

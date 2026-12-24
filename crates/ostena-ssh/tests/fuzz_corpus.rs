@@ -81,3 +81,39 @@ fn certificate_seeds_from_ssh_keygen_parse() {
         }
     }
 }
+
+/// A certificate of the vault for one session on a target;
+/// `OSTENA_WRITE_CORPUS=1` writes it again.
+#[test]
+fn the_seed_of_a_target_certificate_passes_its_checks() {
+    use ostena_crypto::p256::SigningKey;
+    use ostena_grant::Rights;
+    use ostena_ssh::target_cert::{self, Session, Source};
+
+    const NOW: u64 = 1_800_000_000;
+    let path = corpus().join("../ssh_certificate/seed-target.bin");
+    if std::env::var_os("OSTENA_WRITE_CORPUS").is_some() {
+        let (key, _) = SigningKey::generate().expect("key");
+        let (authority, _) = SigningKey::generate().expect("key");
+        let session = Session {
+            key: &key.verifying_key(),
+            account: "root",
+            jti: [0x5a; 16],
+            rights: Rights::SSH_PORT_FORWARDING,
+            now: NOW,
+        };
+        let from = ["10.20.0.11", "fd00::/64"].map(|s| Source::parse(s).expect("source"));
+        let issued = target_cert::issue(&session, &from, &authority).expect("certificate");
+        std::fs::write(&path, issued.blob).expect("written");
+    }
+    let data = std::fs::read(&path).expect("seed");
+    let parsed = ostena_ssh::cert::parse(&data).expect("seed parses");
+    let session = Session {
+        key: &parsed.public,
+        account: "root",
+        jti: [0x5a; 16],
+        rights: Rights::SSH_PORT_FORWARDING,
+        now: NOW,
+    };
+    target_cert::check(&data, &session).expect("seed is a target certificate");
+}

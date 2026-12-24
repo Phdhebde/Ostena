@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT state, opened_at, deadline_at FROM review_campaign\n         WHERE id = $1::text::uuid FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "deadline_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "deadline_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "3f540ca2c91b7f10d74bb82ff6ddfa4a93c5854185046c98b9abd69c375d7c87"
+}

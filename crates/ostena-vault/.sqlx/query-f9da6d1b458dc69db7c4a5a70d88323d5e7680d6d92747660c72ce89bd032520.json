@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT public FROM audit_signing_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "audit_signing_key",
+            "name": "public"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f9da6d1b458dc69db7c4a5a70d88323d5e7680d6d92747660c72ce89bd032520"
+}

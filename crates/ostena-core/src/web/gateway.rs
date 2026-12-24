@@ -11,14 +11,24 @@
 //! full, the core stops reading the tunnel stream and the flow control of
 //! the stream slows the agent down. A browser that reads nothing for the
 //! stall delay is closed (`GTW-E004`, close code 4003).
+//!
+//! A session whose page gave a ticket goes on over another WebSocket
+//! ([`super::resume`]): the core then **resets** the stream of the agent
+//! when the connection is lost, and finishes it when the session is over;
+//! the agent holds the first one, and ends the second
+//! ([`ostena_tunnel::held`]). The first frame of each direction of a
+//! resumed WebSocket is a `Resume`, which tells the core where the sequence
+//! of the browser goes on.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::time::Duration;
 
+use ostena_frame::resume::read_resume;
 use ostena_frame::{Direction, FrameType, HEADER_LEN, Header, Payload, Receiver, decode_message};
 use ostena_tunnel::browser::{self, Answer};
+use ostena_tunnel::held::DETACHED;
 use ostena_tunnel::{Channel, ChannelRecv, ChannelSend, CoreTunnel, StreamClass, Uuid};
 use ostena_ws::{CloseCode, Event, Opcode, Parser};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -29,6 +39,23 @@ pub const FRAME_PROTOCOL: &str = "ostena-frame.v1";
 
 /// Prefix of the sub-protocol that carries the grant (never the URL).
 pub const GRANT_PREFIX: &str = "ostena-grant.";
+
+/// Prefix of the sub-protocol that carries the ticket of the page, for the
+/// next connection of its session.
+pub const TICKET_PREFIX: &str = "ostena-ticket.";
+
+/// Prefix of the sub-protocol that carries the ticket used up now, in place
+/// of the grant.
+pub const RESUME_PREFIX: &str = "ostena-resume.";
+
+/// Close code of the page that gives a connection up to open another one.
+pub const LEAVING: CloseCode = CloseCode(4001);
+
+/// Close code of a resumption refused: the session is over for this page.
+pub const REFUSED: CloseCode = CloseCode(4004);
+
+/// Close code of a resumption to be tried again a moment later.
+pub const RETRY: CloseCode = CloseCode(4005);
 
 /// Frames waiting for the browser, per session.
 pub const TO_BROWSER_QUEUE: usize = 64;
@@ -98,6 +125,20 @@ pub struct GatewayStream {
     /// Web (ADR-0030): the label of the public origin, the number of
     /// origins and the first allowed path prefix.
     pub site: Option<(String, usize, Option<String>)>,
+    /// How the stream starts and ends.
+    pub continuity: Continuity,
+}
+
+/// Whether a session can go on over another connection, and whether this
+/// one already follows another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Continuity {
+    /// The session ends with its connection.
+    Single,
+    /// The first connection of a session that can be resumed.
+    First,
+    /// A resumption.
+    Resumed,
 }
 
 /// How the agent answered a browser stream.
@@ -109,8 +150,9 @@ pub enum Opening {
     Refused(String),
 }
 
-/// Opens a browser stream to the agent of `tunnel` and presents `grant`
-/// (the stream is identified by `jti` in the tunnel header).
+/// Opens a browser stream to the agent of `tunnel` and asks for `opening`,
+/// a grant presented or a session resumed (the stream is identified by
+/// `jti` in the tunnel header).
 ///
 /// # Errors
 ///
@@ -118,12 +160,12 @@ pub enum Opening {
 pub async fn open_stream(
     tunnel: &CoreTunnel,
     jti: Uuid,
-    grant: &str,
+    opening: &browser::Opening,
 ) -> Result<Opening, ostena_tunnel::TunnelError> {
     let mut channel = tunnel.open_channel(jti, StreamClass::Interactive).await?;
     channel
         .send
-        .write_all(&browser::encode_open(grant)?)
+        .write_all(&opening.encode()?)
         .await
         .map_err(|e| ostena_tunnel::TunnelError::ConnectionLost(e.to_string()))?;
     Ok(match browser::read_answer(&mut channel.recv).await? {
@@ -155,14 +197,68 @@ enum Out {
 /// Why one side of the relay ended: reason, code, close code.
 type Ending = (&'static str, Option<&'static str>, CloseCode);
 
+/// The sending half of the browser stream: finished if the session is over
+/// (`over`), reset if it can go on over another connection, whatever ends
+/// the relay, the stop of the core included.
+struct ToAgent<'a> {
+    send: ChannelSend,
+    over: &'a AtomicBool,
+}
+
+impl Drop for ToAgent<'_> {
+    fn drop(&mut self) {
+        if self.over.load(Ordering::SeqCst) {
+            let _ = self.send.finish();
+        } else {
+            let _ = self.send.reset(DETACHED);
+        }
+    }
+}
+
+/// What the two directions share.
+struct Learnt {
+    /// The version the agent chose (its `HelloAck`, or its `Resume`), 0
+    /// before: the frames of the browser carry it once negotiated.
+    version: AtomicU8,
+    /// Number of the next frame of the browser, on a resumed session.
+    next: AtomicU64,
+    /// The session is over: it is not to be held.
+    over: AtomicBool,
+    resumed: bool,
+}
+
+/// Answers a resumption that cannot be: the page only sees a WebSocket
+/// that opens, then this close code and `reason`.
+pub async fn refuse<IO: AsyncRead + AsyncWrite>(io: IO, code: CloseCode, reason: &str) {
+    let (mut reader, mut writer) = tokio::io::split(io);
+    let mut buf = Vec::new();
+    ostena_ws::frame::encode_close(code, reason, &mut buf);
+    let _ = tokio::time::timeout(Duration::from_secs(5), async {
+        writer.write_all(&buf).await?;
+        writer.flush().await?;
+        // Its close in answer: the connection must not be reset before the
+        // browser has read ours.
+        let mut rest = [0u8; 512];
+        while reader.read(&mut rest).await? > 0 {
+            if rest[0] & 0x0f == 8 {
+                break;
+            }
+        }
+        std::io::Result::Ok(())
+    })
+    .await;
+}
+
 /// Relays the WebSocket `io` and the browser stream `channel` until one
 /// side ends, the login session is revoked (`cut`) or the browser stalls
-/// for `stall`. `touch` is called on each frame from the browser.
+/// for `stall`. `touch` is called on each frame of the user, not on those
+/// the page sends by itself.
 pub async fn relay<IO>(
     io: IO,
     channel: Channel,
     mut cut: watch::Receiver<bool>,
     stall: Duration,
+    continuity: Continuity,
     touch: impl Fn() + Send,
 ) -> Relayed
 where
@@ -171,13 +267,20 @@ where
     let (reader, writer) = tokio::io::split(io);
     let Channel { send, recv, .. } = channel;
     let counts = (AtomicU64::new(0), AtomicU64::new(0));
-    // The version the agent chose (its HelloAck), 0 before: the frames of
-    // the browser carry it once negotiated.
-    let negotiated = AtomicU8::new(0);
+    let learnt = Learnt {
+        version: AtomicU8::new(0),
+        next: AtomicU64::new(0),
+        over: AtomicBool::new(continuity == Continuity::Single),
+        resumed: continuity == Continuity::Resumed,
+    };
+    let send = ToAgent {
+        send,
+        over: &learnt.over,
+    };
     let (tx, rx) = mpsc::channel(TO_BROWSER_QUEUE);
     let writing = write_loop(writer, rx, stall);
-    let up = uplink(reader, send, tx.clone(), (&counts.0, &negotiated), touch);
-    let down = downlink(recv, tx.clone(), (&counts.1, &negotiated));
+    let up = uplink(reader, send, tx.clone(), (&counts.0, &learnt), touch);
+    let down = downlink(recv, tx.clone(), (&counts.1, &learnt));
     tokio::pin!(writing, up, down);
     let (mut up_done, mut down_done) = (false, false);
     let mut ending: Option<Ending> = None;
@@ -198,11 +301,15 @@ where
                 if changed.is_err() || *cut.borrow() {
                     let end = ("session de connexion révoquée", Some("WEB-E001"), CloseCode::POLICY);
                     ending = Some(end);
+                    learnt.over.store(true, Ordering::SeqCst);
                     let _ = tx.try_send(Out::Close(end.2, end.0));
                 }
             }
         }
     };
+    if stalled {
+        learnt.over.store(true, Ordering::SeqCst);
+    }
     let (reason, code, _) = if stalled {
         ("navigateur trop lent", Some("GTW-E004"), STALLED)
     } else {
@@ -263,19 +370,21 @@ async fn write_loop<W: AsyncWrite>(
 /// in sequence, then written to the stream (whose flow control applies).
 async fn uplink<R: AsyncRead>(
     reader: R,
-    mut send: ChannelSend,
+    mut to: ToAgent<'_>,
     tx: mpsc::Sender<Out>,
-    (relayed, negotiated): (&AtomicU64, &AtomicU8),
+    (relayed, learnt): (&AtomicU64, &Learnt),
     touch: impl Fn(),
 ) -> Ending {
     tokio::pin!(reader);
     let mut parser = Parser::default();
     let mut frames = Receiver::default();
     let mut buf = vec![0u8; READ_BUFFER];
+    // The `Resume` of the browser, outside of its sequence.
+    let mut joined = !learnt.resumed;
     loop {
         let n = match reader.read(&mut buf).await {
+            // Without a word: the session may go on elsewhere.
             Ok(0) | Err(_) => {
-                let _ = send.finish();
                 return (
                     "WebSocket coupée par le navigateur",
                     None,
@@ -289,7 +398,7 @@ async fn uplink<R: AsyncRead>(
             let (used, event) = match parser.parse(input) {
                 Ok(parsed) => parsed,
                 Err(e) => {
-                    let _ = send.finish();
+                    learnt.over.store(true, Ordering::SeqCst);
                     return (
                         "message WebSocket invalide",
                         Some("GTW-E005"),
@@ -304,20 +413,37 @@ async fn uplink<R: AsyncRead>(
             match event {
                 None | Some(Event::Pong(_)) => {}
                 Some(Event::Binary(message)) => {
-                    if frames.version().is_none() {
-                        let version = negotiated.load(Ordering::Acquire);
+                    if joined && frames.version().is_none() {
+                        let version = learnt.version.load(Ordering::Acquire);
                         if version != 0 {
                             frames.set_version(version);
+                            frames.resume_at(if learnt.resumed {
+                                learnt.next.load(Ordering::Acquire)
+                            } else {
+                                frames.next_sequence()
+                            });
                         }
                     }
-                    let checked = decode_message(message, Direction::ToGateway)
-                        .and_then(|frame| frames.accept(&frame));
-                    if checked.is_err() {
-                        let _ = send.finish();
+                    let checked = if joined {
+                        decode_message(message, Direction::ToGateway).and_then(|frame| {
+                            frames.accept(&frame)?;
+                            Ok(frame.header.frame_type)
+                        })
+                    } else {
+                        joined = true;
+                        read_resume(message, Direction::ToGateway).map(|_| FrameType::Resume)
+                    };
+                    let Ok(kind) = checked else {
+                        learnt.over.store(true, Ordering::SeqCst);
                         return ("trame refusée", Some("GTW-E005"), CloseCode::PROTOCOL);
+                    };
+                    if !matches!(
+                        kind,
+                        FrameType::Ping | FrameType::Pong | FrameType::Ack | FrameType::Resume
+                    ) {
+                        touch();
                     }
-                    touch();
-                    if send.write_all(message).await.is_err() {
+                    if to.send.write_all(message).await.is_err() {
                         return ("flux de l'agent perdu", None, CloseCode::GOING_AWAY);
                     }
                     relayed.fetch_add(message.len() as u64, Ordering::Relaxed);
@@ -325,13 +451,17 @@ async fn uplink<R: AsyncRead>(
                 Some(Event::Ping(data)) => {
                     let _ = tx.try_send(Out::Pong(data.to_vec()));
                 }
-                Some(Event::Close(_)) => {
-                    let _ = send.finish();
-                    return (
-                        "WebSocket fermée par le navigateur",
-                        None,
-                        CloseCode::NORMAL,
-                    );
+                Some(Event::Close(why)) => {
+                    // The page left, or gives this connection up.
+                    // The answer has the same code: 1000 is the end of the
+                    // session for the page.
+                    let code = if why.is_some_and(|(code, _)| code == LEAVING) {
+                        LEAVING
+                    } else {
+                        learnt.over.store(true, Ordering::SeqCst);
+                        CloseCode::NORMAL
+                    };
+                    return ("WebSocket fermée par le navigateur", None, code);
                 }
             }
         }
@@ -343,18 +473,23 @@ async fn uplink<R: AsyncRead>(
 async fn downlink(
     mut recv: ChannelRecv,
     tx: mpsc::Sender<Out>,
-    (relayed, negotiated): (&AtomicU64, &AtomicU8),
+    (relayed, learnt): (&AtomicU64, &Learnt),
 ) -> Ending {
+    let refused = || {
+        learnt.over.store(true, Ordering::SeqCst);
+        (
+            "trame de l'agent refusée",
+            Some("GTW-E005"),
+            CloseCode::INTERNAL,
+        )
+    };
+    let mut joined = !learnt.resumed;
     let mut pending: Vec<u8> = Vec::with_capacity(READ_BUFFER);
     let mut buf = vec![0u8; READ_BUFFER];
     loop {
         while pending.len() >= HEADER_LEN {
             let Ok(header) = Header::parse(&pending, Direction::ToBrowser) else {
-                return (
-                    "trame de l'agent refusée",
-                    Some("GTW-E005"),
-                    CloseCode::INTERNAL,
-                );
+                return refused();
             };
             let end = HEADER_LEN + usize::from(header.length);
             if pending.len() < end {
@@ -363,11 +498,20 @@ async fn downlink(
             let rest = pending.split_off(end);
             let frame = std::mem::replace(&mut pending, rest);
             // Known before the browser can answer it.
-            if header.frame_type == FrameType::HelloAck
+            if !joined {
+                let Ok((version, highest)) = read_resume(&frame, Direction::ToBrowser) else {
+                    return refused();
+                };
+                learnt
+                    .next
+                    .store(highest.saturating_add(1), Ordering::Release);
+                learnt.version.store(version, Ordering::Release);
+                joined = true;
+            } else if header.frame_type == FrameType::HelloAck
                 && let Ok(decoded) = decode_message(&frame, Direction::ToBrowser)
                 && let Payload::HelloAck { version, .. } = decoded.payload
             {
-                negotiated.store(version, Ordering::Release);
+                learnt.version.store(version, Ordering::Release);
             }
             relayed.fetch_add(frame.len() as u64, Ordering::Relaxed);
             if tx.send(Out::Frame(frame)).await.is_err() {
@@ -377,6 +521,7 @@ async fn downlink(
         match recv.read(&mut buf).await {
             Ok(Some(n)) => pending.extend_from_slice(&buf[..n]),
             Ok(None) if pending.is_empty() => {
+                learnt.over.store(true, Ordering::SeqCst);
                 return ("session terminée par l'agent", None, CloseCode::NORMAL);
             }
             Ok(None) => {

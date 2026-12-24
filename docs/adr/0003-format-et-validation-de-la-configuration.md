@@ -24,6 +24,16 @@
 - **Révisé** : 2026-12-22 — `CFG-W002`, et `accounts_days` de `[core.retention]` sous `CFG-V012` (ADR-0033, § 7)
 - **Révisé** : 2026-12-07 — `CFG-P035`, enregistrements en clair faute de `core.ssh.recording_key` (ADR-0035)
 - **Révisé** : 2026-12-08 — `CFG-P036` retiré : l'écran des sessions VNC est enregistré (ADR-0029, section 10, PR 6d2) ; le code n'est pas réattribué
+- **Révisé** : 2026-12-23 — `CFG-V028` et `CFG-P037`, section `[vault]` du coffre-fort ; `CFG-V013` et `CFG-P014` s'y appliquent aussi (ADR-0038, PR 7a)
+- **Révisé** : 2026-12-23 — `CFG-V029` et `CFG-P039`, section `[pair]` du relais entre deux nœuds core (ADR-0041, PR 12a) ; `CFG-P038` reste réservé par l'ADR-0038
+- **Révisé** : 2026-12-24 — `CFG-V029` et `CFG-P039` couvrent `[pair.witness]` et `[witness]`, la machine témoin d'une paire (ADR-0041, PR 12d)
+- **Révisé** : 2026-12-24 — `CFG-V030`, section `[core.scim]` (ADR-0040, section 9)
+- **Révisé** : 2026-12-24 — `CFG-P040`, sections `[core.approval.emergency]` et `[core.approval.ticket_webhook]`, dont les bornes relèvent de `CFG-V012` (ADR-0039, sections 11 et 12)
+- **Révisé** : 2026-12-24 — `CFG-V028` couvre `vault.listen`, `[core.vault]` et `[agent.vault]` (ADR-0038, PR 8)
+- **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.limits]` et `agent.vault.via` (ADR-0038, PR 9a)
+- **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.rotation]` et `[vault.scope]` ; `CFG-P021` s'applique aussi à `vault.rotation.directory_tls_min_version` (ADR-0038, PR 11)
+- **Révisé** : 2026-12-24 — bornes de `[core.rights_review]` sous `CFG-V012` (ADR-0040, section 10)
+- **Révisé** : 2026-12-24 — `core.audit.siem_names` ; avec `siem_pseudonym_key`, refusé sous `CFG-V012` (ADR-0036)
 
 ## Contexte
 
@@ -67,14 +77,14 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P005` | production | journaux ou audit envoyés en clair (syslog UDP/TCP) vers une autre machine |
 | `CFG-P006` | production | fichier de configuration ou son dossier modifiable par un autre compte que root ou le compte du service |
 | `CFG-V006` | cohérence | `agent.gateway_group` n'est pas un UUID |
-| `CFG-V007` | cohérence | `agent.core_address` ou `agent.enrollment_address` invalide (hôte:port attendu ; l'adresse d'enrôlement vaut par défaut l'hôte du core sur le port 8444) |
+| `CFG-V007` | cohérence | adresse du core invalide (hôte:port attendu) : `agent.core_address` seul, ou `agent.core_addresses` (1 à 4, sans doublon), jamais les deux ; `agent.enrollment_address`, ou `agent.enrollment_addresses` (une par adresse du core). L'adresse d'enrôlement vaut par défaut l'hôte de chaque core sur le port 8444 |
 | `CFG-V008` | cohérence | chemin de l'agent non absolu |
 | `CFG-V009` | cohérence | délai d'arrêt (1 à 300 s) ou nombre de threads (1 à 64) hors bornes |
 | `CFG-V010` | cohérence | déclaration d'infrastructure invalide, ou composants Ostena placés dans `agent.scope.infrastructure` au lieu de `[[agent.infrastructure]]` |
 | `CFG-P007` | production | pas de CA dédiée au certificat du core (`agent.tls_core_ca`) |
 | `CFG-P008` | production | clé privée de l'agent lisible ou modifiable par un autre compte que le service ou les administrateurs ; de même pour les clés SSH de `[agent.ssh]` (`host_key`, `target_key`) dès qu'elles existent |
 | `CFG-P009` | production | dossier du journal anti-rejeu modifiable par un autre compte |
-| `CFG-P010` | production | nom d'infrastructure impossible à résoudre au démarrage de l'agent (vérifié avant le lien avec le core ; rafraîchi toutes les 5 minutes, un échec garde les adresses précédentes) |
+| `CFG-P010` | production | nom d'infrastructure, ou d'une adresse de `agent.core_addresses`, impossible à résoudre au démarrage de l'agent (vérifié avant le lien avec le core ; rafraîchi toutes les 5 minutes, un échec garde les adresses précédentes) |
 | `CFG-V011` | cohérence | point de contrôle local de l'agent invalide |
 | `CFG-V012` | cohérence | section `[core]` : valeur hors bornes (validité des certificats d'agent et des certificats d'hôte SSH 1 à 90 jours, threads 1 à 64, pool 1 à 64, délai de connexion 1 à 60 s, port nul) ou adresse d'enrôlement égale à celle du tunnel |
 | `CFG-V013` | cohérence | nom de base, rôle (`user`, `migration_user`) ou hôte PostgreSQL invalide (minuscules, chiffres et `_`, 63 octets au plus), ou rôle de connexion qui reprend un rôle de groupe du schéma (`ostena_owner`, `ostena_app` ; ADR-0011) |
@@ -88,7 +98,7 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P015` | production, **écart accepté** | TOTP HMAC-SHA-1 (`core.login.totp_algorithm = "sha1"`, la valeur par défaut) : jamais refusé, journalisé (`config.waiver`) et écrit dans l'audit (`config.waiver`) à chaque démarrage, sans échéance (ADR-0009) ; `"sha256"` le supprime |
 | `CFG-P016` | production | `core.ssh.transcripts_dir` accessible au-delà du compte du service : il doit appartenir à root ou au compte du service, sans aucun droit pour le groupe ni les autres (0700) ; tant qu'il n'existe pas, son parent ne doit être modifiable que par eux (ADR-0016) |
 
-| `CFG-V018` | cohérence | section `[agent.sessions]` (ADR-0018) : valeur hors bornes (`max_sessions` 1 à 1 024, `max_sessions_per_user` et `max_sessions_per_target` 1 à 256, `idle_timeout_secs` 0 ou 60 à 86 400, `end_warning_secs` 0 à 300, ADR-0031) |
+| `CFG-V018` | cohérence | section `[agent.sessions]` (ADR-0018) : valeur hors bornes (`max_sessions` 1 à 1 024, `max_sessions_per_user` et `max_sessions_per_target` 1 à 256, `idle_timeout_secs` 0 ou 60 à 86 400, `end_warning_secs` 0 à 300, ADR-0031, `desktop_grace_secs` 0 à 300, ADR-0041) |
 | `CFG-P017` | production | `agent.sessions.idle_timeout_secs = 0` : sessions jamais coupées pour inactivité (ADR-0018) |
 | `CFG-V019` | cohérence | section `[core.web]` (ADR-0020) : section `[core.login]` absente, adresse égale à celle de `ostena login`, du tunnel ou de l'enrôlement, `origin` qui n'est pas une origine exacte `https://<hôte>[:<port>]` en minuscules, valeur hors bornes (`session_max_hours` 1 à 8, `idle_minutes` 5 à 60, `max_connections` 1 à 4096, `connections_per_source` 1 à 256) |
 | `CFG-P018` | production | `core.web.bind_source = false` : la session du portail n'est plus liée à sa source (ADR-0020) |
@@ -117,6 +127,12 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P034` | production | `[core.retention]` absente : aucune durée de conservation choisie pour les enregistrements, les sessions et la chaîne d'audit (ADR-0033, décision du mainteneur du projet du 2026-12-07). En développement, durées courtes (7 jours, 30 pour la chaîne), journalisées. Les bornes des quatre durées (`recordings_days` et `sessions_days` de 1 à 1095, `audit_days` de 30 à 3650 et au moins ces deux-là, `accounts_days` de 1 à 3650) relèvent de `CFG-V012` |
 | `CFG-P035` | production | `[core.ssh]` sans `recording_key` : les enregistrements (transcripts SSH, enregistrements graphiques) seraient écrits en clair (ADR-0035, décision du mainteneur du projet du 2026-12-07). En développement, accepté, journalisé et écrit dans l'audit (`config.waiver`) à chaque démarrage. `recording_previous_keys` (anciennes clés maîtresses, lecture seule) ne remplace pas `recording_key` |
 | `CFG-P036` | — | **Retiré** (PR 6d2) : refusait `[agent.vnc_native]` en production tant que l'écran n'était pas enregistré (ADR-0029, section 10) ; l'écran est enregistré, le code n'est pas réattribué |
+| `CFG-V028` | cohérence | section `[vault]` (ADR-0038) : `control_socket` directement à la racine, `database.max_connections` hors de 2 à 32, `connect_timeout_secs` hors de 1 à 60, port nul, `listen` sur toutes les interfaces ou au port 0. Sections `[core.vault]` et `[agent.vault]` : `address` autre que `hôte:port`, `authority_fingerprint` autre que 64 chiffres hexadécimaux, `[agent.vault]` sans `[[agent.infrastructure]]` de rôle `vault`, `agent.vault.address` absente, ou présente avec `via = "core"`. `[vault.limits]` : plafond nul ou trop grand, plafond par heure sous celui par minute, ou plafond de tous les agents sous celui d'un seul. Les noms de la base et de ses comptes relèvent de `CFG-V013`, un chemin vide ou relatif de `CFG-V003` et `CFG-V008` |
+| `CFG-P037` | production | `[vault]` avec `[core]` ou `[agent]` dans le même fichier : le coffre vit sur une machine à part (ADR-0038). Un coffre et un autre rôle installés sur la même machine avec deux fichiers ne sont pas encore détectés (PR 20) |
+| `CFG-V029` | cohérence | section `[pair]` (ADR-0041) : sans `[core]`, `node` ou `peer_node` hors de 1 à 40 minuscules, chiffres et tirets, ou identiques, `listen` de port nul ou déjà pris par un écouteur du core, `peer_address` hors de la forme `hôte:port`, `peer_fingerprints` hors d'une ou deux empreintes SHA-256 distinctes, `max_connections` hors de 2 à 16, `connect_timeout_secs` hors de 1 à 30, `state_dir` relatif, `socket_dir` à la racine, égal à celui de PostgreSQL ou trop long pour un socket, `postgresql_account` ou `core_account` invalide, `private_key` égale à une clé du core, ou `core.database.tcp` présent. `[pair.witness]` : mêmes règles de nom, d'adresse et d'empreintes, et rien de commun avec l'autre nœud. `[witness]` : mêmes règles, avec exactement deux `nodes` distincts entre eux et du témoin, `port` non nul, et aucune section `[core]`, `[agent]` ni `[vault]` à côté |
+| `CFG-P039` | production | `pair.private_key` ou `witness.private_key` lue dans un fichier : un credential systemd chiffré est exigé (ADR-0041) |
+| `CFG-P040` | production | `[core.approval.emergency]` sans collecteur syslog TLS dans `[[audit.outputs]]` (personne ne serait alerté), ou sans `[core.ssh]` (ni enregistrement, ni empreinte des motifs) (ADR-0039) |
+| `CFG-V030` | cohérence | section `[core.scim]` (ADR-0040) : `listen` déjà pris par un autre écouteur du core, `url` qui n'est pas une origine `https://`, aucune source OIDC ni SAML, `requests_per_minute` hors de 60 à 6 000, `max_users` hors de 1 à 100 000, `departures_percent` hors de 1 à 50, `departures_floor` hors de 1 à 100 |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
 | `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |

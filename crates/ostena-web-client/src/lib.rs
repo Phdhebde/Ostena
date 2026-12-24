@@ -22,10 +22,17 @@
 //! user pastes towards the target; [`Session::take_clipboard`] gives the
 //! text copied on the target. The gateway checks again: the browser is not
 //! trusted with the right.
+//!
+//! A session resumed on another connection (ADR-0041, section 9): the frames
+//! sent are kept until the agent acknowledges them, within
+//! [`ostena_frame::resume::BROWSER_WINDOW`]; past it, what the user types
+//! waits. [`Session::resume`] opens the new connection, then the frames the
+//! agent missed leave again as they were: it applies none twice.
 
 #![forbid(unsafe_code)]
 
 use ostena_frame::payload::{MAX_TERMINAL_CELLS, Opaque, TerminalSize};
+use ostena_frame::resume::{self, Acks, BROWSER_WINDOW, Window};
 use ostena_frame::{
     Code, Direction, Flags, FrameError, FrameType, Limits, MAX_FRAGMENT, MAX_TERMINAL_INPUT,
     Outgoing, Payload, Receiver, SUPPORTED_VERSIONS, Scheduler, Sender, SessionFunctions,
@@ -61,6 +68,14 @@ pub struct Session {
     /// Clipboard fragments being joined, then the last complete text.
     clipboard: Vec<u8>,
     clipboard_done: Option<String>,
+    /// Whether the agent holds the session across connections: its first
+    /// frame after the `HelloAck` is then an `Ack`. `None` before it.
+    resumable: Option<bool>,
+    /// The frames sent, until acknowledged; unused if not resumable.
+    window: Window,
+    acks: Acks,
+    /// A new connection waits for the `Resume` of the agent.
+    joining: bool,
 }
 
 /// Largest graphics message joined from fragments (as the agent's bound).
@@ -100,7 +115,78 @@ impl Session {
             functions: SessionFunctions::NONE,
             clipboard: Vec::new(),
             clipboard_done: None,
+            resumable: None,
+            window: Window::default(),
+            acks: Acks::default(),
+            joining: false,
         }
+    }
+
+    /// Whether the session can go on over another connection.
+    pub fn resumable(&self) -> bool {
+        self.resumable == Some(true)
+    }
+
+    /// The first message of a new connection, in place of the lost one.
+    /// Nothing else leaves until the agent answered.
+    ///
+    /// # Errors
+    ///
+    /// The session is not resumable (`FRM-E013`).
+    pub fn resume(&mut self) -> Result<Vec<u8>, FrameError> {
+        let highest = self.receiver.next_sequence().checked_sub(1);
+        let (true, Some(version), Some(highest)) =
+            (self.resumable(), self.receiver.version(), highest)
+        else {
+            return Err(FrameError {
+                code: Code::NotNegotiated,
+                reason: "session sans reprise",
+            });
+        };
+        self.joining = true;
+        resume::resume_frame(Direction::ToGateway, version, highest)
+    }
+
+    /// Queues the acknowledgement of what was received, if one waits: to
+    /// call a moment after a frame.
+    ///
+    /// # Errors
+    ///
+    /// None once the version is negotiated.
+    pub fn acknowledge(&mut self) -> Result<(), FrameError> {
+        if !self.resumable() || self.joining || !self.acks.pending() {
+            return Ok(());
+        }
+        self.queue_ack()
+    }
+
+    /// Ahead of the window: an `Ack` is what lets the agent go on.
+    fn queue_ack(&mut self) -> Result<(), FrameError> {
+        let Some(sequence) = self.receiver.next_sequence().checked_sub(1) else {
+            return Ok(());
+        };
+        let ack = Payload::Ack { sequence };
+        let frame = Outgoing::new(&ack, Direction::ToGateway, 0, Flags::NONE)?;
+        let mut out = Vec::with_capacity(frame.wire_len());
+        self.sender.encode(&frame, &mut out)?;
+        self.window.push(out);
+        self.acks.sent();
+        Ok(())
+    }
+
+    /// What a frame says of the resumption, once accepted.
+    fn follow(&mut self, frame_type: FrameType, len: usize) -> Result<(), FrameError> {
+        if self.resumable.is_none() && frame_type != FrameType::HelloAck {
+            let held = frame_type == FrameType::Ack;
+            self.resumable = Some(held);
+            if !held {
+                self.window = Window::default();
+            }
+        }
+        if self.acks.received(frame_type, len) && self.resumable() {
+            self.queue_ack()?;
+        }
+        Ok(())
     }
 
     fn push(&mut self, payload: &Payload<'_>) -> Result<(), FrameError> {
@@ -209,18 +295,32 @@ impl Session {
     }
 
     /// The next frame to send, highest priority first, with its sequence
-    /// number; `None` when nothing waits.
+    /// number; `None` when nothing waits, when too much is unacknowledged,
+    /// or before the agent answered on a new connection.
     ///
     /// # Errors
     ///
     /// A frame other than `Hello` before the negotiation (`FRM-E013`).
     pub fn next_frame(&mut self) -> Result<Option<Vec<u8>>, FrameError> {
+        if self.joining {
+            return Ok(None);
+        }
+        if let Some(frame) = self.window.pop() {
+            return Ok(Some(frame.to_vec()));
+        }
+        if self.resumable() && self.window.bytes() >= BROWSER_WINDOW {
+            return Ok(None);
+        }
         let Some(frame) = self.scheduler.pop() else {
             return Ok(None);
         };
         let mut out = Vec::with_capacity(frame.wire_len());
         self.sender.encode(&frame, &mut out)?;
-        Ok(Some(out))
+        if self.resumable == Some(false) {
+            return Ok(Some(out));
+        }
+        self.window.push(out);
+        Ok(self.window.pop().map(<[u8]>::to_vec))
     }
 
     /// Checks one message from the gateway: one whole frame, in order, of
@@ -230,8 +330,24 @@ impl Session {
     ///
     /// The frame is refused: the session must be closed.
     pub fn receive(&mut self, message: &[u8]) -> Result<Received, FrameError> {
+        if self.joining {
+            let (version, highest) = resume::read_resume(message, Direction::ToBrowser)?;
+            if Some(version) != self.receiver.version() {
+                return Err(FrameError {
+                    code: Code::Version,
+                    reason: "version différente de la version négociée",
+                });
+            }
+            self.window.resume(highest)?;
+            self.joining = false;
+            return Ok(Received {
+                frame_type: FrameType::Resume as u8,
+                ..Received::default()
+            });
+        }
         let frame = decode_message(message, Direction::ToBrowser)?;
         self.receiver.accept(&frame)?;
+        self.follow(frame.header.frame_type, message.len())?;
         if let Some(version) = self.receiver.version() {
             self.sender.set_version(version);
         }
@@ -247,6 +363,13 @@ impl Session {
             }
             Payload::ClipboardText(data) => {
                 self.clipboard_fragment(data.as_bytes(), frame.header.flags.more())?;
+            }
+            Payload::Ack { sequence } if self.resumable() => self.window.acknowledge(sequence)?,
+            Payload::Resume { .. } => {
+                return Err(FrameError {
+                    code: Code::Sequence,
+                    reason: "reprise inattendue",
+                });
             }
             Payload::Pong { token } => received.token = token,
             Payload::Close { reason } => received.code = reason,
@@ -510,6 +633,13 @@ pub fn pong_type() -> u8 {
     FrameType::Pong as u8
 }
 
+/// The code of the `Resume` frame type: the agent took the session up on
+/// the new connection.
+#[wasm_bindgen(js_name = resumeType)]
+pub fn resume_type() -> u8 {
+    FrameType::Resume as u8
+}
+
 /// The code of the `TerminalOutput` frame type.
 #[wasm_bindgen(js_name = terminalOutputType)]
 pub fn terminal_output_type() -> u8 {
@@ -587,6 +717,29 @@ impl Client {
     /// The refusal code.
     pub fn hello(&mut self) -> Result<(), String> {
         self.session.hello().map_err(code)
+    }
+
+    /// Whether the session can go on over another connection.
+    pub fn resumable(&self) -> bool {
+        self.session.resumable()
+    }
+
+    /// The first message of a new connection.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    pub fn resume(&mut self) -> Result<Vec<u8>, String> {
+        self.session.resume().map_err(code)
+    }
+
+    /// Queues the acknowledgement of what was received, if one waits.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    pub fn acknowledge(&mut self) -> Result<(), String> {
+        self.session.acknowledge().map_err(code)
     }
 
     /// Queues a `Ping`.

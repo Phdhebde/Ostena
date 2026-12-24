@@ -39,7 +39,8 @@ use ostena_tunnel::control::VncTargetParams;
 use ostena_tunnel::gateway::{Gateway, Session};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
-use crate::native_vnc::{Secrets, end_reason, secrets, target_params};
+use crate::agent_vault::AgentVault;
+use crate::native_vnc::{NoTarget, Secrets, end_reason, secrets, session_target};
 use crate::vnc_recording::{LOST, VncRecording};
 
 /// Buffer between the tunnel stream and the bridge.
@@ -53,7 +54,10 @@ struct Shared {
     driver: VncDriver,
     anchors: Option<Arc<Vec<TrustAnchor>>>,
     secrets: Option<Secrets>,
+    vault: Option<Arc<AgentVault>>,
     connect_timeout: Duration,
+    /// `agent.sessions.desktop_grace_secs`.
+    grace: Duration,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
 }
@@ -73,6 +77,7 @@ pub(crate) fn start(
     mode: Mode,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
+    vault: Option<Arc<AgentVault>>,
 ) -> Result<Option<WebVnc>, String> {
     let Some(vnc) = &agent.vnc else {
         return Ok(None);
@@ -100,7 +105,9 @@ pub(crate) fn start(
         }),
         anchors,
         secrets: secrets(agent),
+        vault,
         connect_timeout: Duration::from_secs(vnc.connect_timeout_secs),
+        grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
         gateway,
         sessions,
     }))))
@@ -173,29 +180,40 @@ fn ended(reason: impl Into<String>, bytes: u64) -> Ended {
         reason: reason.into(),
         bytes_to_target: 0,
         bytes_from_target: bytes,
+        redirected_to: None,
     }
 }
 
 impl WebVnc {
+    /// How long a desktop waits for its browser.
+    pub(crate) fn grace(&self) -> Duration {
+        self.0.grace
+    }
+
     /// Runs the browser session `session` on `channel`.
     pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
         let session_id = session.session_id;
         let started = Instant::now();
-        let refused = |e: &RfbError| {
-            tracing::warn!(event = "vnc.web_refused", code = e.code(), session = %session_id, "{e}");
-            ended(e.to_string(), 0)
+        let refused = |NoTarget { code, text }| {
+            tracing::warn!(event = "vnc.web_refused", code = %code, session = %session_id, "{text}");
+            ended(text, 0)
         };
         let s = &self.0;
         let params = match params_of(&session) {
             Ok(params) => params,
-            Err(e) => return refused(&e),
+            Err(e) => return refused(e.into()),
         };
-        let target = match target_params(&params, s.anchors.as_ref(), s.secrets.as_ref())
-            .map_err(RfbError::Params)
-            .and_then(|t| s.driver.check(&t).map(|()| t))
+        let target = match session_target(
+            &s.driver,
+            (&session, &params),
+            s.anchors.as_ref(),
+            s.secrets.as_ref(),
+            s.vault.as_deref(),
+        )
+        .await
         {
             Ok(target) => target,
-            Err(e) => return refused(&e),
+            Err(e) => return refused(e),
         };
         let claim = Claim {
             protocol: ostena_session::Protocol::Vnc,
@@ -217,7 +235,10 @@ impl WebVnc {
             return ended("pas de lien avec le core", 0);
         };
         // The recording first: without it, nothing reaches the target.
-        let mut recording = match VncRecording::open(gateway, session_id).await {
+        // With the grace of the browser stream: both survive the loss of
+        // the connection (ADR-0041, sections 8 and 9).
+        let opened = VncRecording::open(gateway, session_id, s.grace).await;
+        let mut recording = match opened {
             Ok(recording) => recording,
             Err(e) => {
                 tracing::warn!(event = "vnc.web_refused", code = LOST, session = %session_id, "{e}");

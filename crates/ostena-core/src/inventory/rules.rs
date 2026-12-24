@@ -8,6 +8,7 @@
 use std::num::NonZeroU16;
 
 use ostena_audit::{EventKind, field};
+use ostena_common::config::EMERGENCY_SECS;
 use ostena_policy::Protocol;
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -55,6 +56,9 @@ pub enum RuleEffect {
         max_session_secs: u32,
         /// Largest file transferred, MiB (`None`: no limit).
         max_file_mib: Option<NonZeroU16>,
+        /// Longest emergency access under the rule (ADR-0039), 300 to
+        /// 14 400 seconds; `None`, the default: it allows none.
+        emergency_secs: Option<u32>,
     },
     /// Refuses, whatever the allowing rules.
     Deny,
@@ -118,6 +122,10 @@ pub struct RuleRow {
     pub max_session_secs: Option<u32>,
     /// Largest file transferred, MiB, of an allowing rule that has a limit.
     pub max_file_mib: Option<NonZeroU16>,
+    /// Longest emergency access under the rule, if it allows any.
+    pub emergency_secs: Option<u32>,
+    /// Created by an emergency access.
+    pub of_emergency: bool,
     /// End, if any.
     pub valid_until: Option<u64>,
     /// Its window, by name (ADR-0031).
@@ -162,6 +170,12 @@ fn check_rule(rule: &NewRule<'_>, now: u64) -> Result<(), CoreError> {
             max_session_secs, ..
         } if !SESSION_SECS.contains(&max_session_secs) => {
             Err(invalid("durée de session : 60 à 43 200 secondes"))
+        }
+        RuleEffect::Allow {
+            emergency_secs: Some(secs),
+            ..
+        } if !(EMERGENCY_SECS.0..=EMERGENCY_SECS.1).contains(&secs) => {
+            Err(invalid("accès d'urgence : 300 à 14 400 secondes"))
         }
         RuleEffect::Allow {
             functions,
@@ -432,6 +446,7 @@ fn bounds(effect: RuleEffect) -> (Option<i32>, Option<NonZeroU16>) {
 ///
 /// [`CoreError::Invalid`] for bounds, [`CoreError::NotFound`] for an
 /// unknown user, group, resource or account, [`CoreError::AuditWrite`].
+#[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
 pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, CoreError> {
     let now = unix_now();
     check_rule(rule, now)?;
@@ -483,12 +498,17 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
     };
     let protocols: Vec<String> = rule.protocols.iter().map(|p| p.name().to_owned()).collect();
     let (max_session_secs, max_file_mib) = bounds(rule.effect);
+    let emergency_secs = match rule.effect {
+        RuleEffect::Allow { emergency_secs, .. } => emergency_secs,
+        RuleEffect::Deny | RuleEffect::DenyFunctions(_) => None,
+    };
     sqlx::query!(
         "INSERT INTO access_rule (id, user_id, user_group_id, account_id, account_group_id,
                                   protocols, effect, functions, max_session_secs, valid_from,
-                                  valid_until, created_by, schedule_id, max_file_mib)
+                                  valid_until, created_by, schedule_id, max_file_mib,
+                                  emergency_secs)
          VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4::text::uuid,
-                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid, $14)",
+                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid, $14, $15)",
         id.to_string(),
         user,
         user_group_id,
@@ -503,17 +523,22 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
         actor,
         schedule,
         max_file_mib.map(|m| i32::from(m.get())),
+        emergency_secs.and_then(|s| i32::try_from(s).ok()),
     )
     .execute(&mut *tx)
     .await?;
     event = event
         .text(field::PROTOCOLS, protocols_text(&rule.protocols))
         .text(field::EFFECT, rule.effect.name())
-        .text(field::FUNCTIONS, rule.effect.functions().label());
+        .text(field::FUNCTIONS, rule.effect.functions().label())
+        .u64(field::VALID_FROM, now);
     if let Some(secs) = max_session_secs {
         event = event.u64(field::MAX_SESSION_SECS, u64::try_from(secs).unwrap_or(0));
     }
     event = super::with_file_limit(event, max_file_mib);
+    if let Some(secs) = emergency_secs {
+        event = event.u64(field::EMERGENCY_SECS, u64::from(secs));
+    }
     if let Some(until) = rule.valid_until {
         event = event.u64(field::VALID_UNTIL, until);
     }
@@ -583,7 +608,8 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                   coalesce('user:' || u.name, 'group:' || ug.name) AS "subject!",
                   coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS "target!",
                   ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,
-                  s.name AS "schedule?", ar.max_file_mib, ar.revoked_at IS NOT NULL AS "revoked!"
+                  s.name AS "schedule?", ar.max_file_mib, ar.revoked_at IS NOT NULL AS "revoked!",
+                  ar.emergency_secs, ar.emergency_id IS NOT NULL AS "of_emergency!"
            FROM access_rule ar
            LEFT JOIN access_schedule s ON s.id = ar.schedule_id
            LEFT JOIN app_user u ON u.id = ar.user_id
@@ -606,6 +632,8 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                 functions: Functions::from_stored(&r.functions),
                 max_session_secs: r.max_session_secs.and_then(|s| u32::try_from(s).ok()),
                 max_file_mib: crate::policy::stored_file_limit(r.max_file_mib)?,
+                emergency_secs: r.emergency_secs.and_then(|s| u32::try_from(s).ok()),
+                of_emergency: r.of_emergency,
                 valid_until: r.valid_until.and_then(|u| u64::try_from(u).ok()),
                 schedule: r.schedule,
                 revoked: r.revoked,
@@ -637,6 +665,7 @@ mod tests {
             functions: Functions::NONE,
             max_session_secs: 3600,
             max_file_mib: None,
+            emergency_secs: None,
         };
         assert!(check_rule(&rule(allow, Some(now + 86_400)), now).is_ok());
         // An allowing rule ends, within 366 days.
@@ -647,8 +676,19 @@ mod tests {
             functions: Functions::NONE,
             max_session_secs: 43_201,
             max_file_mib: None,
+            emergency_secs: None,
         };
         assert!(check_rule(&rule(long, Some(now + 60)), now).is_err());
+        for (secs, ok) in [(299, false), (300, true), (14_400, true), (14_401, false)] {
+            let emergency = RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 3600,
+                max_file_mib: None,
+                emergency_secs: Some(secs),
+            };
+            let checked = check_rule(&rule(emergency, Some(now + 86_400)), now);
+            assert_eq!(checked.is_ok(), ok, "{secs}");
+        }
         // A refusal may last forever, but not end in the past.
         assert!(check_rule(&rule(RuleEffect::Deny, None), now).is_ok());
         assert!(check_rule(&rule(RuleEffect::Deny, Some(now - 1)), now).is_err());

@@ -7,7 +7,21 @@
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, enter, home, login, origin, quit, sessionOpen, sessionStatus, userFor, watch } from "./common";
+import {
+  axe,
+  clean,
+  cutAndBack,
+  cuttable,
+  enter,
+  home,
+  login,
+  origin,
+  quit,
+  sessionOpen,
+  sessionStatus,
+  userFor,
+  watch,
+} from "./common";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const account = process.env.OSTENA_E2E_SSH_ACCOUNT ?? "";
@@ -50,6 +64,7 @@ test.beforeEach(async ({ context, page }) => {
     },
     [TERMINAL_INPUT, TERMINAL_OUTPUT],
   );
+  await cuttable(context);
 });
 
 interface Recorded {
@@ -162,7 +177,8 @@ test("terminal SSH : commande, redimensionnement, mesure et fin par la cible", a
   await expect(home(page)).toBeFocused();
 });
 
-test("terminal SSH : accès refusé, puis fermeture par l'utilisateur", async ({ page }, info) => {
+test("terminal SSH : accès refusé, coupure et reprise, puis fermeture par l'utilisateur", async ({ page }, info) => {
+  test.setTimeout(60_000);
   const user = userFor(info, 5);
   await page.goto("/");
   await login(page, user);
@@ -194,7 +210,29 @@ test("terminal SSH : accès refusé, puis fermeture par l'utilisateur", async ({
   await page.keyboard.press("Enter");
   await expect.poll(async () => screen(page)).toContain("retour-42");
   expect((await recorded(page)).sockets).toHaveLength(1);
+
+  // The connection lost (ADR-0041, section 9): the session goes on at the
+  // agent, the page finds it again; the output misses nothing, what is
+  // typed meanwhile goes nowhere.
+  await page.keyboard.type("clear; for i in $(seq 1 20); do echo suite-$i-; sleep 0.1; done; echo fini-$((40+2))");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => screen(page)).toContain("suite-3-");
+  await cutAndBack(page, ".terminal-screen", async () => {
+    await page.keyboard.type("echo perdu");
+    await page.waitForTimeout(1000);
+  });
+  await expect.poll(async () => screen(page)).toContain("fini-42");
+  const shown = await screen(page);
+  expect([...shown.matchAll(/suite-(\d+)-/g)].map((m) => Number(m[1]))).toEqual(
+    Array.from({ length: 20 }, (_, i) => i + 1),
+  );
+  // The keyboard is back in the terminal.
+  await page.keyboard.type("echo encore-$((40+2))");
+  await page.keyboard.press("Enter");
+  await expect.poll(async () => screen(page)).toContain("encore-42");
+  expect(await screen(page)).not.toContain("perdu");
   await quit(page, resource);
-  // The browser reports the refused access request (503) in the console.
-  await clean(page, [/503/], await externalSockets(page));
+  // The browser reports the refused access request (503) in the console,
+  // and the attempts that found nothing.
+  await clean(page, [/503/, /WebSocket connection to .*absent/, /wss:.*absent/], await externalSockets(page));
 });

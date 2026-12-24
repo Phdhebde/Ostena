@@ -19,8 +19,28 @@ use crate::ids::Uuid;
 
 /// Version of the control protocol.
 pub const PROTOCOL_VERSION: u16 = 1;
+/// Version of the set of messages this build knows (ADR-0041, section 10).
+/// Each side announces its own in [`AgentMessage::Hello`] and
+/// [`CoreMessage::HelloAck`], and is never sent anything more recent
+/// ([`Message::since`]): an unknown type or field closes the tunnel.
+///
+/// - 0: announced by nobody; everything known before the announcement;
+/// - 1: the announcement itself;
+/// - 2: the secrets of the vault (ADR-0038): `vault_request`,
+///   `vault_answer`, and `session_params` with `vault` true;
+/// - 3: the same for a web application: an agent of version 2 would have
+///   read its secret in a file;
+/// - 4: no message, the openings of the browser streams that resume a
+///   session ([`crate::browser::RESUMABLE_SINCE`]).
+///
+/// A new message, or a new field of an existing one, raises it by one, and
+/// takes that number in [`Message::since`].
+pub const MESSAGES_VERSION: u16 = 4;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
+/// Largest request to the vault, or answer of it, carried by the core
+/// (`ostena_vault_proto::frame::MAX_MESSAGE`).
+pub const MAX_VAULT_MESSAGE: usize = 32 * 1024;
 /// Largest policy message.
 pub const MAX_POLICY_MESSAGE: usize = 1024 * 1024;
 /// Largest grant key set.
@@ -43,6 +63,15 @@ pub enum AgentMessage {
         gateway_group: String,
         /// `sha256:<hex>` of the configuration file.
         config_fingerprint: String,
+        /// Highest term of a core this agent knows (ADR-0041), 0 for none.
+        /// Present, the core answers with its own
+        /// ([`CoreMessage::HelloAck`]); an older agent does not send it,
+        /// and is never sent a field it would refuse.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<u64>,
+        /// [`MESSAGES_VERSION`] of the agent; absent: 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messages: Option<u16>,
     },
     /// Heartbeat.
     Ping {
@@ -78,6 +107,12 @@ pub enum AgentMessage {
         /// When it ended, Unix seconds (clock of the agent): the report may
         /// arrive later.
         closed_at: u64,
+        /// RDP: the member of the farm the target redirected the session
+        /// to, where it lived (ADR-0042). Absent otherwise, and from an
+        /// older agent; an older core, which has no farm to redirect in,
+        /// never receives it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        redirected_to: Option<String>,
     },
     /// Reports dropped because the queue of the agent was full, or lost
     /// with an unreadable queue file (ADR-0012).
@@ -140,6 +175,15 @@ pub enum AgentMessage {
         /// DNS names of the certificate (1 to [`MAX_LISTENER_NAMES`]).
         names: Vec<String>,
     },
+    /// A request to the vault, that the core carries as it is (ADR-0038,
+    /// section 6): the agent signed it, and the core can change nothing in
+    /// it.
+    VaultRequest {
+        /// To match the answer.
+        request_id: u64,
+        /// The request, JSON of `ostena-vault-proto`.
+        request: String,
+    },
 }
 
 /// Most DNS names of a listener certificate.
@@ -180,6 +224,15 @@ pub enum CoreMessage {
         core_version: String,
         /// Heartbeat interval the agent uses, in seconds.
         heartbeat_secs: u16,
+        /// The term of this core (ADR-0041): higher at every activation,
+        /// on either node of a pair. Only for an agent that announced its
+        /// own in [`AgentMessage::Hello`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<u64>,
+        /// [`MESSAGES_VERSION`] of the core, for an agent that announced
+        /// its own; absent: 0.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        messages: Option<u16>,
     },
     /// Heartbeat.
     Ping {
@@ -249,6 +302,20 @@ pub enum CoreMessage {
         /// agent ([`VncTargetParams`]). Never a secret.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         vnc: Option<serde_json::Value>,
+        /// The secret of the account comes from the vault (ADR-0038,
+        /// section 10), never from this agent; `login_session` is then
+        /// given for every channel. Absent: from the agent.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        vault: bool,
+    },
+    /// What the vault answered to [`AgentMessage::VaultRequest`], or the
+    /// refusal of the core in the same form.
+    VaultAnswer {
+        /// The request answered.
+        request_id: u64,
+        /// The answer, JSON of `ostena-vault-proto`: a secret in it is
+        /// encrypted to the agent.
+        answer: String,
     },
     /// The session is refused.
     SessionRefused {
@@ -450,7 +517,7 @@ fn pem_certificates(certificate: &str, max: usize) -> Result<(), TunnelError> {
 }
 
 /// A DNS name: labels of letters, digits and dashes, at most 253 bytes.
-fn dns_name(value: &str) -> Result<(), TunnelError> {
+pub(crate) fn dns_name(value: &str) -> Result<(), TunnelError> {
     let valid = !value.is_empty()
         && value.len() <= 253
         && value.split('.').all(|l| {
@@ -519,6 +586,10 @@ impl AgentMessage {
                 agent_version,
                 gateway_group,
                 config_fingerprint,
+                // Any value: compared by the core, never trusted.
+                term: _,
+                // Any value: a more recent peer is sent what we know.
+                messages: _,
             } => {
                 if *protocol != PROTOCOL_VERSION {
                     return Err(TunnelError::Version(*protocol));
@@ -546,10 +617,14 @@ impl AgentMessage {
                 .map(|_| ())
                 .map_err(|e| invalid(format!("grant : {e}"))),
             Self::SessionClosed {
-                session_id, reason, ..
+                session_id,
+                reason,
+                redirected_to,
+                ..
             } => {
                 uuid("session_id", session_id)?;
-                text("reason", reason, 128)
+                text("reason", reason, 128)?;
+                redirected_to.as_deref().map_or(Ok(()), dns_name)
             }
             Self::Renew { request } => {
                 if request.len() > 1024 || URL_SAFE_NO_PAD.decode(request).is_err() {
@@ -559,6 +634,7 @@ impl AgentMessage {
                 }
                 Ok(())
             }
+            Self::VaultRequest { request, .. } => vault_message(request),
             Self::SshHostKey { p256_public, proof } => {
                 p256_point("p256_public", p256_public)?;
                 let proof_len = URL_SAFE_NO_PAD.decode(proof).map(|p| p.len());
@@ -655,6 +731,50 @@ pub struct RdpTargetParams {
     pub width: u16,
     /// Desktop height.
     pub height: u16,
+    /// The farm behind the target (ADR-0042), when the inventory declares
+    /// one: an agent older than it refuses the session (`RDP-E017`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub farm: Option<RdpFarmParams>,
+}
+
+/// Most hosts in a farm (ADR-0042): with their names and fingerprints,
+/// they fit in [`MAX_RDP_PARAMS`].
+pub const MAX_FARM_MEMBERS: usize = 64;
+/// Longest load balancing information, in bytes: the routing token of an
+/// X.224 connection request.
+pub const MAX_LOAD_BALANCE_INFO: usize = 238;
+
+/// Whether the driver of the agent can present `info` as a routing token:
+/// 1 to [`MAX_LOAD_BALANCE_INFO`] printable ASCII characters.
+#[must_use]
+pub fn is_load_balance_info(info: &str) -> bool {
+    !info.is_empty()
+        && info.len() <= MAX_LOAD_BALANCE_INFO
+        && info.bytes().all(|b| (0x20..=0x7E).contains(&b))
+}
+
+/// The hosts a redirection of the target may lead to (ADR-0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpFarmParams {
+    /// The declared members, 1 to [`MAX_FARM_MEMBERS`], on the port of the
+    /// target.
+    pub members: Vec<RdpFarmMemberParams>,
+    /// Presented in the first connection, for a broker of several
+    /// collections.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_balance_info: Option<String>,
+}
+
+/// One host of a farm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpFarmMemberParams {
+    /// Its DNS name.
+    pub name: String,
+    /// Pinned SHA-256 of its DER certificate, lower-case hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
 }
 
 impl RdpTargetParams {
@@ -743,6 +863,14 @@ impl VncTargetParams {
     }
 }
 
+/// A message of the vault, only carried here: its two ends check it.
+fn vault_message(message: &str) -> Result<(), TunnelError> {
+    if message.is_empty() || message.len() > MAX_VAULT_MESSAGE {
+        return Err(invalid("message du coffre vide ou trop long"));
+    }
+    Ok(())
+}
+
 /// The VNC part of session parameters: a bounded JSON object for VNC,
 /// nothing otherwise.
 fn vnc_session_fields(
@@ -800,6 +928,20 @@ fn rdp_session_fields(
     }
 }
 
+fn key_set(version: u64, keys: &[GrantKey]) -> Result<(), TunnelError> {
+    if version == 0 || keys.is_empty() || keys.len() > MAX_KEYS {
+        return Err(invalid("jeu de clés vide, trop grand ou de version 0"));
+    }
+    let mut kids = std::collections::HashSet::new();
+    for key in keys {
+        key.verifying_key()?;
+        if !kids.insert(&key.kid) {
+            return Err(invalid("kid en double"));
+        }
+    }
+    Ok(())
+}
+
 impl CoreMessage {
     /// Checks every value. A policy is compiled as for production: the core
     /// cannot push floor exceptions or unjustified weakenings.
@@ -814,9 +956,14 @@ impl CoreMessage {
                 protocol,
                 core_version,
                 heartbeat_secs,
+                term,
+                messages: _,
             } => {
                 if *protocol != PROTOCOL_VERSION {
                     return Err(TunnelError::Version(*protocol));
+                }
+                if *term == Some(0) {
+                    return Err(invalid("term nul"));
                 }
                 text("core_version", core_version, 32)?;
                 if !HEARTBEAT_SECS.contains(heartbeat_secs) {
@@ -835,19 +982,7 @@ impl CoreMessage {
                     .map(|_| ())
                     .map_err(|e| invalid(format!("politique : {e}")))
             }
-            Self::KeySet { version, keys } => {
-                if *version == 0 || keys.is_empty() || keys.len() > MAX_KEYS {
-                    return Err(invalid("jeu de clés vide, trop grand ou de version 0"));
-                }
-                let mut kids = std::collections::HashSet::new();
-                for key in keys {
-                    key.verifying_key()?;
-                    if !kids.insert(&key.kid) {
-                        return Err(invalid("kid en double"));
-                    }
-                }
-                Ok(())
-            }
+            Self::KeySet { version, keys } => key_set(*version, keys),
             Self::SessionParams {
                 session_id,
                 protocol,
@@ -860,9 +995,13 @@ impl CoreMessage {
                 login_session,
                 web,
                 vnc,
+                vault,
                 ..
             } => {
                 uuid("session_id", session_id)?;
+                if *vault && login_session.is_none() {
+                    return Err(invalid("vault sans login_session"));
+                }
                 if let Some(login) = login_session {
                     uuid("login_session", login)?;
                 }
@@ -875,6 +1014,7 @@ impl CoreMessage {
                 vnc_session_fields(*protocol, vnc.as_ref())?;
                 web_session_fields(*protocol, web.as_ref())
             }
+            Self::VaultAnswer { answer, .. } => vault_message(answer),
             Self::SessionRefused { code, message, .. } => {
                 if !is_code(code) {
                     return Err(invalid("code de refus mal formé"));
@@ -1069,6 +1209,12 @@ pub trait Message: Serialize + DeserializeOwned + Send + Sync + 'static {
     fn validate(&self) -> Result<(), TunnelError>;
     /// Largest frame accepted for this message (policy pushes are larger).
     fn max_len(&self) -> usize;
+    /// The [`MESSAGES_VERSION`] that brought this message, or the most
+    /// recent of the fields it carries.
+    fn since(&self) -> u16;
+    /// The first message of this side, whose unknown fields are ignored:
+    /// its `type` and its fields.
+    const OPENING: (&'static str, &'static [&'static str]);
     /// A ping.
     fn ping(seq: u64) -> Self;
     /// A pong.
@@ -1080,6 +1226,34 @@ pub trait Message: Serialize + DeserializeOwned + Send + Sync + 'static {
 }
 
 impl Message for AgentMessage {
+    const OPENING: (&'static str, &'static [&'static str]) = (
+        "hello",
+        &[
+            "type",
+            "protocol",
+            "agent_version",
+            "gateway_group",
+            "config_fingerprint",
+            "term",
+            "messages",
+        ],
+    );
+    // No wildcard: a new message chooses its version.
+    fn since(&self) -> u16 {
+        match self {
+            Self::Hello { .. }
+            | Self::Ping { .. }
+            | Self::Pong { .. }
+            | Self::SessionRequest { .. }
+            | Self::SessionClosed { .. }
+            | Self::ReportsLost { .. }
+            | Self::Renew { .. }
+            | Self::SshHostKey { .. }
+            | Self::SshGrantRequest { .. }
+            | Self::RdpListenerKey { .. } => 0,
+            Self::VaultRequest { .. } => 2,
+        }
+    }
     fn validate(&self) -> Result<(), TunnelError> {
         Self::validate(self)
     }
@@ -1107,6 +1281,46 @@ impl Message for AgentMessage {
 }
 
 impl Message for CoreMessage {
+    const OPENING: (&'static str, &'static [&'static str]) = (
+        "hello_ack",
+        &[
+            "type",
+            "protocol",
+            "core_version",
+            "heartbeat_secs",
+            "term",
+            "messages",
+        ],
+    );
+    // No wildcard: a new message chooses its version.
+    fn since(&self) -> u16 {
+        match self {
+            // Its recent fields answer those of the hello.
+            Self::HelloAck { .. }
+            | Self::Ping { .. }
+            | Self::Pong { .. }
+            | Self::Policy { .. }
+            | Self::KeySet { .. }
+            | Self::SessionParams { vault: false, .. }
+            | Self::SessionRefused { .. }
+            | Self::Certificate { .. }
+            | Self::Shutdown { .. }
+            | Self::SshTrust { .. }
+            | Self::SshGrant { .. }
+            | Self::LoginRevoked { .. }
+            | Self::RdpDirectGrant { .. }
+            | Self::RdpListenerCertificate { .. }
+            | Self::SessionDeadline { .. }
+            | Self::ReportAck { .. }
+            | Self::Notice { .. } => 0,
+            Self::SessionParams {
+                vault: true,
+                protocol: SessionProtocol::Web,
+                ..
+            } => 3,
+            Self::SessionParams { vault: true, .. } | Self::VaultAnswer { .. } => 2,
+        }
+    }
     fn validate(&self) -> Result<(), TunnelError> {
         Self::validate(self)
     }
@@ -1153,6 +1367,32 @@ pub fn decode<M: Message>(payload: &[u8]) -> Result<M, TunnelError> {
     if payload.len() > message.max_len() {
         return Err(invalid("message trop long pour son type"));
     }
+    message.validate()?;
+    Ok(message)
+}
+
+/// Decodes the first message of a peer, as [`decode`], but ignores the
+/// fields of the opening message that this build does not know: a more
+/// recent peer has not learnt our version yet. Any other message stays
+/// strict.
+///
+/// # Errors
+///
+/// As [`decode`].
+pub fn decode_opening<M: Message>(payload: &[u8]) -> Result<M, TunnelError> {
+    let (name, known) = M::OPENING;
+    let refused = |e: serde_json::Error| invalid(format!("JSON refusé : {e}"));
+    if payload.len() > MAX_MESSAGE {
+        return Err(invalid("message trop long"));
+    }
+    let mut fields: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_slice(payload).map_err(refused)?;
+    let opening = fields.get("type").and_then(|t| t.as_str()) == Some(name);
+    if !opening || fields.keys().all(|k| known.contains(&k.as_str())) {
+        return decode(payload);
+    }
+    fields.retain(|k, _| known.contains(&k.as_str()));
+    let message: M = serde_json::from_value(fields.into()).map_err(refused)?;
     message.validate()?;
     Ok(message)
 }

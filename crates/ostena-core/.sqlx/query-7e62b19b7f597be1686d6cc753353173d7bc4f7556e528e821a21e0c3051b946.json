@@ -1,0 +1,219 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.id::text AS \"id!\", u.name AS \"user\", r.name AS resource, r.display_name,\n                  a.name AS account, e.protocol, e.reason, e.ticket, e.ticket_check, e.opened_at,\n                  LEAST(e.valid_until, e.ended_at) AS \"until!\", n.name AS \"ended_by?\",\n                  e.review_due_at, v.name AS \"reviewed_by?\", e.reviewed_at, e.verdict,\n                  e.review_note,\n                  (SELECT count(*) FROM access_rule ar\n                     JOIN access_grant g ON g.rule_id = ar.id\n                     JOIN access_session s ON s.jti = g.jti\n                    WHERE ar.emergency_id = e.id) AS \"sessions!\"\n           FROM emergency_access e\n           JOIN app_user u ON u.id = e.user_id\n           JOIN target_account a ON a.id = e.account_id\n           JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN app_user n ON n.id = e.ended_by\n           LEFT JOIN app_user v ON v.id = e.reviewed_by\n           WHERE ($1::text IS NULL OR e.user_id = $1::text::uuid)\n             AND ($2::text IS NULL OR e.user_id <> $2::text::uuid)\n           ORDER BY e.reviewed_at IS NOT NULL,\n                    CASE WHEN e.reviewed_at IS NULL THEN e.review_due_at END,\n                    e.opened_at DESC, e.id\n           LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "ticket",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "ticket"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "ticket_check",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "ticket_check"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "until!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "ended_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "review_due_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "review_due_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "reviewed_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "reviewed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "reviewed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "verdict",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "verdict"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "review_note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "review_note"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "sessions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      null,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "7e62b19b7f597be1686d6cc753353173d7bc4f7556e528e821a21e0c3051b946"
+}

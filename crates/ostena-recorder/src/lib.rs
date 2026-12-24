@@ -9,6 +9,7 @@
 //!   streaming decoder;
 //! - [`cast`] — the deterministic asciicast v2 writer of the core, hashed as
 //!   it is written;
+//! - [`resume`] — the state from which another writer goes on;
 //! - [`mkv`] and [`graphics`] — the recording of an RDP session (ADR-0023):
 //!   Matroska written live by the agent, read back strictly by the core,
 //!   the verifier and the player of the portal; with a VNC profile
@@ -28,6 +29,8 @@ pub mod event;
 pub mod graphics;
 pub mod h264;
 pub mod mkv;
+#[cfg(feature = "seal")]
+pub mod resume;
 pub mod web;
 pub mod wire;
 
@@ -38,4 +41,6 @@ pub mod fuzz;
 pub use cast::{CastWriter, Sealed};
 pub use error::RecorderError;
 pub use event::{EndReason, Event, Exit, Frame, NoteKind};
+#[cfg(feature = "seal")]
+pub use resume::CastState;
 pub use wire::{Decoder, Limits, encode};

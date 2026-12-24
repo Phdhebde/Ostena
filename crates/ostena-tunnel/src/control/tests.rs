@@ -12,6 +12,8 @@ fn hello() -> AgentMessage {
         agent_version: "0.1.0".into(),
         gateway_group: GROUP.into(),
         config_fingerprint: format!("sha256:{}", "ab".repeat(32)),
+        term: Some(0),
+        messages: Some(MESSAGES_VERSION),
     }
 }
 
@@ -42,6 +44,8 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             protocol: PROTOCOL_VERSION,
             core_version: "0.1.0".into(),
             heartbeat_secs: 10,
+            term: Some(1 << 40),
+            messages: Some(MESSAGES_VERSION),
         },
         CoreMessage::Ping { seq: 1 },
         CoreMessage::Pong { seq: 1 },
@@ -66,6 +70,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             login_session: None,
             web: None,
             vnc: None,
+            vault: false,
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -79,6 +84,10 @@ fn valid_core_messages() -> Vec<CoreMessage> {
         },
         CoreMessage::Shutdown {
             reason: "maintenance".into(),
+        },
+        CoreMessage::VaultAnswer {
+            request_id: 8,
+            answer: r#"{"type":"done"}"#.into(),
         },
     ]
 }
@@ -105,6 +114,10 @@ fn every_valid_agent_message_round_trips() {
         hello(),
         AgentMessage::Ping { seq: 9 },
         AgentMessage::Pong { seq: 9 },
+        AgentMessage::VaultRequest {
+            request_id: 2,
+            request: r#"{"for":"release"}"#.into(),
+        },
         AgentMessage::SessionRequest {
             request_id: 1,
             grant,
@@ -116,6 +129,7 @@ fn every_valid_agent_message_round_trips() {
             bytes_to_target: 10,
             bytes_from_target: 20,
             closed_at: 1_800_000_000,
+            redirected_to: Some("rdsh1.corp.example".into()),
         },
         AgentMessage::ReportsLost {
             report_id: 8,
@@ -169,6 +183,8 @@ fn other_protocol_versions_are_refused() {
         protocol: 2,
         core_version: "x".into(),
         heartbeat_secs: 10,
+        term: None,
+        messages: None,
     };
     assert_eq!(ack.validate(), Err(TunnelError::Version(2)));
     let AgentMessage::Hello {
@@ -185,8 +201,146 @@ fn other_protocol_versions_are_refused() {
         agent_version,
         gateway_group,
         config_fingerprint,
+        term: None,
+        messages: None,
     };
     assert_eq!(old.validate(), Err(TunnelError::Version(0)));
+}
+
+/// An agent from before the term sends none and refuses unknown fields:
+/// what it sends and receives has not changed by a byte.
+#[test]
+fn the_term_is_invisible_to_an_older_agent() {
+    let old = format!(
+        r#"{{"type":"hello","protocol":1,"agent_version":"0.1.0","gateway_group":"{GROUP}","config_fingerprint":"sha256:{}"}}"#,
+        "ab".repeat(32)
+    );
+    let decoded = decode::<AgentMessage>(old.as_bytes()).unwrap();
+    assert!(matches!(decoded, AgentMessage::Hello { term: None, .. }));
+    assert_eq!(serde_json::to_string(&decoded).unwrap(), old);
+    let answer = |term| CoreMessage::HelloAck {
+        protocol: 1,
+        core_version: "0.1.0".into(),
+        heartbeat_secs: 10,
+        term,
+        messages: None,
+    };
+    assert_eq!(
+        serde_json::to_string(&answer(None)).unwrap(),
+        r#"{"type":"hello_ack","protocol":1,"core_version":"0.1.0","heartbeat_secs":10}"#
+    );
+    assert!(answer(Some(0)).validate().is_err());
+    assert!(answer(Some(1)).validate().is_ok());
+}
+
+/// The first message of a more recent peer is read, whatever it adds; it
+/// then speaks our version. Nothing else is tolerated.
+#[test]
+fn only_the_opening_ignores_unknown_fields() {
+    let with = |json: String| json.replacen('{', r#"{"added_later":{"a":[1]},"#, 1);
+    let recent = with(serde_json::to_string(&hello()).unwrap());
+    assert_eq!(
+        decode_opening::<AgentMessage>(recent.as_bytes()).unwrap(),
+        hello()
+    );
+    assert!(decode::<AgentMessage>(recent.as_bytes()).is_err());
+    for message in valid_core_messages() {
+        let json = serde_json::to_string(&message).unwrap();
+        assert_eq!(
+            decode_opening::<CoreMessage>(json.as_bytes()).unwrap(),
+            message
+        );
+        let opening = matches!(message, CoreMessage::HelloAck { .. });
+        let read = decode_opening::<CoreMessage>(with(json).as_bytes());
+        assert_eq!(read.is_ok(), opening, "{message:?}");
+    }
+    // The known fields are checked all the same.
+    let invalid = recent.replace(GROUP, "x");
+    assert!(decode_opening::<AgentMessage>(invalid.as_bytes()).is_err());
+    assert!(decode_opening::<AgentMessage>(b"[]").is_err());
+}
+
+/// What serde says it expects instead of an unknown name.
+fn expected<M: Message>(json: &str) -> Vec<String> {
+    let error = serde_json::from_str::<M>(json).err().unwrap().to_string();
+    let (_, expected) = error.split_once("expected").unwrap();
+    expected
+        .split('`')
+        .skip(1)
+        .step_by(2)
+        .map(str::to_owned)
+        .collect()
+}
+
+/// `type: fields` of every message, as the strict decoder knows them.
+fn schema<M: Message>() -> Vec<String> {
+    let types = expected::<M>(r#"{"type":"?"}"#);
+    let line = |name: String| {
+        let fields = expected::<M>(&format!(r#"{{"type":"{name}","?":0}}"#));
+        format!("{name}: {}", fields.join(" "))
+    };
+    types.into_iter().map(line).collect()
+}
+
+/// The same line for the first message, as the tolerant reading knows it.
+fn opening<M: Message>() -> String {
+    let (name, fields) = M::OPENING;
+    assert_eq!(fields[0], "type");
+    format!("{name}: {}", fields[1..].join(" "))
+}
+
+/// The messages of [`MESSAGES_VERSION`], frozen: a peer of that version
+/// closes the tunnel on anything else. To add a message or a field, raise
+/// the version, give it that number in [`Message::since`], send it only to
+/// a peer that knows it, then update this list.
+#[test]
+fn the_messages_of_this_version_are_frozen() {
+    assert_eq!(MESSAGES_VERSION, 4);
+    assert_eq!(
+        schema::<CoreMessage>(),
+        [
+            "hello_ack: protocol core_version heartbeat_secs term messages",
+            "ping: seq",
+            "pong: seq",
+            "policy: version policy",
+            "key_set: version keys",
+            "session_params: request_id session_id protocol host port max_session_secs account \
+             target_p256_public rdp login_session web vnc vault",
+            "vault_answer: request_id answer",
+            "session_refused: request_id code message",
+            "certificate: certificate not_before not_after",
+            "shutdown: reason",
+            "ssh_trust: version user_ca_p256_public host_ca_p256_public host_certificate",
+            "ssh_grant: request_id grant",
+            "login_revoked: login_session",
+            "rdp_direct_grant: account target grant expires_at",
+            "rdp_listener_certificate: certificate not_after",
+            "session_deadline: session_id deadline_secs code",
+            "report_ack: report_id",
+            "notice: banner",
+        ]
+    );
+    assert_eq!(
+        schema::<AgentMessage>(),
+        [
+            "hello: protocol agent_version gateway_group config_fingerprint term messages",
+            "ping: seq",
+            "pong: seq",
+            "session_request: request_id grant",
+            "session_closed: report_id session_id reason bytes_to_target bytes_from_target \
+             closed_at redirected_to",
+            "reports_lost: report_id count first_at last_at unreadable",
+            "renew: request",
+            "ssh_host_key: p256_public proof",
+            "ssh_grant_request: request_id subject login_session certificate_sha256 account \
+             resource client_address",
+            "rdp_listener_key: p256_public proof names",
+            "vault_request: request_id request",
+        ]
+    );
+    // The tolerant reading of the first message keeps every field we know.
+    assert_eq!(opening::<CoreMessage>(), schema::<CoreMessage>()[0]);
+    assert_eq!(opening::<AgentMessage>(), schema::<AgentMessage>()[0]);
 }
 
 #[test]
@@ -327,6 +481,7 @@ fn session_params_are_checked() {
         login_session: None,
         web: None,
         vnc: None,
+        vault: false,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -461,6 +616,7 @@ fn ssh_messages_round_trip() {
             login_session: None,
             web: None,
             vnc: None,
+            vault: false,
         },
     ];
     for m in core {
@@ -623,6 +779,7 @@ fn ssh_session_params_need_account_and_host_key() {
             login_session: None,
             web: None,
             vnc: None,
+            vault: false,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -679,6 +836,7 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         login_session: None,
         web: None,
         vnc: None,
+        vault: false,
     };
     let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
     assert!(
@@ -720,6 +878,7 @@ fn web_session_params_are_an_object_for_web_only() {
         login_session: None,
         web,
         vnc: None,
+        vault: false,
     };
     let object = WebTargetParams {
         account: "admin".into(),
@@ -777,6 +936,7 @@ fn vnc_session_params_are_an_object_for_vnc_only() {
         login_session: Some(GROUP.into()),
         web: None,
         vnc,
+        vault: false,
     };
     let object = VncTargetParams {
         account: "vnc".into(),
@@ -815,6 +975,71 @@ fn vnc_session_params_are_an_object_for_vnc_only() {
     );
 }
 
+/// ADR-0038: the source of the secret is told only when it is the vault, to
+/// an agent that knows it, and with the login session the vault checks.
+#[test]
+fn a_secret_of_the_vault_is_asked_with_its_login_session() {
+    let params = |vault, login: Option<&str>| CoreMessage::SessionParams {
+        request_id: 1,
+        session_id: GROUP.into(),
+        protocol: SessionProtocol::Rdp,
+        host: "srv-01.example.test".into(),
+        port: 3389,
+        max_session_secs: 60,
+        account: None,
+        target_p256_public: None,
+        rdp: Some(serde_json::json!({})),
+        login_session: login.map(str::to_owned),
+        web: None,
+        vnc: None,
+        vault,
+    };
+    assert!(params(true, Some(GROUP)).validate().is_ok());
+    assert!(refused_core(&params(true, None)));
+    assert_eq!(params(true, Some(GROUP)).since(), 2);
+    // An agent that would look for the secret of an application in a file is
+    // never told of it.
+    let CoreMessage::SessionParams {
+        request_id,
+        session_id,
+        host,
+        port,
+        max_session_secs,
+        ..
+    } = params(true, Some(GROUP))
+    else {
+        panic!("session_params");
+    };
+    let web = CoreMessage::SessionParams {
+        request_id,
+        session_id,
+        protocol: SessionProtocol::Web,
+        host,
+        port,
+        max_session_secs,
+        account: None,
+        target_p256_public: None,
+        rdp: None,
+        login_session: Some(GROUP.into()),
+        web: None,
+        vnc: None,
+        vault: true,
+    };
+    assert_eq!(web.since(), 3);
+    assert_eq!(params(false, None).since(), 0);
+    let local = serde_json::to_string(&params(false, None)).unwrap();
+    assert!(!local.contains("vault"), "{local}");
+    let answer = |answer: String| CoreMessage::VaultAnswer {
+        request_id: 1,
+        answer,
+    };
+    // JSON in JSON: escaped quotes included, the largest one fits.
+    let largest = "\"abcdef\"".repeat(MAX_VAULT_MESSAGE / 8);
+    assert!(encode(&answer(largest)).is_ok());
+    assert!(refused_core(&answer("x".repeat(MAX_VAULT_MESSAGE + 1))));
+    assert!(refused_core(&answer(String::new())));
+}
+
 /// The form of the core of `SessionParams.rdp`: optional fields left out,
 /// the mode in snake case, and strict decoding.
 #[test]
@@ -827,6 +1052,7 @@ fn rdp_target_params_round_trip() {
         mode: RdpMode::RestrictedAdmin,
         width: 1280,
         height: 720,
+        farm: None,
     };
     let value = params.to_value();
     assert_eq!(
@@ -849,6 +1075,111 @@ fn rdp_target_params_round_trip() {
         }))
         .is_err()
     );
+}
+
+/// The farm of the target (ADR-0042): the JSON object the driver of the
+/// agent reads (`ostena-rdp`, `the_farm_of_the_core_is_read`, reads this
+/// same text), strict, and the largest one within the bound of the tunnel.
+#[test]
+fn the_farm_travels_with_the_rdp_parameters() {
+    let json = r#"{"account":"CORP\\adm","mode":"restricted_admin","width":1280,"height":720,"farm":{"members":[{"name":"rdsh1.corp.example","certificate_sha256":"abababababababababababababababababababababababababababababababab"},{"name":"rdsh2.corp.example"}],"load_balance_info":"tsv://MS Terminal Services Plugin.1.Admins"}}"#;
+    let member = |name: &str, certificate_sha256| RdpFarmMemberParams {
+        name: name.into(),
+        certificate_sha256,
+    };
+    let params = RdpTargetParams {
+        account: r"CORP\adm".into(),
+        target_name: None,
+        certificate_sha256: None,
+        mode: ostena_common::api::portal::RdpMode::RestrictedAdmin,
+        width: 1280,
+        height: 720,
+        farm: Some(RdpFarmParams {
+            members: vec![
+                member("rdsh1.corp.example", Some("ab".repeat(32))),
+                member("rdsh2.corp.example", None),
+            ],
+            load_balance_info: Some("tsv://MS Terminal Services Plugin.1.Admins".into()),
+        }),
+    };
+    assert_eq!(serde_json::to_string(&params).unwrap(), json);
+    assert_eq!(
+        serde_json::from_str::<RdpTargetParams>(json).unwrap(),
+        params
+    );
+    let unknown = json.replace(r#""farm":{"#, r#""farm":{"any":true,"#);
+    assert!(serde_json::from_str::<RdpTargetParams>(&unknown).is_err());
+
+    // 64 names of 253 bytes, pinned, and every other field at its longest.
+    let name = |n: usize| {
+        let label = "a".repeat(63);
+        format!(
+            "{n:02}{}.{label}.{label}.{}",
+            "a".repeat(61),
+            "a".repeat(61)
+        )
+    };
+    assert_eq!(name(1).len(), 253);
+    let largest = RdpTargetParams {
+        account: "a".repeat(256),
+        target_name: Some(name(0)),
+        certificate_sha256: Some("ab".repeat(32)),
+        farm: Some(RdpFarmParams {
+            members: (0..MAX_FARM_MEMBERS)
+                .map(|n| member(&name(n), Some("ab".repeat(32))))
+                .collect(),
+            load_balance_info: Some("\"".repeat(MAX_LOAD_BALANCE_INFO)),
+        }),
+        ..params
+    };
+    rdp_session_fields(SessionProtocol::Rdp, Some(&largest.to_value())).unwrap();
+
+    for (info, valid) in [
+        ("tsv://x", true),
+        (" ", true),
+        ("", false),
+        ("a\r\n", false),
+        ("é", false),
+    ] {
+        assert_eq!(is_load_balance_info(info), valid, "{info:?}");
+    }
+    assert!(!is_load_balance_info(
+        &"x".repeat(MAX_LOAD_BALANCE_INFO + 1)
+    ));
+}
+
+/// The report of a session with and without the final host (ADR-0042): an
+/// older agent does not send it, an older core never sees the field of a
+/// session that was not redirected, and the name is bounded.
+#[test]
+fn the_final_host_of_a_report_is_optional_and_checked() {
+    let older = format!(
+        r#"{{"type":"session_closed","report_id":7,"session_id":"{GROUP}","reason":"fin","bytes_to_target":1,"bytes_from_target":2,"closed_at":1800000000}}"#
+    );
+    let message = decode::<AgentMessage>(older.as_bytes()).unwrap();
+    assert_eq!(serde_json::to_string(&message).unwrap(), older);
+    let with = |host: &str| {
+        let host = serde_json::to_string(host).unwrap();
+        decode::<AgentMessage>(
+            older
+                .replace('}', &format!(r#","redirected_to":{host}}}"#))
+                .as_bytes(),
+        )
+    };
+    assert!(matches!(
+        with("rdsh1.corp.example"),
+        Ok(AgentMessage::SessionClosed { redirected_to: Some(h), .. }) if h == "rdsh1.corp.example"
+    ));
+    for bad in [
+        "",
+        "a b",
+        "a\n",
+        "rdsh_1.example",
+        "é.example",
+        &"a.".repeat(127),
+    ] {
+        assert_eq!(with(bad).unwrap_err().code(), "TUN-E010", "{bad:?}");
+    }
 }
 
 /// REG-SEC-03: an SSH session whose parameters would loosen the host key

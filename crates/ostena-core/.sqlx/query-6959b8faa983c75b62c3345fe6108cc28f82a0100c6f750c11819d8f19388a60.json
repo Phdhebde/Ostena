@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO scim_group (id, source, user_group_id, external_id, display_name)\n             SELECT $1::text::uuid, $2, g.id, $4, $5 FROM user_group g WHERE g.name = $3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6959b8faa983c75b62c3345fe6108cc28f82a0100c6f750c11819d8f19388a60"
+}

@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT q.approvals, q.ticket_required FROM approval_requirement q\n           WHERE (q.resource_id IS NULL AND q.account_group_id IS NULL)\n              OR q.resource_id = (SELECT resource_id FROM target_account\n                                  WHERE id = $1::text::uuid)\n              OR q.account_group_id IN (SELECT group_id FROM account_group_member\n                                        WHERE account_id = $1::text::uuid)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "approvals",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "approval_requirement",
+            "name": "approvals"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ticket_required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "approval_requirement",
+            "name": "ticket_required"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "d7b10f1f66e5f24cbec041a90e91a04cfc6d38397c67dbd1e7abdf69d5c820e7"
+}

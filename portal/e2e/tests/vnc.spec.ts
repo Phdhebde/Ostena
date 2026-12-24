@@ -6,7 +6,7 @@
 // shortcut and the closing by the user; then the replay of its recording
 // (ADR-0029, section 10).
 import { expect, test } from "@playwright/test";
-import { axe, clean, enter, home, login, quit, sessionStatus, tile, userFor, watch } from "./common";
+import { axe, clean, cutAndBack, cuttable, enter, home, login, quit, sessionStatus, tile, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_VNC_RESOURCE ?? "";
 
@@ -22,6 +22,7 @@ function lit(c: HTMLCanvasElement): number {
 
 test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
+  await cuttable(context);
 });
 
 test("catalogue : un bureau VNC s'ouvre puis se ferme", async ({ page }, info) => {
@@ -82,6 +83,13 @@ test("catalogue : un bureau VNC s'ouvre puis se ferme", async ({ page }, info) =
     await page.setViewportSize(size);
   }
 
+  // The connection lost, then found again (ADR-0041, section 9): the screen
+  // stays as it was, and takes the keyboard again.
+  await canvas.click();
+  await cutAndBack(page, ".desktop-screen");
+  expect(await canvas.evaluate(lit)).toBeGreaterThan(1_000);
+  await expect(canvas).toBeFocused();
+
   // The focus goes back to the portal with the documented shortcut, then
   // the user closes the session.
   await canvas.click();
@@ -129,5 +137,5 @@ test("catalogue : un bureau VNC s'ouvre puis se ferme", async ({ page }, info) =
       .poll(() => page.evaluate(() => (window as unknown as { __lit: number }).__lit), { timeout: 5_000 })
       .toBeGreaterThan(0);
   }
-  await clean(page);
+  await clean(page, [/WebSocket connection to .*absent/, /wss:.*absent/]);
 });

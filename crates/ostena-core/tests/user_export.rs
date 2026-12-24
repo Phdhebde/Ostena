@@ -164,6 +164,25 @@ fn the_audit_role_exports_the_data_of_a_person() {
             hex(&sha256),
         ))
         .await;
+        // A request of bob approved by carol, one of carol denied by bob.
+        let carol = inventory::add_user(&pool, "carol", "Carol").await.unwrap();
+        db.execute(&format!(
+            "INSERT INTO access_request (id, requester_id, account_id, protocol, duration_secs,
+                     reason, basis, state, created_at, expires_at, decided_by, decided_at,
+                     decision_reason, approvals_required, ticket)
+             VALUES ('99999999-0000-4000-8000-000000000001', '{bob}', '{ACCOUNT}', 'ssh', 900,
+                     'incident sur le serveur', 'no_rule', 'pending', {t}, {end}, NULL, NULL,
+                     NULL, 2, 'INC-42'),
+                    ('99999999-0000-4000-8000-000000000002', '{carol}', '{ACCOUNT}', 'ssh', 900,
+                     'demande personnelle de carol', 'no_rule', 'denied', {t}, {end}, '{bob}',
+                     {t}, 'aucun incident ouvert', 1, NULL);
+             INSERT INTO access_request_approval (request_id, requester_id, approver_id,
+                                                  approved_at, reason)
+             VALUES ('99999999-0000-4000-8000-000000000001', '{bob}', '{carol}', {t},
+                     'vu avec l''astreinte');",
+            end = t + 3_600,
+        ))
+        .await;
         // An event of the session, by the agent.
         let mut tx = pool.begin().await.unwrap();
         audit::append(
@@ -263,6 +282,26 @@ fn the_audit_role_exports_the_data_of_a_person() {
         assert_eq!(doc["login_sessions"][0]["id"], LOGIN);
         assert_eq!(doc["access_sessions"][0]["id"], SESSION);
         assert_eq!(doc["access_sessions"][0]["litigation_hold"], false);
+        // The approvals of their request, without who gave them; what they
+        // decided for others, without whom.
+        let asked = &doc["access_requests"][0];
+        assert_eq!(asked["ticket"], "INC-42");
+        assert_eq!(asked["approvals_required"], 2);
+        assert_eq!(
+            asked["approvals"],
+            serde_json::json!([{ "approved_at": t, "reason": "vu avec l'astreinte" }])
+        );
+        assert_eq!(
+            doc["request_decisions"],
+            serde_json::json!([{
+                "access_request": "99999999-0000-4000-8000-000000000002",
+                "decision": "denied",
+                "decided_at": t,
+                "reason": "aucun incident ouvert",
+            }])
+        );
+        let text = String::from_utf8_lossy(&document);
+        assert!(!text.contains("carol") && !text.contains(&carol.to_string()));
         let recording = &doc["recordings"][0];
         assert_eq!(recording["access_session"], SESSION);
         assert_eq!(recording["sha256"], hex(&sha256));

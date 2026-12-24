@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_request SET ticket = NULL\n         WHERE requester_id = ANY($1::text[]::uuid[]) AND ticket IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a88e70d2a462114bdde885e5142f1feb1097be8e45e3ef89692c5ff07e17f91a"
+}

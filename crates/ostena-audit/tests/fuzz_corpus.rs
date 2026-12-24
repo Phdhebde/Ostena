@@ -211,7 +211,7 @@ fn seeds() -> Seeds {
             .text(field::CODE, "TUN-E012")
             .u64(field::FIRST_SEQ, seq),
         };
-        let appended = tip.append(event, t0 + seq * 1000).unwrap();
+        let appended = tip.append_clear(event, t0 + seq * 1000).unwrap();
         records.push(appended.body);
         if seq == 2 || seq == 5 {
             let head = UnsignedHead::after(

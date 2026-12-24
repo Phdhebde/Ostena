@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE review_campaign c SET state = 'expiring'\n         WHERE c.id = $1::text::uuid AND c.state = 'open'\n           AND NOT EXISTS (SELECT 1 FROM review_item i\n                            WHERE i.campaign_id = c.id AND i.decision IS NULL)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ed90949ffd5e3e730f8f99bc52b303cbde831c560b5df80493b2f092f270d2f9"
+}

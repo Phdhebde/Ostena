@@ -1,0 +1,73 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.source::text AS \"right!\", a.last_used_day::bigint * 86400 AS last_used_at,\n                  a.kept_day::bigint * 86400 AS kept_at, f.flagged_at AS \"flagged_at?\",\n                  s.suspended_at AS \"suspended_at?\", s.origin AS \"origin?\"\n           FROM (SELECT source FROM right_activity WHERE user_id = $1::text::uuid\n                 UNION SELECT source FROM dormant_right WHERE user_id = $1::text::uuid\n                 UNION SELECT source FROM right_suspension WHERE user_id = $1::text::uuid) k\n           LEFT JOIN right_activity a ON a.user_id = $1::text::uuid AND a.source = k.source\n           LEFT JOIN dormant_right f ON f.user_id = $1::text::uuid AND f.source = k.source\n           LEFT JOIN right_suspension s ON s.user_id = $1::text::uuid AND s.source = k.source\n           ORDER BY k.source",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "right!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_used_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "kept_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "flagged_at?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "dormant_right",
+            "name": "flagged_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "suspended_at?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "right_suspension",
+            "name": "suspended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "origin?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "right_suspension",
+            "name": "origin"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "e9ff6b6aee6b05ef34c296f7553e1eadaf85aa28570ca23027231821321a33f0"
+}

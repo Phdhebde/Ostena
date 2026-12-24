@@ -1,0 +1,1 @@
+{"schemas": ["urn:ietf:params:scim:api:messages:2.0:PatchOp"], "Operations": [{"op": "Remove", "path": "members", "value": [{"value": "0f8fad5b-d9cb-469f-a165-70867728950e"}]}, {"op": "replace", "value": {"id": "0f8fad5b-d9cb-469f-a165-70867728950e", "displayName": "B"}}]}

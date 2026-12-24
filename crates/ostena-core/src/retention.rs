@@ -18,6 +18,14 @@
 //!   ended (denied, withdrawn, expired, or approved and their range over),
 //!   with their reasons and the rule their approval created. One
 //!   `retention.purged` record gives the counts.
+//! - **History of the rights** (`sessions_days` too, [`crate::history`],
+//!   ADR-0040): its start is raised to the limit, first statement of the
+//!   batch, and what ended before goes with it. The core then answers that
+//!   it does not know, never that nobody had access; the rules of the
+//!   approvals, which the answers name, never go before that.
+//! - **Campaigns of review** (`sessions_days`, from their end,
+//!   [`crate::review`], ADR-0040, section 10): with their lists and their
+//!   decisions. The suspensions they left stay as long as the rights.
 //! - **Accounts** ([`crate::erasure`]): the factors of the disabled accounts,
 //!   then the accounts disabled for longer than `accounts_days`, erased
 //!   (`user.erased`), then the emptied rows nothing refers to any more.
@@ -50,7 +58,7 @@ use crate::audit::{self, Appended, Clock, Recorder, Tx};
 use crate::erasure;
 use crate::error::CoreError;
 use crate::store::{i64_of, notify_audit, truncate, uuid};
-use crate::transcripts::{Format, Transcripts};
+use crate::transcripts::{Format, Transcripts, sealed_format};
 
 /// Interval between two passes; the first one comes one interval after the
 /// start.
@@ -85,6 +93,13 @@ pub struct Purged {
     pub login_sessions: u64,
     /// Access requests deleted, with the rules of their approvals.
     pub access_requests: u64,
+    /// Ended memberships, roles, disablings, zones and requirements deleted
+    /// from the history of the rights.
+    pub history: u64,
+    /// Campaigns of review of the rights deleted, with their decisions.
+    pub reviews: u64,
+    /// Emergency accesses deleted, reviewed all, with their rules.
+    pub emergencies: u64,
     /// Disabled accounts whose factors were deleted.
     pub factors: u64,
     /// Accounts erased, their row emptied.
@@ -115,7 +130,61 @@ impl std::fmt::Debug for Retention {
 struct Doomed {
     session: Uuid,
     format: Format,
-    digest: Option<([u8; 32], u64)>,
+    /// Its files: their ranks go from 1 to this one.
+    segments: u16,
+}
+
+/// The seal of a file of a recording, from its row.
+struct SealedFile {
+    segment: u16,
+    sha256: [u8; 32],
+    size: u64,
+    /// Its key is destroyed with it (ADR-0035).
+    keyed: bool,
+}
+
+/// `None` for a file that was never created.
+fn sealed_file(
+    session: Uuid,
+    segment: i32,
+    digest: (Option<Vec<u8>>, Option<i64>),
+    keyed: bool,
+) -> Result<Option<SealedFile>, CoreError> {
+    let (Some(sha256), Some(size)) = digest else {
+        return Ok(None);
+    };
+    Ok(Some(SealedFile {
+        segment: rank(session, segment)?,
+        sha256: <[u8; 32]>::try_from(sha256)
+            .map_err(|_| CoreError::Database(format!("empreinte invalide ({session})")))?,
+        size: u64::try_from(size).unwrap_or(0),
+        keyed,
+    }))
+}
+
+fn rank(session: Uuid, segment: i32) -> Result<u16, CoreError> {
+    u16::try_from(segment).map_err(|_| CoreError::Database(format!("segment invalide ({session})")))
+}
+
+/// The files of `session` closed by a takeover, by rank.
+async fn closed_files(tx: &mut Tx<'_>, session: Uuid) -> Result<Vec<SealedFile>, CoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT segment, sha256, size, wrapped_key IS NOT NULL AS "keyed!"
+           FROM transcript_segment WHERE session_id = $1::text::uuid ORDER BY segment"#,
+        session.to_string(),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut files = Vec::with_capacity(rows.len());
+    for row in rows {
+        files.extend(sealed_file(
+            session,
+            row.segment,
+            (row.sha256, row.size),
+            row.keyed,
+        )?);
+    }
+    Ok(files)
 }
 
 impl Retention {
@@ -175,7 +244,14 @@ impl Retention {
     pub async fn purge(&self) -> Result<Purged, CoreError> {
         let mut purged = Purged::default();
         if let Some(transcripts) = &self.transcripts {
-            self.remove_pending(transcripts, &mut purged).await?;
+            // Until none is left, or none goes: the other node may be away.
+            loop {
+                let before = purged.files_removed;
+                let n = self.remove_pending(transcripts, &mut purged).await?;
+                if n < BATCH || purged.files_removed == before {
+                    break;
+                }
+            }
             loop {
                 let n = self.purge_recordings(transcripts, &mut purged).await?;
                 if n < BATCH {
@@ -200,6 +276,9 @@ impl Retention {
                 grants = purged.grants,
                 login_sessions = purged.login_sessions,
                 access_requests = purged.access_requests,
+                history = purged.history,
+                reviews = purged.reviews,
+                emergencies = purged.emergencies,
                 factors = purged.factors,
                 accounts = purged.accounts,
                 emptied_rows = purged.emptied_rows,
@@ -214,14 +293,15 @@ impl Retention {
         self.now().saturating_sub(u64::from(days) * DAY)
     }
 
-    /// Files purged by an earlier pass whose removal failed.
+    /// One batch of files purged by an earlier pass whose removal failed;
+    /// returns their number.
     async fn remove_pending(
         &self,
         transcripts: &Transcripts,
         purged: &mut Purged,
-    ) -> Result<(), CoreError> {
+    ) -> Result<usize, CoreError> {
         let rows = sqlx::query!(
-            r#"SELECT session_id::text AS "session!", format FROM session_transcript
+            r#"SELECT session_id::text AS "session!", format, segment FROM session_transcript
                WHERE purged_at IS NOT NULL AND removed_at IS NULL
                ORDER BY purged_at LIMIT $1"#,
             i64_of(BATCH as u64),
@@ -230,13 +310,15 @@ impl Retention {
         .await?;
         let mut doomed = Vec::with_capacity(rows.len());
         for row in rows {
+            let session = uuid(&row.session)?;
             doomed.push(Doomed {
-                session: uuid(&row.session)?,
+                session,
                 format: format_of(&row.format)?,
-                digest: None,
+                segments: rank(session, row.segment)?,
             });
         }
-        self.remove_files(transcripts, &doomed, purged).await
+        self.remove_files(transcripts, &doomed, purged).await?;
+        Ok(doomed.len())
     }
 
     /// One batch of recordings past `recordings_days`: marked purged and
@@ -252,12 +334,17 @@ impl Retention {
         let mut tx = self.pool.begin().await?;
         lock(&mut tx).await?;
         let rows = sqlx::query!(
-            r#"SELECT t.session_id::text AS "session!", t.format, t.sha256, t.size,
+            r#"SELECT t.session_id::text AS "session!", t.format, t.segment, t.sha256, t.size,
                       t.wrapped_key IS NOT NULL AS "keyed!"
                FROM session_transcript t
                WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1
                  AND NOT EXISTS (SELECT 1 FROM retention_hold h
                                  WHERE h.session_id = t.session_id)
+                 AND NOT EXISTS (SELECT 1 FROM access_session s
+                                   JOIN access_grant g ON g.jti = s.jti
+                                   JOIN access_rule ar ON ar.id = g.rule_id
+                                   JOIN emergency_access e ON e.id = ar.emergency_id
+                                  WHERE s.id = t.session_id AND e.reviewed_at IS NULL)
                ORDER BY t.sealed_at, t.session_id
                LIMIT $2
                FOR UPDATE OF t"#,
@@ -268,26 +355,35 @@ impl Retention {
         .await?;
         let mut doomed = Vec::with_capacity(rows.len());
         let mut events = Vec::new();
-        for row in &rows {
+        let count = rows.len();
+        for row in rows {
             let session = uuid(&row.session)?;
             let format = format_of(&row.format)?;
-            let digest = match (&row.sha256, row.size) {
-                (Some(sha256), Some(size)) => Some((
-                    <[u8; 32]>::try_from(sha256.as_slice()).map_err(|_| {
-                        CoreError::Database(format!("empreinte invalide ({session})"))
-                    })?,
-                    u64::try_from(size).unwrap_or(0),
-                )),
-                _ => None,
+            let segments = rank(session, row.segment)?;
+            let mut files = if segments > 1 {
+                closed_files(&mut tx, session).await?
+            } else {
+                Vec::new()
             };
+            files.extend(sealed_file(
+                session,
+                row.segment,
+                (row.sha256, row.size),
+                row.keyed,
+            )?);
             // Without a file (incomplete, never created), nothing to seal:
             // the row is done at once.
-            let removed = digest.is_none().then(|| i64_of(now));
-            // Crypto-erasure (ADR-0035): the wrapped key goes in the
+            let removed = files.is_empty().then(|| i64_of(now));
+            // Crypto-erasure (ADR-0035): the wrapped keys go in the
             // transaction of the seal of the purge; from its commit, no copy
-            // of the file can be decrypted.
+            // of the files can be decrypted.
             sqlx::query!(
-                "UPDATE session_transcript SET purged_at = $2::bigint, removed_at = $3,
+                "WITH closed AS (
+                     UPDATE transcript_segment
+                        SET key_destroyed_at = $2::bigint, wrapped_key = NULL
+                      WHERE session_id = $1::text::uuid AND wrapped_key IS NOT NULL
+                 )
+                 UPDATE session_transcript SET purged_at = $2::bigint, removed_at = $3,
                         key_destroyed_at = CASE WHEN wrapped_key IS NULL THEN NULL ELSE $2::bigint END,
                         wrapped_key = NULL
                  WHERE session_id = $1::text::uuid",
@@ -297,28 +393,23 @@ impl Retention {
             )
             .execute(&mut *tx)
             .await?;
-            if let Some((sha256, size)) = digest {
-                let mut event = core_event(EventKind::RecordingPurged)
-                    .uuid(field::ACCESS_SESSION, session.to_bytes())
-                    .bytes(field::SHA256, sha256)
-                    .u64(field::SIZE, size)
-                    .u64(field::PURGED_BEFORE, limit)
-                    .u64(
-                        field::RETENTION_DAYS,
-                        u64::from(self.periods.recordings_days),
-                    );
-                // Absent for asciicast, as in `transcript.sealed`.
-                if format != Format::Asciicast {
-                    event = event.text(field::FORMAT, format.name());
-                }
-                if row.keyed {
-                    event = event.bool(field::CRYPTO_ERASED, true);
-                }
-                events.push(event);
+            for file in &files {
+                events.push(self.purged_event(session, format, file, segments, limit));
+                tracing::info!(
+                    event = "recording.purged",
+                    access_session = %session,
+                    segment = file.segment,
+                    format = format.name(),
+                    size = file.size,
+                    sha256 = %hex(&file.sha256),
+                    "enregistrement purgé à échéance"
+                );
+            }
+            if !files.is_empty() {
                 doomed.push(Doomed {
                     session,
                     format,
-                    digest,
+                    segments,
                 });
             }
         }
@@ -327,21 +418,40 @@ impl Retention {
             .await
             .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         self.recorder.critical(&appended);
-        purged.recordings += rows.len() as u64;
-        for d in &doomed {
-            if let Some((sha256, size)) = d.digest {
-                tracing::info!(
-                    event = "recording.purged",
-                    access_session = %d.session,
-                    format = d.format.name(),
-                    size,
-                    sha256 = %hex(&sha256),
-                    "enregistrement purgé à échéance"
-                );
-            }
-        }
+        purged.recordings += count as u64;
         self.remove_files(transcripts, &doomed, purged).await?;
-        Ok(rows.len())
+        Ok(count)
+    }
+
+    /// The `recording.purged` record of a file.
+    fn purged_event(
+        &self,
+        session: Uuid,
+        format: Format,
+        file: &SealedFile,
+        segments: u16,
+        limit: u64,
+    ) -> Event {
+        let mut event = core_event(EventKind::RecordingPurged)
+            .uuid(field::ACCESS_SESSION, session.to_bytes())
+            .bytes(field::SHA256, file.sha256)
+            .u64(field::SIZE, file.size)
+            .u64(field::PURGED_BEFORE, limit)
+            .u64(
+                field::RETENTION_DAYS,
+                u64::from(self.periods.recordings_days),
+            );
+        // As in `transcript.sealed`.
+        if let Some(format) = sealed_format(format, segments == 1) {
+            event = event.text(field::FORMAT, format);
+        }
+        if segments > 1 {
+            event = event.u64(field::SEGMENT, file.segment.into());
+        }
+        if file.keyed {
+            event = event.bool(field::CRYPTO_ERASED, true);
+        }
+        event
     }
 
     /// Removes the files of `doomed`, already sealed as purged, and marks
@@ -353,7 +463,16 @@ impl Retention {
         purged: &mut Purged,
     ) -> Result<(), CoreError> {
         for d in doomed {
-            match transcripts.remove(d.session, d.format) {
+            let removed = transcripts.remove(d.session, d.format, d.segments);
+            // With a pair, on both nodes: otherwise asked again at the next
+            // pass (ADR-0041).
+            if removed.is_ok()
+                && let Some(copies) = transcripts.copies()
+                && !copies.remove(d.session, d.format).await
+            {
+                continue;
+            }
+            match removed {
                 Ok(()) => {
                     sqlx::query!(
                         "UPDATE session_transcript SET removed_at = $2
@@ -386,8 +505,10 @@ impl Retention {
         let batch = i64_of(BATCH as u64);
         let mut tx = self.pool.begin().await?;
         lock(&mut tx).await?;
+        let (history, known_since) = purge_history(&mut tx, limit).await?;
         // Ended sessions (an unclosed one ends at its maximum length at the
-        // latest), not held, whose recording is gone or that have none.
+        // latest), not held, whose recording is gone or that have none. What
+        // an emergency access opened waits for its review (ADR-0039).
         let sessions = sqlx::query_scalar!(
             r#"SELECT s.id::text AS "id!"
                FROM access_session s
@@ -396,6 +517,9 @@ impl Retention {
                WHERE COALESCE(s.closed_at, s.opened_at + g.max_session_secs) < $1
                  AND NOT EXISTS (SELECT 1 FROM retention_hold h WHERE h.session_id = s.id)
                  AND (t.session_id IS NULL OR t.removed_at IS NOT NULL)
+                 AND NOT EXISTS (SELECT 1 FROM access_rule ar
+                                   JOIN emergency_access e ON e.id = ar.emergency_id
+                                  WHERE ar.id = g.rule_id AND e.reviewed_at IS NULL)
                ORDER BY s.opened_at, s.id
                LIMIT $2"#,
             i64_of(limit),
@@ -428,46 +552,21 @@ impl Retention {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        // Expired login sessions without grant, with their portal session
-        // and their flows.
-        let logins = sqlx::query_scalar!(
-            r#"SELECT l.id::text AS "id!" FROM login_session l
-               WHERE l.expires_at < $1
-                 AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.login_session_id = l.id)
-               ORDER BY l.expires_at, l.id
-               LIMIT $2"#,
-            i64_of(limit),
-            batch,
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "DELETE FROM federated_flow WHERE login_session_id = ANY($1::text[]::uuid[])",
-            &logins,
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "DELETE FROM web_session WHERE login_session_id = ANY($1::text[]::uuid[])",
-            &logins,
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "DELETE FROM login_session WHERE id = ANY($1::text[]::uuid[])",
-            &logins,
-        )
-        .execute(&mut *tx)
-        .await?;
-        let requests = delete_requests(&mut tx, limit).await?;
-        let counts = (sessions.len() as u64, grants, logins.len() as u64, requests);
+        let logins = delete_logins(&mut tx, limit).await?;
+        let requests = delete_requests(&mut tx, limit.min(known_since)).await?;
+        let reviews = delete_reviews(&mut tx, limit).await?;
+        let emergencies = delete_emergencies(&mut tx, limit.min(known_since)).await?;
+        let counts = (sessions.len() as u64, grants, logins, requests);
         let mut appended = Vec::new();
-        if counts != (0, 0, 0, 0) {
+        if counts != (0, 0, 0, 0) || history > 0 || reviews > 0 || emergencies > 0 {
             let event = core_event(EventKind::RetentionPurged)
                 .u64(field::PURGED_SESSIONS, counts.0)
                 .u64(field::PURGED_GRANTS, counts.1)
                 .u64(field::PURGED_LOGIN_SESSIONS, counts.2)
                 .u64(field::PURGED_ACCESS_REQUESTS, counts.3)
+                .u64(field::PURGED_HISTORY, history)
+                .u64(field::PURGED_REVIEWS, reviews)
+                .u64(field::PURGED_EMERGENCIES, emergencies)
                 .u64(field::PURGED_BEFORE, limit)
                 .u64(field::RETENTION_DAYS, u64::from(self.periods.sessions_days));
             appended.push(audit::append(&mut tx, event).await?);
@@ -480,6 +579,9 @@ impl Retention {
         purged.grants += counts.1;
         purged.login_sessions += counts.2;
         purged.access_requests += counts.3;
+        purged.history += history;
+        purged.reviews += reviews;
+        purged.emergencies += emergencies;
         let largest = counts.0.max(counts.1).max(counts.2).max(counts.3);
         Ok(usize::try_from(largest).unwrap_or(usize::MAX))
     }
@@ -559,6 +661,123 @@ impl Retention {
         self.recorder.critical(&appended);
         Ok(())
     }
+}
+
+/// Raises the start of the history of the rights to `limit`, at most one
+/// day ago ([`crate::history`]); the database deletes with it what ended
+/// before. Returns how many periods went, and the start, Unix seconds.
+async fn purge_history(tx: &mut Tx<'_>, limit: u64) -> Result<(u64, u64), CoreError> {
+    let limit = i64_of(limit);
+    let gone = sqlx::query_scalar!(
+        r#"SELECT count(*) AS "gone!" FROM access_history h, access_history_start s
+           WHERE h.ended_at <= LEAST(to_timestamp($1::bigint), now() - interval '1 day')
+             AND s.known_since < LEAST(to_timestamp($1::bigint), now() - interval '1 day')"#,
+        limit,
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE access_history_start
+            SET known_since = LEAST(to_timestamp($1::bigint), now() - interval '1 day')
+          WHERE known_since < LEAST(to_timestamp($1::bigint), now() - interval '1 day')",
+        limit,
+    )
+    .execute(&mut **tx)
+    .await?;
+    let known_since = sqlx::query_scalar!(
+        r#"SELECT floor(extract(epoch FROM known_since))::bigint AS "known_since!"
+           FROM access_history_start"#
+    )
+    .fetch_one(&mut **tx)
+    .await?;
+    Ok((
+        u64::try_from(gone).unwrap_or(0),
+        u64::try_from(known_since).unwrap_or(0),
+    ))
+}
+
+/// Deletes one batch of the login sessions expired before `limit` without
+/// grant, with their portal session and their flows; returns how many.
+async fn delete_logins(tx: &mut Tx<'_>, limit: u64) -> Result<u64, CoreError> {
+    let logins = sqlx::query_scalar!(
+        r#"SELECT l.id::text AS "id!" FROM login_session l
+           WHERE l.expires_at < $1
+             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.login_session_id = l.id)
+           ORDER BY l.expires_at, l.id
+           LIMIT $2"#,
+        i64_of(limit),
+        i64_of(BATCH as u64),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM federated_flow WHERE login_session_id = ANY($1::text[]::uuid[])",
+        &logins,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM web_session WHERE login_session_id = ANY($1::text[]::uuid[])",
+        &logins,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM login_session WHERE id = ANY($1::text[]::uuid[])",
+        &logins,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(logins.len() as u64)
+}
+
+/// Deletes the campaigns ended before `limit`, with their lists; returns how
+/// many. There are never more than a few: ten may be open at once, for a
+/// week at least.
+async fn delete_reviews(tx: &mut Tx<'_>, limit: u64) -> Result<u64, CoreError> {
+    Ok(sqlx::query!(
+        "DELETE FROM review_campaign WHERE closed_at < $1",
+        i64_of(limit),
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected())
+}
+
+/// Deletes one batch of the emergency accesses past their end and reviewed
+/// before `limit`, with their rules; returns how many. One not reviewed is
+/// never purged (the database refuses it too), nor one whose rule a kept
+/// grant was issued under.
+async fn delete_emergencies(tx: &mut Tx<'_>, limit: u64) -> Result<u64, CoreError> {
+    let ended = sqlx::query_scalar!(
+        r#"SELECT e.id::text AS "id!" FROM emergency_access e
+           LEFT JOIN access_rule r ON r.emergency_id = e.id
+           WHERE GREATEST(e.valid_until, e.reviewed_at) < $1 AND e.reviewed_at IS NOT NULL
+             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)
+           ORDER BY e.opened_at, e.id
+           LIMIT $2"#,
+        i64_of(limit),
+        i64_of(BATCH as u64),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    if ended.is_empty() {
+        // No statement on the rules: it would raise the policy version.
+        return Ok(0);
+    }
+    sqlx::query!(
+        "DELETE FROM access_rule WHERE emergency_id = ANY($1::text[]::uuid[])",
+        &ended,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM emergency_access WHERE id = ANY($1::text[]::uuid[])",
+        &ended,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(ended.len() as u64)
 }
 
 /// Deletes one batch of the access requests ended before `limit`, with the

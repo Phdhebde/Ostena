@@ -63,6 +63,10 @@ pub enum SshError {
     /// agent cannot measure under such a limit: refused, the session goes on.
     #[error("[SSH-E024] taille maximale de fichier du droit : {0}")]
     FileTooLarge(&'static str),
+    /// The vault did not give the certificate of the session: the target is
+    /// not joined, and the key of the agent never serves in its place.
+    #[error("[SSH-E025] accès au secret impossible ({0})")]
+    NoCredential(String),
 }
 
 impl SshError {
@@ -83,6 +87,7 @@ impl SshError {
             Self::FunctionMissing(_) => "SSH-E022",
             Self::TransferUnreadable(_) => "SSH-E023",
             Self::FileTooLarge(_) => "SSH-E024",
+            Self::NoCredential(_) => "SSH-E025",
         }
     }
 }
@@ -116,5 +121,7 @@ mod tests {
         let lost = SshError::TranscriptLost("x".into());
         assert_eq!(lost.code(), "SSH-E021");
         assert!(lost.to_string().starts_with("[SSH-E021]"));
+        let none = SshError::NoCredential("VLT-E001".into());
+        assert!(none.to_string().starts_with(&format!("[{}]", none.code())));
     }
 }

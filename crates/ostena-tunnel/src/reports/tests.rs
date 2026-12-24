@@ -52,10 +52,13 @@ fn reports_survive_a_restart_encrypted_until_acknowledged() {
     let d = dir();
     let queue = ReportQueue::open(&d.0, write).unwrap();
     assert_eq!(
-        queue.push(session(1), "fin normale", 10, 20),
+        queue.push(session(1), "fin normale", 10, 20, None),
         Pushed::Queued
     );
-    assert_eq!(queue.push(session(2), "coupée\u{7}", 0, 0), Pushed::Queued);
+    assert_eq!(
+        queue.push(session(2), "coupée\u{7}", 0, 0, None),
+        Pushed::Queued
+    );
     let key = std::fs::read(d.0.join(KEY_FILE)).unwrap();
     assert_eq!(key.len(), 32);
     let file = std::fs::read(d.0.join(QUEUE_FILE)).unwrap();
@@ -74,6 +77,7 @@ fn reports_survive_a_restart_encrypted_until_acknowledged() {
         bytes_to_target,
         bytes_from_target,
         closed_at,
+        redirected_to: None,
     } = &messages[0]
     else {
         panic!("{messages:?}");
@@ -108,10 +112,10 @@ fn a_full_queue_counts_and_reports_what_it_drops() {
     let d = dir();
     let queue = ReportQueue::open_bounded(&d.0, write, 2).unwrap();
     for n in 0..2 {
-        assert_eq!(queue.push(session(n), "x", 0, 0), Pushed::Queued);
+        assert_eq!(queue.push(session(n), "x", 0, 0, None), Pushed::Queued);
     }
-    assert_eq!(queue.push(session(3), "x", 0, 0), Pushed::Dropped);
-    assert_eq!(queue.push(session(4), "x", 0, 0), Pushed::Dropped);
+    assert_eq!(queue.push(session(3), "x", 0, 0, None), Pushed::Dropped);
+    assert_eq!(queue.push(session(4), "x", 0, 0, None), Pushed::Dropped);
     let lost = queue.lost().unwrap();
     assert_eq!((lost.count, lost.unreadable), (2, false));
     // The notice goes first, then the reports.
@@ -126,7 +130,7 @@ fn a_full_queue_counts_and_reports_what_it_drops() {
     ));
     messages[0].validate().unwrap();
     // A drop while the notice is on its way stays, in a new notice.
-    assert_eq!(queue.push(session(5), "x", 0, 0), Pushed::Dropped);
+    assert_eq!(queue.push(session(5), "x", 0, 0, None), Pushed::Dropped);
     queue.ack(lost.id);
     let next = queue.lost().unwrap();
     assert_ne!(next.id, lost.id);
@@ -139,14 +143,14 @@ fn a_full_queue_counts_and_reports_what_it_drops() {
     assert_eq!(queue.lost(), None);
     let first = ids(&queue)[0];
     queue.ack(first);
-    assert_eq!(queue.push(session(6), "x", 0, 0), Pushed::Queued);
+    assert_eq!(queue.push(session(6), "x", 0, 0, None), Pushed::Queued);
 }
 
 #[test]
 fn an_unreadable_queue_is_set_aside_and_reported() {
     let d = dir();
     let queue = ReportQueue::open(&d.0, write).unwrap();
-    queue.push(session(1), "x", 0, 0);
+    queue.push(session(1), "x", 0, 0, None);
     drop(queue);
     let path = d.0.join(QUEUE_FILE);
     let mut bytes = std::fs::read(&path).unwrap();
@@ -187,7 +191,7 @@ fn a_long_accented_reason_is_cut_to_what_the_core_accepts() {
         "é".repeat(60)
     );
     assert!(reason.chars().count() > 100 && reason.len() > MAX_REASON);
-    queue.push(session(1), &reason, 0, 24);
+    queue.push(session(1), &reason, 0, 24, None);
     let messages = queue.due(Instant::now());
     let AgentMessage::SessionClosed { reason: sent, .. } = &messages[0] else {
         panic!("{messages:?}");
@@ -201,14 +205,106 @@ fn a_long_accented_reason_is_cut_to_what_the_core_accepts() {
 fn a_report_queued_too_long_by_an_older_agent_is_sent_valid() {
     let d = dir();
     let queue = ReportQueue::open(&d.0, write).unwrap();
-    queue.push(session(1), "x", 0, 0);
+    queue.push(session(1), "x", 0, 0, None);
     queue.state.lock().unwrap().stored.reports[0].reason = "é".repeat(128);
     let messages = queue.due(Instant::now());
     messages[0].validate().unwrap();
 }
 
+/// Seals `json` as the queue file of `dir`, under the key already there.
+fn seal_file(queue: &ReportQueue, json: String) {
+    let sealed = queue
+        .key
+        .seal(&SecretBytes::from(json.into_bytes()), AAD)
+        .unwrap();
+    write(&queue.path, &sealed).unwrap();
+}
+
+/// A queue left by the agent of before the farms (ADR-0042) is read back
+/// whole, and a report without redirection is written as that agent wrote
+/// it: an update, or a return to the previous version, loses no report.
+#[test]
+fn the_queue_of_an_older_agent_is_read_and_written_the_same() {
+    let d = dir();
+    let queue = ReportQueue::open(&d.0, write).unwrap();
+    let older = format!(
+        r#"{{"reports":[{{"id":7,"session_id":"{}","reason":"fin normale","bytes_to_target":10,"bytes_from_target":20,"closed_at":1800000000}}],"lost":null}}"#,
+        session(1)
+    );
+    seal_file(&queue, older.clone());
+    drop(queue);
+    let queue = ReportQueue::open(&d.0, write).unwrap();
+    assert_eq!((queue.pending(), queue.lost()), (1, None));
+    let messages = queue.due(Instant::now());
+    let AgentMessage::SessionClosed {
+        report_id,
+        redirected_to,
+        ..
+    } = &messages[0]
+    else {
+        panic!("{messages:?}");
+    };
+    assert_eq!((*report_id, redirected_to), (7, &None));
+    let stored = queue.state.lock().unwrap().stored.clone();
+    assert_eq!(serde_json::to_string(&stored).unwrap(), older);
+
+    // A field of a later version: set aside and reported lost, not read
+    // halfway.
+    seal_file(&queue, older.replace(r#""id":7"#, r#""id":7,"later":1"#));
+    drop(queue);
+    let queue = ReportQueue::open(&d.0, write).unwrap();
+    assert_eq!(queue.pending(), 0);
+    assert!(queue.lost().unwrap().unreadable);
+}
+
+/// The host of the farm survives a restart; one the core would refuse, and
+/// close the tunnel for at every resend, is left out of the report.
+#[test]
+fn the_final_host_is_kept_and_an_invalid_one_left_out() {
+    let d = dir();
+    let queue = ReportQueue::open(&d.0, write).unwrap();
+    let long = format!("{}.example", "a".repeat(64));
+    let hosts = [
+        (Some("rdsh1.corp.example"), Some("rdsh1.corp.example")),
+        (None, None),
+        (Some(""), None),
+        (Some("rdsh1\n.example"), None),
+        (Some("rdsh1..example"), None),
+        (Some(long.as_str()), None),
+    ];
+    for (n, (host, _)) in (0u8..).zip(hosts) {
+        queue.push(session(n), "fin", 0, 0, host);
+    }
+    drop(queue);
+    let queue = ReportQueue::open(&d.0, write).unwrap();
+    let messages = queue.due(Instant::now());
+    assert_eq!(messages.len(), hosts.len());
+    for (message, (host, kept)) in messages.iter().zip(hosts) {
+        message.validate().unwrap();
+        let AgentMessage::SessionClosed { redirected_to, .. } = message else {
+            panic!("{message:?}");
+        };
+        assert_eq!(redirected_to.as_deref(), kept, "{host:?}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(32))]
+
+    /// Whatever the host, the report sent passes the checks of the core.
+    #[test]
+    fn prop_any_host_is_sent_valid(host in "([a-zA-Z0-9.-]{0,300}|.{0,20})") {
+        let message = AgentMessage::SessionClosed {
+            report_id: 1,
+            session_id: session(1).to_string(),
+            reason: "fin".into(),
+            bytes_to_target: 0,
+            bytes_from_target: 0,
+            closed_at: 1_800_000_000,
+            redirected_to: fit_host(&host),
+        };
+        prop_assert!(message.validate().is_ok());
+    }
 
     /// Whatever the reason, the report sent passes the checks of the core.
     #[test]
@@ -221,6 +317,7 @@ proptest! {
             bytes_to_target: 0,
             bytes_from_target: 0,
             closed_at: 1_800_000_000,
+            redirected_to: None,
         };
         prop_assert!(message.validate().is_ok());
     }
@@ -234,7 +331,7 @@ proptest! {
         let (mut queued, mut dropped) = (0u64, 0u64);
         for op in ops {
             match op {
-                Some(n) => match queue.push(session(n), "x", 0, 0) {
+                Some(n) => match queue.push(session(n), "x", 0, 0, None) {
                     Pushed::Queued => queued += 1,
                     Pushed::Dropped => dropped += 1,
                 },

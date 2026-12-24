@@ -150,7 +150,7 @@ fn params(lab: &Lab, mode: RdpMode, sha256: &str) -> TargetParams {
             width: 1280,
             height: 720,
             profile: None,
-            license: None,
+            farm: None,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: format!("{}@windows", lab.user),
@@ -210,11 +210,12 @@ fn summary(title: &str, report: &ConnectReport, total: Duration) {
     let _ = write!(
         text,
         "| **total (connect du driver)** | **{}** | |\n\nNTLM : {}, échanges KDC : {}, \
-         licence : {:?}, capacités retirées : {:#x}\n\n",
+         licence présentée : {}, délivrée : {}, capacités retirées : {:#x}\n\n",
         total.as_millis(),
         report.ntlm_used,
         report.kdc_exchanges,
-        report.license,
+        report.license_presented,
+        report.license_issued,
         report.early_capabilities_removed,
     );
     println!("{text}");

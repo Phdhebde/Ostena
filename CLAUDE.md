@@ -37,6 +37,7 @@ crates/
   ostena-scope/       CIDR autorisés/interdits, épinglage de l'IP résolue, anti-SSRF
   ostena-session/     gestionnaire de sessions, quotas, trait Driver
   ostena-tunnel/      tunnel dial-back mTLS multiplexé, priorité aux entrées clavier/souris
+  ostena-pair/        relais entre deux nœuds core, enveloppe des clés communes
   ostena-ssh/         russh, serveur natif + driver client, transcripts
   ostena-rdp/         IronRDP + sspi-rs, serveur natif + driver client, passthrough EGFX
   ostena-tsgu/        RD Gateway (MS-TSGU)
@@ -47,6 +48,7 @@ crates/
   ostena-policy/      modèle d'autorisation compilé, fenêtres horaires, PDP
   ostena-core/        identités, inventaire, workflows, API, PostgreSQL
   ostena-vault/       coffre-fort (module séparé)
+  ostena-vault-proto/ protocole réseau du coffre et son client (core, agents)
   ostena-platform/    service NT / systemd, IPC local
   ostena-web-client/  cœur protocolaire en WebAssembly
   ostena-cli/         point d'entrée du binaire et sous-commandes (clap)
@@ -67,6 +69,7 @@ packaging/  lab/  tests/  docs/  xtask/
   - driver RDP vers les cibles : TLS 1.2 si la cible n'offre pas TLS 1.3, RSA 2048 à 8192, primitives imposées par Kerberos, NTLM et les licences RDS (RC4, SHA-1), NTLM seulement en Restricted Admin ; ces primitives restent dans `ostena-rdp`, lié au seul agent Windows.
   - RDP natif de l'agent Windows (ADR-0028) : NTLM côté client pour la seule porte directe `compte#cible`, contre un grant à usage unique (MD4, HMAC-MD5, RC4, dans `ostena-rdp`, CFG-P031) ; écouteurs natifs en TLS 1.3 avec groupes hybrides, P-256 et P-384 en repli, TLS 1.2 en option (CFG-P030) ; signature RSA-3072 des fichiers `.rdp` en repli si un client refuse ECDSA (CFG-P033).
   - driver VNC vers les cibles (accepté le 2026-12-07, ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB), déclarées cible par cible et journalisées, VeNCrypt X.509 (TLS 1.3) préféré et sans repli ; primitives dans `ostena_crypto::legacy_vnc` seulement.
+  - affichage d'un mot de passe du coffre dans le portail (accepté le 2026-12-24, ADR-0038, section 13) : enveloppe P-256 seule, sans ML-KEM, vers la page, `ostena_crypto::browser_envelope` ; désactivé par défaut au core et au coffre.
 - Secrets dans des types `Secret<…>` (`secrecy` + `zeroize`) : jamais `Debug`/`Display`, jamais convertis en `String`, jamais journalisés.
 - Sécurité par défaut : le comportement par défaut est le plus sûr. Toute option qui l'affaiblit est journalisée et **refusée en mode production** (validation au démarrage). Exemples de refus : vérification de clé hôte SSH non stricte, certificat RDP de la cible non épinglé sans PKI, repli NTLM quand un mot de passe est délégué, grant signé avec un autre algorithme qu'ECDSA P-256 / SHA-256.
 - Contrôle de périmètre (CIDR + épinglage de l'IP résolue + blocage des adresses de métadonnées cloud et locales) appliqué à **tous** les drivers.
@@ -100,6 +103,8 @@ cargo xtask <tâche>        # build reproductible, SBOM, etc.
 # Requêtes du core : après une migration ou une requête modifiée, régénérer le
 # cache hors ligne contre une base de développement migrée.
 (cd crates/ostena-core && DATABASE_URL=postgres://… cargo sqlx prepare -- --all-targets)
+# De même pour le coffre (le rôle ostena_vault_app doit exister) :
+(cd crates/ostena-vault && DATABASE_URL=postgres://… cargo sqlx prepare -- --all-targets)
 # Tests qui demandent PostgreSQL (sautés sinon) : OSTENA_TEST_DB_SOCKET ou
 # OSTENA_TEST_DB_TCP, avec OSTENA_TEST_DB_USER (voir ostena_core::testing).
 # Ce rôle doit avoir CREATEDB et CREATEROLE (il crée les rôles du core,
@@ -110,6 +115,10 @@ cargo xtask <tâche>        # build reproductible, SBOM, etc.
 packaging/docker/build-image.sh core target/x86_64-unknown-linux-musl/release/ostena
 packaging/docker/build-image.sh postgres
 packaging/docker/lab.sh init && packaging/docker/lab.sh up
+# Bascule automatique d'une paire (ADR-0041), laboratoire à trois nœuds :
+sudo tests/pair/witness-lab.sh <binaire ostena>
+# Signature jetable d'un bundle de test (ADR-0017) :
+tests/packaging/sign-bundle.sh <bundle.tar> <dossier de clés>
 ```
 
 (À compléter au fil de l'eau quand des commandes s'ajoutent.)

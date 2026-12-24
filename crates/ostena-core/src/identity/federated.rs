@@ -8,13 +8,20 @@
 //! days later: see [`crate::erasure`]) at each login, and its
 //! group memberships are set to the ones the assertion gives. A user
 //! disabled by an administrator stays disabled.
+//!
+//! A user their provider announces through SCIM (ADR-0040, section 9) is an
+//! exception: SCIM alone names, enables, disables and puts them in groups. A
+//! login of theirs changes nothing, and is refused as soon as SCIM says that
+//! they left.
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
-use super::sync::{disable, gone_at, is_unique_violation, reenable, set_groups};
-use crate::audit::{self, Recorder};
+use super::sync::{
+    Origin, disable, gone_at, is_unique_violation, reenable, revoked_by, set_groups,
+};
+use crate::audit::{self, Recorder, Tx};
 use crate::error::CoreError;
 use crate::store::{i64_of, notify_audit, truncate, unix_now, uuid};
 
@@ -134,6 +141,10 @@ const OUT_OF_GROUPS: &str = "hors des groupes autorisés de la source";
 ///
 /// [`SsoError`] (`SSO-E009`) for a user not admitted, disabled, or whose
 /// name is taken; [`CoreError`] for the database.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one transaction: the row, then what the provider says of it"
+)]
 pub async fn provision(
     pool: &PgPool,
     recorder: &Recorder,
@@ -188,11 +199,19 @@ pub async fn provision(
             .await
             .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         recorder.critical(&[appended]);
-        tracing::info!(event = "identity.user_provisioned", user = %id, name, "utilisateur créé depuis sa source fédérée");
+        tracing::info!(event = "identity.user_provisioned", user = %id, "utilisateur créé depuis sa source fédérée");
         set_groups(pool, recorder, source, id, &asserted.groups).await?;
         return Ok(Ok(id));
     };
     let id = uuid(&row.id)?;
+    if let Some(departed) = scim_departed(&mut tx, id, now).await? {
+        tx.commit().await?;
+        return if departed || row.state != "active" {
+            refused("utilisateur désactivé")
+        } else {
+            Ok(Ok(id))
+        };
+    }
     let updated = sqlx::query!(
         "UPDATE app_user SET name = $2, display_name = $3, synced_at = $4,
                 source_gone_at = CASE WHEN $5::bigint IS NULL THEN NULL
@@ -213,15 +232,21 @@ pub async fn provision(
         return Err(e.into());
     }
     let active = row.state == "active";
+    let revoked_by = revoked_by(source);
+    let origin = Origin {
+        source,
+        actor: audit::CORE_ACTOR,
+        revoked_by: &revoked_by,
+    };
     let mut appended = Vec::new();
     let result = match (active, asserted.admitted) {
         (true, false) => {
-            let revoked = disable(&mut tx, id, &name, source, OUT_OF_GROUPS, &mut appended).await?;
+            let revoked = disable(&mut tx, id, &name, origin, OUT_OF_GROUPS, &mut appended).await?;
             tracing::warn!(event = "user.disabled", user = %id, source, reason = OUT_OF_GROUPS, revoked_sessions = revoked, "utilisateur désactivé par sa source fédérée");
             Err(SsoError::new(SsoCode::User, OUT_OF_GROUPS))
         }
         (false, true) if row.directory_disabled => {
-            appended.push(reenable(&mut tx, id, &name, source).await?);
+            appended.push(reenable(&mut tx, id, &name, origin).await?);
             Ok(id)
         }
         (false, _) => Err(SsoError::new(SsoCode::User, "utilisateur désactivé")),
@@ -238,6 +263,28 @@ pub async fn provision(
     };
     set_groups(pool, recorder, source, id, groups).await?;
     Ok(result)
+}
+
+/// Whether SCIM says that `id`, locked by the caller, left; `None` if SCIM
+/// does not know them. Their login is noted (`synced_at`).
+async fn scim_departed(tx: &mut Tx<'_>, id: Uuid, now: u64) -> Result<Option<bool>, CoreError> {
+    let departed = sqlx::query_scalar!(
+        r#"SELECT departed_at IS NOT NULL AS "departed!" FROM scim_user
+           WHERE user_id = $1::text::uuid"#,
+        id.to_string(),
+    )
+    .fetch_optional(&mut **tx)
+    .await?;
+    if departed == Some(false) {
+        sqlx::query!(
+            "UPDATE app_user SET synced_at = $2 WHERE id = $1::text::uuid",
+            id.to_string(),
+            i64_of(now),
+        )
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(departed)
 }
 
 #[cfg(test)]

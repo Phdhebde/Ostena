@@ -69,8 +69,10 @@ Tasks:
                  (default packaging/bundle/debian12-amd64.lock), checked against
                  their size and SHA-256, in a flat APT repository archived as
                  target/bundle/ostena-bundle-<version>-debian12-amd64.tar
-                 (reproducible). Packages missing from the cache
-                 (target/bundle-cache) are fetched with curl unless --offline
+                 (reproducible), with its description (.update), both to be
+                 signed by `ostena release sign`. Packages missing from the
+                 cache (target/bundle-cache) are fetched with curl unless
+                 --offline
   help           Print this message
 ";
 
@@ -423,9 +425,17 @@ const FOOTPRINT_GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 /// the same binary), plus about 0.4 MiB of noise; raised from 2.25 MiB by
 /// the project lead on 2026-11-25; raised to 3 MiB on 2026-12-08 (highest
 /// measure +2.84 MiB, file-backed pages only, after the core grew again in
-/// the same binary; rule of the project lead of 2026-11-30, ADR-0009).
+/// the same binary; rule of the project lead of 2026-11-30, ADR-0009);
+/// raised to 3.5 MiB on 2026-12-23 (highest measure +3.12 MiB, moving by
+/// ±0.4 MiB with the layout of the code) together with a ceiling on the
+/// anonymous memory alone, which does not depend on that layout.
 #[cfg(not(windows))]
-const SSH_ACCEPTED_BYTES: u64 = 3 * 1024 * 1024;
+const SSH_ACCEPTED_BYTES: u64 = 3584 * 1024;
+/// Linux: accepted cost of the SSH server in anonymous memory (heap,
+/// stacks), what the agent allocates itself. Highest measure +256 KiB,
+/// stable to a few KiB from one binary to the next (ADR-0009, revision of
+/// 2026-12-23).
+const SSH_ACCEPTED_ANONYMOUS_BYTES: u64 = 512 * 1024;
 /// Windows: the highest CI measure, 1 404 928 bytes without link (agent with
 /// SSH only, Windows Server 2025, with the RDP wiring), plus 10 %: accepted
 /// by the project lead on 2026-11-30 (ADR-0009, revision of 2026-11-30),
@@ -449,6 +459,8 @@ struct Cost {
     name: &'static str,
     /// The accepted ceiling, in bytes.
     accepted: u64,
+    /// The accepted ceiling of the anonymous memory alone (Linux), in bytes.
+    accepted_anonymous: Option<u64>,
     /// Where it was decided.
     adr: &'static str,
 }
@@ -457,6 +469,7 @@ struct Cost {
 const SSH_COST: Cost = Cost {
     name: "SSH",
     accepted: SSH_ACCEPTED_BYTES,
+    accepted_anonymous: Some(SSH_ACCEPTED_ANONYMOUS_BYTES),
     adr: "ADR-0009",
 };
 
@@ -464,6 +477,7 @@ const SSH_COST: Cost = Cost {
 const RDP_COST: Cost = Cost {
     name: "RDP",
     accepted: RDP_ACCEPTED_BYTES,
+    accepted_anonymous: None,
     adr: "ADR-0019",
 };
 
@@ -471,6 +485,8 @@ const RDP_COST: Cost = Cost {
 struct Measure {
     /// Resident memory (`agent.idle_footprint`).
     bytes: u64,
+    /// Anonymous part of it (Linux), `None` elsewhere.
+    anonymous: Option<u64>,
     /// Linux breakdown, empty elsewhere.
     detail: String,
     /// Shared libraries (Linux) or DLLs (Windows) loaded, lower case.
@@ -707,9 +723,11 @@ fn footprint(args: &[String]) -> Result<()> {
     let failures = verdicts(&measures?);
     if failures.is_empty() {
         println!(
-            "footprint: SSH cost within the accepted {:.2} MiB (ADR-0009){}, no module \
+            "footprint: SSH cost within the accepted {:.2} MiB, {:.2} MiB of anonymous memory \
+             on Linux (ADR-0009){}, no module \
              loaded in addition, no GUI or COM DLL",
             mib(SSH_ACCEPTED_BYTES),
+            mib(SSH_ACCEPTED_ANONYMOUS_BYTES),
             if binaries.ssh_only.is_some() {
                 format!(
                     ", RDP cost within the accepted {:.2} MiB (ADR-0019)",
@@ -852,6 +870,18 @@ fn compare(
             cost.name, cost.accepted, cost.adr
         ));
     }
+    if let (Some(accepted), Some(without), Some(with)) =
+        (cost.accepted_anonymous, without.anonymous, with.anonymous)
+    {
+        let delta = with.saturating_sub(without);
+        if delta > accepted {
+            failures.push(format!(
+                "{state}: the agent with {} takes {delta} bytes of anonymous memory more than \
+                 without, over the accepted {accepted} ({})",
+                cost.name, cost.adr
+            ));
+        }
+    }
     let extra: Vec<&str> = with
         .modules
         .iter()
@@ -976,6 +1006,7 @@ fn measure(
         }
     }
     let detail = breakdown(child.id());
+    let anonymous = anonymous_bytes(child.id());
     let modules = modules(child.id(), exe);
     let _ = child.kill();
     let _ = child.wait();
@@ -992,8 +1023,13 @@ fn measure(
         return Err("the RDP service of the agent did not start".into());
     }
     let bytes = resident_bytes_of(&line).ok_or_else(|| format!("no resident_bytes in: {line}"))?;
+    // The ceiling of the anonymous memory must not pass unread.
+    if cfg!(target_os = "linux") && anonymous.is_none() {
+        return Err("no RssAnon in /proc/<pid>/status of the agent".into());
+    }
     Ok(Measure {
         bytes,
+        anonymous,
         detail,
         modules,
     })
@@ -1123,6 +1159,24 @@ fn breakdown(pid: u32) -> String {
         private_kib(&rollup).map_or_else(|| "?".to_owned(), |k| format!("{k} kB")),
         field(&status, "Threads:")
     )
+}
+
+/// Linux: the anonymous resident memory of `pid`; `None` elsewhere.
+fn anonymous_bytes(pid: u32) -> Option<u64> {
+    anonymous_bytes_of(&fs::read_to_string(format!("/proc/{pid}/status")).ok()?)
+}
+
+/// `RssAnon` of a `/proc/<pid>/status`, in bytes.
+fn anonymous_bytes_of(status: &str) -> Option<u64> {
+    let kib: u64 = status
+        .lines()
+        .find_map(|l| l.strip_prefix("RssAnon:"))?
+        .trim()
+        .strip_suffix("kB")?
+        .trim()
+        .parse()
+        .ok()?;
+    kib.checked_mul(1024)
 }
 
 /// `Private_Clean` plus `Private_Dirty` of a `smaps_rollup`, in KiB.
@@ -1357,7 +1411,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 63] = [
+const FUZZ_TARGETS: [&str; 70] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -1373,16 +1427,20 @@ const FUZZ_TARGETS: [&str; 63] = [
     "audit_verify",
     "login_messages",
     "web_messages",
+    "scim_messages",
     "release_manifest",
     "recorder_decode",
     "recorder_cast",
     "recorder_graphics",
     "recorder_web",
     "recording_open",
+    "hybrid_decode",
     "rdp_x224",
     "rdp_mcs_gcc",
     "rdp_tsrequest",
     "rdp_license",
+    "rdp_license_file",
+    "rdp_redirection",
     "rdp_session",
     "rdp_smb_negotiate",
     "rdp_egfx",
@@ -1421,6 +1479,9 @@ const FUZZ_TARGETS: [&str; 63] = [
     "tsgu_http",
     "tsgu_packets",
     "tsgu_websocket",
+    "vault_at_rest",
+    "pair_decode",
+    "vault_protocol",
 ];
 
 /// The part `shard` (`I/N`, from 1) of the fuzz targets: one target out of
@@ -1701,6 +1762,7 @@ mod tests {
     fn measure_of(bytes: u64, modules: &[&str]) -> Measure {
         Measure {
             bytes,
+            anonymous: None,
             detail: String::new(),
             modules: modules.iter().map(|m| (*m).to_owned()).collect(),
         }
@@ -1731,6 +1793,27 @@ mod tests {
         // Smaller with SSH: fine.
         let smaller = measure_of(6 * MIB, &["kernel32.dll"]);
         assert_eq!(compare("s", &SSH_COST, &base, &smaller, &[]), none);
+    }
+
+    #[test]
+    fn footprint_bounds_the_anonymous_memory_apart() {
+        const MIB: u64 = 1024 * 1024;
+        let of = |anonymous| Measure {
+            anonymous: Some(anonymous),
+            ..measure_of(7 * MIB, &[])
+        };
+        let at = of(MIB + SSH_ACCEPTED_ANONYMOUS_BYTES);
+        let none: Vec<String> = Vec::new();
+        assert_eq!(compare("s", &SSH_COST, &of(MIB), &at, &[]), none);
+        // Blocking even when the resident memory does not grow.
+        let over = of(MIB + SSH_ACCEPTED_ANONYMOUS_BYTES + 4096);
+        let failures = compare("s", &SSH_COST, &of(MIB), &over, &[]);
+        assert_eq!(failures.len(), 1, "{failures:?}");
+        assert!(failures[0].contains("anonymous"));
+
+        let status = "VmRSS:\t    9615 kB\nRssAnon:\t     908 kB\nRssFile:\t    8768 kB\n";
+        assert_eq!(anonymous_bytes_of(status), Some(908 * 1024));
+        assert_eq!(anonymous_bytes_of("VmRSS:\t 1 kB\n"), None);
     }
 
     #[test]

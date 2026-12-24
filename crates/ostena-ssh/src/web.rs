@@ -63,7 +63,7 @@ use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
 use crate::cert::format_uuid;
-use crate::driver::{SshDriver, TargetParams, TargetSession};
+use crate::driver::{Credentials, SshDriver, TargetParams, TargetSession};
 use crate::error::SshError;
 use crate::transcript::{Terminal, Transcript};
 
@@ -85,8 +85,6 @@ const SIZE_WAIT: Duration = Duration::from_secs(2);
 const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long the end may take to reach the browser.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-/// How long the end of a transcript may take (two frames and the lock).
-const END_TIMEOUT: Duration = Duration::from_secs(40);
 /// Input kept before the shell runs.
 const MAX_EARLY_INPUT: usize = 64 * 1024;
 /// Frames of the browser waiting for the session.
@@ -125,6 +123,9 @@ pub struct WebTerminal {
     pub host_key: VerifyingKey,
     /// Account on the target.
     pub account: String,
+    /// Gives the certificate of the session, for an account that the vault
+    /// serves; none: the key of the agent serves.
+    pub credentials: Option<Arc<dyn Credentials>>,
     /// Names the target in events (`account@resource`, sanitised).
     pub label: String,
     /// Its transcript, towards the core: no session without one.
@@ -138,7 +139,7 @@ pub struct WebTerminal {
 pub struct WebEnd {
     /// Why, as for the native access (`fermée`, `expirée`, `inactive`,
     /// `révoquée`, `arrêt`, `coupée`, `transcript perdu`, `injoignable`,
-    /// `refusée`).
+    /// `refusée`, `sans certificat`).
     pub reason: &'static str,
     /// The end told to the session manager.
     pub end: SessionEnd,
@@ -590,6 +591,7 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
     // The target, while the frames of the browser wait in their queue.
     let target_params = TargetParams {
         channels: None,
+        credentials: params.credentials.clone(),
         host_key: params.host_key,
         account: params.account.clone(),
         label: params.label.clone(),
@@ -602,7 +604,10 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
             &session,
             &SshError::TranscriptLost("flux vers le core perdu".into()),
         )),
-        joined = connect => joined.map_err(|_| "injoignable"),
+        joined = connect => joined.map_err(|e| match e {
+            SshError::NoCredential(_) => "sans certificat",
+            _ => "injoignable",
+        }),
     };
     let target = match target {
         Ok(target) => target,
@@ -879,7 +884,7 @@ async fn finish(
     let session = format_uuid(&params.session_id);
     let (end, managed_end, close) = ends(reason);
     let started = Instant::now();
-    let ended = tokio::time::timeout(END_TIMEOUT, params.transcript.end(end))
+    let ended = tokio::time::timeout(params.transcript.end_timeout(), params.transcript.end(end))
         .await
         .unwrap_or_else(|_| {
             Err(SshError::TranscriptLost(
@@ -930,6 +935,7 @@ mod tests {
         assert_eq!(ends("fermée").0, EndReason::Closed);
         assert_eq!(ends("transcript perdu").2, close_reason::ERROR);
         assert_eq!(ends("refusée").2, close_reason::REFUSED);
+        assert_eq!(ends("sans certificat").2, close_reason::ERROR);
         assert_eq!(ends("injoignable").2, close_reason::UNREACHABLE);
     }
 

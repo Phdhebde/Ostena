@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO audit_name (reference, salt, subject, text, first_seq, last_seq)\n           SELECT n.reference, n.salt, n.subject::uuid, n.text, $5, $6\n             FROM unnest($1::bytea[], $2::bytea[], $3::text[], $4::text[])\n                  AS n (reference, salt, subject, text)\n            WHERE NOT EXISTS (SELECT 1 FROM app_user u\n                               WHERE u.id = n.subject::uuid AND u.erased_at IS NOT NULL)\n           ON CONFLICT (subject, text) DO UPDATE SET last_seq = EXCLUDED.last_seq\n           RETURNING reference, subject::text, text",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "reference",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "audit_name",
+            "name": "reference"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "subject",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "text",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "audit_name",
+            "name": "text"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "ByteaArray",
+        "ByteaArray",
+        "TextArray",
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false
+    ]
+  },
+  "hash": "c634fdd71eebcfbf7403bf7023395bd6308276afa5adf610202d792db56bd771"
+}

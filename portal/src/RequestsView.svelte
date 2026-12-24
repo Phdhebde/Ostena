@@ -2,13 +2,14 @@
   // The access requests of the user (ADR-0031, § 8) and their state: the
   // ones that wait first, then the decided ones.
   import { tick } from "svelte";
-  import { accessRequests, cancelAccessRequest } from "./api";
-  import type { AccessRequestItem } from "./api";
+  import { accessRequests, cancelAccessRequest, emergencies, endEmergency } from "./api";
+  import type { AccessRequestItem, EmergencyItem } from "./api";
+  import EmergencyFacts from "./EmergencyFacts.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import { formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { periodOf } from "./requests";
+  import { askedOf, periodOf, progressOf } from "./requests";
   import { nameOf, techOf } from "./targets";
 
   interface Props {
@@ -21,6 +22,8 @@
   let { decisions, onFailure, onChange }: Props = $props();
 
   let requests = $state<AccessRequestItem[] | null>(null);
+  /** Its emergency accesses (ADR-0039, section 11). */
+  let urgent = $state<EmergencyItem[]>([]);
   let busy = $state(false);
   let error = $state<string | null>(null);
   let done = $state("");
@@ -29,7 +32,10 @@
 
   async function load(background = false) {
     try {
-      requests = await accessRequests(background);
+      // The requests alone count: the emergency accesses are shown if known.
+      const [mine, opened] = await Promise.all([accessRequests(background), emergencies(background).catch(() => urgent)]);
+      requests = mine;
+      urgent = opened;
     } catch (e) {
       error = onFailure(e);
     }
@@ -45,17 +51,20 @@
     first = false;
   });
 
-  async function cancel(r: AccessRequestItem) {
+  const cancel = (r: AccessRequestItem) => change(() => cancelAccessRequest(r.id), "requests.cancelled");
+  const end = (e: EmergencyItem) => change(() => endEmergency(e.id), "emergency.ended");
+
+  async function change(action: () => Promise<void>, message: Key) {
     if (busy) {
       return;
     }
     busy = true;
     error = null;
     try {
-      await cancelAccessRequest(r.id);
+      await action();
       await load();
       onChange();
-      done = t("requests.cancelled");
+      done = t(message);
       await tick();
       document.getElementById("requests-result")?.focus();
     } catch (e) {
@@ -77,6 +86,15 @@
   </span>
 {/snippet}
 
+{#snippet more(r: AccessRequestItem)}
+  {#if askedOf(r).length > 0}
+    <p class="muted">{t("requests.with", { list: askedOf(r).join(", ") })}</p>
+  {/if}
+  {#if r.ticket !== undefined}
+    <p class="muted">{t("requests.ticketOf")} <span class="mono">{r.ticket}</span></p>
+  {/if}
+{/snippet}
+
 <div class="heading">
   <h1 id="titre-requests" tabindex="-1">{t("requests.title")}</h1>
   <a class="button" href="#request"><Icon name="plus" />{t("requests.new")}</a>
@@ -84,10 +102,33 @@
 <p id="requests-result" class={done === "" ? "visually-hidden" : "muted"} role="status" tabindex="-1">{done}</p>
 {#if error}<ErrorNote code={error} />{/if}
 
+{#each urgent.filter((e) => e.state !== "reviewed") as e (e.id)}
+  <section class="card soft" aria-labelledby={`urgence-${e.id}`}>
+    <div class="heading">
+      <h2 id={`urgence-${e.id}`}>{t("emergency.mine", { target: nameOf(e) })}</h2>
+      <span class={`chip ${e.overdue ? "bad" : "wait"}`}>
+        <Icon name="clock" />{t(e.overdue ? "emergency.overdue" : (`emergencyState.${e.state}` as Key))}
+      </span>
+    </div>
+    <EmergencyFacts item={e} />
+    <p class="muted">{t(e.overdue ? "emergency.mineLate" : "emergency.mineWaits")}</p>
+    {#if e.state === "active"}
+      <div class="actions">
+        <button
+          type="button"
+          class="secondary"
+          disabled={busy}
+          aria-label={t("emergency.endMineLabel", { target: nameOf(e) })}
+          onclick={() => end(e)}>{t("emergency.end")}</button
+        >
+      </div>
+    {/if}
+  </section>
+{/each}
 {#if requests === null}
   <p class="muted">{error === null ? t("requests.loading") : ""}</p>
 {:else if requests.length === 0}
-  <p class="lead">{t("requests.empty")}</p>
+  {#if urgent.length === 0}<p class="lead">{t("requests.empty")}</p>{/if}
 {:else}
   {#each pending as r (r.id)}
     <section class="card soft" aria-labelledby={`demande-${r.id}`}>
@@ -96,6 +137,10 @@
         {@render state(r)}
       </div>
       <p class="reason">« {r.reason} »</p>
+      {@render more(r)}
+      {#if progressOf(r) !== null}
+        <p>{progressOf(r)}</p>
+      {/if}
       <div class="actions">
         <button
           type="button"
@@ -120,6 +165,10 @@
             <p class="muted">
               {periodOf(r)}. {t(`protocol.${r.protocol}` as Key)}, <span class="mono">{techOf(r)}</span>
             </p>
+            {@render more(r)}
+            {#if r.state === "approved" && progressOf(r) !== null}
+              <p class="muted">{progressOf(r)}</p>
+            {/if}
             {#if r.decision_reason !== null}
               <p class="reason">
                 {r.decided_by === null ? "" : t("requests.by", { name: r.decided_by })} « {r.decision_reason} »
@@ -131,4 +180,19 @@
       {/each}
     </ul>
   {/if}
+{/if}
+{#if urgent.some((e) => e.state === "reviewed")}
+  <section aria-labelledby="titre-urgences-revues">
+    <h2 id="titre-urgences-revues">{t("emergency.past")}</h2>
+    <ul class="lines">
+      {#each urgent.filter((e) => e.state === "reviewed") as e (e.id)}
+        <li class="line">
+          <div class="line-text">
+            <h3 class="line-name">{nameOf(e)}</h3>
+            <EmergencyFacts item={e} />
+          </div>
+        </li>
+      {/each}
+    </ul>
+  </section>
 {/if}

@@ -1,0 +1,38 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT certificate, sealed FROM authority",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "certificate",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "authority",
+            "name": "certificate"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sealed",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "authority",
+            "name": "sealed"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "87d6ed5a2f44c50de3774e6a2d13b4143afad391d458e9b2e18bd5c109dbf22e"
+}

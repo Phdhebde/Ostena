@@ -14,8 +14,8 @@ use std::num::NonZeroU16;
 
 use ostena_policy::{
     AccountGroupId, AccountId, CatalogEntry, Code, CompiledPolicy, Decision, Effect, Function,
-    Functions, MAX_SESSION_SECS, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId,
-    Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
+    Functions, MAX_SESSION_SECS, NamedDecision, Protocol, Protocols, Request, Rule, RuleId,
+    Schedule, ScheduleId, Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
 };
 use proptest::prelude::*;
 
@@ -179,10 +179,18 @@ fn snapshot() -> impl Strategy<Value = Snapshot> {
         prop::collection::vec(rule(), 0..24),
         (schedule(0), schedule(1), schedule(2)),
         prop::collection::vec((0u128..9, prop::sample::select(ZONES.to_vec())), 0..4),
+        prop::collection::vec((any::<prop::sample::Index>(), 0u128..7), 0..12),
     )
-        .prop_map(|(ug, ag, mut rules, (s0, s1, s2), zones)| {
+        .prop_map(|(ug, ag, mut rules, (s0, s1, s2), zones, suspended)| {
             rules.sort_by_key(|r| r.id);
             rules.dedup_by_key(|r| r.id);
+            // Existing rules, any effect, and one the policy does not know.
+            let mut suspended: Vec<_> = suspended
+                .into_iter()
+                .filter(|_| !rules.is_empty())
+                .map(|(i, u)| (i.get(&rules).id, UserId(u)))
+                .collect();
+            suspended.push((RuleId(u128::MAX), UserId(0)));
             Snapshot {
                 version: 1,
                 user_groups: ug
@@ -199,6 +207,7 @@ fn snapshot() -> impl Strategy<Value = Snapshot> {
                     .into_iter()
                     .map(|(a, (z, _))| (AccountId(a), z.to_owned()))
                     .collect(),
+                suspended,
             }
         })
 }
@@ -222,22 +231,24 @@ fn request() -> impl Strategy<Value = Request> {
         })
 }
 
+/// Whether `rule` concerns the request, whatever its effect.
+fn applies(s: &Snapshot, r: &Request, rule: &Rule) -> bool {
+    rule.protocols.contains(r.protocol)
+        && rule.valid_from <= r.now
+        && r.now < rule.valid_until
+        && match rule.subject {
+            Subject::User(u) => u == r.user,
+            Subject::Group(g) => s.user_groups.contains(&(g, r.user)),
+        }
+        && match rule.target {
+            Target::Account(a) => a == r.account,
+            Target::AccountGroup(g) => s.account_groups.contains(&(g, r.account)),
+        }
+}
+
 /// The rules read one by one, without index.
 fn naive(s: &Snapshot, r: &Request) -> Decision {
-    let applies = |rule: &&Rule| {
-        rule.protocols.contains(r.protocol)
-            && rule.valid_from <= r.now
-            && r.now < rule.valid_until
-            && match rule.subject {
-                Subject::User(u) => u == r.user,
-                Subject::Group(g) => s.user_groups.contains(&(g, r.user)),
-            }
-            && match rule.target {
-                Target::Account(a) => a == r.account,
-                Target::AccountGroup(g) => s.account_groups.contains(&(g, r.account)),
-            }
-    };
-    let rules: Vec<&Rule> = s.rules.iter().filter(applies).collect();
+    let rules: Vec<&Rule> = s.rules.iter().filter(|rule| applies(s, r, rule)).collect();
     if let Some(d) = rules
         .iter()
         .filter(|r| r.effect == Effect::Deny)
@@ -261,6 +272,7 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
         .min();
     let wanted = r.wanted.for_protocol(r.protocol);
     let mut closed = None;
+    let mut suspended = None;
     let best = rules
         .iter()
         .filter_map(|rule| match rule.effect {
@@ -269,6 +281,10 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
                 max_session_secs,
                 max_file_mib,
             } => {
+                if s.suspended.contains(&(rule.id, r.user)) {
+                    suspended = suspended.min(Some(rule.id)).or(Some(rule.id));
+                    return None;
+                }
                 let horizon = rule.valid_until.min(r.now + u64::from(MAX_SESSION_SECS));
                 let window = window_of(s, rule, r.account, r.now, horizon);
                 if window == Some(None) {
@@ -306,7 +322,7 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
             } else {
                 Code::NoRule
             },
-            rule: closed,
+            rule: closed.or(suspended),
         });
     };
     let granted = functions.difference(taken).for_protocol(r.protocol);
@@ -378,6 +394,44 @@ proptest! {
         prop_assert_eq!(policy.catalog(UserId(user), now), expected);
     }
 
+    /// The history (ADR-0040): both views give every decision that names a
+    /// rule, and nothing else.
+    #[test]
+    fn the_views_of_a_user_and_of_an_account_give_every_named_decision(
+        s in snapshot(),
+        now in NOW - 3_500..NOW + 6_500,
+    ) {
+        let policy = CompiledPolicy::compile(&s).unwrap();
+        let (mut by_user, mut by_account) = (Vec::new(), Vec::new());
+        for user in (0u128..8).map(UserId) {
+            by_user.extend(policy.decisions_of_user(user, now));
+        }
+        for account in (0u128..10).map(AccountId) {
+            by_account.extend(policy.decisions_on_account(account, now));
+        }
+        by_account.sort_by_key(|d| (d.user, d.account, d.protocol));
+        let mut expected = Vec::new();
+        for user in (0u128..8).map(UserId) {
+            for account in (0u128..10).map(AccountId) {
+                for protocol in Protocol::ALL {
+                    let decision = naive(&s, &Request {
+                        user,
+                        account,
+                        protocol,
+                        wanted: Functions::NONE,
+                        wanted_file_mib: 0,
+                        now,
+                    });
+                    if !matches!(decision, Decision::Deny(d) if d.rule.is_none()) {
+                        expected.push(NamedDecision { user, account, protocol, decision });
+                    }
+                }
+            }
+        }
+        prop_assert_eq!(&by_user, &expected);
+        prop_assert_eq!(by_account, expected);
+    }
+
     #[test]
     fn order_of_the_snapshot_does_not_matter(s in snapshot(), r in request()) {
         let mut reversed = s.clone();
@@ -407,6 +461,29 @@ proptest! {
             return Err(TestCaseError::fail("allowed despite a refusal"));
         };
         prop_assert_eq!(d.code, Code::DeniedByRule);
+    }
+
+    /// A suspension takes the rule from its user, and changes nothing for
+    /// anyone else (ADR-0040, section 10).
+    #[test]
+    fn a_suspension_concerns_one_user(
+        s in snapshot(),
+        r in request(),
+        rule in any::<prop::sample::Index>(),
+        user in 0u128..7,
+    ) {
+        prop_assume!(!s.rules.is_empty());
+        let rule = rule.get(&s.rules).id;
+        let mut with = s.clone();
+        with.suspended.push((rule, UserId(user)));
+        let before = CompiledPolicy::compile(&s).unwrap().decide(&r);
+        let after = CompiledPolicy::compile(&with).unwrap().decide(&r);
+        if r.user != UserId(user) {
+            prop_assert_eq!(before, after);
+        } else if let Decision::Allow(a) = after {
+            prop_assert!(before.is_allowed());
+            prop_assert_ne!(a.rule, rule);
+        }
     }
 
     #[test]

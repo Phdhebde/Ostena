@@ -17,6 +17,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +26,6 @@ use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
-use ostena_crypto::recording::MasterKey;
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
 use ostena_tunnel::control::{AgentMessage, CoreMessage, PROTOCOL_VERSION};
@@ -46,14 +46,16 @@ use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
 use crate::name_mac::NameMac;
 use crate::policy::Policies;
+use crate::scim::ScimListener;
+use crate::scim::store::Provisioner;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
 use crate::timestamping::Timestamper;
-use crate::transcripts::{self, RecordingKeys, Transcripts};
+use crate::transcripts::{self, RecordingKey, RecordingKeys, Transcripts};
 use crate::web::gateway::Relays;
 use crate::web::pg::{Agents, PgWebBackend, WebAccess};
 use crate::web::{WebListener, WebSettings};
-use crate::{login, pushes, rate};
+use crate::{login, pushes, rate, vault_link};
 use ostena_crypto::hmac::HmacKey;
 
 /// Full reload of the registry copy.
@@ -306,7 +308,7 @@ fn load_recording_keys(
                 "{field} : même clé que {other} (une clé, un usage)"
             )));
         }
-        let key = MasterKey::new(&bytes).map_err(|e| {
+        let key = RecordingKey::new(&bytes).map_err(|e| {
             CoreError::Keys(format!(
                 "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
             ))
@@ -565,27 +567,33 @@ pub fn credentials_directory() -> Option<PathBuf> {
     std::env::var_os("CREDENTIALS_DIRECTORY").map(PathBuf::from)
 }
 
+/// A tunnel and its rank of arrival.
+type Ranked = (u64, Arc<CoreTunnel>);
+
 /// Open tunnels, by certificate fingerprint.
 #[derive(Debug, Default)]
-struct Tunnels(Mutex<HashMap<[u8; 32], Vec<Arc<CoreTunnel>>>>);
+struct Tunnels {
+    map: Mutex<HashMap<[u8; 32], Vec<Ranked>>>,
+    next: AtomicU64,
+}
 
 impl Tunnels {
     fn add(&self, fingerprint: [u8; 32], tunnel: Arc<CoreTunnel>) {
-        if let Ok(mut map) = self.0.lock() {
+        if let Ok(mut map) = self.map.lock() {
             let list = map.entry(fingerprint).or_default();
-            list.retain(|t| !t.is_closed());
-            list.push(tunnel);
+            list.retain(|(_, t)| !t.is_closed());
+            list.push((self.next.fetch_add(1, Ordering::Relaxed), tunnel));
         }
     }
 
     /// Closes the tunnels of `fingerprints` with `error`.
     fn close(&self, fingerprints: &[[u8; 32]], error: &TunnelError) -> usize {
-        let Ok(mut map) = self.0.lock() else {
+        let Ok(mut map) = self.map.lock() else {
             return 0;
         };
         let mut closed = 0;
         for fp in fingerprints {
-            for tunnel in map.remove(fp).unwrap_or_default() {
+            for (_, tunnel) in map.remove(fp).unwrap_or_default() {
                 if !tunnel.is_closed() {
                     tunnel.close(error.clone());
                     closed += 1;
@@ -598,42 +606,47 @@ impl Tunnels {
     /// Closes the tunnels whose certificate `keep` refuses.
     fn sweep(&self, keep: impl Fn(&[u8; 32]) -> bool) -> usize {
         let doomed: Vec<[u8; 32]> = self
-            .0
+            .map
             .lock()
             .map(|map| map.keys().filter(|fp| !keep(fp)).copied().collect())
             .unwrap_or_default();
         self.close(&doomed, &TunnelError::Revoked)
     }
 
-    /// The open tunnels, with their certificate fingerprint.
+    /// The open tunnels, with their certificate fingerprint, the oldest
+    /// first. An agent that died without a word leaves its tunnel here until
+    /// the idle timeout: of two tunnels of one agent, the last is the good
+    /// one.
     fn live(&self) -> Vec<([u8; 32], Arc<CoreTunnel>)> {
-        self.0.lock().map_or_else(
+        let mut live: Vec<_> = self.map.lock().map_or_else(
             |_| Vec::new(),
             |map| {
                 map.iter()
-                    .flat_map(|(fp, list)| {
-                        list.iter()
-                            .filter(|t| !t.is_closed())
-                            .map(|t| (*fp, t.clone()))
-                    })
+                    .flat_map(|(fp, list)| list.iter().map(|(rank, t)| (*rank, *fp, t.clone())))
+                    .filter(|(_, _, t)| !t.is_closed())
                     .collect()
             },
-        )
+        );
+        live.sort_unstable_by_key(|(rank, _, _)| *rank);
+        live.into_iter().map(|(_, fp, t)| (fp, t)).collect()
     }
 
     fn open(&self) -> usize {
-        self.0.lock().map_or(0, |map| {
-            map.values().flatten().filter(|t| !t.is_closed()).count()
+        self.map.lock().map_or(0, |map| {
+            map.values()
+                .flatten()
+                .filter(|(_, t)| !t.is_closed())
+                .count()
         })
     }
 
     fn close_all(&self, error: &TunnelError) {
         let all = self
-            .0
+            .map
             .lock()
             .map(|mut map| std::mem::take(&mut *map))
             .unwrap_or_default();
-        for tunnel in all.into_values().flatten() {
+        for (_, tunnel) in all.into_values().flatten() {
             tunnel.close(error.clone());
         }
     }
@@ -647,13 +660,15 @@ struct Directory {
 
 impl Agents for Directory {
     fn pick(&self, group: Uuid) -> Option<Uuid> {
-        self.tunnels
-            .live()
+        // The load of an agent is that of its last tunnel.
+        let loads: HashMap<Uuid, usize> = self
+            .group_tunnels(group)
             .into_iter()
-            .filter_map(|(fp, tunnel)| {
-                let entry = self.cache.active(&fp)?;
-                (entry.group == group).then(|| (tunnel.open_channels(), entry.agent))
-            })
+            .map(|(agent, tunnel)| (agent, tunnel.open_channels()))
+            .collect();
+        loads
+            .into_iter()
+            .map(|(agent, load)| (load, agent))
             .min()
             .map(|(_, agent)| agent)
     }
@@ -662,6 +677,7 @@ impl Agents for Directory {
         self.tunnels
             .live()
             .into_iter()
+            .rev()
             .find_map(|(fp, tunnel)| (self.cache.active(&fp)?.agent == agent).then_some(tunnel))
     }
 
@@ -704,11 +720,19 @@ struct Shared {
     grant_requests: rate::Limiter,
     host_keys: rate::Limiter,
     stream_refusals: rate::Limiter,
+    /// Requests of the agents to the vault, and who carries them
+    /// (ADR-0038, section 6).
+    vault_requests: rate::Limiter,
+    vault: Option<Arc<vault_link::Relay>>,
     /// The public side of the web applications, with `core.web.apps_domain`
     /// (ADR-0030).
     apps: Option<access::AppsSite>,
     /// The SSH banner of the agents: the information notice.
     banner: String,
+    /// The term of this activation, sent to the agents (ADR-0041).
+    term: u64,
+    /// Whether a write waits for the standby ([`crate::node::Lease`]).
+    stalled: tokio::sync::watch::Receiver<bool>,
 }
 
 /// The public side of the web applications of `config`: the domain and
@@ -730,6 +754,11 @@ pub struct StartInfo {
     /// (the template by default): login page of the portal and banner of
     /// the native SSH access.
     pub notice: ostena_common::config::Notice,
+    /// The pair this core belongs to, with `[pair]` (ADR-0041).
+    pub pair: Option<crate::node::Pair>,
+    /// The directory of the sockets of its relay, through which the
+    /// recordings are copied to the other node.
+    pub pair_sockets: Option<PathBuf>,
 }
 
 /// What leaves the core besides the chain itself: the time-stamps of the
@@ -755,6 +784,17 @@ impl Exports {
                             .map(|f| f.with_pseudonyms(pseudonyms.clone()))
                             .collect()
                     }
+                    None if config.audit.siem_names => {
+                        if !forwarders.is_empty() {
+                            tracing::warn!(
+                                event = "audit.siem_names",
+                                "les collecteurs SIEM reçoivent les noms en clair \
+                                 (core.audit.siem_names) : ils y restent après l'effacement d'un \
+                                 compte (ADR-0036)"
+                            );
+                        }
+                        forwarders.into_iter().map(Forwarder::with_names).collect()
+                    }
                     None => forwarders,
                 }
             },
@@ -777,6 +817,9 @@ impl Exports {
 
 /// Time allowed at stop for the queue, `core.stopped` and the final head.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Time allowed to a core that lost its role: with the interval between two
+/// looks at PostgreSQL, well below [`crate::node::LOSS_BOUND`].
+const HALT_TIMEOUT: Duration = Duration::from_millis(100);
 
 /// Writes granting events in one transaction and tells the signer.
 /// The grant key, activated (granting record) if new, and the access
@@ -811,6 +854,20 @@ async fn write_granting(store: &PgStore, events: Vec<Event>) -> Result<(), CoreE
 
 fn core_event(kind: EventKind) -> Event {
     Event::new(kind, Outcome::Success, ActorKind::Core, audit::CORE_ACTOR)
+}
+
+/// Writes `core.stopped`; with `term`, nothing was lost in the queue, and
+/// that activation is marked as ended in order.
+async fn write_stopped(store: &PgStore, term: Option<u64>) -> Result<(), CoreError> {
+    let write = |e: sqlx::Error| CoreError::AuditWrite(e.to_string());
+    let mut tx = store.pool().begin().await.map_err(write)?;
+    if let Some(term) = term {
+        crate::node::stopped(&mut tx, term).await?;
+    }
+    let appended = audit::append(&mut tx, core_event(EventKind::CoreStopped)).await?;
+    tx.commit().await.map_err(write)?;
+    store.recorder().critical(&[appended]);
+    Ok(())
 }
 
 /// The start records besides `core.started`.
@@ -907,6 +964,103 @@ fn background(
     tasks
 }
 
+/// The accounts of the vault in the portal (ADR-0038, section 13), if this
+/// core has one; the tickets are those of the access requests.
+fn checkouts(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+    tickets: (
+        Vec<ostena_common::ticket::TicketFormat>,
+        Option<Arc<crate::ticket_webhook::TicketWebhook>>,
+    ),
+) -> Option<crate::checkout::Checkouts> {
+    let (vault, relay) = (config.vault.as_ref()?, shared.vault.clone()?);
+    Some(crate::checkout::Checkouts::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        keys.grant.clone(),
+        Arc::new(move |request| {
+            let relay = relay.clone();
+            Box::pin(async move { relay.ask(request).await })
+        }),
+        crate::checkout::Settings {
+            enabled: vault.checkout,
+            ttl_secs: config.approval.request_ttl_secs,
+            keep_secs: u64::from(config.retention().sessions_days) * 86_400,
+            tickets: tickets.0,
+            webhook: tickets.1,
+        },
+    ))
+}
+
+/// The access requests of the portal (ADR-0031, ADR-0039), and its
+/// emergency accesses, with the ticket system of both.
+fn approvals(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+    credentials: Option<&Path>,
+) -> Result<
+    (
+        crate::approval::Approvals,
+        crate::emergency::Emergencies,
+        Option<crate::checkout::Checkouts>,
+    ),
+    CoreError,
+> {
+    // Checked with the configuration (CFG-V012).
+    let tickets = ostena_common::ticket::parse_all(&config.approval.ticket_formats).map_err(
+        |(format, e)| {
+            CoreError::Invalid(format!(
+                "core.approval.ticket_formats : « {} » : {e}",
+                format.escape_debug()
+            ))
+        },
+    )?;
+    let webhook = config
+        .approval
+        .ticket_webhook
+        .as_ref()
+        .map(|w| crate::ticket_webhook::TicketWebhook::load(w, credentials).map(Arc::new))
+        .transpose()?;
+    let emergencies = crate::emergency::Emergencies::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        config.approval.emergency,
+    )
+    .with_tickets(tickets.clone(), webhook.clone());
+    let passwords = (tickets.clone(), webhook.clone());
+    let checkouts = checkouts(config, keys, shared, recorder, passwords);
+    let approvals = crate::approval::Approvals::new(
+        shared.store.pool().clone(),
+        recorder.clone(),
+        shared.policies.clone(),
+        shared.transcripts.clone(),
+        config.approval.request_ttl_secs,
+    )
+    .with_ticket_formats(tickets)
+    .with_ticket_webhook(webhook);
+    Ok((approvals, emergencies, checkouts))
+}
+
+/// The review of the rights (ADR-0040, section 10).
+fn reviews(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
+    crate::review::Reviews::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        config.rights_review.clone(),
+        Arc::new(SystemClock),
+    )
+    .spawn()
+}
+
 /// The listeners of `[core.login]` (ADR-0010, ADR-0015) and of
 /// `[core.web]` (ADR-0020): one authenticator and one attempt limiter for
 /// both.
@@ -986,19 +1140,24 @@ async fn start_login(
         }
         None => crate::identity::saml::SamlProviders::default(),
     });
+    let (approvals, emergencies, checkouts) = approvals(
+        config,
+        keys,
+        shared,
+        recorder,
+        credentials_directory().as_deref(),
+    )?;
     let listener = WebListener::bind(
         web.listen,
         tls,
         WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
-                .with_approvals(crate::approval::Approvals::new(
-                    store.pool().clone(),
-                    recorder.clone(),
-                    shared.policies.clone(),
-                    shared.transcripts.clone(),
-                    config.approval.request_ttl_secs,
-                ))
+                .with_stalled(shared.stalled.clone())
+                .with_approvals(approvals)
+                .with_emergencies(emergencies)
+                .with_checkouts(checkouts)
+                .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)
@@ -1016,6 +1175,27 @@ async fn start_login(
     Ok((Some(login), Some(listener)))
 }
 
+/// The listener of `[core.scim]` (ADR-0040, section 9).
+async fn start_scim(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+) -> Result<Option<ScimListener>, CoreError> {
+    let pool = shared.store.pool().clone();
+    let (Some(settings), Some(provisioner)) = (
+        &config.scim,
+        Provisioner::new(config, pool, recorder.clone()),
+    ) else {
+        return Ok(None);
+    };
+    let tls = tls::server_config(&keys.server, ClientAuth::None, &[b"http/1.1"])
+        .map_err(|e| CoreError::Startup(e.to_string()))?;
+    ScimListener::bind(settings, tls, provisioner)
+        .await
+        .map(Some)
+}
+
 /// A started core. Dropping it does not stop it: call [`RunningCore::stop`].
 pub struct RunningCore {
     shared: Arc<Shared>,
@@ -1026,6 +1206,9 @@ pub struct RunningCore {
     signer: Arc<HeadSigner>,
     login: Option<LoginListener>,
     web: Option<WebListener>,
+    scim: Option<ScimListener>,
+    /// The activation of this core: its lock, watched (ADR-0041).
+    lease: crate::node::Lease,
 }
 
 impl std::fmt::Debug for RunningCore {
@@ -1052,7 +1235,8 @@ fn web_access(shared: &Shared) -> WebAccess {
 }
 
 impl RunningCore {
-    /// Loads the registry, checks the audit chain and signs a head, writes
+    /// Waits until this core is the active one of its database and records
+    /// it (`core.node_activated`, ADR-0041), then loads the registry, checks the audit chain and signs a head, writes
     /// the start records, binds the tunnel listener, prepares the enrolment
     /// listener (opened if a token is valid) and starts the background
     /// tasks.
@@ -1066,6 +1250,7 @@ impl RunningCore {
     /// # Panics
     ///
     /// Outside a Tokio runtime.
+    #[allow(clippy::too_many_lines, reason = "the start, in order")]
     pub async fn start(
         config: &CoreConfig,
         store: PgStore,
@@ -1075,9 +1260,13 @@ impl RunningCore {
         // Unreadable anchors, bundles or keys refuse the start before
         // anything is written.
         let exports = Exports::load(config, info)?;
+        // Before anything else is read or written: what is in the database
+        // is final only from there on.
+        let (lease, activated) = crate::node::activate(store.pool(), info.pair.clone()).await?;
         let cache = store.cache();
         store.reload().await?;
         let recorder = store.recorder();
+        recorder.critical(&[activated]);
         let chain = audit::ensure_genesis(store.pool()).await?;
         let signer = Arc::new(HeadSigner::new(
             store.pool().clone(),
@@ -1089,22 +1278,13 @@ impl RunningCore {
         // A broken segment refuses the start (CORE-E011).
         signer.sign_now().await?;
         write_granting(&store, start_events(&signer, info)).await?;
-        recover_transcripts(keys, &store, &recorder).await?;
+        let recovered = recover_transcripts(keys, &store, &recorder).await?;
         let (grants, policies) = load_authorities(&store, keys, &recorder).await?;
         let startup = |e: TunnelError| CoreError::Startup(e.to_string());
         let limits = Limits::default();
         let (listener, tunnel_addr) = bind_tunnel(config, keys, &cache, limits)?;
         let certificate_lifetime = u64::from(config.agent_certificate_days) * DAY;
-        let enrollment = EnrollmentService::new(
-            config.enrollment_listen(),
-            &keys.server,
-            keys.issuing.clone(),
-            Arc::new(store.clone()),
-            Arc::new(store.clone()),
-            Duration::from_secs(certificate_lifetime),
-            ENROLL_TIMEOUT,
-        )
-        .map_err(startup)?;
+        let enrollment = enrollment(config, keys, &store, certificate_lifetime)?;
         let shared = Arc::new(Shared {
             store,
             cache,
@@ -1125,8 +1305,12 @@ impl RunningCore {
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
+            vault_requests: rate::Limiter::new(rate::VAULT_REQUESTS),
+            vault: vault_link::Relay::new(config).map(Arc::new),
             apps: apps_site(config),
             banner: info.notice.banner(),
+            term: lease.term(),
+            stalled: lease.stalled(),
         });
         write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
@@ -1139,16 +1323,22 @@ impl RunningCore {
             &info.notice,
         )
         .await?;
+        let scim = start_scim(config, keys, &shared, &recorder).await?;
         // Tokens issued while the core was stopped.
         shared.enrollment.wake().await.map_err(startup)?;
         let notices = listen(shared.store.pool()).await?;
         let stamping = exports.timestamper.clone();
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
+        let mut copying = copy_recordings(keys, info, &shared.store, &lease)?;
+        // Once their copy is set up, before the first agent.
+        copying.extend(recovered.into_iter().flat_map(|r| r.spawn(unix_now)));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
-        tasks.push(retention(&shared, config));
+        tasks.extend(copying);
+        tasks.extend([retention(&shared, config), reviews(&shared, config)]);
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
+        tasks.extend(vault_link::spawn(config, &shared.store, &shared.recorder));
         tracing::info!(
             event = "core.started",
             tunnel = %tunnel_addr,
@@ -1160,6 +1350,7 @@ impl RunningCore {
             ssh = shared.ssh.is_some(),
             login = ?login.as_ref().map(LoginListener::local_addr),
             web = ?web.as_ref().map(WebListener::local_addr),
+            scim = ?scim.as_ref().map(ScimListener::local_addr),
             "core démarré"
         );
         Ok(Self {
@@ -1171,12 +1362,79 @@ impl RunningCore {
             signer,
             login,
             web,
+            scim,
+            lease,
         })
+    }
+
+    /// The term of this activation (ADR-0041).
+    pub fn term(&self) -> u64 {
+        self.shared.term
+    }
+
+    /// Returns, with the reason, once this core must not be active any
+    /// more: then call [`Self::halt`], at once.
+    pub fn lost(&self) -> impl Future<Output = String> + Send + use<> {
+        let mut lost = self.lease.watch();
+        async move {
+            // Nobody watches any more: as unsafe as a lock lost.
+            lost.wait_for(Option::is_some)
+                .await
+                .ok()
+                .and_then(|reason| reason.clone())
+                .unwrap_or_else(|| "surveillance de PostgreSQL arrêtée".into())
+        }
+    }
+
+    /// Stops at once, writing nothing (ADR-0041, section 4): another node
+    /// may become active. The process must end right after: tasks of open
+    /// sessions remain, without a database nor a tunnel.
+    pub async fn halt(self) {
+        // From here on, no task gets a connection: nothing more is written.
+        let closing = self.shared.store.pool().close();
+        for task in &self.tasks {
+            task.abort();
+        }
+        self.writer.abort();
+        self.close_listeners("core devenu passif");
+        // The time for the closes to leave; the connections end with the
+        // process anyway.
+        tokio::join!(tokio::time::sleep(HALT_TIMEOUT), async {
+            let _ = tokio::time::timeout(HALT_TIMEOUT, closing).await;
+        });
+        tracing::warn!(
+            event = "core.halted",
+            pending = self.shared.recorder.pending(),
+            "core arrêté sans rien écrire de plus"
+        );
+    }
+
+    /// Closes every listener and every tunnel.
+    fn close_listeners(&self, reason: &str) {
+        if let Some(login) = &self.login {
+            login.close();
+        }
+        if let Some(web) = &self.web {
+            web.close();
+        }
+        if let Some(scim) = &self.scim {
+            scim.close();
+        }
+        self.listener.close();
+        self.shared.enrollment.close();
+        self.shared
+            .tunnels
+            .close_all(&TunnelError::ConnectionLost(reason.into()));
     }
 
     /// The bound address of the web listener, if `[core.web]` is set.
     pub fn web_addr(&self) -> Option<SocketAddr> {
         self.web.as_ref().map(WebListener::local_addr)
+    }
+
+    /// The bound address of the SCIM listener, if `[core.scim]` is set.
+    pub fn scim_addr(&self) -> Option<SocketAddr> {
+        self.scim.as_ref().map(ScimListener::local_addr)
     }
 
     /// The bound address of the login listener, if `[core.login]` is set.
@@ -1221,18 +1479,9 @@ impl RunningCore {
         for task in &self.tasks {
             task.abort();
         }
-        if let Some(login) = &self.login {
-            login.close();
-        }
-        if let Some(web) = &self.web {
-            web.close();
-        }
-        self.listener.close();
-        self.shared.enrollment.close();
-        self.shared
-            .tunnels
-            .close_all(&TunnelError::ConnectionLost("arrêt du core".into()));
-        if !self.shared.recorder.flush(STOP_TIMEOUT).await {
+        self.close_listeners("arrêt du core");
+        let flushed = self.shared.recorder.flush(STOP_TIMEOUT).await;
+        if !flushed {
             tracing::warn!(
                 event = "audit.append_failed",
                 pending = self.shared.recorder.pending(),
@@ -1241,7 +1490,7 @@ impl RunningCore {
         }
         let stopped = tokio::time::timeout(
             STOP_TIMEOUT,
-            write_granting(&self.shared.store, vec![core_event(EventKind::CoreStopped)]),
+            write_stopped(&self.shared.store, flushed.then_some(self.shared.term)),
         )
         .await;
         match stopped {
@@ -1262,6 +1511,8 @@ impl RunningCore {
             ),
         }
         self.writer.abort();
+        // Last: the next core starts once this one has written everything.
+        self.lease.release().await;
         tracing::info!(event = "core.stopped", "core arrêté");
     }
 }
@@ -1296,12 +1547,38 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
             accepted.tunnel.close(e);
             continue;
         }
+        // An agent that knows a higher term has seen a later core: this one
+        // is not the active node any more, or its database went back.
+        if let Some(known) = accepted.term.filter(|known| *known > shared.term) {
+            let e = TunnelError::StaleTerm {
+                own: shared.term,
+                known,
+            };
+            tracing::error!(
+                event = "tunnel.refused",
+                agent = %entry.agent,
+                code = e.code(),
+                "{e}"
+            );
+            shared.recorder.emit(
+                agent_event(EventKind::TunnelRefused, Outcome::Refused, entry.agent)
+                    .uuid(field::GROUP_ID, entry.group.to_bytes())
+                    .text(field::CODE, e.code()),
+            );
+            accepted.tunnel.close(e);
+            continue;
+        }
         let heartbeat_secs =
             u16::try_from(shared.limits.heartbeat_interval.as_secs().clamp(1, 60)).unwrap_or(10);
         let ack = CoreMessage::HelloAck {
             protocol: PROTOCOL_VERSION,
             core_version: env!("CARGO_PKG_VERSION").into(),
             heartbeat_secs,
+            // An older agent refuses a field it does not know.
+            term: accepted.term.map(|_| shared.term),
+            messages: accepted
+                .messages
+                .map(|_| ostena_tunnel::control::MESSAGES_VERSION),
         };
         if accepted.tunnel.send(&ack).await.is_err() {
             continue;
@@ -1343,32 +1620,72 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
     }
 }
 
-/// Refuses SSH without its transcripts (ADR-0016), then seals as
-/// incomplete the transcripts left unsealed by the previous stop.
+/// With a pair, copies the recordings to the other node (ADR-0041), from
+/// before the first agent; returns the tasks to stop with the core.
+#[cfg(target_os = "linux")]
+fn copy_recordings(
+    keys: &Keys,
+    info: &StartInfo,
+    store: &PgStore,
+    lease: &crate::node::Lease,
+) -> Result<Vec<JoinHandle<()>>, CoreError> {
+    let (Some(pair), Some(sockets), Some(transcripts)) =
+        (&info.pair, &info.pair_sockets, &keys.transcripts)
+    else {
+        return Ok(Vec::new());
+    };
+    let (copies, tasks) = crate::copies::Copies::start(
+        sockets,
+        &pair.peer_node,
+        transcripts,
+        store.pool(),
+        lease.alone(),
+    )?;
+    transcripts.copy_to(copies);
+    Ok(tasks)
+}
+
+/// No pair outside Linux.
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "as on Linux")]
+fn copy_recordings(
+    _: &Keys,
+    _: &StartInfo,
+    _: &PgStore,
+    _: &crate::node::Lease,
+) -> Result<Vec<JoinHandle<()>>, CoreError> {
+    Ok(Vec::new())
+}
+
+/// Refuses SSH without its transcripts (ADR-0016), then finds those left
+/// unsealed by the previous stop, of this core or of the one of the other
+/// node.
 async fn recover_transcripts(
     keys: &Keys,
     store: &PgStore,
-    recorder: &Recorder,
-) -> Result<(), CoreError> {
+    recorder: &Arc<Recorder>,
+) -> Result<Option<transcripts::Recovered>, CoreError> {
     if keys.ssh.is_some() && keys.transcripts.is_none() {
         return Err(CoreError::Startup(format!(
             "[{}] [core.ssh] sans répertoire de transcripts ni clé d'empreinte des commandes",
             transcripts::REFUSED
         )));
     }
-    if let Some(transcripts) = &keys.transcripts {
-        let recovered =
-            transcripts::recover(store.pool(), recorder, transcripts, unix_now()).await?;
-        if recovered > 0 {
-            tracing::warn!(
-                event = "transcript.recovered",
-                count = recovered,
-                code = transcripts::INCOMPLETE,
-                "transcripts interrompus par l'arrêt précédent, scellés incomplets"
-            );
-        }
+    let Some(transcripts) = &keys.transcripts else {
+        return Ok(None);
+    };
+    let recovered = transcripts::recover(store.pool(), recorder, transcripts, unix_now()).await?;
+    if recovered.sealed > 0 || recovered.waiting() > 0 {
+        tracing::warn!(
+            event = "transcript.recovered",
+            sealed = recovered.sealed,
+            waiting = recovered.waiting(),
+            code = transcripts::INCOMPLETE,
+            "transcripts interrompus par l'arrêt précédent : scellés incomplets, ou reprise par \
+             leur agent attendue"
+        );
     }
-    Ok(())
+    Ok(Some(recovered))
 }
 
 /// Counts a refused session stream of `agent`: `true` if it is within the
@@ -1760,6 +2077,50 @@ async fn answer_ssh_grant(
     send(tunnel, agent, &reply).await;
 }
 
+/// Carries a request of the agent to the vault and its answer back, aside:
+/// a slow vault holds nothing else of the tunnel. The rate of the agent
+/// bounds how many wait at once.
+async fn carry_to_vault(
+    tunnel: &Arc<CoreTunnel>,
+    agent: Uuid,
+    request_id: u64,
+    request: String,
+    shared: &Shared,
+) {
+    let refused = if within_limit(&shared.vault_requests, agent, "vault_request") {
+        match &shared.vault {
+            Some(relay) => {
+                let (relay, tunnel) = (Arc::clone(relay), Arc::clone(tunnel));
+                tokio::spawn(async move {
+                    let (answer, refused) = relay.carry(&request).await;
+                    tracing::info!(
+                        event = "vault_link.carried",
+                        agent = %agent,
+                        code = refused.as_deref().unwrap_or("-"),
+                    );
+                    send(
+                        &tunnel,
+                        agent,
+                        &CoreMessage::VaultAnswer { request_id, answer },
+                    )
+                    .await;
+                });
+                return;
+            }
+            None => "ce core n'a pas de coffre ([core.vault])",
+        }
+    } else {
+        "trop de demandes de cet agent"
+    };
+    let answer = vault_link::Relay::refusal(refused);
+    send(
+        tunnel,
+        agent,
+        &CoreMessage::VaultAnswer { request_id, answer },
+    )
+    .await;
+}
+
 async fn answer_session(
     tunnel: &CoreTunnel,
     agent: Uuid,
@@ -1817,6 +2178,7 @@ async fn close_session(tunnel: &CoreTunnel, agent: Uuid, message: AgentMessage, 
         bytes_to_target,
         bytes_from_target,
         closed_at,
+        redirected_to,
     } = message
     else {
         return;
@@ -1828,16 +2190,19 @@ async fn close_session(tunnel: &CoreTunnel, agent: Uuid, message: AgentMessage, 
         shared.store.pool(),
         agent,
         session,
-        &reason,
-        bytes_to_target,
-        bytes_from_target,
-        closed_at.min(unix_now()),
+        access::Closing {
+            reason: &reason,
+            bytes_to_target,
+            bytes_from_target,
+            closed_at: closed_at.min(unix_now()),
+            redirected_to: redirected_to.as_deref(),
+        },
     )
     .await
     {
-        Ok(event) => {
-            if let Some(event) = event {
-                shared.recorder.emit(event);
+        Ok(appended) => {
+            if let Some(appended) = appended {
+                shared.recorder.critical(&[appended]);
             }
             send(tunnel, agent, &CoreMessage::ReportAck { report_id }).await;
         }
@@ -1902,6 +2267,25 @@ async fn reports_lost(tunnel: &CoreTunnel, agent: Uuid, message: &AgentMessage, 
     }
     shared.recorder.critical(&[appended]);
     send(tunnel, agent, &CoreMessage::ReportAck { report_id }).await;
+}
+
+/// The enrolment of the agents, certificates of `lifetime` seconds.
+fn enrollment(
+    config: &CoreConfig,
+    keys: &Keys,
+    store: &PgStore,
+    lifetime: u64,
+) -> Result<EnrollmentService, CoreError> {
+    EnrollmentService::new(
+        config.enrollment_listen(),
+        &keys.server,
+        keys.issuing.clone(),
+        Arc::new(store.clone()),
+        Arc::new(store.clone()),
+        Duration::from_secs(lifetime),
+        ENROLL_TIMEOUT,
+    )
+    .map_err(|e| CoreError::Startup(e.to_string()))
 }
 
 /// Binds the tunnel listener: agents authenticated by a certificate of the
@@ -2013,6 +2397,10 @@ async fn control(
             message @ AgentMessage::SshGrantRequest { .. } => {
                 answer_ssh_grant(&tunnel, agent, group, &message, &shared).await;
             }
+            AgentMessage::VaultRequest {
+                request_id,
+                request,
+            } => carry_to_vault(&tunnel, agent, request_id, request, &shared).await,
             AgentMessage::SessionRequest { request_id, grant } => {
                 answer_session(&tunnel, agent, group, request_id, &grant, &shared).await;
             }

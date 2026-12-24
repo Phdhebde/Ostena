@@ -2,8 +2,8 @@
 //! all-in-one node (ADR-0032).
 //!
 //! The bundle is a flat APT repository in one tar archive: the Ostena
-//! packages (`ostena`, `ostena-core`, `ostena-agent`) and the Debian and
-//! PostgreSQL (PGDG) packages pinned by `packaging/bundle/*.lock`, with their
+//! packages (`ostena`, `ostena-core`, `ostena-agent`, and `ostena-vault` for
+//! the machine of the vault, ADR-0038) and the Debian and PostgreSQL (PGDG) packages pinned by `packaging/bundle/*.lock`, with their
 //! `Packages` index and `SHA256SUMS`. Every third-party package is checked
 //! against the size and SHA-256 of the lock before it enters the bundle; a
 //! cache directory lets a builder without network (or with an internal
@@ -11,13 +11,17 @@
 //! archive, byte for byte (names sorted, owners root, times set to
 //! `SOURCE_DATE_EPOCH`).
 //!
+//! Beside the archive, `<bundle>.update` gives the version, a serial that
+//! only grows and the SHA-256 of `SHA256SUMS`. Both files are then signed,
+//! elsewhere, by `ostena release sign` (ADR-0017): this task holds no key.
+//!
 //! External tools, all from the base system of a Debian or Ubuntu builder:
 //! `curl` (only to fill the cache), `sha256sum`, `dpkg-deb`, `tar`.
 
 use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::{Result, workspace_root};
 
@@ -25,6 +29,17 @@ use crate::{Result, workspace_root};
 const DEFAULT_LOCK: &str = "packaging/bundle/debian12-amd64.lock";
 /// Name of the bundle after `ostena-bundle-<version>-`.
 const FLAVOUR: &str = "debian12-amd64";
+
+/// The guides of the bundle: under `docs/`, then their name in it.
+const GUIDES: [(&str, &str); 4] = [
+    ("guide-installation.md", "guide-installation.md"),
+    (
+        "exploitation/coffre-installation.md",
+        "coffre-installation.md",
+    ),
+    ("exploitation/sauvegarde.md", "sauvegarde.md"),
+    ("exploitation/paire-de-noeuds.md", "paire-de-noeuds.md"),
+];
 
 /// One package of the lock.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -199,7 +214,11 @@ pub(crate) fn stanza(control: &str, filename: &str, size: u64, sha256: &str) -> 
 pub(crate) fn ostena_deb(name: &str) -> Option<(&str, &str)> {
     let stem = name.strip_suffix("_amd64.deb")?;
     let (package, version) = stem.split_once('_')?;
-    matches!(package, "ostena" | "ostena-core" | "ostena-agent").then_some((package, version))
+    matches!(
+        package,
+        "ostena" | "ostena-core" | "ostena-agent" | "ostena-vault"
+    )
+    .then_some((package, version))
 }
 
 fn sha256(path: &Path) -> Result<String> {
@@ -358,6 +377,11 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     let (ours, version) = ostena_packages(&o.debs)?;
 
     fs::create_dir_all(&o.cache)?;
+    let binary = ours
+        .iter()
+        .find(|(n, _)| ostena_deb(n).is_some_and(|(p, _)| p == "ostena"))
+        .ok_or("ostena .deb expected")?;
+    let serial = serial_of(&binary.1)?.unwrap_or_else(|| epoch.clone());
     let mut all: Vec<(String, PathBuf)> = ours;
     for entry in &lock.packages {
         let urls = urls(entry, lock.snapshot.as_deref(), &o.mirrors);
@@ -368,14 +392,19 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     }
     all.sort();
 
-    let name = format!("ostena-bundle-{version}-{FLAVOUR}");
-    stage(&o.out.join(&name), &all)?;
+    // A signed manifest takes no "~" in a name.
+    let name = format!("ostena-bundle-{}-{FLAVOUR}", version.replace('~', "-"));
+    let sums = stage(&o.out.join(&name), &all)?;
     let tar = o.out.join(format!("{name}.tar"));
     archive(&o.out, &name, &tar, &epoch)?;
     let digest = sha256(&tar)?;
     fs::write(
         o.out.join(format!("{name}.tar.sha256")),
         format!("{digest}  {name}.tar\n"),
+    )?;
+    fs::write(
+        o.out.join(format!("{name}.update")),
+        description(&version, &serial, &sums),
     )?;
     eprintln!(
         "bundle: {} packages ({} pinned by {}), SHA-256 {digest}",
@@ -387,7 +416,9 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     Ok(())
 }
 
-/// The three Ostena packages of `dir`, of one version.
+/// The Ostena packages of `dir`, of one version. The vault is absent from the
+/// versions that had none. The witness of a pair (ADR-0041) is for a third
+/// machine and needs packages that the lock does not hold.
 fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
     let mut ours: Vec<(String, PathBuf)> = Vec::new();
     let mut version: Option<String> = None;
@@ -412,6 +443,7 @@ fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
     let mut names: Vec<&str> = ours
         .iter()
         .filter_map(|(n, _)| ostena_deb(n).map(|(p, _)| p))
+        .filter(|p| *p != "ostena-vault")
         .collect();
     names.sort_unstable();
     if names != ["ostena", "ostena-agent", "ostena-core"] {
@@ -424,9 +456,38 @@ fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
     Ok((ours, version.unwrap_or_default()))
 }
 
+/// `<bundle>.update`, read by `ostena update`: a test of ostena-cli holds
+/// the same text.
+fn description(version: &str, serial: &str, sums: &str) -> String {
+    format!("ostena-update-v1\nversion: {version}\nserial: {serial}\nsums: {sums}\n")
+}
+
+/// The serial of a package `ostena`, from its `/usr/share/ostena/release`;
+/// `None` for the versions before `ostena update`.
+fn serial_of(deb: &Path) -> Result<Option<String>> {
+    let mut data = Command::new("dpkg-deb")
+        .arg("--fsys-tarfile")
+        .arg(deb)
+        .stdout(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("cannot run dpkg-deb: {e}"))?;
+    let input = data.stdout.take().ok_or("dpkg-deb: no output")?;
+    let out = Command::new("tar")
+        .args(["-xOf", "-", "./usr/share/ostena/release"])
+        .stdin(input)
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|e| format!("cannot run tar: {e}"))?;
+    data.wait()?;
+    Ok(String::from_utf8(out.stdout)?
+        .lines()
+        .find_map(|l| l.strip_prefix("serial: "))
+        .map(str::to_owned))
+}
+
 /// The directory of the bundle: packages, `Packages` index, guide,
-/// `SHA256SUMS`.
-fn stage(stage: &Path, all: &[(String, PathBuf)]) -> Result<()> {
+/// `SHA256SUMS`, whose digest it returns.
+fn stage(stage: &Path, all: &[(String, PathBuf)]) -> Result<String> {
     if stage.exists() {
         fs::remove_dir_all(stage)?;
     }
@@ -449,15 +510,16 @@ fn stage(stage: &Path, all: &[(String, PathBuf)]) -> Result<()> {
         ));
     }
     fs::write(stage.join("Packages"), &packages)?;
-    let guide = workspace_root()?.join("docs/guide-installation.md");
-    if guide.exists() {
-        fs::copy(&guide, stage.join("guide-installation.md"))?;
+    let docs = workspace_root()?.join("docs");
+    let mut files: Vec<String> = vec!["Packages".to_owned()];
+    for (guide, name) in GUIDES {
+        let guide = docs.join(guide);
+        if guide.exists() {
+            fs::copy(&guide, stage.join(name))?;
+            files.push(name.to_owned());
+        }
     }
     // SHA256SUMS of every file, relative paths, sorted.
-    let mut files: Vec<String> = vec!["Packages".to_owned()];
-    if guide.exists() {
-        files.push("guide-installation.md".to_owned());
-    }
     files.extend(all.iter().map(|(f, _)| format!("debs/{f}")));
     files.sort();
     let mut sums = String::new();
@@ -465,7 +527,7 @@ fn stage(stage: &Path, all: &[(String, PathBuf)]) -> Result<()> {
         let _ = writeln!(sums, "{}  {f}", sha256(&stage.join(f))?);
     }
     fs::write(stage.join("SHA256SUMS"), sums)?;
-    Ok(())
+    sha256(&stage.join("SHA256SUMS"))
 }
 
 /// Reproducible tar archive of `out/name`.
@@ -570,6 +632,14 @@ mod tests {
     }
 
     #[test]
+    fn the_description_is_the_one_ostena_update_reads() {
+        assert_eq!(
+            description("1.0.0~rc.1", "1766570000", H),
+            format!("ostena-update-v1\nversion: 1.0.0~rc.1\nserial: 1766570000\nsums: {H}\n")
+        );
+    }
+
+    #[test]
     fn ostena_packages_are_recognised_by_name() {
         assert_eq!(
             ostena_deb("ostena-core_1.0.0~rc.1_amd64.deb"),
@@ -579,7 +649,36 @@ mod tests {
             ostena_deb("ostena_0.0.0_amd64.deb"),
             Some(("ostena", "0.0.0"))
         );
+        assert_eq!(
+            ostena_deb("ostena-vault_0.0.0_amd64.deb"),
+            Some(("ostena-vault", "0.0.0"))
+        );
+        assert_eq!(ostena_deb("ostena-witness_0.0.0_amd64.deb"), None);
         assert_eq!(ostena_deb("postgresql-16_16.1_amd64.deb"), None);
         assert_eq!(ostena_deb("ostena_0.0.0_arm64.deb"), None);
+    }
+
+    #[test]
+    fn the_vault_enters_the_bundle_when_it_is_there() {
+        let dir = std::env::temp_dir().join(format!("ostena-bundle-test-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let names = |dir: &Path| {
+            ostena_packages(dir).map(|(all, _)| all.into_iter().map(|(n, _)| n).collect::<Vec<_>>())
+        };
+        let add = |name: &str| fs::write(dir.join(name), "").unwrap();
+        add("ostena_1.0_amd64.deb");
+        add("ostena-core_1.0_amd64.deb");
+        assert!(names(&dir).is_err(), "without the agent");
+        add("ostena-agent_1.0_amd64.deb");
+        add("ostena-witness_1.0_amd64.deb");
+        let before = names(&dir).unwrap();
+        assert_eq!(before.len(), 3, "{before:?}");
+        add("ostena-vault_1.0_amd64.deb");
+        let all = names(&dir).unwrap();
+        assert_eq!(all.len(), 4, "{all:?}");
+        assert!(all.contains(&"ostena-vault_1.0_amd64.deb".to_owned()));
+        add("ostena-vault_2.0_amd64.deb");
+        assert!(names(&dir).is_err(), "two versions");
+        fs::remove_dir_all(&dir).unwrap();
     }
 }

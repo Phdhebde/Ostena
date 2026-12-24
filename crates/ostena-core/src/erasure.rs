@@ -15,7 +15,9 @@
 //!   row keeps its UUID and nothing else; its roles, memberships, rights,
 //!   rules and requests are deleted, except those a grant still kept was
 //!   issued under, revoked and without reason. The row goes once nothing
-//!   refers to it ([`remove_emptied`]).
+//!   refers to it ([`remove_emptied`]). What opened their names in the
+//!   audit chain is destroyed ([`crate::audit_names`], ADR-0036): the
+//!   records stay, and name nobody any more.
 //!
 //! An account is not erased while it is active, while a litigation hold
 //! needs it, nor while its source may still present it as active: the next
@@ -24,7 +26,8 @@
 //! (`source_gone_at`), written by the synchronisation. A source that is not
 //! a configured directory (an identity provider, a source removed) says
 //! nothing between two logins: its silence for `accounts_days` is the
-//! proof.
+//! proof. An identity provider that announces the person through SCIM does
+//! say it (ADR-0040, section 9): as long as it presents them, no erasure.
 //!
 //! The database enforces the essential on its side (migration 31): the
 //! service role can empty only a disabled account that is not held, and
@@ -162,7 +165,8 @@ pub(crate) async fn due_accounts(
              AND u.disabled_at < to_timestamp($1::bigint)
              AND (u.source = 'local'
                   OR u.source_gone_at <= $2
-                  OR (u.source <> ALL($3::text[]) AND COALESCE(u.synced_at, 0) < $1))
+                  OR (u.source <> ALL($3::text[]) AND COALESCE(u.synced_at, 0) < $1
+                      AND NOT scim_presents(u.id)))
              AND NOT account_held(u.id)
            ORDER BY u.disabled_at, u.id
            LIMIT $4
@@ -192,7 +196,9 @@ pub(crate) async fn erase(tx: &mut Tx<'_>, ids: &[String], now: u64) -> Result<(
     )
     .execute(&mut **tx)
     .await?;
-    strip(tx, ids).await
+    strip(tx, ids).await?;
+    // What names them in the audit chain (ADR-0036).
+    crate::audit_names::forget(tx, ids).await
 }
 
 /// Deletes what depends on the erased accounts `ids`. A right, a rule or a
@@ -208,8 +214,17 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
         "DELETE FROM webauthn_credential WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_credential WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_role WHERE user_id = ANY($1::text[]::uuid[])",
+        // The name at the identity provider (ADR-0040, section 9).
+        "DELETE FROM scim_user WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_group_member WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM device_authorization WHERE user_id = ANY($1::text[]::uuid[])",
+        // The review of their rights (ADR-0040, section 10), before the
+        // rights themselves. Their own decisions keep the UUID.
+        "DELETE FROM dormant_right WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM right_activity WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM right_suspension WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM review_item WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM review_reviewer WHERE user_id = ANY($1::text[]::uuid[])",
         // The flows and the portal sessions hold the subject at the provider
         // and the address of the workstation.
         "DELETE FROM federated_flow WHERE user_id = ANY($1::text[]::uuid[])
@@ -224,13 +239,47 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.right_id = r.id)",
         "UPDATE access_right SET revoked_at = now(), revoked_by = 'core'
          WHERE user_id = ANY($1::text[]::uuid[]) AND revoked_at IS NULL",
+        // The emergency accesses, reviewed all (`account_held`): their rules
+        // first, and before the rules they were opened under (ADR-0039).
         "DELETE FROM access_rule r WHERE r.user_id = ANY($1::text[]::uuid[])
+            AND r.emergency_id IS NOT NULL
             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)",
+        "DELETE FROM emergency_access e WHERE e.user_id = ANY($1::text[]::uuid[])
+            AND NOT EXISTS (SELECT 1 FROM access_rule r WHERE r.emergency_id = e.id)",
+        "DELETE FROM access_rule r WHERE r.user_id = ANY($1::text[]::uuid[])
+            AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)
+            AND NOT EXISTS (SELECT 1 FROM emergency_access e WHERE e.source_rule_id = r.id)",
         "UPDATE access_rule SET revoked_at = now(), revoked_by = 'core'
          WHERE user_id = ANY($1::text[]::uuid[]) AND revoked_at IS NULL",
         "DELETE FROM access_request q WHERE q.requester_id = ANY($1::text[]::uuid[])
             AND NOT EXISTS (SELECT 1 FROM access_rule r WHERE r.request_id = q.id)",
+        // The passwords of the vault they asked to see (ADR-0038): the vault
+        // changes by itself those it showed.
+        "DELETE FROM password_checkout WHERE user_id = ANY($1::text[]::uuid[])",
     );
+    strip_texts(tx, ids).await
+}
+
+/// Empties the free texts written by the erased accounts `ids`, or about
+/// them, in the rows that stay.
+async fn strip_texts(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
+    // Written by the person about someone else.
+    sqlx::query!(
+        "UPDATE password_checkout SET denial_reason = $2
+         WHERE denied_by = ANY($1::text[]::uuid[]) AND denial_reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE password_checkout_approval SET reason = $2
+         WHERE approver_id = ANY($1::text[]::uuid[]) AND reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
     sqlx::query!(
         "UPDATE access_request SET reason = $2
          WHERE requester_id = ANY($1::text[]::uuid[]) AND reason <> $2",
@@ -249,19 +298,60 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
     )
     .execute(&mut **tx)
     .await?;
+    sqlx::query!(
+        "UPDATE access_request_approval SET reason = $2
+         WHERE (requester_id = ANY($1::text[]::uuid[]) OR approver_id = ANY($1::text[]::uuid[]))
+           AND reason <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
+    // Another system may tie the number to the person.
+    sqlx::query!(
+        "UPDATE access_request SET ticket = NULL
+         WHERE requester_id = ANY($1::text[]::uuid[]) AND ticket IS NOT NULL",
+        ids,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE emergency_access SET reason = $2, ticket = NULL
+         WHERE user_id = ANY($1::text[]::uuid[]) AND (reason <> $2 OR ticket IS NOT NULL)",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "UPDATE emergency_access SET review_note = $2
+         WHERE (user_id = ANY($1::text[]::uuid[]) OR reviewed_by = ANY($1::text[]::uuid[]))
+           AND review_note <> $2",
+        ids,
+        ERASED_REASON,
+    )
+    .execute(&mut **tx)
+    .await?;
     Ok(())
 }
 
 /// One batch of emptied rows that nothing kept refers to any more (no
-/// login session, so no grant nor access session; no request decided for
-/// someone else): deleted, with what the kept grants held back. Returns
-/// how many.
+/// login session, so no grant nor access session; no request decided nor
+/// approved, no right nor emergency access reviewed for someone else): deleted, with what the
+/// kept grants held back. Returns how many.
 pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> {
     let free = sqlx::query_scalar!(
         r#"SELECT u.id::text AS "id!" FROM app_user u
            WHERE u.erased_at IS NOT NULL
              AND NOT EXISTS (SELECT 1 FROM login_session l WHERE l.user_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM access_request q WHERE q.decided_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM access_request_approval a WHERE a.approver_id = u.id)
+             AND NOT EXISTS (SELECT 1 FROM review_item i WHERE i.decided_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM password_checkout c WHERE c.denied_by = u.id)
+             AND NOT EXISTS (SELECT 1 FROM password_checkout_approval a
+                              WHERE a.approver_id = u.id)
+             AND NOT EXISTS (SELECT 1 FROM emergency_access e
+                              WHERE e.reviewed_by = u.id OR e.ended_by = u.id)
            ORDER BY u.erased_at, u.id
            LIMIT $1
            FOR UPDATE OF u"#,
@@ -275,6 +365,7 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
         return Ok(0);
     }
     strip(tx, &free).await?;
+    crate::audit_names::forget(tx, &free).await?;
     sqlx::query!(
         "DELETE FROM app_user WHERE id = ANY($1::text[]::uuid[])",
         &free,
@@ -293,7 +384,8 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
 /// # Errors
 ///
 /// [`CoreError::Invalid`] for a reason too short or too long, an active
-/// account, one held for a litigation, or one its source may still present
+/// account, one held for a litigation or with an emergency access not
+/// reviewed, or one its source may still present
 /// as active; [`CoreError::NotFound`]; [`CoreError::Database`] or
 /// [`CoreError::AuditWrite`].
 pub async fn erase_user(
@@ -312,7 +404,7 @@ pub async fn erase_user(
     let actor = audit::admin_actor(&mut tx).await?;
     let user = sqlx::query!(
         r#"SELECT id::text AS "id!", state, source, source_gone_at, synced_at,
-                  account_held(id) AS "held!"
+                  account_held(id) AS "held!", scim_presents(id) AS "presented!"
            FROM app_user WHERE name = $1 AND erased_at IS NULL FOR UPDATE"#,
         name,
     )
@@ -324,7 +416,8 @@ pub async fn erase_user(
     }
     if user.held {
         return refused(
-            "une session gelée pour contentieux s'y rattache (ostena core retention hold list)",
+            "une session gelée pour contentieux s'y rattache (ostena core retention hold list), \
+             ou l'un de ses accès d'urgence n'est pas revu (ostena core emergency list)",
         );
     }
     if user.source != "local" {
@@ -338,7 +431,7 @@ pub async fn erase_user(
                 "sa source ne le présente plus depuis moins de trois jours ; un incident \
                  d'annuaire aurait le même effet : recommencez passé ce délai",
             );
-        } else if synchronised {
+        } else if synchronised || user.presented {
             return refused(
                 "sa source le présente encore comme actif et le recréerait ; désactivez-le ou \
                  retirez-le de l'annuaire, puis attendez la synchronisation suivante",

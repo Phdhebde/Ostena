@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT segment, sha256, size, wrapped_key, key_kid FROM transcript_segment\n             WHERE session_id = $1::text::uuid ORDER BY segment",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "segment",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "wrapped_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "wrapped_key"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "key_kid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "key_kid"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "6b695437db3ec80cd8a81e856258369427a584f6f0ce3ee4aa5f53522f9b42c3"
+}

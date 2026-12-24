@@ -21,6 +21,8 @@
 #   AIO_NET=10.30.0   first three bytes of the site network (default 10.20.0,
 #                     the example of the guide), put in the blocks as the
 #                     operator does in step 1
+#   SIGN_KEYS=<dir>   key that signs the bundle if it is not signed
+#                     (sign-bundle.sh), kept for another bundle
 #   AIO_KEEP=<dir>    on success, keeps the machines running and writes there
 #                     what the next steps need: node.env (names of the
 #                     containers), admin.json (first administrator: a secret),
@@ -97,6 +99,15 @@ steps=$(find "$work/steps" -type f | sort)
 # The addresses of the site, in place of the example of the guide.
 # shellcheck disable=SC2086 # one path per word
 [ "$SITE" = 10.20.0 ] || sed -i "s/10\.20\.0\./$SITE./g" $steps
+
+# The bundle as it is delivered: signed, with the key to pin. A guide older
+# than `ostena update` does without.
+SIGNED=
+if grep -q '^<!-- aio: node cle -->$' "$GUIDE"; then
+    SIGN_KEYS=${SIGN_KEYS:-$work/keys}
+    bash "$here/sign-bundle.sh" "$BUNDLE" "$SIGN_KEYS"
+    SIGNED=1
+fi
 echo "Guide: $(grep -c . <<<"$steps") steps ($(find "$work/steps" -name '*.block' | wc -l) blocks)"
 
 # --- Machines ---------------------------------------------------------------
@@ -189,6 +200,7 @@ input_for() {
         grep 'Dépositaire [12] :' "$work/out/racine" | sed 's/.*: //'
         echo
         ;;
+    cle) cat "$SIGN_KEYS/fingerprint" ;;
     certificats) sed -n 's/^Empreinte SHA-256 du certificat racine : //p' "$work/out/racine" ;;
     administrateur) echo "$PASSWORD" ;;
     totp) totp_code "$(sed -n 's/^ *clé : //p' "$work/out/administrateur")" 0 ;;
@@ -221,6 +233,11 @@ start=$(now)
 t0=$(now)
 docker cp -q "$BUNDLE" "$NODE:/root/"
 docker cp -q "$BUNDLE.sha256" "$NODE:/root/"
+if [ -n "$SIGNED" ]; then
+    for file in "${BUNDLE%.tar}".{update,manifest,manifest.sig} "$SIGN_KEYS"/publication.{pub,p256}; do
+        docker cp -q "$file" "$NODE:/root/"
+    done
+fi
 printf '| copie du bundle | node | %.1f |\n' "$(since "$t0")" >>"$work/times.md"
 
 for step in $steps; do
@@ -259,6 +276,10 @@ printf '| **Total** | | **%.1f** |\n' "$total" >>"$work/times.md"
 
 # --- Checks -------------------------------------------------------------------
 echo "=== Checks"
+if [ -n "$SIGNED" ]; then
+    docker exec "$NODE" ostena update key list | grep -q ' publication ' || fail "no release key is pinned"
+    [ -z "$(docker exec "$NODE" find /etc/apt/sources.list.d -type f)" ] || fail "an unchecked APT source is left"
+fi
 # The SSH banner of the bastion (notice to the recorded persons, on standard
 # error) may end without a newline: the line of the command follows it.
 grep -q 'session ouverte sur cible en tant que exploit$' "$work/out/session" \

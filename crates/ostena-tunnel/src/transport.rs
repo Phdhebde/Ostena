@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use ostena_crypto::tls::CertificateDer;
 use quinn::VarInt;
+use tokio::sync::{mpsc, watch};
 
 use crate::error::TunnelError;
 use crate::mux;
@@ -73,6 +74,9 @@ pub enum ChannelSend {
     Quic(quinn::SendStream),
     /// A stream of the TCP multiplexer.
     Tcp(mux::SendStream),
+    /// Memory, towards the layer that holds a browser session across the
+    /// connections ([`crate::held`]).
+    Local(LocalSend),
 }
 
 impl ChannelSend {
@@ -86,6 +90,7 @@ impl ChannelSend {
         match self {
             Self::Quic(s) => s.write_all(data).await.map_err(from_write),
             Self::Tcp(s) => s.write_all(data).await,
+            Self::Local(s) => s.write_all(data).await,
         }
     }
 
@@ -98,6 +103,7 @@ impl ChannelSend {
         match self {
             Self::Quic(s) => s.finish().map_err(|_| StreamError::Closed),
             Self::Tcp(s) => s.finish(),
+            Self::Local(s) => s.finish(),
         }
     }
 
@@ -112,6 +118,7 @@ impl ChannelSend {
                 .reset(VarInt::from_u32(code))
                 .map_err(|_| StreamError::Closed),
             Self::Tcp(s) => s.reset(code),
+            Self::Local(s) => s.finish(),
         }
     }
 
@@ -127,6 +134,8 @@ impl ChannelSend {
                 s.set_priority(priority);
                 Ok(())
             }
+            // One stream, nothing to order.
+            Self::Local(_) => Ok(()),
         }
     }
 
@@ -139,6 +148,7 @@ impl ChannelSend {
         match self {
             Self::Quic(s) => s.priority().map_err(|_| StreamError::Closed),
             Self::Tcp(s) => s.priority(),
+            Self::Local(_) => Ok(0),
         }
     }
 
@@ -159,6 +169,7 @@ impl ChannelSend {
                 })
             }
             Self::Tcp(s) => s.stopped(),
+            Self::Local(s) => s.stopped(),
         }
     }
 }
@@ -170,6 +181,8 @@ pub enum ChannelRecv {
     Quic(quinn::RecvStream),
     /// A stream of the TCP multiplexer.
     Tcp(mux::RecvStream),
+    /// Memory, from the layer that holds a browser session.
+    Local(LocalRecv),
 }
 
 impl ChannelRecv {
@@ -182,6 +195,7 @@ impl ChannelRecv {
         match self {
             Self::Quic(s) => s.read(buf).await.map_err(from_read),
             Self::Tcp(s) => s.read(buf).await,
+            Self::Local(s) => Ok(s.read(buf).await),
         }
     }
 
@@ -197,6 +211,7 @@ impl ChannelRecv {
                 quinn::ReadExactError::ReadError(e) => from_read(e),
             }),
             Self::Tcp(s) => s.read_exact(buf).await,
+            Self::Local(s) => s.read_exact(buf).await,
         }
     }
 
@@ -211,7 +226,106 @@ impl ChannelRecv {
                 .stop(VarInt::from_u32(code))
                 .map_err(|_| StreamError::Closed),
             Self::Tcp(s) => s.stop(code),
+            Self::Local(s) => {
+                s.stop();
+                Ok(())
+            }
         }
+    }
+}
+
+/// Writes in flight between the two ends of a local stream.
+const LOCAL_QUEUE: usize = 4;
+
+/// One direction in memory: a few writes wait, then the writer does.
+pub(crate) fn local() -> (LocalSend, LocalRecv) {
+    let (tx, rx) = mpsc::channel(LOCAL_QUEUE);
+    let (stop, stopped) = watch::channel(false);
+    (
+        LocalSend {
+            tx: Some(tx),
+            stopped,
+        },
+        LocalRecv {
+            rx,
+            stop,
+            chunk: Vec::new(),
+            at: 0,
+        },
+    )
+}
+
+/// The writing end of a local stream.
+#[derive(Debug)]
+pub struct LocalSend {
+    tx: Option<mpsc::Sender<Vec<u8>>>,
+    stopped: watch::Receiver<bool>,
+}
+
+impl LocalSend {
+    async fn write_all(&mut self, data: &[u8]) -> Result<(), StreamError> {
+        self.send(data.to_vec()).await
+    }
+
+    pub(crate) async fn send(&mut self, data: Vec<u8>) -> Result<(), StreamError> {
+        let tx = self.tx.as_ref().ok_or(StreamError::Closed)?;
+        if data.is_empty() {
+            return Ok(());
+        }
+        tx.send(data).await.map_err(|_| StreamError::Stopped(0))
+    }
+
+    fn finish(&mut self) -> Result<(), StreamError> {
+        self.tx.take().map(drop).ok_or(StreamError::Closed)
+    }
+
+    fn stopped(
+        &self,
+    ) -> Pin<Box<dyn Future<Output = Result<Option<u32>, StreamError>> + Send + 'static>> {
+        let mut stopped = self.stopped.clone();
+        Box::pin(async move {
+            // The other end gone is a stop too.
+            let _ = stopped.wait_for(|s| *s).await;
+            Ok(Some(0))
+        })
+    }
+}
+
+/// The reading end of a local stream.
+#[derive(Debug)]
+pub struct LocalRecv {
+    rx: mpsc::Receiver<Vec<u8>>,
+    stop: watch::Sender<bool>,
+    chunk: Vec<u8>,
+    at: usize,
+}
+
+impl LocalRecv {
+    pub(crate) async fn read(&mut self, buf: &mut [u8]) -> Option<usize> {
+        while self.at == self.chunk.len() {
+            self.chunk = self.rx.recv().await?;
+            self.at = 0;
+        }
+        let n = buf.len().min(self.chunk.len() - self.at);
+        buf[..n].copy_from_slice(&self.chunk[self.at..self.at + n]);
+        self.at += n;
+        Some(n)
+    }
+
+    async fn read_exact(&mut self, buf: &mut [u8]) -> Result<(), StreamError> {
+        let mut at = 0;
+        while at < buf.len() {
+            at += self
+                .read(&mut buf[at..])
+                .await
+                .ok_or(StreamError::FinishedEarly)?;
+        }
+        Ok(())
+    }
+
+    fn stop(&mut self) {
+        self.rx.close();
+        self.stop.send_replace(true);
     }
 }
 

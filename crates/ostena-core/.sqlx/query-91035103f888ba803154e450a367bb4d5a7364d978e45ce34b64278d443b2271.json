@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 1 AS one FROM app_user\n          WHERE id IN (SELECT approver_id FROM password_checkout_approval\n                        WHERE checkout_id = $1::text::uuid)\n          ORDER BY id FOR NO KEY UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "one",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "91035103f888ba803154e450a367bb4d5a7364d978e45ce34b64278d443b2271"
+}

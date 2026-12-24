@@ -42,7 +42,7 @@ Exclusions à inscrire dans la fiche et la charte : le dispositif n'a pas pour f
 
 Détail champ par champ : [inventaire](inventaire-des-donnees.md).
 
-- identification : identifiant de connexion, nom d'affichage, identifiant interne, identifiant dans l'annuaire ou chez le fournisseur d'identité, DN ;
+- identification : identifiant de connexion, nom d'affichage, identifiant interne, identifiant dans l'annuaire ou chez le fournisseur d'identité, nom annoncé par SCIM (`userName`, souvent une adresse de courriel), DN ;
 - authentification : empreinte de mot de passe, secret TOTP chiffré, clés publiques WebAuthn, historique d'échecs et de verrouillage ;
 - vie professionnelle : rôles, groupes, droits, demandes d'accès et motifs ;
 - connexion : adresses IP des postes, dates et durées des sessions, cibles et comptes utilisés, volumes échangés ;
@@ -60,7 +60,7 @@ Données sensibles (art. 9) : aucune n'est collectée en tant que telle ; elles 
 | Comptes du rôle `admin` | comptes, groupes, inventaire | `[[fonction]]` |
 | Comptes du rôle `policy` | règles, droits, demandes d'accès à approuver | `[[fonction]]` |
 | Administrateurs du système du bastion | accès technique à la machine et à la base | `[[équipe d'exploitation, sous-traitant]]` |
-| SIEM de l'organisme | copie de la chaîne d'audit, pseudonymisée si `core.audit.siem_pseudonym_key` est réglée | `[[centre opérationnel de sécurité]]` |
+| SIEM de l'organisme | copie de la chaîne d'audit, sans les noms, sauf si `core.audit.siem_names` est activé `[[préciser]]` | `[[centre opérationnel de sécurité]]` |
 | Sources d'identités | identifiant présenté à la connexion (annuaire LDAPS, fournisseur OIDC/SAML, serveur RADIUS) | authentification |
 | Autorités | sur réquisition | `[[le cas échéant]]` |
 
@@ -79,9 +79,11 @@ Réglées dans `[core.retention]` ([ADR-0033](../adr/0033-conservation-et-purge.
 | Enregistrements des sessions | `recordings_days` (1 à 1095) | `[[…]]` | 180 jours |
 | Sessions, grants, sessions de connexion et du portail | `sessions_days` (1 à 1095) | `[[…]]` | 365 jours |
 | Chaîne d'audit | `audit_days` (30 à 3650, au moins les deux autres), appliqué par époques de `core.audit.epoch_days` jours | `[[…]]` | 365 jours (plus une époque, 30 jours par défaut, et le délai de retrait) |
-| Demandes d'accès et motifs | purge automatique après `sessions_days` | `[[durée]]` | — |
+| Demandes d'accès et motifs, historique des droits | purge automatique après `sessions_days` | `[[durée]]` | — |
 | Comptes, droits | `accounts_days` (1 à 3650) après la désactivation ; effacement anticipé par `ostena core user erase` | `[[…]]` | 365 jours |
 | Facteurs d'authentification (mot de passe, TOTP, clés WebAuthn) | supprimés à la désactivation du compte, 72 heures après si l'annuaire ne fait que ne plus le montrer | — | — |
+| Répertoires des noms de la chaîne (`--names`) | hors produit | `[[…]]` | le plus court possible, détruits avant les exports |
+| Journal du coffre | sans terme automatique | `[[…]]` | à fixer ([inventaire](inventaire-des-donnees.md)) |
 | Exports de la chaîne et époques retirées | hors produit | `[[…]]` | à fixer, par exemple la durée de prescription utile à la preuve |
 | SIEM | hors produit | `[[…]]` | au plus la durée de la chaîne, pseudonymisé ([conservation hors produit](conservation-hors-produit.md)) |
 | Sauvegardes | hors produit | `[[…]]` | bornent la durée réelle de l'effacement cryptographique |
@@ -94,7 +96,7 @@ Résumé ; détail dans les [réglages recommandés](reglages-recommandes.md) et
 
 - **Accès** : authentification à deux facteurs (TOTP, WebAuthn, RADIUS), sessions de 8 h au plus, droits nominatifs limités dans le temps, rôles séparés, consultation des enregistrements tracée et motivée.
 - **Chiffrement** : enregistrements chiffrés par enregistrement (AES-256-GCM, clé maîtresse en credential systemd liée au TPM) ; volume chiffré LUKS pour `/var/lib/ostena` et la base ; sauvegardes chiffrées ; flux en TLS 1.3 (tunnel des agents, portail, SIEM).
-- **Minimisation** : aucune frappe ni entrée enregistrée ; commandes SSH, identifiants inconnus et motifs des demandes en empreinte HMAC dans la chaîne ; export SIEM pseudonymisé en option.
+- **Minimisation** : aucune frappe ni entrée enregistrée ; commandes SSH, identifiants inconnus et motifs des demandes en empreinte HMAC dans la chaîne ; noms, comptes, adresses et motifs hors de la chaîne et de l'export SIEM, effaçables avec le compte.
 - **Intégrité et traçabilité** : chaîne d'audit scellée (HMAC, têtes signées, horodatage RFC 3161), stockage en ajout seul, vérification hors ligne (`ostena audit verify`).
 - **Effacement** : purge horaire à échéance, scellée (`recording.purged`) ; destruction de la clé de l'enregistrement dans la même transaction (effacement cryptographique).
 
@@ -105,7 +107,7 @@ Résumé ; détail dans les [réglages recommandés](reglages-recommandes.md) et
 | Information (art. 13) | mention `[core.notice]` sur la page de connexion, en bannière SSH et par la RD Gateway ; notice complète et charte ([textes modèles](information-des-personnes.md)) |
 | Accès (art. 15) | `ostena audit user-export <nom> --out <fichier>` par un auditeur ; visionnage des enregistrements avec un auditeur, dans le portail |
 | Rectification (art. 16) | nom d'affichage et état du compte : dans la source d'identités ou par l'administrateur ; la chaîne d'audit, preuve scellée, ne se modifie pas |
-| Effacement (art. 17) | à l'échéance des durées ; compte désactivé effacé sans attendre par `ostena core user erase <nom> --reason <motif>` (tracé, sans le nom) ; pas de suppression anticipée des données de preuve tant que la finalité de sécurité le justifie `[[à motiver]]` |
+| Effacement (art. 17) | à l'échéance des durées ; compte désactivé effacé sans attendre par `ostena core user erase <nom> --reason <motif>` (tracé, sans le nom), ce qui retire aussi ses noms à la chaîne d'audit ; pas de suppression anticipée des données de preuve tant que la finalité de sécurité le justifie `[[à motiver]]` |
 | Limitation, opposition (art. 18, 21) | `[[procédure de l'organisme]]` ; l'opposition à l'enregistrement d'une session d'administration n'est en général pas compatible avec la finalité de sécurité `[[à apprécier]]` |
 | Point de contact | `[[adresse du DPO]]` |
 

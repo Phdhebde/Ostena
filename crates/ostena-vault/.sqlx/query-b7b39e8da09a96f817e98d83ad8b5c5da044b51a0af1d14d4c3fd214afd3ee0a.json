@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM released_grant WHERE keep_until < clock_timestamp()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b7b39e8da09a96f817e98d83ad8b5c5da044b51a0af1d14d4c3fd214afd3ee0a"
+}

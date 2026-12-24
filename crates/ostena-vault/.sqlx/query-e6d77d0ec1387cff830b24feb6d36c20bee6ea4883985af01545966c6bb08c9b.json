@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO vault (id) VALUES ($1::text::uuid) ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e6d77d0ec1387cff830b24feb6d36c20bee6ea4883985af01545966c6bb08c9b"
+}

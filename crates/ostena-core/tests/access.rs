@@ -57,6 +57,17 @@ struct Fixture {
     target_key: [u8; 65],
 }
 
+/// The report of a session that ended now.
+fn ended(to: u64, from: u64, redirected_to: Option<&str>) -> access::Closing<'_> {
+    access::Closing {
+        reason: "fin",
+        bytes_to_target: to,
+        bytes_from_target: from,
+        closed_at: now(),
+        redirected_to,
+    }
+}
+
 async fn audit_count(pool: &PgPool, event: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM audit_record WHERE event = $1")
         .bind(event)
@@ -352,12 +363,14 @@ fn a_grant_opens_one_session_once() {
             login_session,
             web,
             vnc,
+            vault,
         } = &opened.params
         else {
             panic!("pas des paramètres de session");
         };
         opened.params.validate().unwrap();
         assert_eq!(*vnc, None);
+        assert!(!vault);
         assert_eq!(*login_session, None);
         assert_eq!(*request_id, 7);
         assert_eq!(session_id, &opened.session.to_string());
@@ -459,19 +472,44 @@ fn a_grant_opens_one_session_once() {
             access::LOGIN_REVOKED
         );
 
+        // An end whose audit record cannot be written changes nothing: the
+        // agent keeps its report, and the next one closes the session.
+        f.db.execute(
+            "CREATE FUNCTION test_refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+             BEGIN RAISE EXCEPTION 'audit indisponible (test)'; END; $$;
+             CREATE TRIGGER z_test_refuse BEFORE INSERT ON audit_record
+                 FOR EACH ROW EXECUTE FUNCTION test_refuse();",
+        )
+        .await;
+        let e = access::close_session(&f.pool, AGENT, opened.session, ended(10, 20, None))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code(), "CORE-E010");
+        let open: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(open, 1);
+        f.db.execute("DROP TRIGGER z_test_refuse ON audit_record")
+            .await;
+        assert_eq!(audit_count(&f.pool, "access.session_closed").await, 0);
+
         // The end of a session, once.
-        let closed = access::close_session(&f.pool, AGENT, opened.session, "fin", 10, 20, now())
+        let closed = access::close_session(&f.pool, AGENT, opened.session, ended(10, 20, None))
             .await
             .unwrap();
         assert!(closed.is_some());
-        let again = access::close_session(&f.pool, AGENT, opened.session, "fin", 10, 20, now())
+        let again = access::close_session(&f.pool, AGENT, opened.session, ended(10, 20, None))
             .await
             .unwrap();
         assert!(again.is_none());
-        let other = access::close_session(&f.pool, OTHER_AGENT, opened.session, "fin", 0, 0, now())
+        let other = access::close_session(&f.pool, OTHER_AGENT, opened.session, ended(0, 0, None))
             .await
             .unwrap();
         assert!(other.is_none());
+        // Recorded by the call itself, before any acknowledgement.
+        assert_eq!(audit_count(&f.pool, "access.session_closed").await, 1);
         f.db.drop_database().await;
     });
 }
@@ -600,6 +638,8 @@ fn the_session_length_is_computed_again_when_it_opens() {
         // The right ends soon after the grant: the session with it.
         let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
         assert_eq!(issued.content.claims.max_session_secs, 3600);
+        // As the owner: the service only revokes a right (migration 35).
+        let owner = f.db.owner_pool().await;
         sqlx::query(
             "UPDATE access_right SET valid_until = $1
              WHERE account_id = (SELECT a.id FROM target_account a
@@ -607,9 +647,10 @@ fn the_session_length_is_computed_again_when_it_opens() {
                                  WHERE r.name = 'srv-lab01' AND a.name = 'root')",
         )
         .bind(i64::try_from(now() + 120).unwrap())
-        .execute(&f.pool)
+        .execute(&owner)
         .await
         .unwrap();
+        owner.close().await;
         let secs = max(&f.open(&issued.grant).await.unwrap());
         assert!((110..=120).contains(&secs), "{secs}");
         // The login session ends sooner still.
@@ -1217,6 +1258,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                     functions: Functions::parse(&["transfer"]).unwrap(),
                     max_session_secs: 1800,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -1341,6 +1383,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 functions: Functions::NONE,
                 max_session_secs: 600,
                 max_file_mib: None,
+                emergency_secs: None,
             },
             valid_until: None,
             schedule: None,
@@ -1417,6 +1460,7 @@ fn access_windows_bound_and_refuse() {
                 functions: Functions::NONE,
                 max_session_secs: 3_600,
                 max_file_mib: None,
+                emergency_secs: None,
             },
             valid_until: Some(now() + 86_400),
             schedule: Some(schedule),
@@ -1637,6 +1681,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                     functions: Functions::NONE,
                     max_session_secs: 1800,
                     max_file_mib: None,
+                    emergency_secs: None,
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
@@ -1723,6 +1768,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 mode: RdpMode::RestrictedAdmin,
                 width: 1280,
                 height: 720,
+                farm: None,
             }
         );
         let record = last_record(&f.pool, "access.session_opened").await;
@@ -1885,6 +1931,407 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
     });
 }
 
+/// The farm of an RDP resource (ADR-0042, section 7): its hosts are
+/// declared like targets, audited, sent to the agent by both doors, and the
+/// host a session was redirected to is in the record of its end.
+#[test]
+fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
+    use ostena_audit::Value;
+    use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
+    use ostena_common::api::web::{AccessChannel, Desktop};
+    use ostena_core::inventory::{
+        Admin, FarmRemoval, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
+        list_farms, remove_farm_member, set_farm_member, set_load_balance_info,
+    };
+    use ostena_tunnel::control::{MAX_FARM_MEMBERS, RdpFarmMemberParams, RdpFarmParams};
+
+    block_on(async {
+        let Some(f) = fixture("a_farm_is_declared_sent_to_the_agent_and_its_host_recorded").await
+        else {
+            return;
+        };
+        let (one, two) = ("ab".repeat(32), "cd".repeat(32));
+        for (name, pin) in [("farm", Some(one.clone())), ("farm-pki", None)] {
+            let rdp = RdpSettings::of(&ResourceRdp {
+                port: 3389,
+                target_name: Some(format!("{name}.corp.example")),
+                certificate_sha256: pin,
+                mode: RdpMode::RestrictedAdmin,
+            })
+            .unwrap();
+            inventory::add_resource_by(
+                &f.pool,
+                Admin::Database,
+                &NewTarget {
+                    name,
+                    host: "10.20.0.30",
+                    port: 22,
+                    group: "lab",
+                    ssh_host_key: None,
+                    rdp: Some(&rdp),
+                    web: None,
+                    vnc: None,
+                },
+            )
+            .await
+            .unwrap();
+        }
+        inventory::add_account(&f.pool, "farm", r"CORP\adm")
+            .await
+            .unwrap();
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "farm",
+                    account: r"CORP\adm",
+                },
+                protocols: vec![ostena_policy::Protocol::Rdp],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            },
+        )
+        .await
+        .unwrap();
+        // The farm sent for a session opened by `channel`, and the session.
+        let open = |channel: AccessChannel| {
+            let f = &f;
+            async move {
+                let web = channel == AccessChannel::Web;
+                let issued = access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &access::WebRequest {
+                        subject: f.user,
+                        login_session: f.login,
+                        account: r"CORP\adm".into(),
+                        resource: "farm".into(),
+                        protocol: AccessProtocol::Rdp,
+                        desktop: web.then_some(Desktop {
+                            width: 1280,
+                            height: 720,
+                        }),
+                        channel,
+                        client_address: "192.0.2.7:443".into(),
+                    },
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+                .unwrap();
+                if web {
+                    access::present_web_grant(
+                        &f.pool,
+                        &f.authority,
+                        &access::Presenter {
+                            subject: f.user,
+                            login_session: f.login,
+                            client_address: "192.0.2.7:443",
+                        },
+                        &issued.grant,
+                        false,
+                        now(),
+                    )
+                    .await
+                    .unwrap();
+                }
+                let opened = f.open(&issued.grant).await.unwrap();
+                opened.params.validate().unwrap();
+                let CoreMessage::SessionParams { rdp: Some(rdp), .. } = &opened.params else {
+                    panic!("pas des paramètres RDP");
+                };
+                (rdp.clone(), opened.session)
+            }
+        };
+        // Without a farm, the field is not even there: an agent of before
+        // the farms still serves the resource.
+        let (rdp, _) = open(AccessChannel::Web).await;
+        assert!(rdp.get("farm").is_none(), "{rdp}");
+
+        // What is refused, and changes nothing.
+        let add = |resource: &'static str, member: &'static str, pin: Option<String>| {
+            let f = &f;
+            async move { set_farm_member(&f.pool, resource, member, pin.as_deref(), false).await }
+        };
+        for (resource, member, pin, code) in [
+            (
+                "nowhere",
+                "rdsh1.corp.example",
+                Some(one.clone()),
+                "CORE-E009",
+            ),
+            // Not served by RDP.
+            (
+                "srv-lab01",
+                "rdsh1.corp.example",
+                Some(one.clone()),
+                "CORE-E012",
+            ),
+            // The scope control, as for a target.
+            ("farm", "169.254.169.254", Some(one.clone()), "CORE-E012"),
+            ("farm", "localhost", Some(one.clone()), "CORE-E012"),
+            (
+                "farm",
+                "rdsh_1.corp.example",
+                Some(one.clone()),
+                "CORE-E012",
+            ),
+            // Pinned: no member without fingerprint, nor a wrong one.
+            ("farm", "rdsh1.corp.example", None, "CORE-E012"),
+            (
+                "farm",
+                "rdsh1.corp.example",
+                Some("AB".repeat(32)),
+                "CORE-E012",
+            ),
+        ] {
+            let e = add(resource, member, pin).await.unwrap_err();
+            assert_eq!(e.code(), code, "{resource} {member}: {e}");
+        }
+        assert_eq!(
+            set_load_balance_info(&f.pool, "farm", Some("tsv://x"))
+                .await
+                .unwrap_err()
+                .code(),
+            "CORE-E012",
+            "sans membre"
+        );
+        assert_eq!(list_farms(&f.pool, None).await.unwrap(), []);
+        assert_eq!(audit_count(&f.pool, "rdp_farm.member_set").await, 0);
+
+        // Declared: normalised, once, audited.
+        assert!(
+            add("farm", "RDSH2.corp.example.", Some(two.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(
+            add("farm", "rdsh1.corp.example", Some(two.clone()))
+                .await
+                .unwrap()
+        );
+        assert!(
+            add("farm", "rdsh2.CORP.example", Some(two.clone()))
+                .await
+                .is_err()
+        );
+        // PKI: the name is enough.
+        assert!(add("farm-pki", "rdsh1.corp.example", None).await.unwrap());
+        let record = last_record(&f.pool, "rdp_farm.member_set").await;
+        assert_eq!(
+            record.field("resource"),
+            Some(&Value::Text("farm-pki".into()))
+        );
+        assert_eq!(record.field("certificate_sha256"), None);
+        // A new certificate, said explicitly.
+        let replace = |pin: Option<String>| {
+            let f = &f;
+            async move {
+                set_farm_member(&f.pool, "farm", "rdsh1.corp.example", pin.as_deref(), true).await
+            }
+        };
+        assert!(replace(None).await.is_err());
+        assert!(replace(Some(one.clone())).await.unwrap());
+        assert!(!replace(Some(one.clone())).await.unwrap());
+        assert!(
+            set_farm_member(&f.pool, "farm", "rdsh9.corp.example", Some(&one), true)
+                .await
+                .is_err()
+        );
+        let record = last_record(&f.pool, "rdp_farm.member_set").await;
+        assert_eq!(
+            (
+                record.field("farm_member"),
+                record.field("certificate_sha256")
+            ),
+            (
+                Some(&Value::Text("rdsh1.corp.example".into())),
+                Some(&Value::Bytes(vec![0xab; 32]))
+            )
+        );
+        assert_eq!(audit_count(&f.pool, "rdp_farm.member_set").await, 4);
+        let info = "tsv://MS Terminal Services Plugin.1.Admins";
+        assert!(
+            set_load_balance_info(&f.pool, "farm", Some(info))
+                .await
+                .unwrap()
+        );
+        assert!(
+            !set_load_balance_info(&f.pool, "farm", Some(info))
+                .await
+                .unwrap()
+        );
+        let record = last_record(&f.pool, "rdp_farm.load_balance_info_set").await;
+        assert_eq!(
+            record.field("load_balance_info"),
+            Some(&Value::Text(info.into()))
+        );
+        let farms = list_farms(&f.pool, Some("farm")).await.unwrap();
+        assert_eq!(farms.len(), 1);
+        assert_eq!((farms[0].port, farms[0].members.len()), (3389, 2));
+        assert!(list_farms(&f.pool, Some("nowhere")).await.is_err());
+
+        // Sent by both doors, with each fingerprint.
+        let member = |name: &str, pin: &str| RdpFarmMemberParams {
+            name: name.into(),
+            certificate_sha256: Some(pin.into()),
+        };
+        let expected = RdpFarmParams {
+            members: vec![
+                member("rdsh1.corp.example", &one),
+                member("rdsh2.corp.example", &two),
+            ],
+            load_balance_info: Some(info.into()),
+        };
+        let mut sessions = Vec::new();
+        for channel in [
+            AccessChannel::Web,
+            AccessChannel::RdpDirect,
+            AccessChannel::Web,
+            AccessChannel::Web,
+        ] {
+            let (rdp, session) = open(channel).await;
+            let farm: RdpFarmParams = serde_json::from_value(rdp["farm"].clone()).unwrap();
+            assert_eq!(farm, expected, "{channel:?}");
+            sessions.push(session);
+        }
+
+        // The end of a session names its host, and whether it is declared.
+        let closed = |session, host: Option<&'static str>| {
+            let f = &f;
+            async move {
+                access::close_session(&f.pool, AGENT, session, ended(1, 2, host))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                let record = last_record(&f.pool, "access.session_closed").await;
+                (
+                    record.field("redirected_to").cloned(),
+                    record.field("redirected_to_declared").cloned(),
+                )
+            }
+        };
+        let said =
+            |host: &str, declared| (Some(Value::Text(host.into())), Some(Value::Bool(declared)));
+        assert_eq!(
+            closed(sessions[0], Some("rdsh2.corp.example")).await,
+            said("rdsh2.corp.example", true)
+        );
+        assert_eq!(closed(sessions[1], None).await, (None, None));
+        assert_eq!(
+            closed(sessions[2], Some("evil.example")).await,
+            said("evil.example", false)
+        );
+
+        // Removed while a session is open on it: said undeclared at its end.
+        assert_eq!(
+            remove_farm_member(&f.pool, "farm", "rdsh9.corp.example")
+                .await
+                .unwrap(),
+            FarmRemoval::Absent
+        );
+        assert_eq!(
+            remove_farm_member(&f.pool, "farm", "RDSH2.corp.example")
+                .await
+                .unwrap(),
+            FarmRemoval::Removed
+        );
+        assert_eq!(
+            closed(sessions[3], Some("rdsh2.corp.example")).await,
+            said("rdsh2.corp.example", false)
+        );
+        // The last one takes the load balancing information with it.
+        assert_eq!(
+            remove_farm_member(&f.pool, "farm", "rdsh1.corp.example")
+                .await
+                .unwrap(),
+            FarmRemoval::Last
+        );
+        assert_eq!(audit_count(&f.pool, "rdp_farm.member_removed").await, 2);
+        let record = last_record(&f.pool, "rdp_farm.load_balance_info_set").await;
+        assert_eq!(record.field("load_balance_info"), None);
+        assert_eq!(list_farms(&f.pool, Some("farm")).await.unwrap(), []);
+        let (rdp, _) = open(AccessChannel::Web).await;
+        assert!(rdp.get("farm").is_none(), "{rdp}");
+
+        // At most 64 hosts, also when two are declared at once.
+        for n in 0..MAX_FARM_MEMBERS - 1 {
+            set_farm_member(
+                &f.pool,
+                "farm",
+                &format!("h{n}.corp.example"),
+                Some(&one),
+                false,
+            )
+            .await
+            .unwrap();
+        }
+        let (a, b) = tokio::join!(
+            set_farm_member(&f.pool, "farm", "a.corp.example", Some(&one), false),
+            set_farm_member(&f.pool, "farm", "b.corp.example", Some(&one), false),
+        );
+        assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1);
+        f.db.drop_database().await;
+    });
+}
+
+/// A short name follows the scope policy of the group: refused unless the
+/// policy accepts them.
+#[test]
+fn a_farm_member_with_a_short_name_follows_the_policy_of_the_group() {
+    use ostena_common::api::portal::{RdpMode, ResourceRdp};
+    use ostena_common::config::scope::PolicySpec;
+    use ostena_core::inventory::{Admin, NewTarget, RdpSettings, set_farm_member};
+
+    block_on(async {
+        let Some(f) =
+            fixture("a_farm_member_with_a_short_name_follows_the_policy_of_the_group").await
+        else {
+            return;
+        };
+        let rdp = RdpSettings::of(&ResourceRdp {
+            port: 3389,
+            target_name: None,
+            certificate_sha256: None,
+            mode: RdpMode::Delegation,
+        })
+        .unwrap();
+        inventory::add_resource_by(
+            &f.pool,
+            Admin::Database,
+            &NewTarget {
+                name: "farm",
+                host: "10.20.0.30",
+                port: 22,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: Some(&rdp),
+                web: None,
+                vnc: None,
+            },
+        )
+        .await
+        .unwrap();
+        let add = |name: &'static str| set_farm_member(&f.pool, "farm", name, None, false);
+        // No policy pushed by the core: only the agents know.
+        assert!(add("rdsh1").await.unwrap());
+        inventory::set_group_policy(&f.pool, "lab", &PolicySpec::default())
+            .await
+            .unwrap();
+        assert_eq!(add("rdsh2").await.unwrap_err().code(), "CORE-E012");
+        assert!(add("rdsh2.corp.example").await.unwrap());
+        f.db.drop_database().await;
+    });
+}
+
 /// A VNC access of the native listener (ADR-0029): a resource with VNC
 /// settings and no SSH key, an access rule for VNC, a grant of channel
 /// `vnc-native` without presentation on the gateway, and the session
@@ -2019,6 +2466,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                         functions: Functions::NONE,
                         max_session_secs: 1800,
                         max_file_mib: None,
+                        emergency_secs: None,
                     },
                     valid_until: Some(now() + 86_400),
                     schedule: None,
@@ -2173,6 +2621,101 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
         assert_eq!(login_session, &None);
         let vnc: VncTargetParams = serde_json::from_value(vnc.clone().unwrap()).unwrap();
         assert_eq!(vnc.resource, "kvm-lab01");
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert!(record.fields.iter().all(|field| field.name != "custody"));
+
+        // The password moves to the vault (ADR-0038, section 10): the agent
+        // is told, for every channel, with the login session the vault
+        // checks the grant against.
+        let source = |account, vault| {
+            let by = Admin::Database;
+            inventory::set_account_in_vault(&f.pool, by, "kvm-lab01", account, vault)
+        };
+        assert!(source("nobody", true).await.is_err());
+        assert!(source("admin", true).await.unwrap());
+        assert!(!source("admin", true).await.unwrap(), "unchanged");
+        assert_eq!(audit_count(&f.pool, "target_account.custody_set").await, 1);
+        let record = last_record(&f.pool, "target_account.custody_set").await;
+        assert_eq!(text(&record, "custody"), "vault");
+        for (channel, vault) in [
+            (AccessChannel::Web, true),
+            (AccessChannel::VncNative, true),
+            (AccessChannel::Web, false),
+        ] {
+            if !vault {
+                assert!(source("admin", false).await.unwrap());
+            }
+            let issued = web_grant(request("kvm-lab01", AccessProtocol::Vnc, channel))
+                .await
+                .unwrap();
+            if channel == AccessChannel::Web {
+                access::present_web_grant(
+                    &f.pool,
+                    &f.authority,
+                    &access::Presenter {
+                        subject: f.user,
+                        login_session: f.login,
+                        client_address: "192.0.2.7:443",
+                    },
+                    &issued.grant,
+                    false,
+                    now(),
+                )
+                .await
+                .unwrap();
+            }
+            let opened = f.open(&issued.grant).await.unwrap();
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams {
+                vault: told,
+                login_session,
+                ..
+            } = &opened.params
+            else {
+                panic!("pas des paramètres de session");
+            };
+            assert_eq!(*told, vault);
+            let login = vault.then(|| f.login.to_string());
+            assert_eq!(login_session, &login);
+            let record = last_record(&f.pool, "access.session_opened").await;
+            let custody = record.fields.iter().any(|field| field.name == "custody");
+            assert_eq!(custody, vault);
+        }
+        f.db.drop_database().await;
+    });
+}
+
+/// An SSH account at the vault (ADR-0038, section 11): the agent is told,
+/// with the login session the vault checks the grant against, and the
+/// journal says it for `ostena audit reconcile`.
+#[test]
+fn the_agent_is_told_of_an_ssh_account_at_the_vault() {
+    block_on(async {
+        let Some(f) = fixture("the_agent_is_told_of_an_ssh_account_at_the_vault").await else {
+            return;
+        };
+        for vault in [true, false] {
+            let by = inventory::Admin::Database;
+            inventory::set_account_in_vault(&f.pool, by, "srv-lab01", "root", vault)
+                .await
+                .unwrap();
+            let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
+            let opened = f.open(&issued.grant).await.unwrap();
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams {
+                vault: told,
+                login_session,
+                ..
+            } = &opened.params
+            else {
+                panic!("pas des paramètres de session");
+            };
+            assert_eq!(*told, vault);
+            assert_eq!(login_session, &vault.then(|| f.login.to_string()));
+            let record = last_record(&f.pool, "access.session_opened").await;
+            let custody = record.fields.iter().any(|field| field.name == "custody");
+            assert_eq!(custody, vault);
+        }
         f.db.drop_database().await;
     });
 }
@@ -2376,6 +2919,7 @@ fn the_functions_of_a_desktop_are_those_its_door_serves() {
                     functions: Functions::parse(functions).unwrap(),
                     max_session_secs: 1800,
                     max_file_mib: limit,
+                    emergency_secs: None,
                 },
                 Some(now() + 86_400),
             )
@@ -2492,6 +3036,133 @@ fn the_functions_of_a_desktop_are_those_its_door_serves() {
         );
         let issued = grant(AccessProtocol::Rdp, AccessChannel::RdpDirect).await;
         assert_eq!(issued.content.claims.rights, drive.with(files));
+        f.db.drop_database().await;
+    });
+}
+
+/// A web application whose account is at the vault (ADR-0038, section 5):
+/// the agent is told, with the login session the vault checks the grant
+/// against. An application where the user logs in by hand asks for nothing.
+#[test]
+fn the_agent_is_told_of_a_web_account_at_the_vault() {
+    use inventory::{Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, WebSettings};
+    use ostena_common::api::portal::{Protocol as AccessProtocol, ResourceWeb, WebAuth, WebMode};
+    use ostena_common::api::web::AccessChannel;
+
+    block_on(async {
+        let Some(f) = fixture("the_agent_is_told_of_a_web_account_at_the_vault").await else {
+            return;
+        };
+        let apps = access::AppsSite {
+            domain: "apps.test".into(),
+            port: 443,
+        };
+        let client = "192.0.2.7:443";
+        for (name, auth, vault, told) in [
+            ("bmc-basic", WebAuth::Basic {}, true, true),
+            ("bmc-local", WebAuth::Basic {}, false, false),
+            ("bmc-hand", WebAuth::None {}, true, false),
+        ] {
+            let web = WebSettings::of(&ResourceWeb {
+                origins: vec!["https://10.20.0.7".into()],
+                spki_sha256: vec!["ab".repeat(32)],
+                mode: WebMode::Proxy,
+                tls12: false,
+                paths: vec![],
+                auth,
+            })
+            .unwrap();
+            let target = NewTarget {
+                name,
+                host: "10.20.0.7",
+                port: 443,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: None,
+                web: Some(&web),
+                vnc: None,
+            };
+            inventory::add_resource_by(&f.pool, Admin::Database, &target)
+                .await
+                .unwrap();
+            inventory::add_account(&f.pool, name, "admin")
+                .await
+                .unwrap();
+            let rule = NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: name,
+                    account: "admin",
+                },
+                protocols: vec![ostena_policy::Protocol::Web],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            };
+            inventory::create_rule(&f.pool, &rule).await.unwrap();
+            if vault {
+                inventory::set_account_in_vault(&f.pool, Admin::Database, name, "admin", true)
+                    .await
+                    .unwrap();
+            }
+            let request = access::WebRequest {
+                subject: f.user,
+                login_session: f.login,
+                account: "admin".into(),
+                resource: name.into(),
+                protocol: AccessProtocol::Web,
+                desktop: None,
+                channel: AccessChannel::Web,
+                client_address: client.into(),
+            };
+            let agent = |_: Uuid| Some(AGENT);
+            let issued =
+                access::web_grant(&f.pool, &f.policies, &f.authority, &request, agent, now())
+                    .await
+                    .unwrap();
+            let by = access::Presenter {
+                subject: f.user,
+                login_session: f.login,
+                client_address: client,
+            };
+            access::present_web_grant(&f.pool, &f.authority, &by, &issued.grant, true, now())
+                .await
+                .unwrap();
+            let opened = access::open_session(
+                &f.pool,
+                &f.policies,
+                &f.authority,
+                AGENT,
+                GROUP,
+                7,
+                &issued.grant,
+                Some(&apps),
+                now(),
+            )
+            .await
+            .unwrap();
+            opened.params.validate().unwrap();
+            let CoreMessage::SessionParams {
+                vault: sent,
+                login_session,
+                ..
+            } = &opened.params
+            else {
+                panic!("pas des paramètres de session");
+            };
+            assert_eq!(*sent, told, "{name}");
+            if told {
+                assert_eq!(login_session, &Some(f.login.to_string()));
+            }
+            let record = last_record(&f.pool, "access.session_opened").await;
+            let custody = record.fields.iter().any(|field| field.name == "custody");
+            assert_eq!(custody, told, "{name}");
+        }
         f.db.drop_database().await;
     });
 }

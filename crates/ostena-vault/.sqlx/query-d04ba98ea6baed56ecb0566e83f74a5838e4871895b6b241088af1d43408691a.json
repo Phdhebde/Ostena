@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE peer SET revoked_at = now(), tag = NULL WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d04ba98ea6baed56ecb0566e83f74a5838e4871895b6b241088af1d43408691a"
+}

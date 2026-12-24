@@ -30,6 +30,7 @@ pub mod apps;
 pub mod gateway;
 pub mod pg;
 pub mod portal;
+pub mod resume;
 pub mod routes;
 pub mod session;
 pub mod sso;
@@ -657,16 +658,29 @@ async fn serve_app<B: WebBackend>(
     let bind = shared.settings.bind_source;
     let path = request.uri().path();
     let launching = apps::is_launch(request.method(), path);
-    let Some(app) = shared.apps.find(label).filter(|a| index < a.hosts) else {
-        return Err(if launching {
-            apps::AppCode::Launch
-        } else {
-            apps::AppCode::NoSession
-        });
+    let app = match shared.apps.find(label) {
+        Some(app) if index < app.hosts => app,
+        Some(_) if !launching => return Err(apps::AppCode::NoSession),
+        None if !launching && !path.starts_with(apps::RESERVED_PREFIX) => {
+            // Another core opened it, or its agent was away.
+            match resume_app(request.headers(), peer, label, index, shared).await {
+                Ok(app) => app,
+                Err(apps::AppCode::Resuming) => {
+                    return Ok(apps::resuming(request.method(), request.headers()));
+                }
+                Err(code) => return Err(code),
+            }
+        }
+        None if !launching => return Err(apps::AppCode::Reserved),
+        _ => return Err(apps::AppCode::Launch),
     };
     if launching {
         let (response, launched) =
             apps::launch(&app, index, site, request.uri().query(), peer.ip(), bind)?;
+        shared
+            .backend
+            .keep_app_cookie(&app, index, launched.cookie)
+            .await;
         shared.backend.web_app_launched(&app, &launched.host, peer);
         return Ok(response);
     }
@@ -677,6 +691,98 @@ async fn serve_app<B: WebBackend>(
         return Err(apps::AppCode::NoSession);
     }
     apps::relay(&app, request, upgrades).await
+}
+
+/// The application of `label`, that this core does not know, from what the
+/// core that opened it kept (ADR-0041, section 9): the cookie of the host,
+/// then the login session it was opened from, valid as for any request of
+/// the portal and from this source, then the access decided again. The
+/// requests of a page come together: one of them resumes, the others wait.
+async fn resume_app<B: WebBackend>(
+    headers: &HeaderMap,
+    peer: SocketAddr,
+    label: &str,
+    index: usize,
+    shared: &Arc<Shared<B>>,
+) -> Result<Arc<apps::AppSession>, apps::AppCode> {
+    use apps::AppCode::{NoSession, Resuming};
+    let refused = |r: resume::Refused| if r.again { Resuming } else { NoSession };
+    let cookie = session::cookie_secret(headers, apps::COOKIE_NAME).ok_or(NoSession)?;
+    let cookie = ostena_crypto::sha256::digest(&cookie[..]);
+    let backend = &shared.backend;
+    let settings = &shared.settings;
+    backend
+        .find_app(label, index, cookie)
+        .await
+        .map_err(refused)?;
+    let turn = shared.apps.turn(label);
+    let _turn = turn.lock().await;
+    if let Some(app) = shared.apps.find(label) {
+        return Ok(app);
+    }
+    // Read again: the turn may have been long, and the session is over since.
+    let found = backend
+        .find_app(label, index, cookie)
+        .await
+        .map_err(refused)?;
+    if settings.bind_source && source_of(peer.ip()) != found.app.source {
+        return Err(NoSession);
+    }
+    let login = backend
+        .find(found.login_cookie)
+        .await
+        .map_err(|_| Resuming)?
+        .ok_or(NoSession)?;
+    let valid = session::decide(
+        &login,
+        unix_now(),
+        settings.idle_secs,
+        settings.bind_source,
+        source_of(peer.ip()),
+    ) == Verdict::Valid;
+    if !valid || login.second_factor_pending {
+        return Err(NoSession);
+    }
+    let stream = backend
+        .resume_app(&login, found.session, peer)
+        .await
+        .map_err(refused)?;
+    let app = shared
+        .apps
+        .restore(found, &login, &stream)
+        .ok_or(NoSession)?;
+    watch_app(shared, login, peer, app.clone(), stream);
+    Ok(app)
+}
+
+/// Watches the application `app` on its lifeline, in a task: its end is
+/// recorded, and forgotten unless it can go on over another connection.
+fn watch_app<B: WebBackend>(
+    shared: &Shared<B>,
+    session: SessionRecord,
+    peer: SocketAddr,
+    app: Arc<apps::AppSession>,
+    stream: gateway::GatewayStream,
+) {
+    let backend = shared.backend.clone();
+    let registry = shared.apps.clone();
+    tokio::spawn(async move {
+        let holds = stream.continuity != gateway::Continuity::Single;
+        let (reason, over) = apps::watch_until_end(&app, stream.channel, stream.cut, holds).await;
+        registry.close(&app.label);
+        if over {
+            backend.forget_app(app.session).await;
+        }
+        let ended = gateway::Relayed {
+            reason,
+            code: None,
+            from_browser: 0,
+            to_browser: 0,
+        };
+        backend
+            .gateway_closed(&session, peer, (app.session, app.jti), &ended)
+            .await;
+    });
 }
 
 async fn respond<B: WebBackend>(
@@ -878,7 +984,10 @@ async fn handle<B: WebBackend>(
         }
     }
     if let Some(s) = &mut session {
-        if route.fresh && now.saturating_sub(s.authenticated_at) > session::REAUTH_SECS {
+        if route.fresh
+            && now.saturating_sub(s.authenticated_at)
+                > route.fresh_secs(s.identity_source.is_none())
+        {
             // A session of an identity source has no local factor to ask
             // again: it signs in again at its source (ADR-0020, PR 15).
             return Err(if s.identity_source.is_some() {
@@ -996,44 +1105,143 @@ async fn open_gateway<B: WebBackend>(
         }
         return Err(WebCode::Origin.into());
     }
-    let session = authenticate(request.headers(), shared, peer, now).await?;
-    if session.second_factor_pending {
-        return Err(WebCode::SecondFactor.into());
+    // The page of a session that goes on sees the refusals: a WebSocket
+    // refused in HTTP tells a script nothing.
+    if resumes(request.headers()) {
+        return resume_gateway(request, peer, shared, upgrades, now).await;
     }
-    let (accept, grant) = check_upgrade(&request)?;
+    let session = gateway_session(request.headers(), shared, peer, now).await?;
+    let (accept, presented) = check_upgrade(&request)?;
+    let Presented::Grant { grant, ticket } = presented else {
+        return Err(bad_handshake("grant et reprise à la fois"));
+    };
     let stream = shared
         .backend
-        .open_gateway(&session, &grant, peer, false)
+        .open_gateway(&session, &grant, peer, false, ticket)
         .await?;
     let on_upgrade = hyper::upgrade::on(&mut request);
-    let backend = shared.backend.clone();
-    let stall = shared.settings.gateway_stall;
-    let relay = tokio::spawn(async move {
-        let gateway::GatewayStream {
-            session: id,
-            jti,
-            channel,
-            cut,
-            ..
-        } = stream;
-        let ended = match on_upgrade.await {
-            Ok(io) => {
-                relay_touching(&*backend, &session, TokioIo::new(io), channel, cut, stall).await
-            }
-            Err(_) => gateway::Relayed {
-                reason: "poignée de main WebSocket interrompue",
-                code: None,
-                from_browser: 0,
-                to_browser: 0,
-            },
-        };
-        backend
-            .gateway_closed(&session, peer, (id, jti), &ended)
-            .await;
-    });
+    let relay = tokio::spawn(relay_gateway(
+        shared.clone(),
+        session,
+        peer,
+        on_upgrade,
+        stream,
+    ));
     if let Ok(mut relays) = upgrades.lock() {
         relays.push(relay);
     }
+    Ok(switching(&accept))
+}
+
+/// The login session of a WebSocket of the gateway, with both factors.
+async fn gateway_session<B: WebBackend>(
+    headers: &HeaderMap,
+    shared: &Shared<B>,
+    peer: SocketAddr,
+    now: u64,
+) -> Result<SessionRecord, WebError> {
+    let session = authenticate(headers, shared, peer, now).await?;
+    if session.second_factor_pending {
+        return Err(WebCode::SecondFactor.into());
+    }
+    Ok(session)
+}
+
+/// Relays an accepted WebSocket until its end, and records it.
+async fn relay_gateway<B: WebBackend>(
+    shared: Arc<Shared<B>>,
+    session: SessionRecord,
+    peer: SocketAddr,
+    on_upgrade: hyper::upgrade::OnUpgrade,
+    mut stream: gateway::GatewayStream,
+) {
+    let opened = (stream.session, stream.jti);
+    let ended = if let Ok(io) = on_upgrade.await {
+        let stall = shared.settings.gateway_stall;
+        relay_touching(&*shared.backend, &session, TokioIo::new(io), stream, stall).await
+    } else {
+        // The page may not know that its session is open, or has gone on:
+        // it can still come back.
+        if stream.continuity != gateway::Continuity::Single {
+            let _ = stream.channel.send.reset(ostena_tunnel::held::DETACHED);
+        }
+        gateway::Relayed {
+            reason: "poignée de main WebSocket interrompue",
+            code: None,
+            from_browser: 0,
+            to_browser: 0,
+        }
+    };
+    shared
+        .backend
+        .gateway_closed(&session, peer, opened, &ended)
+        .await;
+}
+
+/// Whether the handshake presents a ticket in place of a grant.
+fn resumes(headers: &HeaderMap) -> bool {
+    headers
+        .get_all(hyper::header::SEC_WEBSOCKET_PROTOCOL)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|p| p.trim().starts_with(gateway::RESUME_PREFIX))
+}
+
+/// `GET /api/v1/gateway` of a session that goes on over this connection
+/// (ADR-0041, section 9). The `Origin` is checked, by the caller; the
+/// WebSocket is then always accepted, and a refusal is its close code:
+/// [`gateway::REFUSED`], or [`gateway::RETRY`] when nothing was used up.
+async fn resume_gateway<B: WebBackend>(
+    mut request: Request<Incoming>,
+    peer: SocketAddr,
+    shared: &Arc<Shared<B>>,
+    upgrades: &Upgrades,
+    now: u64,
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let (accept, presented) = check_upgrade(&request)?;
+    let Presented::Resume { ticket, next } = presented else {
+        return Err(bad_handshake("reprise sans ticket"));
+    };
+    let resumed = match gateway_session(request.headers(), shared, peer, now).await {
+        Ok(session) => shared
+            .backend
+            .resume_gateway(&session, ticket, next, peer)
+            .await
+            .map(|stream| (session, stream))
+            .map_err(|refused| (refused.refusal.code, refused.again)),
+        // The database away is not a refusal.
+        Err(e) => Err((e.code, e.status.is_server_error())),
+    };
+    let on_upgrade = hyper::upgrade::on(&mut request);
+    let task = match resumed {
+        Ok((session, stream)) => tokio::spawn(relay_gateway(
+            shared.clone(),
+            session,
+            peer,
+            on_upgrade,
+            stream,
+        )),
+        Err((code, again)) => tokio::spawn(async move {
+            let close = if again {
+                gateway::RETRY
+            } else {
+                gateway::REFUSED
+            };
+            if let Ok(io) = on_upgrade.await {
+                gateway::refuse(TokioIo::new(io), close, code).await;
+            }
+        }),
+    };
+    if let Ok(mut relays) = upgrades.lock() {
+        relays.push(task);
+    }
+    Ok(switching(&accept))
+}
+
+/// The `101` of the gateway: it selects `ostena-frame.v1`, never what the
+/// other sub-protocols carry.
+fn switching(accept: &str) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(Bytes::new()));
     *response.status_mut() = StatusCode::SWITCHING_PROTOCOLS;
     let headers = response.headers_mut();
@@ -1049,15 +1257,33 @@ async fn open_gateway<B: WebBackend>(
         hyper::header::SEC_WEBSOCKET_PROTOCOL,
         HeaderValue::from_static(gateway::FRAME_PROTOCOL),
     );
-    if let Ok(value) = HeaderValue::from_str(&accept) {
+    if let Ok(value) = HeaderValue::from_str(accept) {
         headers.insert(hyper::header::SEC_WEBSOCKET_ACCEPT, value);
     }
-    Ok(response)
+    response
+}
+
+fn bad_handshake(label: &'static str) -> WebError {
+    gateway_refused(StatusCode::BAD_REQUEST, "GTW-E002", label)
+}
+
+/// What a WebSocket of the gateway presents, besides the cookie. The
+/// tickets are kept as digests only.
+enum Presented {
+    /// The grant of a new session, and the ticket that will resume it.
+    Grant {
+        grant: String,
+        ticket: Option<[u8; 32]>,
+    },
+    /// The ticket of an open session, and the one that replaces it.
+    Resume { ticket: [u8; 32], next: [u8; 32] },
 }
 
 /// The WebSocket handshake of the gateway: its `Sec-WebSocket-Accept` and
-/// the grant of its `ostena-grant.` sub-protocol (exactly one).
-fn check_upgrade(request: &Request<Incoming>) -> Result<(String, String), WebError> {
+/// what it presents: exactly one grant (`ostena-grant.`) with at most one
+/// ticket (`ostena-ticket.`), or one ticket to use (`ostena-resume.`) with
+/// the next one.
+fn check_upgrade(request: &Request<Incoming>) -> Result<(String, Presented), WebError> {
     let headers = request
         .headers()
         .iter()
@@ -1067,32 +1293,42 @@ fn check_upgrade(request: &Request<Incoming>) -> Result<(String, String), WebErr
         request.version() == hyper::Version::HTTP_11,
         headers,
     )
-    .map_err(|_| {
-        gateway_refused(
-            StatusCode::BAD_REQUEST,
-            "GTW-E002",
-            "poignée de main WebSocket invalide",
-        )
-    })?;
+    .map_err(|_| bad_handshake("poignée de main WebSocket invalide"))?;
     if !upgrade.offers(gateway::FRAME_PROTOCOL) {
-        return Err(gateway_refused(
-            StatusCode::BAD_REQUEST,
-            "GTW-E002",
-            "sous-protocole ostena-frame.v1 absent",
-        ));
+        return Err(bad_handshake("sous-protocole ostena-frame.v1 absent"));
     }
-    let mut grants = upgrade.with_prefix(gateway::GRANT_PREFIX);
-    let (Some(grant), None) = (grants.next(), grants.next()) else {
-        return Err(gateway_refused(
-            StatusCode::FORBIDDEN,
-            crate::access::GATEWAY_GRANT,
-            "grant refusé",
-        ));
+    // At most one of each, and well formed.
+    let ticket = |prefix: &str| {
+        let mut found = upgrade.with_prefix(prefix);
+        match (found.next(), found.next()) {
+            (None, _) => Ok(None),
+            (Some(text), None) => resume::ticket_digest(text)
+                .map(Some)
+                .ok_or_else(|| bad_handshake("ticket de reprise invalide")),
+            (Some(_), Some(_)) => Err(bad_handshake("plusieurs tickets de reprise")),
+        }
     };
-    let grant = grant.to_owned();
+    let used = ticket(gateway::RESUME_PREFIX)?;
+    let next = ticket(gateway::TICKET_PREFIX)?;
+    let mut grants = upgrade.with_prefix(gateway::GRANT_PREFIX);
+    let presented = match (used, next, grants.next(), grants.next()) {
+        (None, ticket, Some(grant), None) => Presented::Grant {
+            grant: grant.to_owned(),
+            ticket,
+        },
+        (Some(ticket), Some(next), None, _) => Presented::Resume { ticket, next },
+        (Some(_), ..) => return Err(bad_handshake("reprise sans ticket suivant")),
+        _ => {
+            return Err(gateway_refused(
+                StatusCode::FORBIDDEN,
+                crate::access::GATEWAY_GRANT,
+                "grant refusé",
+            ));
+        }
+    };
     Ok((
         ostena_crypto::websocket::accept_key(upgrade.key.as_bytes()),
-        grant,
+        presented,
     ))
 }
 
@@ -1102,15 +1338,20 @@ async fn relay_touching<B: WebBackend, IO>(
     backend: &B,
     session: &SessionRecord,
     io: IO,
-    channel: ostena_tunnel::Channel,
-    cut: tokio::sync::watch::Receiver<bool>,
+    stream: gateway::GatewayStream,
     stall: Duration,
 ) -> gateway::Relayed
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send,
 {
     let inputs = AtomicBool::new(false);
-    let relay = gateway::relay(io, channel, cut, stall, || {
+    let gateway::GatewayStream {
+        channel,
+        cut,
+        continuity,
+        ..
+    } = stream;
+    let relay = gateway::relay(io, channel, cut, stall, continuity, || {
         inputs.store(true, Ordering::Relaxed);
     });
     tokio::pin!(relay);
@@ -1160,6 +1401,7 @@ async fn login<B: WebBackend>(
     Ok(with_cookie(response, &session::set_cookie(&cookie)))
 }
 
+#[allow(clippy::too_many_lines, reason = "one arm per handler")]
 async fn run<B: WebBackend>(
     route: &Route,
     c: Context<'_, B>,
@@ -1168,7 +1410,12 @@ async fn run<B: WebBackend>(
     let idle = c.shared.settings.idle_secs;
     match route.handler {
         Handler::Portal => serve_portal(&c.shared.settings, &Method::GET, "/", c.headers),
-        Handler::Health => Ok(empty(StatusCode::NO_CONTENT)),
+        // For a load balancer (ADR-0041): active or not, and nothing else.
+        Handler::Health => Ok(empty(if c.shared.backend.serving() {
+            StatusCode::NO_CONTENT
+        } else {
+            StatusCode::SERVICE_UNAVAILABLE
+        })),
         Handler::CspReport => csp_report(&c, body),
         Handler::Login => login(&c, body).await,
         Handler::Negotiate => negotiate(&c, body).await,
@@ -1248,6 +1495,30 @@ async fn run<B: WebBackend>(
         | Handler::Deny
         | Handler::AdminSchedules
         | Handler::AdminAddSchedule => approval_view(route.handler, &c, body).await,
+        Handler::EmergencyAccesses
+        | Handler::OpenEmergency
+        | Handler::EndEmergency
+        | Handler::EmergencyReviews
+        | Handler::ReviewEmergency => emergency_view(route.handler, &c, body).await,
+        Handler::VaultAccounts
+        | Handler::Requestable
+        | Handler::Checkouts
+        | Handler::CreateCheckout
+        | Handler::CancelCheckout
+        | Handler::ShowCheckout
+        | Handler::CheckoutApprovals
+        | Handler::ApproveCheckout
+        | Handler::DenyCheckout => vault_view(route.handler, &c, body).await,
+        Handler::Reviews
+        | Handler::ReviewRights
+        | Handler::ReviewConfirm
+        | Handler::ReviewWithdraw
+        | Handler::AdminReviews
+        | Handler::AdminOpenReview
+        | Handler::AdminExtendReview
+        | Handler::AdminCancelReview
+        | Handler::AdminSuspendedRights
+        | Handler::AdminRestoreRight => review_view(route.handler, &c, body).await,
     }
 }
 
@@ -1291,6 +1562,152 @@ async fn approval_view<B: WebBackend>(
             let schedule = ScheduleItem::parse(body).map_err(bad)?;
             let created = backend.add_schedule(session, schedule).await?;
             Ok(json(StatusCode::CREATED, &created))
+        }
+    }
+}
+
+/// The emergency accesses and their reviews (ADR-0039, section 11): `201`
+/// with the identifier of the access opened, `204` for an end or a review.
+async fn emergency_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::emergency::{EmergencyReview, NewEmergency};
+    let bad = |e: WireError| WebError::body(&e);
+    let backend = &c.shared.backend;
+    let session = c.session()?;
+    let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
+    match handler {
+        Handler::EmergencyAccesses | Handler::EmergencyReviews => {
+            let others = handler == Handler::EmergencyReviews;
+            let list = backend.emergencies(session, others).await?;
+            Ok(json(StatusCode::OK, &list))
+        }
+        Handler::OpenEmergency => {
+            let request = NewEmergency::parse(body).map_err(bad)?;
+            let created = backend.open_emergency(session, request).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+        Handler::EndEmergency => {
+            backend.end_emergency(session, id()?).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        _ => {
+            let review = EmergencyReview::parse(body).map_err(bad)?;
+            backend.review_emergency(session, id()?, review).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+    }
+}
+
+/// The vault (ADR-0038, section 13): `201` with the identifier of a
+/// request, `204` for a decision, `200` with the envelope of a password
+/// shown, that nothing on the way may keep (`Cache-Control: no-store` as
+/// every answer of the API).
+async fn vault_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::approval::RequestDecision;
+    use ostena_common::api::checkout::{NewCheckout, ShowCheckout};
+    let bad = |e: WireError| WebError::body(&e);
+    let backend = &c.shared.backend;
+    let session = c.session()?;
+    let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
+    match handler {
+        Handler::VaultAccounts => Ok(json(StatusCode::OK, &backend.vault_accounts().await?)),
+        Handler::Requestable => Ok(json(StatusCode::OK, &backend.requestable(session).await?)),
+        Handler::Checkouts | Handler::CheckoutApprovals => {
+            let others = handler == Handler::CheckoutApprovals;
+            let list = backend.checkouts(session, others).await?;
+            Ok(json(StatusCode::OK, &list))
+        }
+        Handler::CreateCheckout => {
+            let request = NewCheckout::parse(body).map_err(bad)?;
+            let created = backend.create_checkout(session, request).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+        Handler::CancelCheckout => {
+            backend.cancel_checkout(session, id()?).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::ShowCheckout => {
+            let request = ShowCheckout::parse(body).map_err(bad)?;
+            let shown = backend.show_checkout(session, id()?, request).await?;
+            Ok(json(StatusCode::OK, &shown))
+        }
+        _ => {
+            let decision = RequestDecision::parse(body).map_err(bad)?;
+            let approve = handler == Handler::ApproveCheckout;
+            backend
+                .decide_checkout(session, id()?, approve, decision)
+                .await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+    }
+}
+
+/// The review of the rights (ADR-0040, section 10): `201` with the
+/// identifier of the campaign opened, `204` for a decision or a change.
+async fn review_view<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    use ostena_common::api::review::{
+        NewReview, ReviewDecision, ReviewExtension, RightRef, page_query,
+    };
+    let bad = |e: WireError| WebError::body(&e);
+    let backend = &c.shared.backend;
+    let session = c.session()?;
+    let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
+    match handler {
+        Handler::Reviews | Handler::AdminReviews => {
+            let all = handler == Handler::AdminReviews;
+            Ok(json(StatusCode::OK, &backend.reviews(session, all).await?))
+        }
+        Handler::ReviewRights => {
+            let after = page_query(c.query.as_deref())
+                .map_err(bad)?
+                .and_then(|(user, right)| {
+                    ostena_tunnel::Uuid::parse(user).zip(ostena_tunnel::Uuid::parse(right))
+                });
+            let page = backend.review_rights(session, id()?, after).await?;
+            Ok(json(StatusCode::OK, &page))
+        }
+        Handler::ReviewConfirm | Handler::ReviewWithdraw => {
+            let decision = ReviewDecision::parse(body).map_err(bad)?;
+            let confirm = handler == Handler::ReviewConfirm;
+            backend
+                .decide_review(session, id()?, confirm, decision)
+                .await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::AdminOpenReview => {
+            let review = NewReview::parse(body).map_err(bad)?;
+            let created = backend.open_review(session, review).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
+        Handler::AdminExtendReview => {
+            let extension = ReviewExtension::parse(body).map_err(bad)?;
+            backend
+                .change_review(session, id()?, Some(extension.days))
+                .await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::AdminCancelReview => {
+            backend.change_review(session, id()?, None).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
+        }
+        Handler::AdminSuspendedRights => {
+            Ok(json(StatusCode::OK, &backend.suspended_rights().await?))
+        }
+        _ => {
+            let right = RightRef::parse(body).map_err(bad)?;
+            backend.restore_right(session, right).await?;
+            Ok(empty(StatusCode::NO_CONTENT))
         }
     }
 }
@@ -1340,7 +1757,7 @@ async fn open_app<B: WebBackend>(
     let stream = c
         .shared
         .backend
-        .open_gateway(&session, &grant.grant, c.peer, true)
+        .open_gateway(&session, &grant.grant, c.peer, true, None)
         .await?;
     let backend = c.shared.backend.clone();
     let peer = c.peer;
@@ -1376,18 +1793,10 @@ async fn open_app<B: WebBackend>(
         backend.gateway_closed(&session, peer, opened, &ended).await;
         return Err(no_site());
     };
-    let registry = c.shared.apps.clone();
-    tokio::spawn(async move {
-        let reason = apps::watch_until_end(&app, stream.channel, stream.cut).await;
-        registry.close(&app.label);
-        let ended = gateway::Relayed {
-            reason,
-            code: None,
-            from_browser: 0,
-            to_browser: 0,
-        };
-        backend.gateway_closed(&session, peer, opened, &ended).await;
-    });
+    if stream.continuity != gateway::Continuity::Single {
+        backend.keep_app(&app).await;
+    }
+    watch_app(c.shared, session, peer, app, stream);
     Ok(url)
 }
 

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.id::text AS \"id!\" FROM emergency_access e\n           LEFT JOIN access_rule r ON r.emergency_id = e.id\n           WHERE GREATEST(e.valid_until, e.reviewed_at) < $1 AND e.reviewed_at IS NOT NULL\n             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.rule_id = r.id)\n           ORDER BY e.opened_at, e.id\n           LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "50cfe80e386eafd02c45843f181440ec8606072cbdb3f9aafd0911215cb3ffc4"
+}

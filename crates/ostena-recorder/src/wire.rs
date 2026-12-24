@@ -291,6 +291,18 @@ impl Decoder {
         }
     }
 
+    /// A decoder of the stream that follows `state`, from the next frame.
+    #[cfg(feature = "seal")]
+    pub fn resume(limits: Limits, state: &crate::resume::CastState) -> Self {
+        Self {
+            state: State::Started,
+            last_at: state.last_at,
+            output: state.output,
+            exited: state.exited,
+            ..Self::new(limits)
+        }
+    }
+
     /// Adds bytes read from the stream.
     pub fn feed(&mut self, data: &[u8]) {
         if self.pos > 0 {

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM app_user u JOIN scim_user s ON s.user_id = u.id\n               WHERE u.source = $1 AND s.deleted_at IS NULL\n                 AND ($2::text IS NULL OR lower(s.user_name) = lower($2))\n                 AND ($3::text IS NULL OR u.external_id = $3)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9b59f1e06cadaf5ba7639af0a45dba2f3504433577b7fe7fa9b224407e0b5c11"
+}

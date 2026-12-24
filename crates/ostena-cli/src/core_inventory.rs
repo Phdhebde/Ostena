@@ -422,7 +422,11 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                     if r.accounts.is_empty() {
                         "-".to_owned()
                     } else {
-                        r.accounts.join(",")
+                        let label = |account: &String| {
+                            let vault = r.at_vault.contains(account);
+                            format!("{account}{}", if vault { " (coffre)" } else { "" })
+                        };
+                        r.accounts.iter().map(label).collect::<Vec<_>>().join(",")
                     },
                     r.display_name.as_deref().unwrap_or("-")
                 );
@@ -439,6 +443,20 @@ pub(crate) fn account_add(path: &Path, resource: &str, account: &str) -> ExitCod
         inventory::add_account(&pool, resource, account)
             .await
             .map(|id| id.to_string())
+    }))
+}
+
+/// `ostena core account source`.
+pub(crate) fn account_source(path: &Path, resource: &str, account: &str, vault: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let by = inventory::Admin::Database;
+        let changed = inventory::set_account_in_vault(&pool, by, resource, account, vault).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
     }))
 }
 
@@ -553,6 +571,7 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) allow: &'a [String],
     pub(crate) max_file_mib: Option<NonZeroU16>,
     pub(crate) schedule: Option<&'a str>,
+    pub(crate) emergency_mins: Option<u32>,
 }
 
 /// The rule asked by `args`, checked as far as the command line can.
@@ -592,6 +611,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
             functions: Functions::parse(args.allow).map_err(|e| format!("--allow : {e}"))?,
             max_session_secs: args.max_session_mins.saturating_mul(60),
             max_file_mib: args.max_file_mib,
+            emergency_secs: args.emergency_mins.map(|m| m.saturating_mul(60)),
         }
     };
     let valid_until = match args.days {
@@ -616,7 +636,14 @@ pub(crate) fn rule_create(args: &RuleArgs<'_>) -> ExitCode {
         Ok(rule) => rule,
         Err(e) => return fail(&e),
     };
-    done(admin(args.config, async move |pool| {
+    let emergency = args.emergency_mins.is_some();
+    done(admin_core(args.config, async move |pool, config| {
+        // Nothing would open: said now rather than on the day it is needed.
+        if emergency && config.approval.emergency.is_none() {
+            return Err(ostena_core::CoreError::Invalid(
+                "--emergency-mins : aucun accès d'urgence sans [core.approval.emergency]".into(),
+            ));
+        }
         inventory::create_rule(&pool, &rule)
             .await
             .map(|id| id.to_string())
@@ -629,12 +656,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -646,7 +673,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                     r.valid_until.map_or_else(|| "-".into(), |u| u.to_string()),
                     r.schedule.as_deref().unwrap_or("-"),
                     if r.revoked { "oui" } else { "non" },
-                    file_limit(r.max_file_mib)
+                    file_limit(r.max_file_mib),
+                    match (r.emergency_secs, r.of_emergency) {
+                        (Some(secs), _) => secs.to_string(),
+                        (None, true) => "ouverte en urgence".to_owned(),
+                        (None, false) => "-".to_owned(),
+                    }
                 );
             }
             out
@@ -733,12 +765,20 @@ pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
             ostena_core::approval::list_all(&pool).await?
         };
         let mut out = String::from(
-            "demande\tétat\tdemandeur\tcompte\tprotocole\tdurée (s)\tcréée\tdécidée par\tmotif",
+            "demande\tétat\tdemandeur\tcompte\tprotocole\tdurée (s)\tcréée\tdécidée par\tmotif\t\
+             fonctions\tapprobations\tapprouvée par\tticket",
         );
         for r in requests {
+            let or_dash = |list: Vec<&str>| {
+                if list.is_empty() {
+                    "-".to_owned()
+                } else {
+                    list.join(",")
+                }
+            };
             let _ = write!(
                 out,
-                "\n{}\t{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}",
+                "\n{}\t{}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}/{}\t{}\t{}",
                 r.id,
                 r.state.as_str(),
                 r.requester,
@@ -749,10 +789,149 @@ pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
                 r.created_at,
                 r.decided_by.as_deref().unwrap_or("-"),
                 r.reason.replace(['\n', '\t'], " "),
+                or_dash(r.functions.iter().map(String::as_str).collect()),
+                r.approvals.len(),
+                r.approvals_required,
+                or_dash(r.approvals.iter().map(|a| a.approver.as_str()).collect()),
+                r.ticket.as_deref().unwrap_or("-"),
             );
         }
         Ok(out)
     }))
+}
+
+/// `ostena core emergency list`.
+pub(crate) fn emergency_list(path: &Path, unreviewed: bool) -> ExitCode {
+    use ostena_common::api::emergency::{EmergencyState, Verdict};
+    use ostena_common::logging::utc_text;
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let accesses =
+            ostena_core::emergency::list(&pool, ostena_core::emergency::Whose::Everybody, now())
+                .await?;
+        let mut out = String::from(
+            "accès d'urgence\tétat\tutilisateur\tcompte\tprotocole\touvert\tfin\tsessions\t\
+             motif\tticket\tréponse du système de tickets\trevue avant\trevu par\tconclusion\t\
+             note de revue",
+        );
+        for a in accesses {
+            if unreviewed && a.state == EmergencyState::Reviewed {
+                continue;
+            }
+            let state = match a.state {
+                EmergencyState::Active => "ouvert",
+                EmergencyState::ToReview if a.overdue => "revue en retard",
+                EmergencyState::ToReview => "à revoir",
+                EmergencyState::Reviewed => "revu",
+            };
+            let review = a.review.as_ref();
+            let _ = write!(
+                out,
+                "\n{}\t{state}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                a.id,
+                a.user,
+                a.account,
+                a.resource,
+                a.protocol.as_str(),
+                utc_text(a.opened_at),
+                utc_text(a.until),
+                a.sessions,
+                a.reason.replace(['\n', '\t'], " "),
+                a.ticket.as_deref().unwrap_or("-"),
+                a.ticket_check.as_str(),
+                utc_text(a.review_due_at),
+                review.map_or("-", |r| r.by.as_str()),
+                review.map_or("-", |r| match r.verdict {
+                    Verdict::Justified => "justifié",
+                    Verdict::NotJustified => "non justifié",
+                }),
+                review.map_or_else(|| "-".to_owned(), |r| r.note.replace(['\n', '\t'], " ")),
+            );
+        }
+        Ok(out)
+    }))
+}
+
+/// What a requirement applies to; the options are exclusive (clap).
+fn requirement_scope<'a>(
+    resource: Option<&'a str>,
+    group: Option<&'a str>,
+) -> inventory::RequirementScope<'a> {
+    match (resource, group) {
+        (Some(resource), _) => inventory::RequirementScope::Resource(resource),
+        (None, Some(group)) => inventory::RequirementScope::AccountGroup(group),
+        (None, None) => inventory::RequirementScope::Everything,
+    }
+}
+
+/// `ostena core approval require`.
+pub(crate) fn approval_require(
+    path: &Path,
+    resource: Option<&str>,
+    group: Option<&str>,
+    approvals: u8,
+    ticket: bool,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin_core(path, async move |pool, core| {
+        if ticket && core.approval.ticket_formats.is_empty() {
+            return Err(ostena_core::CoreError::Invalid(
+                "--ticket : aucun format dans core.approval.ticket_formats ; toute demande \
+                 serait refusée (APR-E016)"
+                    .into(),
+            ));
+        }
+        inventory::set_requirement(
+            &pool,
+            requirement_scope(resource, group),
+            inventory::Requirement { approvals, ticket },
+        )
+        .await
+        .map(|()| String::new())
+    }))
+}
+
+/// `ostena core approval remove`.
+pub(crate) fn approval_remove(
+    path: &Path,
+    resource: Option<&str>,
+    group: Option<&str>,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let removed =
+            inventory::remove_requirement(&pool, requirement_scope(resource, group)).await?;
+        Ok(if removed {
+            String::new()
+        } else {
+            "rien à retirer".into()
+        })
+    }))
+}
+
+/// `ostena core approval list`.
+pub(crate) fn approval_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| inventory::list_requirements(&pool).await).map(|rows| {
+            let mut out = String::from("portée\tapprobations\tticket\tposée par");
+            for r in rows {
+                let scope = match (&r.resource, &r.account_group) {
+                    (Some(resource), _) => format!("ressource {resource}"),
+                    (None, Some(group)) => format!("groupe de comptes {group}"),
+                    (None, None) => "tout".to_owned(),
+                };
+                let _ = write!(
+                    out,
+                    "\n{scope}\t{}\t{}\t{}",
+                    r.requirement.approvals,
+                    if r.requirement.ticket { "oui" } else { "non" },
+                    r.set_by
+                );
+            }
+            out
+        }),
+    )
 }
 
 /// `ostena core resource time-zone`.
@@ -789,6 +968,86 @@ pub(crate) fn resource_display_name(
             "inchangé".into()
         })
     }))
+}
+
+/// `ostena core resource farm add`.
+pub(crate) fn farm_add(
+    path: &Path,
+    resource: &str,
+    member: &str,
+    certificate_sha256: Option<&str>,
+    replace: bool,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed =
+            inventory::set_farm_member(&pool, resource, member, certificate_sha256, replace)
+                .await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource farm remove`.
+pub(crate) fn farm_remove(path: &Path, resource: &str, member: &str) -> ExitCode {
+    use inventory::FarmRemoval;
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        Ok(
+            match inventory::remove_farm_member(&pool, resource, member).await? {
+                FarmRemoval::Absent => "déjà absent".into(),
+                FarmRemoval::Removed => String::new(),
+                FarmRemoval::Last => format!(
+                    "dernier membre retiré : « {resource} » n'a plus de ferme, ses redirections \
+                     sont refusées"
+                ),
+            },
+        )
+    }))
+}
+
+/// `ostena core resource farm load-balance-info`.
+pub(crate) fn farm_load_balance_info(path: &Path, resource: &str, info: Option<&str>) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed = inventory::set_load_balance_info(&pool, resource, info).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource farm list`: one line per host.
+pub(crate) fn farm_list(path: &Path, resource: Option<&str>) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async move |pool| {
+            inventory::list_farms(&pool, resource).await
+        })
+        .map(|farms| {
+            let mut out =
+                String::from("ressource\tmembre\tport\tempreinte\tinformation de répartition");
+            for farm in farms {
+                for member in &farm.members {
+                    let _ = write!(
+                        out,
+                        "\n{}\t{}\t{}\t{}\t{}",
+                        farm.resource,
+                        member.name,
+                        farm.port,
+                        member.certificate_sha256.as_deref().unwrap_or("pki"),
+                        farm.load_balance_info.as_deref().unwrap_or("-"),
+                    );
+                }
+            }
+            out
+        }),
+    )
 }
 
 /// `ostena core account-group create`: prints the group identifier.

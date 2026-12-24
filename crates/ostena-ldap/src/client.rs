@@ -204,6 +204,39 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         }
     }
 
+    /// Replaces every value of `attribute` of the entry `dn` by `value`. The
+    /// request is wiped as the one of [`Connection::bind`].
+    ///
+    /// # Errors
+    ///
+    /// [`LdapError::Refused`]: the directory changed nothing. After any
+    /// other error, it may have.
+    #[cfg(feature = "modify")]
+    pub async fn replace(
+        &mut self,
+        dn: &str,
+        attribute: &str,
+        value: &ostena_common::secret::SecretBytes,
+    ) -> Result<(), LdapError> {
+        let id = self.take_id();
+        let mut request = Vec::new();
+        // SECRET-EXPOSURE: written once into the request, which is wiped
+        // right after it is sent.
+        #[expect(clippy::disallowed_methods)]
+        let encoded =
+            message::encode_replace(&mut request, id, dn, attribute, value.expose_secret());
+        let sent = match encoded {
+            Ok(()) => self.send(&request).await,
+            Err(e) => Err(e),
+        };
+        request.zeroize();
+        sent?;
+        match self.receive_for(id).await?.op {
+            Response::Modified(result) => result.check(),
+            _ => Err(LdapError::Unexpected("réponse de modification attendue")),
+        }
+    }
+
     /// Ends the session politely (no response is expected).
     ///
     /// # Errors
@@ -345,6 +378,47 @@ mod tests {
                 c.search(&users()).await,
                 Err(LdapError::Refused { .. })
             ));
+        });
+    }
+
+    #[test]
+    fn a_password_reset_as_active_directory_takes_it() {
+        use ostena_common::secret::SecretBytes;
+
+        use crate::testing::unicode_password;
+
+        rt().block_on(async {
+            let dir = directory();
+            let (admin, target) = ("cn=svc,dc=corp,dc=test", "cn=u1,dc=corp,dc=test");
+            let (client, server) = duplex(4096);
+            tokio::spawn(serve(dir.clone(), server));
+            let mut c = Connection::new(client, Limits::default());
+            c.bind(admin, &secret("service-pw")).await.unwrap();
+            let refused = |e: Result<(), LdapError>| match e {
+                Err(LdapError::Refused { code, .. }) => code,
+                other => panic!("{other:?}"),
+            };
+            let value = SecretBytes::from(unicode_password("Néw-pass 1"));
+            // insufficientAccessRights until the right is delegated.
+            let denied = c.replace(target, "unicodePwd", &value).await;
+            assert_eq!(refused(denied), 50);
+            dir.lock().unwrap().delegate_reset(admin);
+            // Without its quotes, or not in UTF-16: unwillingToPerform.
+            let plain = SecretBytes::from(b"plain".to_vec());
+            assert_eq!(refused(c.replace(target, "unicodePwd", &plain).await), 53);
+            // Nothing else can be written.
+            assert_eq!(refused(c.replace(target, "description", &value).await), 50);
+            assert_eq!(
+                refused(c.replace("cn=nobody", "unicodePwd", &value).await),
+                32
+            );
+            c.replace(target, "unicodePwd", &value).await.unwrap();
+            c.bind(target, &secret("Néw-pass 1")).await.unwrap();
+            let empty = SecretBytes::from(Vec::new());
+            assert_eq!(
+                c.replace(target, "unicodePwd", &empty).await,
+                Err(LdapError::EmptyCredentials)
+            );
         });
     }
 

@@ -168,3 +168,49 @@ export async function setTheme(page: Page, theme: "Auto" | "Clair" | "Sombre") {
   await page.getByRole("link", { name: /^Compte de / }).click();
   await page.getByRole("radio", { name: theme }).check();
 }
+
+/** Lets a test cut the WebSockets of the pages of `context`: see [`cut`]. */
+export async function cuttable(context: BrowserContext) {
+  await context.addInitScript(() => {
+    const record = { last: null as WebSocket | null, away: false };
+    (window as unknown as { __cut: typeof record }).__cut = record;
+    const Native = window.WebSocket;
+    window.WebSocket = class extends Native {
+      constructor(url: string | URL, protocols?: string | string[]) {
+        // No gateway there: as a core that does not answer yet.
+        super(record.away ? new URL("/absent", url) : url, protocols);
+        record.last = this;
+      }
+    };
+  });
+}
+
+/** Cuts the session of `page` as a lost network does, for the core, the
+ *  agent and the page; none is found until [`restore`]. */
+export async function cut(page: Page) {
+  await page.evaluate(() => {
+    const record = (window as unknown as { __cut: { last: WebSocket; away: boolean } }).__cut;
+    record.away = true;
+    record.last.close(4001);
+  });
+}
+
+export async function restore(page: Page) {
+  await page.evaluate(() => {
+    (window as unknown as { __cut: { away: boolean } }).__cut.away = false;
+  });
+}
+
+/** The session cut then found again by itself: the user is told, and has
+ *  nothing to do. `during` runs while it is away. */
+export async function cutAndBack(page: Page, screen: string, during: () => Promise<void> = async () => {}) {
+  await cut(page);
+  await expect(sessionStatus(page)).toContainText("Reconnexion… Votre session continue.");
+  await expect(page.locator(".session .away")).toBeVisible();
+  await expect(page.locator(screen)).toHaveAttribute("inert", "");
+  await axe(page, [screen]);
+  await during();
+  await restore(page);
+  await expect(sessionStatus(page)).toContainText("Session ouverte", { timeout: 10_000 });
+  await expect(page.locator(".session .away")).toHaveCount(0);
+}

@@ -112,15 +112,45 @@ Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se
 - **Je veux aller sur** une destination fermée, ou **autre destination…** : vous donnez alors la **Machine**, le **Compte** et le **Type d'accès** ;
 - le **début** : **dès l'accord**, **ce soir à 22 h**, **demain à 8 h** ou **une autre date…**, au plus 7 jours à l'avance ;
 - **pendant** : de 15 minutes à 12 heures ;
-- **pour** : la raison, de 10 à 500 caractères, obligatoire. La personne qui décide la lit, et elle est conservée.
+- **J'ai aussi besoin de** : ce que vous ferez de plus dans la session, selon le type d'accès. En SSH : transférer des fichiers, rediriger des ports, l'agent de clés ou l'affichage. Sur un bureau RDP : coller vers la machine, copier depuis la machine, échanger des fichiers par les lecteurs de votre poste (avec un client RDP natif seulement). Sur un bureau VNC : le presse-papiers. Dans une application web : déposer ou récupérer des fichiers, modifier. Rien n'est coché d'avance : ne demandez que le nécessaire ;
+- **pour** : la raison, de 10 à 500 caractères, obligatoire. La personne qui décide la lit, et elle est conservée ;
+- **Numéro de ticket**, si votre organisation en utilise : le numéro du changement ou de l'incident, au format indiqué sous le champ. Certaines destinations l'exigent (`APR-E013`). N'y mettez rien d'autre.
 
 **Envoyer** transmet la demande. Elle est **En attente**, puis **Acceptée**, **Refusée**, **Sans réponse** (aucune décision au bout d'une heure par défaut) ou **Annulée** (bouton **Annuler la demande** tant qu'elle attend). Un message du portail vous prévient de la décision, sans courriel. Vous ne pouvez avoir qu'une demande en attente par compte et par protocole, et 20 au plus en tout.
 
+Certaines destinations demandent l'accord de **deux personnes différentes**. **Demandes** affiche alors l'avancement : « Accords : 1 sur 2, de … ». L'accès ne s'ouvre qu'au second accord, à donner avant l'expiration de la demande ; « dès l'accord » part de ce second accord. Un seul refus suffit à terminer la demande.
+
 Une demande ne lève jamais une **interdiction** : si une règle vous interdit l'accès, la demande est refusée d'emblée (`APR-E003`).
 
-**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Hors de ses heures habituelles.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. Un badge du menu indique le nombre de demandes en attente.
+**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Hors de ses heures habituelles.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. L'écran montre aussi ce que la personne veut faire de plus, son numéro de ticket, et, quand deux accords sont nécessaires, combien sont donnés, par qui et avec quel mot. Après le vôtre, « Accord enregistré. Une autre personne doit encore accepter. » : la demande quitte votre liste et reste ouverte pour les autres. Contrôlez le ticket dans votre outil : le bastion n'en vérifie que la forme, sauf si votre organisation l'a relié à l'outil de tickets. Un badge du menu indique le nombre de demandes en attente.
 
 Une fois la demande acceptée, la destination s'ouvre depuis l'accueil. La session est coupée à la fin de la période accordée.
+
+#### En cas d'urgence
+
+Certaines destinations fermées s'ouvrent tout de suite, sans accord, quand attendre n'est pas possible : **Détails** de la destination, **En cas d'urgence**, ou le lien **Ouvrir en urgence** du formulaire de demande. Si le bouton n'y est pas, votre règle ne le prévoit pas : faites une demande.
+
+- Donnez la raison, puis confirmez votre identité. L'accès s'ouvre pour la durée affichée, à ne pas dépasser.
+- Une **alerte** est envoyée aussitôt, vos sessions sont enregistrées, et **une autre personne** vérifie ensuite cet accès. Vous lirez son avis dans **Demandes**.
+- Terminé plus tôt ? **Demandes**, **Mettre fin à l'accès**.
+- Le nombre d'accès d'urgence est limité, par personne et pour tous. Si la revue du précédent est en retard, vous ne pouvez pas en ouvrir d'autre.
+
+**Urgences** (rôle `policy` seulement) apparaît dans le menu quand un accès d'une autre personne est à revoir. Vous pouvez y mettre fin s'il est encore ouvert, puis dire s'il était **Justifié** ou **Pas justifié**, avec ce que vous avez vérifié (10 caractères au moins). La personne concernée lit cette note.
+
+#### Voir un mot de passe
+
+**Mots de passe** apparaît dans le menu si votre organisation l'a activé. Il sert **hors d'Ostena** seulement, par exemple à la console d'un boîtier : pour vous connecter par le bastion, ouvrez la destination, sans mot de passe.
+
+1. Choisissez le **Compte**, donnez la **Raison** et au besoin le **Numéro de ticket**, puis **Envoyer**. La liste ne montre que les comptes que vous pouvez ouvrir en ce moment.
+2. Une autre personne accepte ou refuse ; deux, pour certaines destinations.
+3. Une fois la demande acceptée, vous avez une heure pour **Afficher**, une seule fois. Le portail peut vous demander de confirmer votre identité.
+4. Le mot de passe reste 60 secondes à l'écran ; **Masquer maintenant** l'efface plus tôt. **Copier** le met dans votre presse-papiers : videz-le ensuite, le portail ne le fait pas.
+
+Le coffre change ce mot de passe à l'heure affichée, même si vous l'utilisez encore. Ne le notez pas.
+
+Si vous avez le rôle `policy`, les demandes des autres sont en haut de cet écran. Avant d'accepter, demandez-vous si une session ordinaire ne suffirait pas : avec un mot de passe, rien n'est enregistré.
+
+**Coffre** (rôle `admin`, dans l'administration) montre les comptes gardés au coffre : **En service**, **Vu**, **À surveiller** ou **Incident**. Un incident se traite sur le coffre.
 
 ### 2.9 Historique et relecture
 
@@ -253,9 +283,23 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `INV-E001`, `INV-E003` | ressource ou compte inconnu | vérifiez l'orthographe (`compte@ressource`) |
 | `GTW-E003` | aucune passerelle connectée pour ce groupe de ressources | prévenez l'exploitation |
 | `GTW-E004` | lien trop lent : session coupée | rouvrez la session ; prévenez l'exploitation si cela se répète |
+| `GTW-E008`, `GTW-E009` | session non reprise après une coupure (« Reconnexion… ») | rouvrez la session depuis l'accueil |
 | `APR-E004` | accès déjà autorisé | ouvrez-le depuis l'accueil |
 | `APR-E007` | demande déjà décidée, expirée ou annulée | refaites une demande si besoin |
 | `APR-E012` | une demande attend déjà pour ce compte et ce protocole | attendez sa décision, ou annulez-la |
+| `APR-E013` | cette destination exige un numéro de ticket | complétez la demande ; si vous validez une demande envoyée avant cette exigence, refusez-la et faites-la refaire |
+| `APR-E014` | numéro de ticket mal formé | suivez l'un des formats indiqués sous le champ, majuscules comprises |
+| `APR-E015` | vous avez déjà accepté cette demande | une autre personne doit accepter |
+| `APR-E016` | ticket exigé, mais aucun format configuré | prévenez l'exploitation |
+| `APR-E017` | l'outil de tickets ne reconnaît pas ce ticket pour cet accès | vérifiez le numéro et l'état du ticket |
+| `APR-E018` | l'outil de tickets ne répond pas | réessayez plus tard ; prévenez l'exploitation |
+| `EMG-E005` | aucune règle ne prévoit d'urgence ici | faites une demande |
+| `EMG-E006`, `EMG-E007` | limite d'accès d'urgence sur 24 heures atteinte | faites une demande |
+| `EMG-E008` | la revue de votre accès d'urgence précédent est en retard | demandez-la à une personne du rôle `policy` |
+| `CKO-E004` | aucun droit sur ce compte en ce moment | demandez d'abord l'accès (section 2.8) |
+| `CKO-E018`, `VLT-E007` | demande expirée ou déjà servie | refaites une demande |
+| `CKO-E019` | un accord ne vaut plus (personne partie ou sans le rôle) | refaites une demande |
+| `VLT-E010` | mot de passe en cours de changement, ou vu par une autre personne | réessayez plus tard ; prévenez l'exploitation si cela dure |
 
 ### 4.3 Sessions et relecture
 

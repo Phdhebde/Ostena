@@ -1,0 +1,111 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH lifted AS (SELECT kind, subject FROM access_history\n                            WHERE kind IN ('account_disabled', 'resource_disabled')\n                              AND started_at <= to_timestamp($2::bigint)\n                              AND ended_at > to_timestamp($2::bigint))\n           SELECT a.id::text AS \"id!\", a.name, r.name AS resource, r.id::text AS \"resource_id!\",\n                  a.created_at <= to_timestamp($2::bigint) AS \"existed!\",\n                  (COALESCE(a.disabled_at <= to_timestamp($2::bigint), false)\n                   OR EXISTS (SELECT 1 FROM lifted l WHERE l.kind = 'account_disabled'\n                                                       AND l.subject = a.id)) AS \"disabled!\",\n                  r.created_at <= to_timestamp($2::bigint) AS \"resource_existed!\",\n                  (COALESCE(r.disabled_at <= to_timestamp($2::bigint), false)\n                   OR EXISTS (SELECT 1 FROM lifted l WHERE l.kind = 'resource_disabled'\n                                                       AND l.subject = r.id))\n                      AS \"resource_disabled!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"ssh!\",\n                  r.rdp_port IS NOT NULL AS \"rdp!\",\n                  r.vnc_port IS NOT NULL AS \"vnc!\",\n                  r.web_mode = 'proxy' AS web\n           FROM target_account a JOIN resource r ON r.id = a.resource_id\n           WHERE a.id = ANY($1::text[]::uuid[])\n           ORDER BY r.name, a.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "resource_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "existed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "disabled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "resource_existed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "resource_disabled!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "ssh!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "rdp!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "vnc!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "web",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "63fd283ec69928d86bf53fc855d8707f50df9cd464e5abcf55033b0f1401c8fc"
+}

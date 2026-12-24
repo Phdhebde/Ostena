@@ -53,6 +53,10 @@ trap cleanup EXIT
 fail() { echo "::error::all-in-one-update: $*"; exit 1; }
 ok() { echo "ok: $*"; echo "- $*" >>"$work/proofs.md"; }
 
+# One key for both versions, as for the project.
+export SIGN_KEYS=$work/keys
+bash "$here/sign-bundle.sh" "$NEW_BUNDLE" "$SIGN_KEYS"
+
 echo "=== Previous version, installed by its own guide"
 AIO_KEEP=$work/aio bash "$here/all-in-one.sh" "$OLD_BUNDLE" "$OLD_GUIDE" >"$work/install.log" 2>&1 \
     || { tail -n 80 "$work/install.log"; fail "installation of the previous version"; }
@@ -131,7 +135,7 @@ awk -v dir="$work/blocks" '
     inside { print > f; next }
     pending && NF { print "marker not followed by a bash block: " $0 > "/dev/stderr"; exit 1 }
 ' "$GUIDE"
-[ "$(find "$work/blocks" -name '*.maj' | wc -l)" -eq 6 ] || fail "6 update blocks expected in $GUIDE"
+[ "$(find "$work/blocks" -name '*.maj' | wc -l)" -eq 7 ] || fail "7 update blocks expected in $GUIDE"
 [ "$(find "$work/blocks" -name '*.retour' | wc -l)" -eq 1 ] || fail "1 rollback block expected in $GUIDE"
 block() { # <id>
     local f
@@ -139,13 +143,78 @@ block() { # <id>
     [ -f "$f" ] || fail "no block $1"
     echo "::group::[node] $1"
     local status=0
-    node "$(cat "$f")" 2>&1 || status=$?
+    # The one input: the fingerprint of the release key.
+    node "$(cat "$f")" 2>&1 <"$SIGN_KEYS/fingerprint" || status=$?
     echo "::endgroup::"
     return "$status"
 }
 bring() { # the new bundle, where the guide asks for it
-    docker cp -q "$NEW_BUNDLE" "$AIO_NODE:/root/ostena-maj/"
-    docker cp -q "$NEW_BUNDLE.sha256" "$AIO_NODE:/root/ostena-maj/"
+    local file
+    for file in "$NEW_BUNDLE" "${NEW_BUNDLE%.tar}".{update,manifest,manifest.sig} \
+        "$SIGN_KEYS"/publication.{pub,p256}; do
+        docker cp -q "$file" "$AIO_NODE:/root/ostena-maj/"
+    done
+}
+# Bundles that must be refused, each by its code, before anything is
+# installed. A copy of the description and of the manifest is enough: the
+# archive is a link.
+refusals() {
+    local name bad new before
+    new=$(basename "$NEW_BUNDLE" .tar)
+    before=$(node "dpkg-query -W | sha256sum; ls /opt")
+    mkdir -p "$work/bad"
+    # Same archive, other signatures: another publication key, a test key,
+    # and the key of the project for a version older than any.
+    for bad in other test older; do
+        mkdir "$work/bad/$bad"
+        ln "$NEW_BUNDLE" "$work/bad/$bad/$new.tar" 2>/dev/null || cp "$NEW_BUNDLE" "$work/bad/$bad/$new.tar"
+        cp "${NEW_BUNDLE%.tar}.update" "$work/bad/$bad/"
+    done
+    sed -i 's/^version: .*/version: 0.0.0~a/' "$work/bad/older/$new.update"
+    bash "$here/sign-bundle.sh" "$work/bad/other/$new.tar" "$work/other-keys"
+    bash "$here/sign-bundle.sh" "$work/bad/test/$new.tar" "$work/test-keys" test
+    bash "$here/sign-bundle.sh" "$work/bad/older/$new.tar" "$SIGN_KEYS"
+    for bad in other test older; do
+        for name in update manifest manifest.sig; do
+            docker cp -q "$work/bad/$bad/$new.$name" "$AIO_NODE:/tmp/$bad.$name"
+        done
+    done
+    docker cp -q "$work/test-keys/publication.pub" "$AIO_NODE:/tmp/test.pub"
+    docker exec -i -w /tmp "$AIO_NODE" bash -euo pipefail -s "$new" <<'REFUSALS' || fail "a bundle was not refused"
+new=$1
+ostena=/opt/ostena-controle/usr/bin/ostena
+refused() { # <label> <code> <command…>
+    local label=$1 code=$2 status=0
+    shift 2
+    "$ostena" update "$@" >/tmp/refused 2>&1 || status=$?
+    grep -qF "[$code]" /tmp/refused && [ "$status" -ne 0 ] || { cat /tmp/refused; echo "$label: $code expected"; exit 1; }
+    echo "refused: $label ($code)"
+}
+fresh() { # a copy of the bundle, the archive as a link
+    rm -rf /tmp/try && mkdir /tmp/try
+    ln -s "/root/ostena-maj/$new.tar" "/tmp/try/$new.tar"
+    cp "/root/ostena-maj/$new".{update,manifest,manifest.sig} /tmp/try/
+}
+try=(open "/tmp/try/$new.manifest" --to /tmp/deballe)
+fresh; sed -i '2s/^./x/' "/tmp/try/$new.manifest"; refused "altered manifest" UPD-E004 "${try[@]}"
+fresh; truncate -s -10 "/tmp/try/$new.manifest"; refused "truncated manifest" UPD-E004 "${try[@]}"
+fresh; rm "/tmp/try/$new.manifest.sig"; refused "no signature" UPD-E004 "${try[@]}"
+fresh; rm "/tmp/try/$new.tar"
+head -c 1000000 "/root/ostena-maj/$new.tar" >"/tmp/try/$new.tar"; refused "truncated archive" UPD-E006 "${try[@]}"
+fresh; echo >>"/tmp/try/$new.update"; refused "altered description" UPD-E006 "${try[@]}"
+for bad in other:UPD-E004 test:UPD-E004 older:UPD-E007; do
+    fresh
+    for name in update manifest manifest.sig; do cp "/tmp/${bad%:*}.$name" "/tmp/try/$new.$name"; done
+    refused "signed: ${bad%:*}" "${bad#*:}" "${try[@]}"
+done
+# Production: a test key is not pinned, whatever its fingerprint.
+refused "test key" UPD-E003 key add /tmp/test.pub --fingerprint \
+    "$(cut -d: -f3 /tmp/test.pub | { tr -d '\n' | tr '_-' '/+'; echo =; } | base64 -d | sha256sum | cut -d' ' -f1)"
+[ ! -e /tmp/deballe ]
+rm -rf /tmp/try
+REFUSALS
+    [ "$before" = "$(node "dpkg-query -W | sha256sum; ls /opt")" ] || fail "a refused bundle changed the node"
+    ok "bundles altérés, tronqués, d'une autre clé, d'une clé de test ou plus anciens : refusés, rien d'installé"
 }
 
 # --- What a user sees meanwhile ----------------------------------------------
@@ -251,6 +320,8 @@ snapshot before
 probe maj
 block sauvegarde || fail "block sauvegarde"
 bring
+block cle || fail "block cle"
+refusals
 block bundle || fail "block bundle"
 # The configuration of the previous version, as it is: the new binary
 # refuses it, and says which field is missing.
@@ -275,6 +346,7 @@ unchanged before after
 working "après la mise à jour"
 replay "après la mise à jour"
 audit "après la mise à jour"
+node 'grep -q "\"update.apt_done\"" /var/lib/ostena-update/history.jsonl' || fail "the update is not in the history of the machine"
 [ "$(sql "SELECT count(*) FROM audit_record WHERE event = 'core.migrated'")" -ge 2 ] || fail "core.migrated is not in the chain"
 
 # --- Rollback -----------------------------------------------------------------------
@@ -282,6 +354,7 @@ echo "=== Rollback by the guide"
 snapshot updated
 probe retour
 block retour || fail "block retour"
+[ -z "$(node 'find /etc/apt/sources.list.d /run -maxdepth 1 -name "ostena-*.list"')" ] || fail "an unchecked APT source is left"
 interruption retour "retour arrière"
 [ "$(version)" = "$old_version" ] || fail "version $(version) after the rollback"
 [ "$(binary)" = "$old_binary" ] || fail "another binary after the rollback"
@@ -297,6 +370,7 @@ audit "après le retour arrière"
 echo "=== Update without the configuration step"
 block sauvegarde || fail "block sauvegarde"
 bring
+block cle || fail "block cle"
 block bundle || fail "block bundle"
 node 'cp -p /etc/ostena/core.toml /etc/ostena/core.toml.nouveau'
 if block installation; then fail "installed without accounts_days"; fi

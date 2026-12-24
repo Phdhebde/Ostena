@@ -21,6 +21,8 @@ ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
 ostena-kerberos = { path = "../crates/ostena-kerberos" }
 ostena-ldap = { path = "../crates/ostena-ldap" }
+ostena-vault-proto = { path = "../crates/ostena-vault-proto" }
+ostena-pair = { path = "../crates/ostena-pair" }
 ostena-radius = { path = "../crates/ostena-radius" }
 ostena-rdp = { path = "../crates/ostena-rdp" }
 ostena-web-client = { path = "../crates/ostena-web-client" }
@@ -180,6 +182,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "scim_messages"
+path = "fuzz_targets/scim_messages.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recorder_decode"
 path = "fuzz_targets/recorder_decode.rs"
 test = false
@@ -259,6 +268,20 @@ bench = false
 [[bin]]
 name = "rdp_license"
 path = "fuzz_targets/rdp_license.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_license_file"
+path = "fuzz_targets/rdp_license_file.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rdp_redirection"
+path = "fuzz_targets/rdp_redirection.rs"
 test = false
 doc = false
 bench = false
@@ -476,6 +499,34 @@ bench = false
 [[bin]]
 name = "recording_open"
 path = "fuzz_targets/recording_open.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "hybrid_decode"
+path = "fuzz_targets/hybrid_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_at_rest"
+path = "fuzz_targets/vault_at_rest.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "pair_decode"
+path = "fuzz_targets/pair_decode.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "vault_protocol"
+path = "fuzz_targets/vault_protocol.rs"
 test = false
 doc = false
 bench = false

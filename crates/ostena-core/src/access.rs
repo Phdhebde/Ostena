@@ -32,7 +32,8 @@ use ostena_grant::{
 };
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{
-    CoreMessage, RdpTargetParams, SessionProtocol, VncTargetParams, WebTargetParams,
+    CoreMessage, RdpFarmMemberParams, RdpFarmParams, RdpTargetParams, SessionProtocol,
+    VncTargetParams, WebTargetParams,
 };
 use sqlx::PgPool;
 
@@ -279,12 +280,16 @@ pub struct Allowed {
     /// When the rule has a window (ADR-0031): the end of the window open
     /// now, which bounds `max_session_secs`.
     pub window_until: Option<u64>,
+    /// The vault keeps the password of the account (ADR-0038, section 10).
+    pub vault: bool,
+    /// The emergency access the rule comes from (ADR-0039).
+    pub emergency: Option<Uuid>,
 }
 
 impl Allowed {
     /// `event` with the fields of the decision: the right (`right_id`, when
     /// the rule is one), the rule, the version and the refusal of functions
-    /// that narrowed the access.
+    /// that narrowed the access, the emergency access behind the rule.
     fn record(&self, event: Event) -> Event {
         let event = match self.right {
             Some(right) => event.uuid(field::RIGHT_ID, right.to_bytes()),
@@ -294,6 +299,10 @@ impl Allowed {
         .u64(field::PDP_VERSION, self.pdp_version);
         let event = match self.window_until {
             Some(until) => event.u64(field::WINDOW_UNTIL, until),
+            None => event,
+        };
+        let event = match self.emergency {
+            Some(id) => event.uuid(field::EMERGENCY_ACCESS, id.to_bytes()),
             None => event,
         };
         match self.restricted_by {
@@ -323,6 +332,8 @@ pub enum Target {
         certificate_sha256: Option<[u8; 32]>,
         /// Authentication mode.
         mode: RdpMode,
+        /// The farm behind it (ADR-0042).
+        farm: Option<RdpFarmParams>,
     },
 }
 
@@ -397,7 +408,7 @@ async fn allowed(
     let Some(r) = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
-                  rdp_mode, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                  rdp_mode, rdp_load_balance_info, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                   web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
                   vnc_legacy, vnc_credentials
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
@@ -425,6 +436,12 @@ async fn allowed(
             ),
         ));
     }
+    // Under the lock of the resource, which a change of the farm takes too.
+    let farm = if protocol == AccessProtocol::Rdp && r.rdp_port.is_some() {
+        farm_of(tx, &r.id, r.rdp_load_balance_info).await?
+    } else {
+        None
+    };
     let (port, target) = target_of(
         protocol,
         resource,
@@ -435,6 +452,7 @@ async fn allowed(
             target_name: r.rdp_target_name,
             certificate_sha256: r.rdp_certificate_sha256,
             mode: r.rdp_mode,
+            farm,
         },
         crate::inventory::WebSettings::stored(
             r.web_origins,
@@ -453,8 +471,8 @@ async fn allowed(
             r.vnc_credentials.as_deref(),
         ),
     )?;
-    let Some(account_id) = sqlx::query_scalar!(
-        r#"SELECT id::text AS "id!" FROM target_account
+    let Some(found) = sqlx::query!(
+        r#"SELECT id::text AS "id!", secret_source = 'vault' AS "vault!" FROM target_account
            WHERE resource_id = $1::text::uuid AND name = $2 AND disabled_at IS NULL FOR SHARE"#,
         r.id,
         account,
@@ -470,7 +488,10 @@ async fn allowed(
             ),
         ));
     };
-    let account_uuid = uuid(&account_id)?;
+    let account_uuid = uuid(&found.id)?;
+    // Nothing is asked of the vault for an application where the user logs in
+    // by hand.
+    let plays_secret = !matches!(&target, Target::Web(w) if w.auth == ostena_common::api::portal::WebAuth::None {});
     let right = decided(
         tx,
         policies,
@@ -501,15 +522,40 @@ async fn allowed(
         max_file_mib: right.max_file_mib,
         pdp_version: right.pdp_version,
         window_until: right.window_until,
+        // For SSH, a certificate made for the session (ADR-0038, section
+        // 11), and never the key of the gateway.
+        vault: found.vault && plays_secret,
+        emergency: right.emergency,
     })
 }
 
-/// The RDP columns of a resource, as read.
+/// The farm of the RDP resource `id` (ADR-0042): `None` without declared
+/// member, and the agent then refuses any redirection.
+async fn farm_of(
+    tx: &mut Tx<'_>,
+    id: &str,
+    load_balance_info: Option<String>,
+) -> Result<Option<RdpFarmParams>, Refusal> {
+    let members = crate::inventory::members_of(tx, id).await?;
+    Ok((!members.is_empty()).then(|| RdpFarmParams {
+        members: members
+            .into_iter()
+            .map(|m| RdpFarmMemberParams {
+                name: m.name,
+                certificate_sha256: m.certificate_sha256,
+            })
+            .collect(),
+        load_balance_info,
+    }))
+}
+
+/// The RDP columns of a resource, as read, and its farm.
 struct TargetRdp {
     port: Option<i32>,
     target_name: Option<String>,
     certificate_sha256: Option<Vec<u8>>,
     mode: Option<String>,
+    farm: Option<RdpFarmParams>,
 }
 
 /// The port and what the agent needs of `resource` for `protocol`: the
@@ -554,6 +600,7 @@ fn target_of(
                         .certificate_sha256
                         .and_then(|c| <[u8; 32]>::try_from(c.as_slice()).ok()),
                     mode,
+                    farm: rdp.farm,
                 },
             ))
         }
@@ -599,6 +646,7 @@ struct DecidedRight {
     pdp_version: u64,
     restricted_by: Option<Uuid>,
     window_until: Option<u64>,
+    emergency: Option<Uuid>,
 }
 
 /// What the database says of a decision.
@@ -687,6 +735,15 @@ async fn confirm(
             )
             .fetch_one(&mut **tx)
             .await?;
+            let emergency = sqlx::query_scalar!(
+                r#"SELECT emergency_id::text AS "id!" FROM access_rule
+                   WHERE id = $1::text::uuid AND emergency_id IS NOT NULL"#,
+                rule.to_string(),
+            )
+            .fetch_optional(&mut **tx)
+            .await?
+            .map(|id| uuid(&id))
+            .transpose()?;
             Ok(Confirmed::Right(DecidedRight {
                 rule,
                 right,
@@ -699,15 +756,25 @@ async fn confirm(
                 pdp_version: a.version,
                 restricted_by: a.restricted_by.map(|r| policy::uuid_of(r.0)),
                 window_until: a.window_until,
+                emergency,
             }))
         }
         Decision::Deny(d) if d.code == Code::NoRule => Ok(Confirmed::Refused(
             Refusal::new(
                 NO_RIGHT,
-                format!(
-                    "{} : aucun droit {name} valide de {user} sur « {target} »",
-                    d.code.as_str()
-                ),
+                match d.rule {
+                    // Withdrawn by a review, or unused for long (ADR-0040,
+                    // section 10): restored by an administrator.
+                    Some(rule) => format!(
+                        "{} : droit {name} de {user} sur « {target} » suspendu (règle {})",
+                        d.code.as_str(),
+                        policy::uuid_of(rule.0)
+                    ),
+                    None => format!(
+                        "{} : aucun droit {name} valide de {user} sur « {target} »",
+                        d.code.as_str()
+                    ),
+                },
             )
             .version(d.version),
         )),
@@ -1877,23 +1944,30 @@ pub async fn open_session(
         functions_of(checked.claims.rights).label(),
     );
     let event = with_file_limit(allowed.record(event), checked.claims.max_file_mib);
+    // What `ostena audit reconcile` expects a release of the vault for.
+    let event = if allowed.vault {
+        event.text(field::CUSTODY, "vault")
+    } else {
+        event
+    };
     // Granting, last statement before the commit.
     let appended = audit::append(&mut tx, event).await?;
     tx.commit()
         .await
         .map_err(|e| Refusal::new("CORE-E010", e.to_string()))?;
+    let opening = Opening::of(
+        (&row.channel, allowed.vault),
+        (row.desktop_width, row.desktop_height),
+        login,
+        resource_name,
+    );
     let params = session_params(
         request_id,
         session,
         allowed,
         max_session_secs,
         row.account,
-        Opening::of(
-            &row.channel,
-            (row.desktop_width, row.desktop_height),
-            login,
-            resource_name,
-        ),
+        opening,
         web,
     );
     Ok(Opened {
@@ -1915,10 +1989,10 @@ struct Opening {
 
 impl Opening {
     /// The agent checks the binding of a grant of a native channel itself
-    /// (the direct door of RDP, the native VNC listener): it needs the
-    /// login session.
+    /// (the direct door of RDP, the native VNC listener), and the vault
+    /// checks the one of every grant: they need the login session.
     fn of(
-        channel: &str,
+        (channel, vault): (&str, bool),
         desktop: (Option<i32>, Option<i32>),
         login: Uuid,
         resource: String,
@@ -1932,7 +2006,7 @@ impl Opening {
         .any(|c| c.as_str() == channel);
         Self {
             desktop,
-            login_session: native.then(|| login.to_string()),
+            login_session: (native || vault).then(|| login.to_string()),
             resource,
         }
     }
@@ -1982,7 +2056,7 @@ fn session_params(
                 account: None,
                 target_p256_public: None,
                 rdp: None,
-                login_session: None,
+                login_session: opening.login_session,
                 web: Some(
                     WebTargetParams {
                         account,
@@ -1998,6 +2072,7 @@ fn session_params(
                     .to_value(),
                 ),
                 vnc: None,
+                vault: allowed.vault,
             }
         }
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
@@ -2010,9 +2085,10 @@ fn session_params(
             account: Some(account),
             target_p256_public: Some(URL_SAFE_NO_PAD.encode(host_p256_public)),
             rdp: None,
-            login_session: None,
+            login_session: opening.login_session,
             web: None,
             vnc: None,
+            vault: allowed.vault,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.
@@ -2020,6 +2096,7 @@ fn session_params(
             target_name,
             certificate_sha256,
             mode,
+            farm,
         } => CoreMessage::SessionParams {
             request_id,
             session_id: session.to_string(),
@@ -2037,12 +2114,14 @@ fn session_params(
                     mode,
                     width: desktop_side(opening.desktop.0),
                     height: desktop_side(opening.desktop.1),
+                    farm,
                 }
                 .to_value(),
             ),
             login_session: opening.login_session,
             web: None,
             vnc: None,
+            vault: allowed.vault,
         },
         // The account names the secret the agent reads itself; the resource
         // is the name a native client may type (ADR-0029).
@@ -2070,6 +2149,7 @@ fn session_params(
                 }
                 .to_value(),
             ),
+            vault: allowed.vault,
         },
     }
 }
@@ -2089,24 +2169,52 @@ fn desktop_side(side: Option<i32>) -> u16 {
     side.and_then(|s| u16::try_from(s).ok()).unwrap_or(0)
 }
 
-/// Records the end of `session` of `agent` at `closed_at` (never before its
-/// opening: the report of the agent may come late, from its queue); returns
-/// its `access.session_closed` record, or `None` for a session unknown to
-/// this agent or already closed.
+/// The report of the agent on a session that ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Closing<'a> {
+    /// Why.
+    pub reason: &'a str,
+    /// Bytes sent to the target.
+    pub bytes_to_target: u64,
+    /// Bytes received from the target.
+    pub bytes_from_target: u64,
+    /// When, Unix seconds.
+    pub closed_at: u64,
+    /// The host of the farm it was redirected to and lived on (ADR-0042).
+    pub redirected_to: Option<&'a str>,
+}
+
+/// Records the end of `session` of `agent` as `closing` tells it (never before
+/// its opening: the report of the agent may come late, from its queue) and
+/// appends its `access.session_closed` record in the same transaction, so that
+/// the caller acknowledges the report only once the record is durable. Returns
+/// the record, or `None` for a session unknown to this agent or already
+/// closed.
+///
+/// A host the session was redirected to is recorded with whether it is a
+/// declared member of the farm of the resource. The agent follows no other:
+/// `false` tells a member removed while the session was open, or an agent
+/// that cannot be trusted.
 ///
 /// # Errors
 ///
-/// [`CoreError::Database`].
+/// [`CoreError::Database`], or those of [`audit::append`]: the session is then
+/// still open, and the agent sends its report again.
 pub async fn close_session(
     pool: &PgPool,
     agent: Uuid,
     session: Uuid,
-    reason: &str,
-    bytes_to_target: u64,
-    bytes_from_target: u64,
-    closed_at: u64,
-) -> Result<Option<Event>, CoreError> {
+    closing: Closing<'_>,
+) -> Result<Option<Appended>, CoreError> {
+    let Closing {
+        reason,
+        bytes_to_target,
+        bytes_from_target,
+        closed_at,
+        redirected_to,
+    } = closing;
     let reason: String = truncate(reason).chars().take(128).collect();
+    let mut tx = pool.begin().await?;
     let found = sqlx::query!(
         "UPDATE access_session SET closed_at = GREATEST(opened_at, $3), close_reason = $4,
                 bytes_to_target = $5, bytes_from_target = $6
@@ -2118,25 +2226,44 @@ pub async fn close_session(
         i64_of(bytes_to_target),
         i64_of(bytes_from_target),
     )
-    .execute(pool)
+    .execute(&mut *tx)
     .await?
     .rows_affected();
     if found == 0 {
         return Ok(None);
     }
-    Ok(Some(
-        Event::new(
-            EventKind::AccessSessionClosed,
-            Outcome::Success,
-            ActorKind::Agent,
-            agent.to_string(),
-        )
-        .uuid(field::AGENT_ID, agent.to_bytes())
-        .uuid(field::ACCESS_SESSION, session.to_bytes())
-        .text(field::REASON, reason)
-        .u64(field::BYTES_TO_TARGET, bytes_to_target)
-        .u64(field::BYTES_FROM_TARGET, bytes_from_target),
-    ))
+    let event = Event::new(
+        EventKind::AccessSessionClosed,
+        Outcome::Success,
+        ActorKind::Agent,
+        agent.to_string(),
+    )
+    .uuid(field::AGENT_ID, agent.to_bytes())
+    .uuid(field::ACCESS_SESSION, session.to_bytes())
+    .text(field::REASON, reason)
+    .u64(field::BYTES_TO_TARGET, bytes_to_target)
+    .u64(field::BYTES_FROM_TARGET, bytes_from_target);
+    let event = match redirected_to {
+        None => event,
+        Some(host) => {
+            let declared = crate::inventory::is_member_of_session(&mut tx, session, host).await?;
+            if !declared {
+                tracing::warn!(
+                    event = "access.session_redirected_undeclared",
+                    agent = %agent,
+                    session = %session,
+                    host = %truncate(host),
+                    "session redirigée vers un hôte qui n'est pas membre déclaré de la ferme"
+                );
+            }
+            event
+                .text(field::REDIRECTED_TO, truncate(host))
+                .bool(field::REDIRECTED_TO_DECLARED, declared)
+        }
+    };
+    let appended = audit::append(&mut tx, event).await?;
+    tx.commit().await?;
+    Ok(Some(appended))
 }
 
 #[cfg(test)]

@@ -39,6 +39,10 @@ pub const HOST_KEYS: Rate = Rate {
     refill: Duration::from_secs(60),
 };
 
+/// `vault_request` (ADR-0038): 50 at once, then 10 a second, per agent, as
+/// the sessions they are for. The vault has lower limits of its own.
+pub const VAULT_REQUESTS: Rate = GRANT_REQUESTS;
+
 /// Session streams the core refuses (ADR-0016): 8 at once, then one every
 /// 15 s, per agent. A refusal is rare (a race with the close of a
 /// session); beyond the limit, the tunnel of the agent is closed.

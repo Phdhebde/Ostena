@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH closed AS (\n             UPDATE transcript_segment SET copied_to = $2\n             WHERE session_id = $1::text::uuid AND segment = $3\n         )\n         UPDATE session_transcript SET copied_to = $2\n         WHERE session_id = $1::text::uuid AND segment = $3\n           AND state <> 'recording' AND purged_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "50ef2bf9dbbdd22cf7167c366ce9e65d199541a490809e9d6a8ae944cb335a56"
+}

@@ -146,6 +146,7 @@ impl Authorizer for Bench {
             target: self.target.clone(),
             target_host_key: self.target_key,
             account: request.account,
+            credentials: None,
             max_session: Duration::from_secs(3600),
             transcript,
             rights: ostena_grant::Rights::NONE,

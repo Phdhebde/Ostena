@@ -68,7 +68,13 @@ fn params(core: &TestCore, name: &str, validity: Validity) -> (LinkParams, Files
     std::fs::write(dir.join("agent.key"), key.expose_secret()).unwrap();
     let root = TrustAnchor::from_der(core.trust_anchor().certificate().clone());
     let params = LinkParams {
-        core_address: core.addr().to_string(),
+        core_addresses: vec![core.addr().to_string()],
+        known_term: std::sync::Arc::new(
+            ostena_tunnel::term::KnownTerm::open(dir.join("core.term"), |path, bytes| {
+                private_file::create(path, bytes, Reader::CurrentProcess)
+            })
+            .unwrap(),
+        ),
         certificate: dir.join("agent.crt"),
         private_key: dir.join("agent.key"),
         root,
@@ -177,6 +183,7 @@ fn tells_each_connection_with_its_certificate() {
             bytes_to_target: 0,
             bytes_from_target: 0,
             closed_at: 1_800_000_000,
+            redirected_to: None,
         })
         .await
         .unwrap();
@@ -238,14 +245,15 @@ fn renews_its_certificate_at_two_thirds_with_a_new_key() {
         );
         assert!(until(&link, connected).await);
         renewed_key_is_private(&params.private_key);
-        let names: Vec<_> = std::fs::read_dir(&files.0)
+        let mut names: Vec<_> = std::fs::read_dir(&files.0)
             .unwrap()
             .map(|e| e.unwrap().file_name().into_string().unwrap())
             .collect();
+        names.sort_unstable();
         assert_eq!(
-            names.len(),
-            2,
-            "only the current key and certificate: {names:?}"
+            names,
+            ["agent.crt", "agent.key", "core.term"],
+            "only the current key and certificate"
         );
         link.stop().await;
     });
@@ -322,5 +330,131 @@ fn renewal_interrupted_before_the_renames_is_discarded() {
         assert!(!files.0.join("agent.crt.new").exists());
         assert_eq!(std::fs::read(&params.certificate).unwrap(), cert);
         link.stop().await;
+    });
+}
+
+/// A port where nothing listens.
+fn closed() -> String {
+    let socket = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    socket.local_addr().unwrap().to_string()
+}
+
+/// The node that answers is found, then kept first.
+#[test]
+fn finds_the_address_that_answers_and_keeps_it() {
+    run(async {
+        let core = TestCore::start(fast(), Behaviour::default()).unwrap();
+        let (mut params, _files) = params(&core, "addresses", valid());
+        params
+            .core_addresses
+            .splice(0..0, [closed(), "core.invalid:8443".into()]);
+        let start = std::time::Instant::now();
+        let link = AgentLink::spawn(params);
+        assert!(until(&link, connected).await, "{:?}", link.status());
+        let first = start.elapsed();
+        assert!(first < Duration::from_millis(2_500), "{first:?}");
+        assert_eq!(link.status().core_address, Some(core.addr().to_string()));
+        core.stop();
+        assert!(until(&link, |s| !connected(s)).await);
+        core.restart().await.unwrap();
+        assert!(until(&link, connected).await, "{:?}", link.status());
+        assert_eq!(link.status().connections, 2);
+        link.stop().await;
+    });
+}
+
+/// The name of the certificate is checked for each address: a relay on
+/// another name leads to the same core, and is refused.
+#[test]
+fn an_address_whose_name_is_not_certified_is_refused() {
+    run(async {
+        let core = TestCore::start(fast(), Behaviour::default()).unwrap();
+        let (mut params, _files) = params(&core, "name", valid());
+        let relay = tokio::net::TcpListener::bind("127.0.0.2:0").await.unwrap();
+        let other = relay.local_addr().unwrap().to_string();
+        let to = core.addr();
+        tokio::spawn(async move {
+            while let Ok((mut near, _)) = relay.accept().await {
+                tokio::spawn(async move {
+                    let mut far = tokio::net::TcpStream::connect(to).await.unwrap();
+                    let _ = tokio::io::copy_bidirectional(&mut near, &mut far).await;
+                });
+            }
+        });
+        params.transport = ostena_tunnel::TransportMode::Tcp;
+        let good = std::mem::replace(&mut params.core_addresses, vec![closed(), other.clone()]);
+        let link = AgentLink::spawn(params.clone());
+        let mut last = "";
+        assert!(
+            until(&link, |s| match s {
+                LinkState::Reconnecting { code, .. } => {
+                    last = code;
+                    true
+                }
+                _ => false,
+            })
+            .await
+        );
+        assert_eq!(last, "TUN-E009", "the refusal, not the closed port");
+        link.stop().await;
+
+        params.core_addresses = [vec![other], good.clone()].concat();
+        let link = AgentLink::spawn(params);
+        assert!(until(&link, connected).await, "{:?}", link.status());
+        assert_eq!(link.status().core_address.as_ref(), good.first());
+        link.stop().await;
+    });
+}
+
+/// A core of a lower term is refused by both sides, after a restart of the
+/// agent too, until the operator forgets the term.
+#[test]
+fn a_core_of_a_lower_term_is_refused_after_a_restart() {
+    run(async {
+        for any_term in [false, true] {
+            let behaviour = Behaviour {
+                any_term,
+                ..Behaviour::default()
+            };
+            let core = TestCore::start(fast(), behaviour).unwrap();
+            core.set_term(9);
+            let (params, files) = params(&core, &format!("term-{any_term}"), valid());
+            let again = |file: &PathBuf| LinkParams {
+                known_term: std::sync::Arc::new(
+                    ostena_tunnel::term::KnownTerm::open(file.clone(), params.write_key).unwrap(),
+                ),
+                ..params.clone()
+            };
+            let file = files.0.join("core.term");
+            let link = AgentLink::spawn(params.clone());
+            assert!(until(&link, connected).await);
+            assert_eq!(link.status().core_term, Some(9));
+            link.stop().await;
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "9\n");
+
+            core.set_term(8);
+            let link = AgentLink::spawn(again(&file));
+            let mut last = String::new();
+            assert!(
+                until(&link, |s| match s {
+                    LinkState::Reconnecting { error, .. } => {
+                        last.clone_from(error);
+                        true
+                    }
+                    _ => false,
+                })
+                .await
+            );
+            assert!(last.starts_with("[TUN-E031]"), "{last}");
+            assert!(last.contains(" 8,") && last.ends_with(" 9"), "{last}");
+            assert_eq!(link.status().connections, 0);
+            link.stop().await;
+
+            std::fs::remove_file(&file).unwrap();
+            let link = AgentLink::spawn(again(&file));
+            assert!(until(&link, connected).await);
+            assert_eq!(link.status().core_term, Some(8));
+            link.stop().await;
+        }
     });
 }

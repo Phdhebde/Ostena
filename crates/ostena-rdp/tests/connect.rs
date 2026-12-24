@@ -46,7 +46,7 @@ fn params(trust: TargetTrust, mechanism: Mechanism, restricted_admin: bool) -> C
         client_name: "OST-0123456789".into(),
         hardware_id: [1, 2, 3, 4],
         profile: None,
-        license: None,
+        licenses: ostena_rdp::license::Licenses::new(None),
         label: "admin@target".into(),
         graphics: false,
         clipboard: false,

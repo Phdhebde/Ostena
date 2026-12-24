@@ -18,12 +18,13 @@ use ostena_crypto::p256::SigningKey;
 use ostena_grant::FileReplayStore;
 use ostena_platform::private_file::{self, Reader};
 use ostena_ssh::cert;
+use ostena_ssh::driver::Credentials;
 use ostena_ssh::keys;
 use ostena_ssh::server::{
     AccessRequest, Authorized, Authorizer, Refusal, ServerSettings, SessionSummary, SshIdentity,
     SshServer,
 };
-use ostena_ssh::transcript::Transcript;
+use ostena_ssh::transcript::{SEND_TIMEOUT, Transcript};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::AgentMessage;
 use ostena_tunnel::gateway::{Gateway, SshAccess};
@@ -32,6 +33,8 @@ use ostena_tunnel::recording;
 use serde_json::{Value, json};
 use tokio::sync::{broadcast, watch};
 use tokio::task::JoinHandle;
+
+use crate::agent_vault::{AgentVault, SshCredentials};
 
 /// Code of a listen address that cannot be bound.
 const LISTEN_FAILED: &str = "AGT-E010";
@@ -55,6 +58,8 @@ struct TunnelAuthorizer {
     reports: Reports,
     /// How long a session survives a lost link (ADR-0016).
     grace: Duration,
+    /// Certifies the sessions of the accounts it serves (ADR-0038).
+    vault: Option<Arc<AgentVault>>,
 }
 
 /// Session reports (`SessionClosed`) being sent to the core by detached
@@ -102,11 +107,13 @@ impl TunnelAuthorizer {
         journal: Arc<FileReplayStore>,
         reports: Reports,
         ssh: &ostena_common::config::AgentSshConfig,
+        vault: Option<Arc<AgentVault>>,
     ) -> Self {
         Self {
             core,
             journal,
             reports,
+            vault,
             grace: Duration::from_secs(ssh.reconnect_grace_secs),
         }
     }
@@ -122,7 +129,11 @@ pub(crate) fn record(
     session_id: Uuid,
     recording: ostena_tunnel::Channel,
 ) -> Transcript {
-    let (transcript, frames) = Transcript::channel(recording::QUEUE);
+    let (queue, frames) = tokio::sync::mpsc::channel(recording::QUEUE);
+    // Within the grace a full buffer freezes the session: the pump decides
+    // when it ends, after the time it takes to see the core gone.
+    let transcript =
+        Transcript::with_timeout(queue, SEND_TIMEOUT + recording::RESUME_TIMEOUT + grace);
     let sending = reports.sending();
     let options = recording::Options {
         resume: core.link.get().map(|link| recording::Resume {
@@ -180,8 +191,15 @@ impl Authorizer for TunnelAuthorizer {
                     session_id,
                     session.recording,
                 );
+                let credentials = SshCredentials::of(
+                    self.vault.as_ref(),
+                    &session.session,
+                    &session.account,
+                    &session.target_host_key,
+                );
                 Ok(Authorized {
                     session_id: session_id.to_bytes(),
+                    credentials: credentials.map(|c| c as Arc<dyn Credentials>),
                     target: session.session.target,
                     target_host_key: session.target_host_key,
                     account: session.account,
@@ -209,6 +227,7 @@ impl Authorizer for TunnelAuthorizer {
                 summary.reason,
                 summary.bytes_to_target,
                 summary.bytes_from_target,
+                None,
             )
         }) {
             return;
@@ -226,6 +245,7 @@ impl Authorizer for TunnelAuthorizer {
             closed_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            redirected_to: None,
         };
         let sending = self.reports.sending();
         let grace = self.grace;
@@ -782,6 +802,7 @@ pub(crate) async fn start(
     agent: &AgentConfig,
     core: CoreSide,
     journal: Arc<FileReplayStore>,
+    vault: Option<Arc<AgentVault>>,
 ) -> Result<Option<SshService>, (String, &'static str)> {
     let (
         Some(ssh),
@@ -810,7 +831,8 @@ pub(crate) async fn start(
 
     let (identity_tx, identity) = watch::channel(None);
     let reports = Reports::default();
-    let authorizer = TunnelAuthorizer::new(core.clone(), journal, reports.clone(), ssh);
+    let authorizer =
+        TunnelAuthorizer::new(core.clone(), journal, reports.clone(), ssh, vault.clone());
     let settings = settings(ssh, agent.session_bounds());
     // One manager for the native access and the terminal of the portal:
     // the same quotas, idle delay and stop (ADR-0018).
@@ -822,6 +844,7 @@ pub(crate) async fn start(
         reports: reports.clone(),
         grace: Duration::from_secs(ssh.reconnect_grace_secs),
         connect_timeout: settings.target_connect_timeout,
+        vault,
     };
     let server = SshServer::with_sessions(
         settings,

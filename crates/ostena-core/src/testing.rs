@@ -171,6 +171,17 @@ impl TestDb {
         pool.close().await;
     }
 
+    /// A number read in the test database as its owner.
+    pub async fn number(&self, sql: &str) -> i64 {
+        let pool = self.owner_pool().await;
+        let n = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.to_owned()))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        pool.close().await;
+        n
+    }
+
     /// Drops the database (connections closed first).
     pub async fn drop_database(self) {
         let pool = db::connect(&self.admin, self.mode, Role::Login)
@@ -191,6 +202,32 @@ impl TestDb {
         let _ = sqlx::Connection::close(conn).await;
         pool.close().await;
     }
+}
+
+/// Gives an open login session its browser cookie, as the login of the
+/// portal does: `cookie_sha256` is what the core keeps of the cookie.
+///
+/// # Panics
+///
+/// If the database refuses the row.
+pub async fn add_browser_cookie(
+    conn: &mut sqlx::PgConnection,
+    login_session: &str,
+    cookie_sha256: &[u8],
+    now: u64,
+) {
+    #[expect(clippy::expect_used, reason = "test helper")]
+    sqlx::query(
+        "INSERT INTO web_session (login_session_id, cookie_sha256, source,
+                                  authenticated_at, last_activity_at)
+         VALUES ($1::text::uuid, $2, '127.0.0.1', $3, $3)",
+    )
+    .bind(login_session)
+    .bind(cookie_sha256)
+    .bind(i64::try_from(now).expect("date"))
+    .execute(conn)
+    .await
+    .expect("session du navigateur");
 }
 
 /// Runs `body` on a small multi-thread runtime.
@@ -215,6 +252,20 @@ pub fn name_mac() -> crate::name_mac::NameMac {
     let key = ostena_crypto::hmac::HmacKey::new(&ostena_common::secret::SecretBytes::from(bytes))
         .unwrap();
     crate::name_mac::NameMac::new(key)
+}
+
+/// The records of `bodies`, with the names of the people in place of their
+/// references (ADR-0036): what an auditor reads with the directory of names.
+pub async fn read_records(pool: &sqlx::PgPool, bodies: &[Vec<u8>]) -> Vec<ostena_audit::Record> {
+    let records: Vec<_> = bodies
+        .iter()
+        .map(|b| ostena_audit::Record::decode(b).unwrap())
+        .collect();
+    let mut conn = pool.acquire().await.unwrap();
+    let texts = crate::audit_names::Texts::of(&mut conn, &records)
+        .await
+        .unwrap();
+    records.iter().map(|r| texts.resolve(r)).collect()
 }
 
 /// Whether a record of the audit chain holds `needle` anywhere in its body.

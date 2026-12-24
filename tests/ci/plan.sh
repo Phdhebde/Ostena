@@ -77,8 +77,16 @@ pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
 pr "RDP" true "linux core-db windows-tests rdp-windows vnc-interop" crates/ostena-rdp/src/lib.rs
 pr "two parts" true "linux core-db vnc-interop ssh-interop windows-tests" \
     crates/ostena-rfb/src/lib.rs crates/ostena-ssh/src/lib.rs
-pr "installation guide" true "portal release-linux all-in-one all-in-one-update" docs/guide-installation.md
-pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
+pr "installation guide" true "portal release-linux all-in-one all-in-one-update vault-add backup" docs/guide-installation.md
+pr "guide of the vault" true "portal release-linux vault-add" docs/exploitation/coffre-installation.md tests/packaging/vault-add.sh
+pr "guide of the backups" true "portal release-linux backup" docs/exploitation/sauvegarde.md
+pr "another guide" false "" docs/exploitation/coffre-fort.md
+pr "guide of the pair" true "core-db" docs/exploitation/paire-de-noeuds.md
+pr "signed updates" true "linux core-db windows-tests portal release-linux all-in-one all-in-one-update" crates/ostena-crypto/src/release_key.rs crates/ostena-cli/src/release.rs crates/ostena-cli/src/update.rs crates/ostena-cli/tests/update.rs
+pr "handover of a pair" true "linux core-db windows-tests" crates/ostena-cli/src/update_pair.rs
+pr "signature of the bundle" true "portal release-linux all-in-one all-in-one-update vault-add backup" tests/packaging/sign-bundle.sh
+pr "the backups" true "linux core-db windows-tests portal release-linux backup" crates/ostena-crypto/src/backup.rs crates/ostena-cli/tests/backup.rs
+pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update vault-add backup" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
 pr "a bench" true "linux bench" crates/ostena-ssh/benches/relay.rs tests/bench/paired.rs
 pr "the gate of the benches" true "linux windows-tests bench" xtask/src/bench.rs
 pr "the bench of the portal" true "bench" portal/e2e/bench/latency.spec.ts portal/e2e/bench.config.ts
@@ -88,6 +96,10 @@ pr "offline build" true "offline-build" tests/offline/build.sh
 pr "npm packages" true "portal release-linux portal-e2e offline-build" portal/package-lock.json
 pr "a migration" true "linux core-db portal release-linux all-in-one all-in-one-update" \
     crates/ostena-core/migrations/0040_x.up.sql
+pr "the vault" true "linux core-db" crates/ostena-vault/src/vault.rs crates/ostena-vault/migrations/0002_x.up.sql
+pr "the relay of a pair" true "linux core-db pair-lab" crates/ostena-pair/src/relay.rs
+pr "the witness of a pair" true "linux core-db windows-tests pair-lab" \
+    crates/ostena-cli/src/witness.rs crates/ostena-cli/tests/pair/witness.rs tests/pair/witness-lab.sh
 pr "the CI itself" true all .github/ci-plan.sh
 pr "unknown file" true all something/new.bin
 pr "laboratory only" true "" lab/x.sh
@@ -165,7 +177,7 @@ closed() { # name, jobs
     done
 }
 [ "$(needs_of all-in-one)" = "changes release-linux" ] || fail "needs of ci.yml not read"
-for file in docs/guide-installation.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
+for file in docs/guide-installation.md docs/exploitation/coffre-installation.md docs/exploitation/sauvegarde.md docs/exploitation/paire-de-noeuds.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
     portal/src/App.svelte xtask/src/bundle.rs crates/ostena-core/migrations/1.sql tests/offline/build.sh; do
     git checkout -q --detach "$base"
     head="$(commit "$file")"

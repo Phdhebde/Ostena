@@ -138,7 +138,7 @@ pub fn read_floor(path: &Path) -> Result<Option<u64>, TunnelError> {
 
 /// Replaces `path` atomically: a new file with private rights, synced, then
 /// renamed over the old one.
-fn write_floor(path: &Path, version: u64, write: KeyWriter) -> std::io::Result<()> {
+pub(crate) fn write_floor(path: &Path, version: u64, write: KeyWriter) -> std::io::Result<()> {
     let mut name = path.as_os_str().to_owned();
     name.push(".new");
     let next = PathBuf::from(name);
@@ -518,6 +518,11 @@ pub struct Session {
     /// VNC parameters as the core answered them (ADR-0029): for VNC only,
     /// read as [`crate::control::VncTargetParams`] by the agent.
     pub vnc: Option<serde_json::Value>,
+    /// The secret of the account comes from the vault, never from this
+    /// agent (ADR-0038): the login session is then given.
+    pub vault: bool,
+    /// The grant as signed: what the vault verifies again.
+    pub signed: SignedGrant,
 }
 
 /// A native SSH access, as the agent SSH server authenticated it
@@ -640,6 +645,7 @@ pub struct Gateway {
     rdp: RdpPushes,
     deadlines: broadcast::Sender<SessionDeadline>,
     reports: Option<Arc<ReportQueue>>,
+    holds: Arc<crate::held::Holds>,
     task: JoinHandle<()>,
     queue_task: Option<JoinHandle<()>>,
 }
@@ -648,6 +654,11 @@ impl Gateway {
     /// The link to the core.
     pub fn link(&self) -> &Arc<AgentLink> {
         &self.link
+    }
+
+    /// The browser sessions kept across the connections.
+    pub fn holds(&self) -> &Arc<crate::held::Holds> {
+        &self.holds
     }
 
     /// Starts applying what the core pushes on `link`.
@@ -712,6 +723,7 @@ impl Gateway {
             rdp,
             deadlines,
             reports,
+            holds: Arc::default(),
             task,
             queue_task,
         })
@@ -776,6 +788,26 @@ impl Gateway {
         Ok(answer)
     }
 
+    /// Has the core carry `request` to the vault (ADR-0038, section 6):
+    /// both are messages of `ostena-vault-proto`, that the caller signs and
+    /// opens.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Tunnel`]: no answer, or a core that does not carry.
+    pub async fn carry_to_vault(&self, request: String) -> Result<String, SessionError> {
+        let answer = self
+            .ask(|request_id| AgentMessage::VaultRequest {
+                request_id,
+                request,
+            })
+            .await?;
+        match answer {
+            CoreMessage::VaultAnswer { answer, .. } => Ok(answer),
+            _ => Err(SessionError::Mismatch("type de réponse")),
+        }
+    }
+
     fn refused(code: String, message: String) -> SessionError {
         tracing::warn!(event = "agent.session_refused", code = %code, "{message}");
         SessionError::Core { code, message }
@@ -803,6 +835,7 @@ impl Gateway {
                 login_session,
                 web,
                 vnc,
+                vault,
                 ..
             } => {
                 if !same_protocol(protocol, verified.claims.protocol) {
@@ -847,6 +880,8 @@ impl Gateway {
                         },
                         web,
                         vnc,
+                        vault,
+                        signed: SignedGrant::from_text(grant).map_err(SessionError::Grant)?,
                     },
                     account,
                     target_p256_public,
@@ -1033,17 +1068,25 @@ impl Gateway {
 
     /// Queues the report of the end of session `session_id` if the gateway
     /// has a queue; `false` without one (the caller sends it itself).
+    /// `redirected_to`: the host of the farm it lived on (ADR-0042).
     pub fn queue_closed(
         &self,
         session_id: Uuid,
         reason: &str,
         bytes_to_target: u64,
         bytes_from_target: u64,
+        redirected_to: Option<&str>,
     ) -> bool {
         let Some(queue) = &self.reports else {
             return false;
         };
-        queue.push(session_id, reason, bytes_to_target, bytes_from_target);
+        queue.push(
+            session_id,
+            reason,
+            bytes_to_target,
+            bytes_from_target,
+            redirected_to,
+        );
         true
     }
 
@@ -1058,7 +1101,27 @@ impl Gateway {
         bytes_to_target: u64,
         bytes_from_target: u64,
     ) {
-        if self.queue_closed(session_id, &reason, bytes_to_target, bytes_from_target) {
+        self.report_closed_on(session_id, reason, bytes_to_target, bytes_from_target, None)
+            .await;
+    }
+
+    /// [`Self::report_closed`], for a session the target redirected to the
+    /// host `redirected_to` of its farm (ADR-0042).
+    pub async fn report_closed_on(
+        &self,
+        session_id: Uuid,
+        reason: String,
+        bytes_to_target: u64,
+        bytes_from_target: u64,
+        redirected_to: Option<&str>,
+    ) {
+        if self.queue_closed(
+            session_id,
+            &reason,
+            bytes_to_target,
+            bytes_from_target,
+            redirected_to,
+        ) {
             return;
         }
         let message = AgentMessage::SessionClosed {
@@ -1070,6 +1133,7 @@ impl Gateway {
             closed_at: std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
                 .map_or(0, |d| d.as_secs()),
+            redirected_to: redirected_to.and_then(crate::reports::fit_host),
         };
         if let Err(e) = self.link.send(&message).await {
             tracing::warn!(
@@ -1247,6 +1311,7 @@ async fn dispatch(
             | CoreMessage::RdpListenerCertificate { .. }) => told.rdp.apply(message),
             CoreMessage::SessionParams { request_id, .. }
             | CoreMessage::SshGrant { request_id, .. }
+            | CoreMessage::VaultAnswer { request_id, .. }
             | CoreMessage::SessionRefused { request_id, .. } => {
                 let waiter = pending.lock().ok().and_then(|mut p| p.remove(&request_id));
                 if let Some(waiter) = waiter {

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM approval_requirement\n         WHERE resource_id IS NOT DISTINCT FROM $1::text::uuid\n           AND account_group_id IS NOT DISTINCT FROM $2::text::uuid\n         RETURNING approvals, ticket_required",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "approvals",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "approval_requirement",
+            "name": "approvals"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "ticket_required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "approval_requirement",
+            "name": "ticket_required"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "1729f71738637c8840efb40a29b69844fd07d3c5bca5ce5694143be07d77d088"
+}

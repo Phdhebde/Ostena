@@ -28,6 +28,9 @@ members = [
     "crates/ostena-authn",
     "crates/ostena-radius",
     "crates/ostena-core",
+    "crates/ostena-vault",
+    "crates/ostena-vault-proto",
+    "crates/ostena-pair",
     "crates/ostena-cli",
     "xtask",
 ]
@@ -53,6 +56,7 @@ ostena-grant = { path = "crates/ostena-grant" }
 ostena-kerberos = { path = "crates/ostena-kerberos" }
 ostena-radius = { path = "crates/ostena-radius" }
 ostena-ldap = { path = "crates/ostena-ldap" }
+ostena-pair = { path = "crates/ostena-pair" }
 ostena-platform = { path = "crates/ostena-platform" }
 ostena-policy = { path = "crates/ostena-policy" }
 ostena-rdp = { path = "crates/ostena-rdp" }
@@ -65,6 +69,8 @@ ostena-session = { path = "crates/ostena-session" }
 ostena-ssh = { path = "crates/ostena-ssh" }
 ostena-tsgu = { path = "crates/ostena-tsgu" }
 ostena-tunnel = { path = "crates/ostena-tunnel" }
+ostena-vault = { path = "crates/ostena-vault" }
+ostena-vault-proto = { path = "crates/ostena-vault-proto" }
 ostena-webproxy = { path = "crates/ostena-webproxy" }
 ostena-ws = { path = "crates/ostena-ws" }
 
@@ -107,7 +113,8 @@ russh = { version = "=0.65.1", default-features = false, features = ["aws-lc-rs"
 # own. Review: ssh-key 0.7 stable, a RustSec advisory, or the end of M1 at
 # the latest (ADR-0009).
 ssh-key = { version = "=0.7.0-rc.11", default-features = false }
-# PostgreSQL of the core (ADR-0011), in ostena-core only. Exact version. No TLS
+# PostgreSQL of the core (ADR-0011) and of the vault (ADR-0038), in
+# ostena-core and ostena-vault only. Exact version. No TLS
 # (tls-none): its root store adds the public roots to ours; production goes
 # through the Unix socket with peer authentication. Its SCRAM and MD5 code
 # brings RustCrypto: an exception confined to sqlx-postgres (ADR-0009).

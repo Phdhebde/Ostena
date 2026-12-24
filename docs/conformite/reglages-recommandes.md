@@ -11,7 +11,7 @@
 | Chiffrement des enregistrements | `core.ssh.recording_key` | **refus de démarrer sans** (`CFG-P035`) | credential systemd lié au TPM, copie de séquestre |
 | Chiffrement des volumes | LUKS2 sur `/var/lib/ostena` et PostgreSQL | consigne, non vérifiée par le core | obligatoire |
 | Information | `[core.notice]` | texte modèle, avertissement `CFG-W001` | personnalisé, sans blanc |
-| Export SIEM | `core.audit.siem_pseudonym_key` | absent : noms en clair vers le SIEM | réglé dès qu'un `[[audit.outputs]]` existe |
+| Export SIEM | `core.audit.siem_pseudonym_key`, `core.audit.siem_names` | aucun nom vers le SIEM, références seules | garder le défaut ; la clé si le SIEM doit corréler par adresse ou par compte ; `siem_names` seulement si justifié au registre |
 | Rejeu de la session d'autrui | motif `reason` (10 à 256 caractères) | **toujours exigé** (`WEB-E013`) | revue périodique des `recording.viewed` |
 | Droit d'accès | `ostena audit user-export` | rôle `audit` seulement | procédure de réponse écrite |
 | Séparation des rôles | `core.admin.allow_role_cumulation` | `false` | laisser `false` |
@@ -23,7 +23,7 @@
 ```toml
 [core.retention]
 recordings_days = 180   # transcripts et enregistrements, après leur scellement (1 à 1095)
-sessions_days = 365     # sessions d'accès, grants, connexions, demandes d'accès (1 à 1095)
+sessions_days = 365     # sessions d'accès, grants, connexions, demandes d'accès, historique des droits (1 à 1095)
 audit_days = 365        # chaîne d'audit (30 à 3650, au moins les deux précédentes)
 accounts_days = 365     # comptes, après leur désactivation (1 à 3650)
 ```
@@ -47,7 +47,7 @@ sudo -u ostena_admin ostena core audit epoch retire 3 --export /var/lib/ostena/e
 
 - Le core journalise `audit.epoch_retirement_due` tant qu'une époque attend : planifiez une minuterie systemd (export par le service, retrait par le propriétaire).
 - Le retrait est refusé (`CORE-E012`) si l'époque nomme une session gelée, si elle n'est pas la plus ancienne, ou si l'export diffère de la base.
-- L'export retiré devient la seule copie : fixez sa durée de conservation hors du bastion et effacez-le à son terme ([conservation hors produit](conservation-hors-produit.md)). C'est aussi par les époques que les noms en clair de la chaîne disparaissent (en attendant les pseudonymes de la chaîne, R9).
+- L'export retiré devient la seule copie : fixez sa durée de conservation hors du bastion et effacez-le à son terme ([conservation hors produit](conservation-hors-produit.md)). C'est aussi par les époques que les noms en clair de la chaîne disparaissent écrits avant la migration 45 (les suivants n'en portent plus, [ADR-0036](../adr/0036-pseudonymes-de-la-chaine-d-audit.md)).
 - Procédure complète : [vérification de l'audit](../exploitation/audit-verification.md#époques-de-la-chaîne).
 
 ## 3. Chiffrement (R5)
@@ -59,7 +59,7 @@ sudo -u ostena_admin ostena core audit epoch retire 3 --export /var/lib/ostena/e
 
 ## 4. Pseudonymisation de l'export SIEM (R8b)
 
-Dès qu'un collecteur `[[audit.outputs]]` est configuré, réglez :
+Sans réglage, les collecteurs de `[[audit.outputs]]` ne reçoivent aucun nom : l'UUID des personnes et des références que seul le bastion ouvre ([ADR-0036](../adr/0036-pseudonymes-de-la-chaine-d-audit.md)). Une adresse partagée par deux personnes y a deux références. Pour corréler par adresse, par compte ou par nom sans les envoyer, réglez :
 
 ```toml
 [core.audit]
@@ -71,7 +71,11 @@ sudo ostena ca key new-mac --out siem-pseudonym.key
 sudo systemd-creds encrypt --with-key=tpm2 --name=siem-pseudonym.key siem-pseudonym.key /etc/ostena/ca/siem-pseudonym.key.cred
 ```
 
-Les collecteurs reçoivent alors `ps-` suivi de 32 chiffres hexadécimaux à la place des champs `name`, `display_name`, `directory_dn`, `principal`, `account`, `reason`, de l'adresse de `client_addr` et `peer_addr` (port retiré) et de l'acteur d'un administrateur ou d'un pair (`ostena_audit::siem::PSEUDONYMIZED_TEXT`, `PSEUDONYMIZED_ADDRESS`). La clé est distincte de la clé des commandes (`CFG-V016`) et ne quitte pas le core. La chaîne elle-même ne change pas. Ce qui reste et ce que cela implique pour le SIEM : [conservation hors produit](conservation-hors-produit.md#export-siem).
+Les collecteurs reçoivent alors, en plus, `ps-` suivi de 32 chiffres hexadécimaux pour les champs `name`, `display_name`, `directory_dn`, `principal`, `account`, `reason`, l'adresse de `client_addr`, `peer_addr` et `source` (port retiré) et l'acteur d'un administrateur ou d'un pair (`ostena_audit::siem::PSEUDONYMIZED_TEXT`, `PSEUDONYMIZED_ADDRESS`). La clé est distincte de la clé des commandes (`CFG-V016`) et ne quitte pas le core. La chaîne elle-même ne change pas.
+
+`siem_names = true` envoie les noms **en clair** à la place des pseudonymes. Le core le journalise à chaque démarrage (`audit.siem_names`) ; les deux réglages ensemble sont refusés (`CFG-V012`). Un nom reçu par le SIEM y reste après l'effacement du compte.
+
+Ce qui reste et ce que cela implique pour le SIEM : [conservation hors produit](conservation-hors-produit.md#export-siem).
 
 ## 5. Motif de rejeu (R8a)
 
@@ -120,4 +124,4 @@ Motif de 10 à 256 caractères, écrit dans la chaîne (`retention.hold_added`, 
 2. **Rien d'autre à faire** : `accounts_days` jours après, la purge efface le compte (`user.erased`).
 3. **Sur demande d'effacement** (art. 17), sans attendre l'échéance, lancez `ostena core user erase <nom> --reason "<motif>"` ([commande complète](../exploitation/core-installation.md#effacement-des-comptes)). Notez le motif et la date dans votre registre : le bastion n'en garde que l'empreinte.
 
-L'effacement est refusé pour un compte actif, un compte lié à une session gelée, ou un compte que sa source présente encore : retirez-le d'abord de l'annuaire. Ce qui reste ensuite, dont le nom dans la chaîne d'audit, est décrit dans les [limites connues](inventaire-des-donnees.md#limites-connues).
+L'effacement est refusé pour un compte actif, un compte lié à une session gelée, ou un compte que sa source présente encore : retirez-le d'abord de l'annuaire. Les noms de la personne derrière la chaîne d'audit partent avec le compte ; effacez-la aussi des répertoires des noms gardés à part ([comment](conservation-hors-produit.md#exports-de-la-chaîne-et-époques-retirées)). Ce qui reste ensuite est décrit dans les [limites connues](inventaire-des-donnees.md#limites-connues).

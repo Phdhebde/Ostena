@@ -229,6 +229,14 @@ signing_key = { credential = "audit.key" }
 # tolerated in development, refused in production (CFG-P024).
 worm = "disabled"
 
+# The ticket numbers of the access requests (ADR-0039).
+[core.approval]
+ticket_formats = ["INC#{7}"]
+
+# Emergency accesses, under the rules that allow one (ADR-0039).
+[core.approval.emergency]
+max_secs = 3600
+
 [core.retention]   # durées de conservation (ADR-0033), obligatoires en production
 recordings_days = 180
 audit_days = 365
@@ -264,10 +272,15 @@ for project in chromium firefox; do
   # request and its approver; 17: VNC desktop; 18: web application; 19:
   # auditor who replays the session of another user; 20: administrator who
   # names a destination; 21: grant for the native RDP client; 22: keyboard
-  # of the RDP desktops
+  # of the RDP desktops; 23 to 25: access request that needs two approvals,
+  # and its approvers; 26 to 28: review of the rights, its administrator,
+  # its reviewer and the person reviewed; 29 and 30: emergency access and
+  # its reviewer; 31 to 33: password of the vault asked for, its approver,
+  # the administrator who follows the vault
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
-  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts).
-  for slot in $(seq 1 22); do
+  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
+  # review.spec.ts, emergency.spec.ts, vault.spec.ts).
+  for slot in $(seq 1 33); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -290,6 +303,17 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-20" admin > /dev/null
   # The approver of the access requests (ADR-0031, § 8).
   core user role-grant "e2e-$project-16" policy > /dev/null
+  core user role-grant "e2e-$project-24" policy > /dev/null
+  core user role-grant "e2e-$project-25" policy > /dev/null
+  # The review of the rights (ADR-0040, section 10): named in the campaign,
+  # so that the other holders of the role policy see nothing of it.
+  core user role-grant "e2e-$project-26" admin > /dev/null
+  core user role-grant "e2e-$project-27" policy > /dev/null
+  # The review of the emergency accesses (ADR-0039, section 11).
+  core user role-grant "e2e-$project-30" policy > /dev/null
+  # The passwords of the vault (ADR-0038, section 13).
+  core user role-grant "e2e-$project-32" policy > /dev/null
+  core user role-grant "e2e-$project-33" admin > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -423,6 +447,18 @@ EOF
         --days 1 --max-session-mins 30 > /dev/null
     done
   done
+  # Two rights to review for each browser, in a group of their own.
+  for project in chromium firefox; do
+    core account add --resource win-e2e "revue-$project" > /dev/null
+    core account-group create "revue-$project" > /dev/null
+    core account-group add "revue-$project" "revue-$project@win-e2e" > /dev/null
+    for protocol in rdp ssh; do
+      core rule create --user "e2e-$project-28" --account-group "revue-$project" \
+        --protocol "$protocol" --days 30 --max-session-mins 30 > /dev/null
+    done
+  done
+  # Asked for, it needs two approvals and a ticket (ADR-0039).
+  core approval require --resource win-e2e --approvals 2 --ticket > /dev/null
   # A window closed now (an hour, six hours from now, UTC): the access is
   # listed, refused, and asked for (approval.spec.ts).
   closed_from="$(date -u -d '+6 hours' +%H)"
@@ -431,6 +467,9 @@ EOF
   for project in chromium firefox; do
     core rule create --user "e2e-$project-15" --account "$target_user@srv-e2e" --protocol ssh \
       --days 1 --max-session-mins 30 --schedule e2e-closed > /dev/null
+    # The same, that opens at once in an emergency (emergency.spec.ts).
+    core rule create --user "e2e-$project-29" --account "$target_user@srv-e2e" --protocol ssh \
+      --days 1 --max-session-mins 30 --schedule e2e-closed --emergency-mins 30 > /dev/null
   done
   ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)

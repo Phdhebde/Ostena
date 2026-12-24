@@ -965,6 +965,10 @@ pub fn fuzz(data: &[u8]) {
     }
     super::portal::fuzz(data);
     super::approval::fuzz(data);
+    super::emergency::fuzz(data);
+    super::checkout::fuzz(data);
+    crate::ticket::fuzz_answer(data);
+    super::review::fuzz(data);
 }
 
 #[cfg(test)]

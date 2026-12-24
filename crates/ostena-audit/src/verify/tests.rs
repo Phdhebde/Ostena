@@ -575,6 +575,37 @@ fn sealed(session: u8) -> Event {
     .bool(crate::field::COMPLETE, true)
 }
 
+/// A sealed vault has no key to sign with (ADR-0038, section 9): the head
+/// that covers its sealing may be followed late, not one that covers
+/// something else; and the age of the last head is told all the same.
+#[test]
+fn a_sealed_vault_signs_nothing_meanwhile() {
+    let late = 1000 * u64::from(HEARTBEAT + 61);
+    for (kind, expected) in [
+        (EventKind::VaultSealed, &[][..]),
+        (EventKind::VaultStopped, &[]),
+        (EventKind::VaultUnsealed, &["AUD-W003"]),
+    ] {
+        let mut chain = Chain::new();
+        let event = Event::new(kind, Outcome::Success, ActorKind::Core, "vault");
+        let mut items = vec![chain.record(), chain.event(event), chain.head()];
+        chain.time_ms += late;
+        // The start, unsigned, does not change it.
+        items.push(chain.record());
+        items.push(chain.head());
+        let report = chain.verify(&items, 1, Options::default());
+        assert_eq!(codes(&report), expected, "{kind:?}");
+        // The head before the sealing is held to its heartbeat.
+        chain.time_ms += late;
+        items.push(chain.head());
+        let report = chain.verify(&items, 1, Options::default());
+        assert!(report.has("AUD-W003"), "{kind:?}");
+        let export = chain.export(&items[..3], 1, chain.time_ms);
+        let report = verify_export(export.as_slice(), chain.keys(), Options::default()).unwrap();
+        assert_eq!(codes(&report), ["AUD-W004"], "{kind:?}");
+    }
+}
+
 /// A malformed seal, or a second seal for one session, is an error; the
 /// sessions opened and the seals are collected for the transcript check.
 #[test]
@@ -611,6 +642,75 @@ fn transcript_seals_are_well_formed_and_unique() {
     assert_eq!(report.ssh_sessions.len(), 1);
     assert_eq!(report.ssh_sessions[0].session, [1; 16]);
     assert!(report.export_time_ms.is_some());
+}
+
+/// ADR-0041: the segments of a recording follow one another, the last one
+/// says so, and nothing comes after it.
+#[test]
+fn the_seals_of_segments_follow_one_another() {
+    let made = |session: u8, n: u64, format: &str, (complete, last): (bool, bool)| {
+        Event::new(
+            EventKind::TranscriptSealed,
+            Outcome::Success,
+            ActorKind::Agent,
+            "agent",
+        )
+        .uuid(crate::field::ACCESS_SESSION, [session; 16])
+        .bytes(crate::field::SHA256, [0; 32])
+        .u64(crate::field::SIZE, 3)
+        .bool(crate::field::COMPLETE, complete)
+        .text(crate::field::FORMAT, format)
+        .u64(crate::field::SEGMENT, n)
+        .bool(crate::field::FINAL, last)
+    };
+    let segment = |session, n, last| made(session, n, "asciicast-segment", (last, last));
+    let refused = |events: Vec<Event>| {
+        let mut chain = Chain::new();
+        let mut items: Vec<_> = events.into_iter().map(|e| chain.event(e)).collect();
+        items.push(chain.head());
+        let report = chain.verify(&items, 1, Options::default());
+        let codes = codes(&report);
+        assert!(codes.iter().all(|c| *c == "AUD-E020"), "{codes:?}");
+        (codes.len(), report.transcripts.len())
+    };
+    let three = || {
+        vec![
+            segment(1, 1, false),
+            segment(1, 2, false),
+            segment(1, 3, true),
+        ]
+    };
+    assert_eq!(refused(three()), (0, 3));
+    // Two recordings at once.
+    let mut both = three();
+    both.insert(1, segment(2, 1, false));
+    both.push(segment(2, 2, true));
+    assert_eq!(refused(both), (0, 5));
+    // One twice, one missing, the first one missing, one after the last.
+    let mut twice = three();
+    twice.insert(1, segment(1, 1, false));
+    assert_eq!(refused(twice), (1, 3));
+    let mut gap = three();
+    gap.remove(1);
+    assert_eq!(refused(gap), (1, 1));
+    assert_eq!(refused(three().split_off(1)), (2, 0));
+    let mut more = three();
+    more.push(segment(1, 4, true));
+    assert_eq!(refused(more), (1, 3));
+    // A whole recording is no segment, nor has it any after it.
+    assert_eq!(refused(vec![sealed(1), segment(1, 2, true)]), (1, 1));
+    for bad in [
+        segment(1, 0, true),
+        segment(1, 70_000, true),
+        made(1, 1, "mkv-parts", (true, true)),
+        made(1, 1, "mkv", (true, true)),
+        sealed(1).u64(crate::field::SEGMENT, 1),
+        sealed(1).bool(crate::field::FINAL, true),
+        // Complete, and yet to be continued.
+        made(1, 1, "mkv-segment", (true, false)),
+    ] {
+        assert_eq!(refused(vec![bad]), (1, 0));
+    }
 }
 
 /// Time-stamps of heads: verified against the trusted authority when one

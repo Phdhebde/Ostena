@@ -200,11 +200,28 @@ pub enum Code {
     /// Agent: invalid `[agent.rd_gateway]` (address, name, bound, no
     /// `[agent.rdp]`, address of another native listener).
     AgentRdGateway,
+    /// Vault: invalid `[vault]` (socket directory, bound; ADR-0038).
+    Vault,
+    /// Vault: `[vault]` with `[core]` or `[agent]`, so on the machine of
+    /// another role (ADR-0038).
+    VaultWithAnotherRole,
+    /// Core: invalid `[pair]` (node name, address, fingerprint, bound,
+    /// socket directory, no `[core]`; ADR-0041).
+    Pair,
+    /// Core: private key of the relay between two nodes read in clear from
+    /// a file instead of an encrypted systemd credential (ADR-0041).
+    PairKeyInFile,
+    /// Core: invalid `[core.scim]` (address, URL, bound, no federated
+    /// source; ADR-0040).
+    CoreScim,
+    /// Core: emergency accesses without a collector to alert, or without
+    /// recordings (ADR-0039).
+    EmergencyUnwatched,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 65] = [
+    pub const ALL: [Self; 71] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -270,6 +287,12 @@ impl Code {
         Self::RdpFilesUnsigned,
         Self::RdpFilesRsa,
         Self::AgentRdGateway,
+        Self::Vault,
+        Self::VaultWithAnotherRole,
+        Self::Pair,
+        Self::PairKeyInFile,
+        Self::CoreScim,
+        Self::EmergencyUnwatched,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -340,6 +363,14 @@ impl Code {
             Self::RdpFilesUnsigned => "CFG-P032",
             Self::RdpFilesRsa => "CFG-P033",
             Self::AgentRdGateway => "CFG-V027",
+            Self::Vault => "CFG-V028",
+            Self::VaultWithAnotherRole => "CFG-P037",
+            Self::Pair => "CFG-V029",
+            // `CFG-P038` is set aside for the vault (ADR-0038, unsealing
+            // by the TPM).
+            Self::PairKeyInFile => "CFG-P039",
+            Self::CoreScim => "CFG-V030",
+            Self::EmergencyUnwatched => "CFG-P040",
         }
     }
 
@@ -381,6 +412,9 @@ impl Code {
                 | Self::RecordingsInClear
                 | Self::RdpFilesUnsigned
                 | Self::RdpFilesRsa
+                | Self::VaultWithAnotherRole
+                | Self::PairKeyInFile
+                | Self::EmergencyUnwatched
         )
     }
 }
@@ -462,6 +496,24 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
         if let Some(notice) = &core.notice {
             super::notice::rules(notice, &mut out);
         }
+        if let Some(vault) = &core.vault {
+            super::vault::core_consistency(vault, &mut out);
+        }
+    }
+    if let Some(vault) = &config.vault {
+        super::vault::consistency(vault, &mut out);
+    }
+    if let Some(pair) = &config.pair {
+        super::pair::consistency(pair, config.core.as_ref(), &mut out);
+    }
+    if let Some(witness) = &config.witness {
+        let other = [
+            ("core", config.core.is_some()),
+            ("agent", config.agent.is_some()),
+            ("vault", config.vault.is_some()),
+        ];
+        let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
+        super::pair::witness_consistency(witness, other, &mut out);
     }
     let rdp = &config.rdp;
 
@@ -544,6 +596,17 @@ pub(crate) fn weakenings(config: &Config, now: u64) -> Vec<Violation> {
     }
     if let Some(core) = &config.core {
         super::core::weakenings(core, now, &mut out);
+    }
+    super::emergency::weakenings(config, &mut out);
+    if let Some(vault) = &config.vault {
+        let other_role = config.agent.is_some() || config.core.is_some();
+        super::vault::weakenings(vault, other_role, &mut out);
+    }
+    if let Some(pair) = &config.pair {
+        super::pair::weakenings("pair.private_key", &pair.private_key, &mut out);
+    }
+    if let Some(witness) = &config.witness {
+        super::pair::weakenings("witness.private_key", &witness.private_key, &mut out);
     }
 
     if config.ssh.host_key_verification != HostKeyVerification::Strict {
@@ -712,6 +775,9 @@ pub(crate) fn tolerated(config: &Config, now: u64) -> Vec<Violation> {
     }
     if let Some(core) = &config.core {
         super::core::tolerated(core, now, &mut out);
+    }
+    if let Some(vault) = &config.vault {
+        super::vault::tolerated(vault, &mut out);
     }
     out
 }

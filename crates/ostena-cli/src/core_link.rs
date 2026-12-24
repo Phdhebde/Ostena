@@ -14,6 +14,7 @@ use ostena_scope::{InfrastructureSpec, LocalAddresses, SharedLocalAddresses, Sys
 use ostena_tunnel::gateway::{Gateway, GatewayParams, GatewayState};
 use ostena_tunnel::link::{AgentLink, Backoff, LinkParams, SystemClock};
 use ostena_tunnel::reports::ReportQueue;
+use ostena_tunnel::term::{self, KnownTerm};
 use ostena_tunnel::{Hello, Limits, TransportMode, Uuid};
 
 /// How often the component names are resolved again.
@@ -44,7 +45,7 @@ pub(crate) async fn resolve_infrastructure(
     agent: &AgentConfig,
     mode: Mode,
 ) -> Result<Infrastructure, String> {
-    match infrastructure::resolve(&agent.infrastructure, &resolver()).await {
+    match infrastructure::resolve(&agent.components(), &resolver()).await {
         Ok(specs) => Ok(Arc::new(Mutex::new(specs))),
         Err(e) if mode == Mode::Production => Err(refused(&e)),
         Err(e) => {
@@ -65,7 +66,7 @@ pub(crate) fn refresh_infrastructure(
     agent: &AgentConfig,
     current: Infrastructure,
 ) -> tokio::task::JoinHandle<()> {
-    let endpoints = agent.infrastructure.clone();
+    let endpoints = agent.components();
     tokio::spawn(async move {
         loop {
             tokio::time::sleep(INFRASTRUCTURE_REFRESH).await;
@@ -115,12 +116,17 @@ fn check_renewable(agent: &AgentConfig) {
 }
 
 /// Starts the link to the core, or explains why it cannot start (no core CA
-/// configured, unreadable CA, invalid group).
+/// configured, unreadable CA, invalid group). `known_term` refuses a core
+/// of a lower term.
 ///
 /// # Errors
 ///
 /// Why the link is not started.
-pub(crate) fn start(agent: &AgentConfig, config_fingerprint: &str) -> Result<AgentLink, String> {
+pub(crate) fn start(
+    agent: &AgentConfig,
+    config_fingerprint: &str,
+    known_term: Arc<KnownTerm>,
+) -> Result<AgentLink, String> {
     let ca = agent
         .tls_core_ca
         .as_ref()
@@ -130,7 +136,8 @@ pub(crate) fn start(agent: &AgentConfig, config_fingerprint: &str) -> Result<Age
     let gateway_group = Uuid::parse(&agent.gateway_group).ok_or("agent.gateway_group invalide")?;
     check_renewable(agent);
     Ok(AgentLink::spawn(LinkParams {
-        core_address: agent.core_address.clone(),
+        core_addresses: agent.cores().to_vec(),
+        known_term,
         certificate: agent.tls_certificate.clone(),
         private_key: agent.tls_private_key.clone(),
         root,
@@ -153,12 +160,36 @@ pub(crate) fn start(agent: &AgentConfig, config_fingerprint: &str) -> Result<Age
     }))
 }
 
-/// The state file of the key set version, next to the replay journal.
-pub(crate) fn keyset_state(agent: &AgentConfig) -> PathBuf {
+/// A file of the state directory, where the replay journal is.
+fn state_file(agent: &AgentConfig, name: &str) -> PathBuf {
     agent
         .replay_journal
         .parent()
-        .map_or_else(|| PathBuf::from(KEYSET_STATE), |d| d.join(KEYSET_STATE))
+        .map_or_else(|| PathBuf::from(name), |d| d.join(name))
+}
+
+/// The state file of the key set version, next to the replay journal.
+pub(crate) fn keyset_state(agent: &AgentConfig) -> PathBuf {
+    state_file(agent, KEYSET_STATE)
+}
+
+/// The file of the highest core term seen (ADR-0041), next to it.
+pub(crate) fn core_term_state(agent: &AgentConfig) -> PathBuf {
+    state_file(agent, term::FILE_NAME)
+}
+
+/// Reads the highest core term seen.
+///
+/// # Errors
+///
+/// The file exists but cannot be read: a former core could no longer be
+/// refused, the agent must not start.
+pub(crate) fn known_term(agent: &AgentConfig) -> Result<Arc<KnownTerm>, String> {
+    KnownTerm::open(core_term_state(agent), |path, bytes| {
+        private_file::create(path, bytes, Reader::CurrentProcess)
+    })
+    .map(Arc::new)
+    .map_err(|e| e.to_string())
 }
 
 const KEYSET_STATE: &str = "keyset.version";
@@ -234,6 +265,21 @@ mod tests {
         assert!(refused.unwrap_err().starts_with("[CFG-P010]"));
         let accepted = block_on(resolve_infrastructure(&unresolved, Mode::Development)).unwrap();
         assert!(accepted.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn every_core_of_the_list_is_protected() {
+        let mut both = agent("\"10.0.0.5\"");
+        both.core_address = None;
+        both.core_addresses = Some(vec!["10.0.0.5:8443".into(), "10.0.0.6:8443".into()]);
+        let specs = block_on(resolve_infrastructure(&both, Mode::Production)).unwrap();
+        let networks: Vec<String> = specs
+            .lock()
+            .unwrap()
+            .iter()
+            .flat_map(|s| s.networks.clone())
+            .collect();
+        assert!(networks.contains(&"10.0.0.6".to_owned()), "{networks:?}");
     }
 
     #[test]

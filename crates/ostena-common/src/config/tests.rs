@@ -149,7 +149,8 @@ fn codes_are_stable_and_unique() {
         "CFG-P022", "CFG-P024", "CFG-V021", "CFG-P023", "CFG-P025", "CFG-P026", "CFG-P027",
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
-        "CFG-P033", "CFG-V027",
+        "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039", "CFG-V030",
+        "CFG-P040",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -605,6 +606,9 @@ fn config() -> impl Strategy<Value = Config> {
                 audit: AuditConfig { outputs: audit },
                 agent: None,
                 core: None,
+                vault: None,
+                pair: None,
+                witness: None,
             },
         )
 }
@@ -826,6 +830,85 @@ fn v007_core_address() {
     }
 }
 
+/// `core_address`, or a list; never both, nor a core without enrolment.
+#[test]
+fn v007_core_addresses() {
+    const ONE: &str = "core_address = \"core.corp.example:8443\"\n";
+    let with = |text: &str| agent_with(ONE, text);
+    let list = "core_addresses = [\"a.corp.example:8443\", \"[2001:db8::2]:9443\"]\n";
+    let c = with(list);
+    assert_eq!(agent_codes(&c), vec![]);
+    let agent = c.agent.unwrap();
+    assert_eq!(agent.cores(), ["a.corp.example:8443", "[2001:db8::2]:9443"]);
+    assert_eq!(
+        agent.enrollments(),
+        ["a.corp.example:8444", "[2001:db8::2]:8444"]
+    );
+    // Both nodes are protected, declared or not.
+    let added = agent.components().pop().unwrap();
+    assert_eq!(added.role, scope::InfrastructureRole::Core);
+    assert_eq!(added.addresses, ["a.corp.example", "2001:db8::2"]);
+    let single = parse(AGENT).agent.unwrap();
+    assert_eq!(single.components(), single.infrastructure);
+
+    let both = format!("{list}enrollment_addresses = [\"a.corp.example:1\", \"b:2\"]\n");
+    let agent = with(&both).agent.unwrap();
+    assert_eq!(agent.enrollments(), ["a.corp.example:1", "b:2"]);
+
+    for bad in [
+        String::new(),
+        "core_addresses = []\n".into(),
+        "core_addresses = [\"a:1\", \"b:1\", \"c:1\", \"d:1\", \"e:1\"]\n".into(),
+        "core_addresses = [\"a:1\", \"b\"]\n".into(),
+        "core_addresses = [\"a:1\", \"A:1\"]\n".into(),
+        format!("{ONE}{list}"),
+        format!("{list}enrollment_address = \"a:1\"\n"),
+        format!("{list}enrollment_addresses = [\"a:1\"]\n"),
+        format!("{ONE}enrollment_address = \"a:1\"\nenrollment_addresses = [\"a:1\"]\n"),
+    ] {
+        assert_eq!(
+            agent_codes(&with(&bad)),
+            vec![Code::AgentCoreAddress],
+            "{bad}"
+        );
+    }
+}
+
+proptest! {
+    /// Any list is accepted or refused with its code, never a panic; one
+    /// accepted has an enrolment address and a protected host per core.
+    #[test]
+    fn core_address_lists(
+        addresses in proptest::collection::vec(
+            prop_oneof![
+                "[a-c]{1,3}(\\.[a-c]{1,3})?:[0-9]{1,5}",
+                "\\[[0-9a-f:]{2,9}\\]:[0-9]{1,4}",
+                "\\PC{0,12}",
+            ],
+            0..6,
+        ),
+    ) {
+        let mut c = parse(AGENT);
+        let agent = c.agent.as_mut().unwrap();
+        agent.core_address = None;
+        agent.core_addresses = Some(addresses.clone());
+        let codes = agent_codes(&c);
+        prop_assert!(codes.iter().all(|c| *c == Code::AgentCoreAddress));
+        if codes.is_empty() {
+            let agent = c.agent.unwrap();
+            prop_assert!((1..=4).contains(&addresses.len()));
+            prop_assert_eq!(agent.cores(), addresses.as_slice());
+            prop_assert_eq!(agent.enrollments().len(), addresses.len());
+            for address in agent.enrollments() {
+                prop_assert!(parse_host_port(&address).is_some(), "{}", address);
+            }
+            let hosts = agent.components().pop().unwrap().addresses;
+            prop_assert_eq!(hosts.len(), addresses.len());
+            prop_assert!(hosts.iter().all(|h| !h.is_empty() && !h.contains(['[', ']'])));
+        }
+    }
+}
+
 #[test]
 fn v003_v008_paths() {
     let c = agent_with("/etc/ostena/agent.key", "agent.key");
@@ -895,6 +978,8 @@ fn sessions_section_has_safe_defaults_and_bounds() {
         ("idle_timeout_secs", 86_401, 86_400),
         ("end_warning_secs", 301, 300),
         ("end_warning_secs", 1_000_000, 0),
+        ("desktop_grace_secs", 301, 300),
+        ("desktop_grace_secs", 1_000_000, 0),
     ] {
         let c = parse(&format!("{AGENT}\n[agent.sessions]\n{field} = {bad}\n"));
         assert_eq!(
@@ -1184,13 +1269,13 @@ fn v011_control_endpoint() {
 fn enrollment_address_defaults_to_the_core_host_on_8444() {
     let c = parse(AGENT);
     let a = c.agent.as_ref().unwrap();
-    let host = a.core_address.rsplit_once(':').unwrap().0;
-    assert_eq!(a.enrollment_address(), format!("{host}:8444"));
+    let host = a.cores()[0].rsplit_once(':').unwrap().0;
+    assert_eq!(a.enrollments(), [format!("{host}:8444")]);
     let c = agent_with(
         "[agent]\n",
         "[agent]\nenrollment_address = \"[2001:db8::1]:9000\"\n",
     );
-    assert_eq!(c.agent.unwrap().enrollment_address(), "[2001:db8::1]:9000");
+    assert_eq!(c.agent.unwrap().enrollments(), ["[2001:db8::1]:9000"]);
 }
 
 #[test]
@@ -1281,6 +1366,19 @@ fn core_siem_pseudonym_key() {
         core.audit.siem_pseudonym_key,
         Some(KeySource::Credential("siem-pseudonym.key".into()))
     );
+    assert!(!core.audit.siem_names);
+    // The names in clear are a choice of the site, not both (ADR-0036).
+    let names = CORE.replace(
+        "audit = { signing_key = { credential = \"audit.key\" } }",
+        "audit = { signing_key = { credential = \"audit.key\" }, siem_names = true }",
+    );
+    assert_eq!(production_codes(&parse(&names)), Vec::new());
+    assert!(parse(&names).core.unwrap().audit.siem_names);
+    let both = names.replace(
+        "siem_names = true",
+        "siem_names = true, siem_pseudonym_key = { credential = \"k\" }",
+    );
+    assert_eq!(core_codes(&parse(&both)), vec![Code::CoreBounds]);
     // A private key like the others: its file is checked, tolerated in
     // clear as they are.
     assert!(
@@ -3036,6 +3134,123 @@ fn core_approval_ttl_is_bounded() {
     );
 }
 
+#[test]
+fn core_approval_ticket_formats_are_checked() {
+    let audit = "audit = { signing_key = { credential = \"audit.key\" } }";
+    assert_eq!(parse(CORE).core.unwrap().approval.ticket_formats.len(), 0);
+    let nine = ["\"INC#\""; 9].join(", ");
+    for (formats, ok) in [
+        ("", true),
+        ("\"INC#{7}\", \"CHG-#{1,8}\"", true),
+        ("\"INC[0-9]+\"", false),
+        ("\"INC#{7}\", \"\"", false),
+        ("\"TOUJOURS\"", false),
+        (nine.as_str(), false),
+    ] {
+        let c = parse(&core_audit(&format!(
+            "{audit}\napproval = {{ ticket_formats = [{formats}] }}"
+        )));
+        let expected = if ok { vec![] } else { vec![Code::CoreBounds] };
+        assert_eq!(core_codes(&c), expected, "{formats}");
+    }
+}
+
+// ------------------------------------------- [core.approval.emergency], webhook
+
+const EMERGENCY_WEB: &str =
+    "[core.web]\nlisten = \"0.0.0.0:443\"\norigin = \"https://bastion.example\"\n";
+
+#[test]
+fn v012_emergency_bounds() {
+    use super::CoreEmergencyConfig;
+    assert!(parse(CORE).core.unwrap().approval.emergency.is_none());
+    let bounds = |c: &Config| core_codes(c).contains(&Code::CoreBounds);
+    let with = |fields: &str| {
+        core_with(&format!(
+            "[core.approval.emergency]\n{fields}\n{EMERGENCY_WEB}"
+        ))
+    };
+    let c = with("");
+    assert!(!bounds(&c), "{:?}", c.validate());
+    assert_eq!(
+        c.core.unwrap().approval.emergency,
+        Some(CoreEmergencyConfig::default())
+    );
+    assert!(!bounds(&with(
+        "max_secs = 14400\nper_person_per_day = 10\ntotal_per_day = 100\nreview_hours = 168"
+    )));
+    for bad in [
+        "max_secs = 299",
+        "max_secs = 14401",
+        "per_person_per_day = 0",
+        "per_person_per_day = 11\ntotal_per_day = 20",
+        // Fewer for everybody than for one person.
+        "per_person_per_day = 5\ntotal_per_day = 4",
+        "total_per_day = 101",
+        "review_hours = 0",
+        "review_hours = 169",
+    ] {
+        assert!(bounds(&with(bad)), "{bad}");
+    }
+    // Without the portal, nobody could open one nor review it.
+    assert!(bounds(&core_with("[core.approval.emergency]\n")));
+}
+
+/// `CFG-P040`: an emergency access must alert someone, and be recorded.
+#[test]
+fn p040_emergency_needs_a_collector_and_recordings() {
+    let text = format!("[core.approval.emergency]\n{EMERGENCY_WEB}");
+    let unwatched = |c: &Config| {
+        production_codes(c)
+            .into_iter()
+            .filter(|c| *c == Code::EmergencyUnwatched)
+            .count()
+    };
+    assert_eq!(unwatched(&core_with(&text)), 2);
+    let siem = "[[audit.outputs]]\nkind = \"syslog\"\naddress = \"siem:6514\"\n\
+                transport = \"tls\"\ntls = { ca = \"/etc/ostena/siem.pem\" }\n";
+    assert_eq!(unwatched(&core_with(&format!("{text}{siem}"))), 1);
+    assert_eq!(unwatched(&core_with(siem)), 0);
+}
+
+#[test]
+fn v012_ticket_webhook() {
+    let with = |fields: &str| {
+        core_with(&format!(
+            "[core.approval]\nticket_formats = [\"INC#{{7}}\"]\n\
+             [core.approval.ticket_webhook]\nca = \"/etc/ostena/itsm.pem\"\n{fields}"
+        ))
+    };
+    let good = "url = \"https://itsm.example/check\"\nnetworks = [\"10.1.0.0/24\"]\n\
+                hmac_key = { credential = \"itsm.key\" }";
+    let c = with(good);
+    assert_eq!(core_codes(&c), Vec::new());
+    let core = c.core.unwrap();
+    assert!(
+        core.keys()
+            .iter()
+            .any(|(name, _)| *name == "core.approval.ticket_webhook.hmac_key")
+    );
+    let webhook = core.approval.ticket_webhook.unwrap();
+    assert_eq!((webhook.timeout_ms, webhook.send_requester), (5_000, false));
+    for bad in [
+        good.replace("https://", "http://"),
+        good.replace("[\"10.1.0.0/24\"]", "[]"),
+        // Nothing to tell the core from anybody else.
+        good.replace("hmac_key = { credential = \"itsm.key\" }", ""),
+        format!("{good}\ncertificate = \"/etc/ostena/itsm-client.pem\""),
+        format!("{good}\ntimeout_ms = 10001"),
+        format!("{good}\ntimeout_ms = 499"),
+    ] {
+        assert_eq!(core_codes(&with(&bad)), vec![Code::CoreBounds], "{bad}");
+    }
+    // Without a format, no request carries a ticket.
+    let c = core_with(&format!(
+        "[core.approval.ticket_webhook]\nca = \"/etc/ostena/itsm.pem\"\n{good}"
+    ));
+    assert_eq!(core_codes(&c), vec![Code::CoreBounds]);
+}
+
 // ---------------------------------------------------------------- [core.notice]
 
 #[test]
@@ -3430,4 +3645,435 @@ fn p033_rsa_rdp_files_are_tolerated_and_logged() {
 
 fn toml_refuses(text: &str) -> bool {
     Config::from_toml_str(text).is_err()
+}
+
+// ---------------------------------------------------------------- vault
+
+#[test]
+fn the_vault_section_is_safe_by_default() {
+    let config = parse("[vault]");
+    assert!(config.validate_for_production().is_ok());
+    let vault = config.vault.unwrap();
+    assert_eq!(vault.database.name, "ostena_vault");
+    assert_eq!(vault.database.user, "ostena_vault");
+    assert!(vault.database.tcp.is_none());
+    assert!(vault.listen.is_none(), "no network face by default");
+    assert!(vault.rotation.is_none(), "no password changed by default");
+    // The functions to come are not silently accepted.
+    for later in ["[vault.unseal]\ntpm = true", "[vault.rotation]\nx = 1"] {
+        assert_eq!(
+            Config::from_toml_str(later).unwrap_err().codes(),
+            vec![Code::Parse],
+            "{later}"
+        );
+    }
+}
+
+#[test]
+fn v028_vault_bounds_and_paths() {
+    for (text, code) in [
+        ("[vault]\ncontrol_socket = \"/control.sock\"", Code::Vault),
+        (
+            "[vault]\ncontrol_socket = \"vault/control.sock\"",
+            Code::RelativePath,
+        ),
+        ("[vault]\nlisten = \"0.0.0.0:7443\"", Code::Vault),
+        ("[vault]\nlisten = \"[::]:7443\"", Code::Vault),
+        ("[vault]\nlisten = \"10.0.0.5:0\"", Code::Vault),
+        ("[vault]\nstate_dir = \"state\"", Code::RelativePath),
+        ("[vault.database]\nmax_connections = 1", Code::Vault),
+        ("[vault.database]\nport = 0", Code::Vault),
+        ("[vault.database]\nconnect_timeout_secs = 61", Code::Vault),
+        (
+            "[vault.database]\nname = \"Ostena\"",
+            Code::DatabaseIdentifier,
+        ),
+        (
+            "[vault.database]\nuser = \"ostena_vault_app\"",
+            Code::DatabaseIdentifier,
+        ),
+    ] {
+        let codes = parse(text).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![code], "{text}");
+    }
+}
+
+#[test]
+fn p037_the_vault_shares_its_machine_with_no_other_role() {
+    let mut config = parse("[vault]\n[vault.database.tcp]\nhost = \"127.0.0.1\"");
+    let codes = |c: &Config| c.weakenings().iter().map(|w| w.code).collect::<Vec<_>>();
+    assert_eq!(codes(&config), vec![Code::DatabaseOverTcp]);
+    config.vault.as_mut().unwrap().database.tcp = None;
+    assert_eq!(codes(&config), []);
+    config.core = core_with("").core;
+    assert!(codes(&config).contains(&Code::VaultWithAnotherRole));
+}
+
+/// `address` and `authority_fingerprint` of a vault.
+fn vault_link(address: &str, fingerprint: &str) -> String {
+    format!("address = \"{address}\"\nauthority_fingerprint = \"{fingerprint}\"\n")
+}
+
+#[test]
+fn v028_the_vault_of_a_core_is_an_address_and_a_fingerprint() {
+    let section = |link: String| core_with(&format!("\n[core.vault]\n{link}"));
+    let good = section(vault_link("coffre.example:7443", &"0a".repeat(32)));
+    assert_eq!(core_codes(&good), Vec::new());
+    let vault = good.core.unwrap().vault.unwrap();
+    assert_eq!(vault.link().authority(), Some([0x0a; 32]));
+    assert_eq!(vault.state_dir, PathBuf::from("/var/lib/ostena-core/vault"));
+    for (address, fingerprint) in [
+        ("coffre.example", "0a".repeat(32)),
+        ("coffre.example:0", "0a".repeat(32)),
+        ("coffre.example:7443", "0a".repeat(31)),
+        ("coffre.example:7443", "zz".repeat(32)),
+    ] {
+        let bad = section(vault_link(address, &fingerprint));
+        assert_eq!(core_codes(&bad), vec![Code::Vault], "{address}");
+    }
+}
+
+#[test]
+fn v028_an_agent_never_opens_a_session_to_its_vault() {
+    let link = vault_link("coffre.example:7443", &"0a".repeat(32));
+    let with = |extra: &str| parse(&format!("{AGENT}\n[agent.vault]\n{link}\n{extra}"));
+    assert_eq!(agent_codes(&with("")), vec![Code::Vault]);
+    let declared = "[[agent.infrastructure]]\nrole = \"vault\"\naddresses = [\"coffre.example\"]";
+    assert_eq!(agent_codes(&with(declared)), Vec::new());
+}
+
+#[test]
+fn v028_an_agent_reaches_its_vault_directly_or_through_the_core() {
+    let declared = "[[agent.infrastructure]]\nrole = \"vault\"\naddresses = [\"coffre.example\"]";
+    let pin = format!("authority_fingerprint = \"{}\"\n", "0a".repeat(32));
+    let with = |link: &str| parse(&format!("{AGENT}\n[agent.vault]\n{pin}{link}\n{declared}"));
+    let core = with("via = \"core\"");
+    assert_eq!(agent_codes(&core), Vec::new());
+    assert_eq!(core.agent.unwrap().vault.unwrap().via, VaultPath::Core);
+    // One path only: nothing to fall back on.
+    let both = with("via = \"core\"\naddress = \"coffre.example:7443\"");
+    assert_eq!(agent_codes(&both), vec![Code::Vault]);
+    assert_eq!(agent_codes(&with("")), vec![Code::Vault]);
+}
+
+#[test]
+fn v028_the_limits_of_the_releases_are_bounded_and_ordered() {
+    let limits = |text: &str| parse(&format!("[vault.limits]\n{text}"));
+    assert_eq!(limits("").vault.unwrap().limits.total_per_hour, 3000);
+    assert!(limits("agent_per_minute = 5").validate().is_ok());
+    for bad in [
+        "agent_per_minute = 0",
+        "total_per_hour = 100001",
+        "agent_per_minute = 601\ntotal_per_minute = 700",
+        "total_per_minute = 3001",
+        "agent_per_minute = 301",
+        "agent_per_hour = 3001",
+    ] {
+        let codes = limits(bad).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![Code::Vault], "{bad}");
+    }
+}
+
+#[test]
+fn v028_the_rotation_names_the_bastion_it_never_joins() {
+    let bastion = "[[vault.scope.infrastructure]]\nrole = \"core\"\nnetworks = [\"10.0.0.5\"]\n";
+    let with = |text: &str| parse(&format!("[vault.rotation]\n{text}\n{bastion}"));
+    assert_eq!(parse("[vault]").vault.unwrap().rotation, None);
+    let on = with("");
+    assert!(on.validate().is_ok());
+    let rotation = on.vault.unwrap().rotation.unwrap();
+    assert_eq!((rotation.keep_days, rotation.retry_secs), (30, 60));
+    let allow = "[[vault.scope.allow]]\nnetworks = [\"10.1.0.0/16\"]\nports = [\"22\"]\n";
+    for bad in [
+        "[vault.rotation]".to_owned(),
+        // Which targets, but nothing to do there.
+        format!("[vault]\n{allow}"),
+        format!("[vault.rotation]\nkeep_days = 0\n{bastion}"),
+        format!("[vault.rotation]\nretry_secs = 3601\n{bastion}"),
+        format!("[vault.rotation]\ntimeout_secs = 1\n{bastion}"),
+    ] {
+        let codes = parse(&bad).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![Code::Vault], "{bad}");
+    }
+    let relative = with("directory_ca = \"ad.pem\"").validate().unwrap_err();
+    assert_eq!(relative.codes(), vec![Code::RelativePath]);
+    // TLS 1.2 towards the domain controllers: accepted, and logged.
+    let old = with("directory_tls_min_version = \"1.2\"");
+    assert!(old.validate().is_ok());
+    let codes: Vec<_> = old.tolerated().iter().map(|v| v.code).collect();
+    assert_eq!(codes, vec![Code::DirectoryTls12]);
+}
+
+// ------------------------------------------------------- rights_review
+
+#[test]
+fn v012_rights_review_bounds() {
+    use super::CoreRightsReviewConfig;
+    let default = core_with("").core.unwrap().rights_review;
+    assert_eq!(default, CoreRightsReviewConfig::default());
+    assert_eq!(default.dormant_after_days, 90);
+    // Off by default: nothing is suspended for want of use.
+    assert_eq!(default.suspend_after_days, None);
+
+    let campaign = "[[core.rights_review.campaign]]\nname = \"annuelle\"\n\
+                    first = \"2027-01-04\"\nevery_days = 365\nduration_days = 30\n";
+    let ok = core_with(campaign);
+    assert_eq!(core_codes(&ok), vec![]);
+    assert_eq!(
+        ok.core.unwrap().rights_review.campaign[0].first_day(),
+        Some(20_822)
+    );
+    for section in [
+        "[core.rights_review]\ndormant_after_days = 6\n".to_owned(),
+        "[core.rights_review]\nsuspend_after_days = 6\n".to_owned(),
+        "[core.rights_review]\nsuspend_after_days = 366\n".to_owned(),
+        "[core.rights_review]\ngrace_days = 0\n".to_owned(),
+        "[core.rights_review]\npostpone_percent = 101\n".to_owned(),
+        campaign.replace("annuelle", "Annuelle"),
+        campaign.replace("2027-01-04", "2027-02-30"),
+        campaign.replace("= 365", "= 29"),
+        campaign.replace("= 30", "= 6"),
+        campaign.replace("= 365", "= 30"),
+        format!("{campaign}account_group = \"a\"\nuser_group = \"b\"\n"),
+        format!("{campaign}reviewers = [\"a b\"]\n"),
+        format!("{campaign}{campaign}"),
+    ] {
+        let codes = core_codes(&core_with(&section));
+        assert!(
+            !codes.is_empty() && codes.iter().all(|c| *c == Code::CoreBounds),
+            "{section} : {codes:?}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------- scim
+
+const SCIM: &str = r#"
+[core.scim]
+listen = "10.0.0.5:8447"
+url = "https://scim.corp.example"
+"#;
+
+#[test]
+fn scim_is_off_by_default_and_bounded() {
+    assert!(core_with("").core.unwrap().scim.is_none());
+    let config = core_with(&format!("{LOGIN}{WEB}{OIDC}{SCIM}"));
+    assert_eq!(core_codes(&config), Vec::new());
+    let core = config.core.unwrap();
+    assert_eq!(core.federated_sources().len(), 1);
+    let scim = core.scim.unwrap();
+    assert_eq!((scim.requests_per_minute, scim.max_users), (1_200, 10_000));
+    assert_eq!((scim.departures_percent, scim.departures_floor), (10, 5));
+}
+
+#[test]
+fn v030_scim_rules() {
+    let with = |scim: &str| core_with(&format!("{LOGIN}{WEB}{OIDC}{scim}"));
+    for extra in [
+        "requests_per_minute = 59",
+        "requests_per_minute = 6001",
+        "max_users = 0",
+        "max_users = 100001",
+        "departures_percent = 0",
+        "departures_percent = 51",
+        "departures_floor = 0",
+        "departures_floor = 101",
+    ] {
+        let c = with(&format!("{SCIM}{extra}\n"));
+        assert_eq!(core_codes(&c), vec![Code::CoreScim], "{extra}");
+    }
+    for listen in [
+        "0.0.0.0:8443",
+        "0.0.0.0:8444",
+        "0.0.0.0:8445",
+        "0.0.0.0:443",
+    ] {
+        let c = with(&SCIM.replace("10.0.0.5:8447", listen));
+        assert_eq!(core_codes(&c), vec![Code::CoreScim], "{listen}");
+    }
+    for url in ["http://scim.corp.example", "https://scim.corp.example/"] {
+        let c = with(&SCIM.replace("https://scim.corp.example", url));
+        assert_eq!(core_codes(&c), vec![Code::CoreScim], "{url}");
+    }
+    // Without a federated source, a client could be bound to nothing.
+    assert_eq!(core_codes(&core_with(SCIM)), vec![Code::CoreScim]);
+}
+
+// ---------------------------------------------------------------- pair
+
+const PAIR: &str = r#"
+[pair]
+node = "bastion-a"
+peer_node = "bastion-b"
+listen = "10.0.0.1:8447"
+peer_address = "bastion-b.example:8447"
+certificate = "/etc/ostena/ca/pair.pem"
+private_key = { credential = "pair.key" }
+peer_fingerprints = ["00112233445566778899aabbccddeeff00112233445566778899AABBCCDDEEFF"]
+"#;
+
+#[test]
+fn the_pair_section_is_safe_by_default() {
+    let config = core_with(PAIR);
+    assert!(config.validate_for_production().is_ok());
+    let pair = config.pair.unwrap();
+    assert_eq!(pair.socket_dir, PathBuf::from("/run/ostena-pair"));
+    assert_eq!(pair.state_dir, PathBuf::from("/var/lib/ostena-pair"));
+    assert_eq!(pair.postgresql_account, "postgres");
+    assert_eq!(pair.core_account, "ostena_core");
+    assert_eq!((pair.max_connections, pair.connect_timeout_secs), (8, 5));
+    let pin = pair::parse_fingerprint(&pair.peer_fingerprints[0]).unwrap();
+    assert_eq!((pin[1], pin[31]), (0x11, 0xff));
+    assert_eq!(pair.witness, None);
+    // Not an option: with a pair, they are copied.
+    let error = Config::from_toml_str(&format!("{CORE}{PAIR}recordings = true")).unwrap_err();
+    assert_eq!(error.codes(), vec![Code::Parse]);
+}
+
+#[test]
+fn v029_pair_rules() {
+    let long = format!("socket_dir = \"/{}\"\n", "x".repeat(100));
+    let with = |line: &str| {
+        let field = line.split(" =").next().unwrap();
+        let kept = PAIR
+            .lines()
+            .filter(|l| !l.starts_with(&format!("{field} =")))
+            .collect::<Vec<_>>();
+        core_with(&format!("{}\n{line}\n", kept.join("\n")))
+    };
+    for line in [
+        "node = \"Bastion\"",
+        "node = \"-a\"",
+        "node = \"bastion.a\"",
+        "node = \"bastion-b\"",
+        "peer_node = \"\"",
+        "listen = \"10.0.0.1:0\"",
+        // The enrolment listener, by default next to the tunnel.
+        "listen = \"10.0.0.1:8444\"",
+        "peer_address = \"bastion-b\"",
+        "peer_fingerprints = []",
+        "peer_fingerprints = [\"00\"]",
+        "private_key = { credential = \"../pair.key\" }",
+        "private_key = { credential = \"grant.key\" }",
+        "socket_dir = \"/\"",
+        "socket_dir = \"/var/run/postgresql\"",
+        long.as_str(),
+        "postgresql_account = \"\"",
+        "core_account = \"\"",
+        "max_connections = 1",
+        "max_connections = 17",
+        "connect_timeout_secs = 31",
+    ] {
+        let codes = with(line).validate().unwrap_err().codes();
+        assert_eq!(codes, vec![Code::Pair], "{line}");
+    }
+    let pin = "ab".repeat(32);
+    let twice = with(&format!("peer_fingerprints = [\"{pin}\", \"{pin}\"]"));
+    assert_eq!(core_codes(&twice), vec![Code::Pair]);
+    for line in ["certificate = \"pair.pem\"", "state_dir = \"state\""] {
+        assert_eq!(core_codes(&with(line)), vec![Code::RelativePath], "{line}");
+    }
+    // Only beside a core, and only through its Unix socket.
+    assert_eq!(core_codes(&parse(PAIR)), vec![Code::Pair]);
+    let tcp = core_with(&format!(
+        "{PAIR}\n[core.database.tcp]\nhost = \"127.0.0.1\""
+    ));
+    assert_eq!(core_codes(&tcp), vec![Code::Pair]);
+}
+
+const PAIR_WITNESS: &str = r#"
+[pair.witness]
+node = "witness"
+address = "10.0.0.3:8447"
+fingerprints = ["1111111111111111111111111111111111111111111111111111111111111111"]
+"#;
+
+#[test]
+fn v029_the_witness_of_a_pair_is_a_third_machine() {
+    let config = core_with(&format!("{PAIR}{PAIR_WITNESS}"));
+    assert!(config.validate_for_production().is_ok());
+    for (from, to) in [
+        ("node = \"witness\"", "node = \"bastion-b\""),
+        ("node = \"witness\"", "node = \"Witness\""),
+        ("10.0.0.3:8447", "bastion-b.example:8447"),
+        ("10.0.0.3:8447", "10.0.0.3"),
+        (
+            "1111111111111111111111111111111111111111111111111111111111111111",
+            "00112233445566778899AABBCCDDEEFF00112233445566778899aabbccddeeff",
+        ),
+    ] {
+        let config = core_with(&format!("{PAIR}{}", PAIR_WITNESS.replace(from, to)));
+        assert_eq!(core_codes(&config), vec![Code::Pair], "{to}");
+    }
+    let relative = format!("{PAIR}{PAIR_WITNESS}data_dir = \"main\"\n");
+    assert_eq!(core_codes(&core_with(&relative)), vec![Code::RelativePath]);
+}
+
+const WITNESS: &str = r#"
+[witness]
+node = "witness"
+listen = "10.0.0.3:8447"
+tls_root_ca = "/etc/ostena/ca/root.pem"
+certificate = "/etc/ostena/ca/pair.pem"
+private_key = { credential = "pair.key" }
+nodes = [
+  { node = "bastion-a", address = "10.0.0.1:8447", fingerprints = ["1111111111111111111111111111111111111111111111111111111111111111"] },
+  { node = "bastion-b", address = "10.0.0.2:8447", fingerprints = ["2222222222222222222222222222222222222222222222222222222222222222"] },
+]
+"#;
+
+#[test]
+fn v029_witness_rules() {
+    assert!(parse(WITNESS).validate_for_production().is_ok());
+    for (from, to) in [
+        ("listen = \"10.0.0.3:8447\"", "listen = \"10.0.0.3:0\""),
+        ("node = \"bastion-b\"", "node = \"bastion-a\""),
+        ("node = \"bastion-b\"", "node = \"witness\""),
+        ("10.0.0.2:8447", "10.0.0.1:8447"),
+        (
+            "2222222222222222222222222222222222222222222222222222222222222222",
+            "1111111111111111111111111111111111111111111111111111111111111111",
+        ),
+        ("credential = \"pair.key\"", "credential = \"../pair.key\""),
+        ("[witness]\n", "[witness]\nmax_connections = 1\n"),
+    ] {
+        let codes = core_codes(&parse(&WITNESS.replace(from, to)));
+        assert_eq!(codes, vec![Code::Pair], "{to}");
+    }
+    // On a machine of its own.
+    assert_eq!(core_codes(&core_with(WITNESS)), vec![Code::Pair]);
+    let in_file = WITNESS.replace("credential = \"pair.key\"", "file = \"/etc/pair.key\"");
+    assert_eq!(
+        production_codes(&parse(&in_file)),
+        vec![Code::PairKeyInFile]
+    );
+}
+
+#[test]
+fn p039_the_pair_key_is_a_credential() {
+    let text = PAIR.replace("credential = \"pair.key\"", "file = \"/etc/pair.key\"");
+    assert_eq!(
+        production_codes(&core_with(&text)),
+        vec![Code::PairKeyInFile]
+    );
+}
+
+#[test]
+fn the_shared_keys_leave_out_those_of_the_machine() {
+    let config = core_with(
+        r#"
+[core.ssh]
+user_ca_key = { credential = "user.key" }
+host_ca_key = { credential = "host.key" }
+command_mac_key = { credential = "mac.key" }
+recording_key = { credential = "rec.key" }
+recording_previous_keys = [{ credential = "rec1.key" }, { credential = "rec2.key" }]
+transcripts_dir = "/var/lib/ostena/transcripts"
+"#,
+    );
+    let core = config.core.unwrap();
+    let names: Vec<_> = shared_keys(&core).into_iter().map(|(n, _)| n).collect();
+    assert_eq!(names.len(), core.keys().len() - 1);
+    assert!(!names.iter().any(|n| n == "core.tls_private_key"));
+    assert!(names.contains(&"core.ssh.recording_previous_keys[1]".to_owned()));
 }

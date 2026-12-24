@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT i.user_id::text AS \"user!\", i.source::text AS \"source!\", i.decision,\n                  u.name AS \"decided_by?\", i.decided_at\n           FROM review_item i LEFT JOIN app_user u ON u.id = i.decided_by\n           WHERE i.campaign_id = $1::text::uuid\n             AND (i.user_id, i.source) > ($2::text::uuid, $3::text::uuid)\n           ORDER BY i.user_id, i.source LIMIT 1000",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "decision",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "review_item",
+            "name": "decision"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "decided_by?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "decided_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_item",
+            "name": "decided_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "3c26b3dd9aa7635a7f3b63f3ba13be3438edffe4f6dca0fffcdfbb117c687427"
+}

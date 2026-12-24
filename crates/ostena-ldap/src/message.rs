@@ -24,6 +24,8 @@ const UNBIND_REQUEST: u8 = 0x42;
 const SEARCH_REQUEST: u8 = 0x63;
 const SEARCH_ENTRY: u8 = 0x64;
 const SEARCH_DONE: u8 = 0x65;
+const MODIFY_REQUEST: u8 = 0x66;
+const MODIFY_RESPONSE: u8 = 0x67;
 const SEARCH_REFERENCE: u8 = 0x73;
 const EXTENDED_RESPONSE: u8 = 0x78;
 const CONTROLS: u8 = 0xa0;
@@ -162,6 +164,16 @@ pub enum Request {
     },
     /// Search.
     Search(SearchRequest),
+    /// Replace every value of one attribute by one value (decoded by the
+    /// test directory only, as `Bind`: the value may be a password).
+    Replace {
+        /// The entry.
+        dn: String,
+        /// The attribute.
+        attribute: String,
+        /// Its new value.
+        value: Vec<u8>,
+    },
     /// Unbind.
     Unbind,
 }
@@ -293,6 +305,8 @@ pub enum Response {
     Reference(Vec<String>),
     /// Search result done.
     Done(LdapResult),
+    /// Modify response.
+    Modified(LdapResult),
     /// Extended response; only the notice of disconnection is expected.
     Extended {
         /// Its result.
@@ -362,6 +376,54 @@ pub fn encode_bind(
     Ok(())
 }
 
+/// Writes into `out` the request that replaces every value of `attribute`
+/// of the entry `dn` by `value` (RFC 4511 § 4.6). As [`encode_bind`], `out`
+/// is sized first and the caller wipes it: the value may be a password.
+///
+/// # Errors
+///
+/// [`LdapError::EmptyCredentials`] for an empty name or value,
+/// [`LdapError::TooLong`] beyond [`MAX_FIELD`].
+pub fn encode_replace(
+    out: &mut Vec<u8>,
+    id: u32,
+    dn: &str,
+    attribute: &str,
+    value: &[u8],
+) -> Result<(), LdapError> {
+    if dn.is_empty() || attribute.is_empty() || value.is_empty() {
+        return Err(LdapError::EmptyCredentials);
+    }
+    let longest = dn.len().max(attribute.len()).max(value.len());
+    if longest > MAX_FIELD {
+        return Err(LdapError::TooLong(longest));
+    }
+    let mut id_bytes = Vec::with_capacity(8);
+    ber::push_integer(&mut id_bytes, tag::INTEGER, i64::from(id));
+    let set = ber::element_len(value.len());
+    let partial = ber::element_len(attribute.len()) + ber::element_len(set);
+    // The operation: ENUMERATED replace(2), three bytes.
+    let change = 3 + ber::element_len(partial);
+    let changes = ber::element_len(change);
+    let request = ber::element_len(dn.len()) + ber::element_len(changes);
+    let message = id_bytes.len() + ber::element_len(request);
+    out.clear();
+    out.reserve_exact(ber::element_len(message));
+    ber::push_header(out, tag::SEQUENCE, message);
+    out.extend_from_slice(&id_bytes);
+    ber::push_header(out, MODIFY_REQUEST, request);
+    ber::push(out, tag::OCTET_STRING, dn.as_bytes());
+    ber::push_header(out, tag::SEQUENCE, changes);
+    ber::push_header(out, tag::SEQUENCE, change);
+    ber::push_integer(out, tag::ENUMERATED, 2);
+    ber::push_header(out, tag::SEQUENCE, partial);
+    ber::push(out, tag::OCTET_STRING, attribute.as_bytes());
+    ber::push_header(out, tag::SET, set);
+    ber::push_header(out, tag::OCTET_STRING, value.len());
+    out.extend_from_slice(value);
+    Ok(())
+}
+
 /// Writes a search request.
 pub fn encode_search(out: &mut Vec<u8>, id: u32, search: &SearchRequest, controls: &[Control]) {
     encode_message(out, id, controls, |o| {
@@ -393,6 +455,7 @@ pub fn encode_response(out: &mut Vec<u8>, id: u32, response: &Response, controls
     encode_message(out, id, controls, |o| match response {
         Response::Bind(result) => ber::push_nested(o, BIND_RESPONSE, |o| result.encode(o)),
         Response::Done(result) => ber::push_nested(o, SEARCH_DONE, |o| result.encode(o)),
+        Response::Modified(result) => ber::push_nested(o, MODIFY_RESPONSE, |o| result.encode(o)),
         Response::Entry(entry) => ber::push_nested(o, SEARCH_ENTRY, |o| {
             ber::push(o, tag::OCTET_STRING, entry.dn.as_bytes());
             ber::push_nested(o, tag::SEQUENCE, |o| {
@@ -463,6 +526,7 @@ pub fn decode_response(bytes: &[u8]) -> Result<Message<Response>, LdapError> {
             Response::Bind(result)
         }
         SEARCH_DONE => Response::Done(LdapResult::decode(&mut r)?),
+        MODIFY_RESPONSE => Response::Modified(LdapResult::decode(&mut r)?),
         SEARCH_ENTRY => {
             let dn = r.utf8(tag::OCTET_STRING, "DN de l'entrée")?.to_owned();
             let mut list = r.nested(tag::SEQUENCE, "attributs de l'entrée")?;
@@ -524,6 +588,29 @@ pub fn decode_request(bytes: &[u8]) -> Result<Message<Request>, LdapError> {
             Request::Bind { name, password }
         }
         UNBIND_REQUEST if content.is_empty() => Request::Unbind,
+        MODIFY_REQUEST => {
+            let dn = r.utf8(tag::OCTET_STRING, "entrée à modifier")?.to_owned();
+            let mut changes = r.nested(tag::SEQUENCE, "modifications")?;
+            let mut change = changes.nested(tag::SEQUENCE, "modification")?;
+            changes.end("une seule modification attendue")?;
+            if change.unsigned(tag::ENUMERATED, "opération")? != 2 {
+                return Err(LdapError::Malformed("remplacement attendu"));
+            }
+            let mut partial = change.nested(tag::SEQUENCE, "attribut à modifier")?;
+            change.end("modification")?;
+            let attribute = partial
+                .utf8(tag::OCTET_STRING, "nom d'attribut")?
+                .to_owned();
+            let mut set = partial.nested(tag::SET, "valeurs d'attribut")?;
+            partial.end("attribut à modifier")?;
+            let value = set.expect(tag::OCTET_STRING, "valeur d'attribut")?.to_vec();
+            set.end("une seule valeur attendue")?;
+            Request::Replace {
+                dn,
+                attribute,
+                value,
+            }
+        }
         SEARCH_REQUEST => {
             let base = r.utf8(tag::OCTET_STRING, "base de recherche")?.to_owned();
             let scope = match r.unsigned(tag::ENUMERATED, "portée")? {

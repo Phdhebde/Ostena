@@ -500,3 +500,158 @@ fn keysyms_and_screen_size_of_a_vnc_session() {
     assert_eq!(received.frame_type, display_size_type());
     assert_eq!(received.size, (1280, 800));
 }
+
+/// The agent end of a session held: what it received, in order.
+struct Held {
+    gateway: Gateway,
+    sent: Vec<Vec<u8>>,
+    next: u64,
+}
+
+impl Held {
+    fn send(&mut self, payload: &Payload<'_>) -> Vec<u8> {
+        let frame = self.gateway.send(payload);
+        self.sent.push(frame.clone());
+        frame
+    }
+
+    /// Takes everything the client sends; the terminal inputs.
+    fn take(&mut self, client: &mut Session) -> Vec<u8> {
+        let mut inputs = Vec::new();
+        while let Some(frame) = client.next_frame().unwrap() {
+            self.accept(&frame, &mut inputs);
+        }
+        inputs
+    }
+
+    fn accept(&mut self, frame: &[u8], inputs: &mut Vec<u8>) {
+        let frame = decode_message(frame, Direction::ToGateway).unwrap();
+        assert_eq!(frame.header.sequence, self.next, "strict sequence");
+        self.next += 1;
+        if let Payload::TerminalInput(data) = frame.payload {
+            inputs.extend_from_slice(data.as_bytes());
+        }
+    }
+
+    /// The `Resume` of the agent on a new connection.
+    fn resume(&self) -> Vec<u8> {
+        resume::resume_frame(Direction::ToBrowser, CURRENT_VERSION, self.next - 1).unwrap()
+    }
+}
+
+fn held() -> (Session, Held) {
+    let (mut client, gateway) = negotiated(CURRENT_VERSION);
+    assert!(!client.resumable());
+    let mut held = Held {
+        gateway,
+        sent: Vec::new(),
+        next: 1,
+    };
+    let ack = held.send(&Payload::Ack { sequence: 0 });
+    client.receive(&ack).unwrap();
+    assert!(client.resumable());
+    (client, held)
+}
+
+#[test]
+fn a_session_goes_on_over_a_new_connection() {
+    let (mut client, mut agent) = held();
+    client.input(b"one ").unwrap();
+    assert_eq!(agent.take(&mut client), b"one ");
+    // Written on the connection that dies: the agent never sees them.
+    client.input(b"two ").unwrap();
+    let lost = client.next_frame().unwrap().unwrap();
+    let seen = agent.send(&Payload::TerminalOutput(Opaque::new(b"seen")));
+    let missed = agent.send(&Payload::TerminalOutput(Opaque::new(b"missed")));
+    assert_eq!(client.receive(&seen).unwrap().data, b"seen");
+    client.input(b"three").unwrap();
+
+    let first = client.resume().unwrap();
+    // The Ack and the first output.
+    assert_eq!(
+        resume::read_resume(&first, Direction::ToGateway).unwrap().1,
+        2
+    );
+    assert_eq!(client.next_frame().unwrap(), None, "the agent first");
+    assert_eq!(
+        client.receive(&agent.resume()).unwrap().frame_type,
+        resume_type()
+    );
+    let mut inputs = Vec::new();
+    let again = client.next_frame().unwrap().unwrap();
+    assert_eq!(again, lost, "as it was");
+    agent.accept(&again, &mut inputs);
+    inputs.extend(agent.take(&mut client));
+    assert_eq!(inputs, b"two three");
+    assert_eq!(client.receive(&missed).unwrap().data, b"missed");
+
+    // A connection lost before the answer of the agent changes nothing.
+    client.resume().unwrap();
+    client.resume().unwrap();
+    client.receive(&agent.resume()).unwrap();
+    assert_eq!(agent.take(&mut client), b"");
+}
+
+#[test]
+fn a_resumption_that_does_not_match_is_refused() {
+    let (mut client, mut agent) = held();
+    client.input(b"x").unwrap();
+    agent.take(&mut client);
+    let resume = agent.resume();
+    assert!(client.receive(&resume).is_err(), "not on a new connection");
+
+    let (mut client, mut agent) = held();
+    client.resume().unwrap();
+    let output = agent.send(&Payload::TerminalOutput(Opaque::new(b"x")));
+    assert!(client.receive(&output).is_err(), "Resume first");
+    let (mut client, mut agent) = held();
+    client.resume().unwrap();
+    agent.next = 9;
+    assert!(client.receive(&agent.resume()).is_err(), "never sent");
+}
+
+#[test]
+fn an_agent_that_holds_nothing_is_not_resumed() {
+    let (mut client, mut gateway) = negotiated(CURRENT_VERSION);
+    let output = gateway.send(&Payload::TerminalOutput(Opaque::new(b"x")));
+    client.receive(&output).unwrap();
+    assert!(!client.resumable());
+    assert!(client.resume().is_err());
+    client.acknowledge().unwrap();
+    assert_eq!(client.next_frame().unwrap(), None);
+}
+
+#[test]
+fn the_browser_keeps_a_bounded_window_and_acknowledges() {
+    let (mut client, mut agent) = held();
+    client.input(&vec![b'a'; MAX_INPUT]).unwrap();
+    client.input(&vec![b'b'; MAX_INPUT]).unwrap();
+    client.input(&vec![b'c'; MAX_INPUT]).unwrap();
+    let taken = agent.take(&mut client).len();
+    assert!((BROWSER_WINDOW - 8 * 1024..=BROWSER_WINDOW).contains(&taken));
+    assert!(client.window.bytes() < BROWSER_WINDOW + MAX_TERMINAL_INPUT + 64);
+    // An Ack still leaves: the agent may be waiting for it.
+    let output = agent.send(&Payload::TerminalOutput(Opaque::new(b"x")));
+    client.receive(&output).unwrap();
+    client.acknowledge().unwrap();
+    let ack = client.next_frame().unwrap().unwrap();
+    assert!(matches!(
+        decode_message(&ack, Direction::ToGateway).unwrap().payload,
+        Payload::Ack { sequence: 2 }
+    ));
+    agent.accept(&ack, &mut Vec::new());
+    client.acknowledge().unwrap();
+    assert_eq!(client.next_frame().unwrap(), None);
+    // Acknowledged: the rest leaves.
+    let ack = agent.send(&Payload::Ack {
+        sequence: agent.next - 1,
+    });
+    client.receive(&ack).unwrap();
+    assert_eq!(taken + agent.take(&mut client).len(), 3 * MAX_INPUT);
+    // Many frames: an Ack without waiting for the timer.
+    for _ in 0..resume::ACK_FRAMES {
+        let output = agent.send(&Payload::TerminalOutput(Opaque::new(b"y")));
+        client.receive(&output).unwrap();
+    }
+    assert!(client.next_frame().unwrap().is_some());
+}

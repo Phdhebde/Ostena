@@ -12,8 +12,14 @@
 //! - [`aead`] — AES-256-GCM encryption of small secrets at rest;
 //! - [`recording`] — AES-256-GCM encryption of session recordings at
 //!   rest, in chunks, under wrapped keys of one recording each;
+//! - [`hybrid`] — hybrid post-quantum envelope (P-256, ML-KEM-768) and
+//!   signature (ECDSA P-256, ML-DSA-65) of the vault;
+//! - [`backup`] — backups encrypted to an offline recovery key (ADR-0043);
+//! - [`browser_envelope`] — one password of the vault encrypted to the page
+//!   that shows it (ADR-0038, section 13): P-256 only;
+//! - [`vault`] — the keys and secrets of the vault at rest (ADR-0038);
 //! - [`tls`] and [`pki`] — the tunnel TLS configurations and certificates;
-//! - [`sealed`] — sealing of the offline root key;
+//! - [`sealed`] — sealing of the offline root key, secret sharing;
 //! - [`rand`] — operating system randomness;
 //! - [`hkdf`] — HKDF-SHA-256;
 //! - [`hmac`] — HMAC-SHA-256 under a 256-bit key;
@@ -34,8 +40,11 @@
 
 pub mod aead;
 pub mod assertion;
+pub mod backup;
+pub mod browser_envelope;
 pub mod hkdf;
 pub mod hmac;
+pub mod hybrid;
 pub mod kerberos;
 pub mod legacy_vnc;
 pub mod p256;
@@ -45,11 +54,13 @@ pub mod rand;
 pub mod rdp_file;
 pub mod recording;
 pub mod release;
+pub mod release_key;
 pub mod sealed;
 pub mod sha256;
 pub mod tls;
 pub mod totp;
 pub mod tsp;
+pub mod vault;
 pub mod websocket;
 
 /// Errors raised by this crate. Deliberately coarse: callers must not be able
@@ -71,6 +82,9 @@ pub enum CryptoError {
     /// The library failed to produce a signature.
     #[error("échec de la signature")]
     Signing,
+    /// A secret cannot be encrypted (too long, or the library failed).
+    #[error("chiffrement impossible")]
+    Encrypt,
     /// A ciphertext does not open (wrong key, associated data or content).
     #[error("déchiffrement impossible")]
     Decrypt,

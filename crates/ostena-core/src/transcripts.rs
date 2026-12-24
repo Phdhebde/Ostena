@@ -18,8 +18,11 @@
 //!    its SHA-256 and size go to the row and to a `transcript.sealed`
 //!    record, written in one transaction (granting).
 //!
-//! A transcript left unsealed by a stop of the core is sealed as
-//! incomplete at the next start ([`recover`]), from the file as it is.
+//! A transcript left unsealed by a stop of the core waits, at the next start
+//! of a core on either node, for the agent to resume it ([`recover`]): it
+//! goes on in a new file, a **segment**, under a key of its own, once the
+//! file left is cut to what may be acknowledged, sealed and copied. Not
+//! resumed, it is sealed as incomplete, from the file as it is.
 //!
 //! **Encryption at rest** (ADR-0035): with a master key
 //! ([`Transcripts::with_recording_keys`]), each file is encrypted in
@@ -52,6 +55,10 @@
 //! same agent, goes on from the bytes received. Past the grace, the
 //! transcript is sealed incomplete (`REC-E005`), as before.
 //!
+//! **Two nodes** (ADR-0041, section 8): with a pair, the file is copied to
+//! the other node as it is written, and the agent is told what both have
+//! ([`crate::copies`]).
+//!
 //! The stream is read and decoded on the async workers; the file is
 //! written by a blocking task ([`tokio::task::spawn_blocking`]) fed through
 //! a bounded queue, behind a 64 KiB buffer: a slow disk slows down the
@@ -59,29 +66,38 @@
 //! workers. A write reaches the kernel cache, not the disk, until the
 //! final sync; the directory is synced after the file is created.
 
+pub(crate) mod files;
+pub(crate) mod state;
+mod takeover;
+
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
 use std::io::{BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use ostena_audit::{Event, EventKind, Outcome, field};
 use ostena_common::config::WormSetting;
+use ostena_common::secret::SecretBytes;
+use ostena_crypto::CryptoError;
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::recording::{Content as Contents, DataKey, EncryptWriter, MasterKey, OpenError};
 use ostena_platform::worm::{self, Protection};
 use ostena_recorder::graphics::{self, Content, GraphicsReader};
 use ostena_recorder::web;
 use ostena_recorder::{
-    CastWriter, Decoder, EndReason, Frame, Limits, NoteKind, RecorderError, Sealed,
+    CastState, CastWriter, Decoder, EndReason, Frame, Limits, NoteKind, RecorderError, Sealed,
 };
 use ostena_tunnel::recording::{self, Preamble, RESET_STALLED, STOP_REPLACED, send_offset};
 use ostena_tunnel::{Channel, StreamError, Uuid};
 use sqlx::PgPool;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{Semaphore, mpsc, watch};
 
+use self::state::{SealedState, State, StateFile, StateKey, StateMaster};
+pub use self::takeover::{Recovered, recover};
 use crate::audit::{self, Recorder};
+use crate::copies::{self, Copies};
 use crate::error::CoreError;
 use crate::store::{agent_event, i64_of, truncate};
 
@@ -92,6 +108,9 @@ pub const REFUSED: &str = "REC-E002";
 pub const WRITE_FAILED: &str = "REC-E004";
 /// Code of a transcript cut before its end frame.
 pub const INCOMPLETE: &str = "REC-E005";
+/// Code of a file closed because another core went on with its recording,
+/// in the next one: nothing is missing between the two.
+pub const CONTINUED: &str = "REC-E007";
 /// Code of a malformed transcript stream.
 const MALFORMED: &str = "REC-E001";
 /// Code of a transcript directory that does not allow write-once files
@@ -109,6 +128,9 @@ const EXEC_DOMAIN: &[u8] = b"ostena/ssh-exec/v1\0";
 /// Domain of the keyed hash of the reason of an access request or of its
 /// decision (ADR-0031, § 8), apart from the commands.
 const REASON_DOMAIN: &[u8] = b"ostena/access-request-reason/v1\0";
+/// Domain of the keyed hash of the ticket number of an access request
+/// (ADR-0039).
+const TICKET_DOMAIN: &[u8] = b"ostena/access-request-ticket/v1\0";
 /// Bytes read from the stream at once.
 const READ_CHUNK: usize = 16 * 1024;
 /// Buffer of the file writer.
@@ -217,21 +239,47 @@ pub enum Unreadable {
     Key,
 }
 
+/// A master key of the recordings (ADR-0035), and what the keys of their
+/// states are derived from.
+pub struct RecordingKey {
+    master: MasterKey,
+    states: StateMaster,
+}
+
+impl RecordingKey {
+    /// From its 32 bytes.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError`], as [`MasterKey::new`].
+    pub fn new(bytes: &SecretBytes) -> Result<Self, CryptoError> {
+        Ok(Self {
+            master: MasterKey::new(bytes)?,
+            states: StateMaster::new(bytes)?,
+        })
+    }
+
+    /// Its identifier.
+    pub fn kid(&self) -> &str {
+        self.master.kid()
+    }
+}
+
 /// The master keys of the recordings (ADR-0035): the current one wraps
 /// the key of every new recording; former ones only unwrap.
 pub struct RecordingKeys {
-    current: MasterKey,
-    previous: Vec<MasterKey>,
+    current: RecordingKey,
+    previous: Vec<RecordingKey>,
 }
 
 impl RecordingKeys {
     /// The current key and the former ones.
-    pub fn new(current: MasterKey, previous: Vec<MasterKey>) -> Self {
+    pub fn new(current: RecordingKey, previous: Vec<RecordingKey>) -> Self {
         Self { current, previous }
     }
 
     /// The master key of identifier `kid`.
-    fn find(&self, kid: &str) -> Option<&MasterKey> {
+    fn find(&self, kid: &str) -> Option<&RecordingKey> {
         std::iter::once(&self.current)
             .chain(&self.previous)
             .find(|k| k.kid() == kid)
@@ -254,20 +302,86 @@ pub struct Transcripts {
     /// The transcripts being recorded, by session: their agent, and where
     /// a stream that resumes one is handed over.
     recording: Mutex<HashMap<Uuid, (Uuid, mpsc::Sender<Channel>)>>,
+    /// The copy to the other node, with a pair, once this core is active.
+    copies: OnceLock<Arc<Copies>>,
+    /// Recordings read again at once, before they go on.
+    takeovers: Semaphore,
 }
 
-/// Removes a transcript from the ones being recorded.
+/// See `Transcripts::takeovers`: it takes a core of the machine each.
+const TAKEOVERS: usize = 2;
+
+/// How far a recording is written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct Progress {
+    /// Bytes of its file; 0 if it is written in clear.
+    pub(crate) len: u64,
+    /// Bytes of the stream of the agent that they hold, with the state.
+    pub(crate) mark: u64,
+    /// What another core needs to go on from there, for an asciicast.
+    pub(crate) state: Option<SealedState>,
+}
+
+/// The name of the file that identifies a directory of recordings.
+const STORE: &str = "store.id";
+/// The extension of the states of the recordings in progress.
+const STATE_EXTENSION: &str = "state";
+
+/// A transcript being recorded, until dropped.
 struct Recording<'a> {
     store: &'a Transcripts,
     session: Uuid,
+    resume_to: mpsc::Sender<Channel>,
+}
+
+/// Has the streams of `agent` that resume `session` handed to the receiver.
+fn register_streams(
+    store: &Transcripts,
+    agent: Uuid,
+    session: Uuid,
+) -> (mpsc::Sender<Channel>, mpsc::Receiver<Channel>) {
+    let (resume_to, resumed) = mpsc::channel(1);
+    if let Ok(mut recording) = store.recording.lock() {
+        recording.insert(session, (agent, resume_to.clone()));
+    }
+    (resume_to, resumed)
+}
+
+impl<'a> Recording<'a> {
+    /// Registers `session`, recorded for `agent`; the streams that resume it
+    /// come to the receiver.
+    fn new(store: &'a Transcripts, agent: Uuid, session: Uuid) -> (Self, mpsc::Receiver<Channel>) {
+        let (resume_to, resumed) = register_streams(store, agent, session);
+        let this = Self {
+            store,
+            session,
+            resume_to,
+        };
+        (this, resumed)
+    }
 }
 
 impl Drop for Recording<'_> {
     fn drop(&mut self) {
-        if let Ok(mut recording) = self.store.recording.lock() {
+        if let Ok(mut recording) = self.store.recording.lock()
+            && recording
+                .get(&self.session)
+                .is_some_and(|(_, to)| to.same_channel(&self.resume_to))
+        {
             recording.remove(&self.session);
         }
     }
+}
+
+/// The recording of a session, for each step of it.
+#[derive(Clone, Copy)]
+struct Context<'a> {
+    pool: &'a PgPool,
+    recorder: &'a Recorder,
+    store: &'a Transcripts,
+    agent: Uuid,
+    session: Uuid,
+    format: Format,
 }
 
 /// What the reading loop hands to the file writer.
@@ -331,7 +445,7 @@ fn measured(size: u64, sha256: [u8; 32]) -> Sealed {
 /// `worm`, immutable. An append-only file (being written) already has its
 /// final rights, which cannot change until it becomes immutable; an
 /// immutable file is left as it is.
-fn seal_rights(path: &Path, worm: bool) -> std::io::Result<()> {
+pub(crate) fn seal_rights(path: &Path, worm: bool) -> std::io::Result<()> {
     let current = File::open(path).and_then(|f| worm::protection(&f).map(|p| (f, p)));
     let file = match current {
         Ok((_, Protection::Immutable)) => return Ok(()),
@@ -372,7 +486,7 @@ fn read_only(path: &Path) -> std::io::Result<()> {
 }
 
 /// Whether the file at `path` is immutable, as sealed under `worm`.
-fn is_immutable(path: &Path) -> bool {
+pub(crate) fn is_immutable(path: &Path) -> bool {
     File::open(path)
         .and_then(|f| worm::protection(&f))
         .is_ok_and(|p| p == Protection::Immutable)
@@ -429,6 +543,8 @@ impl Transcripts {
             worm,
             keys: None,
             recording: Mutex::default(),
+            copies: OnceLock::new(),
+            takeovers: Semaphore::new(TAKEOVERS),
         })
     }
 
@@ -446,20 +562,131 @@ impl Transcripts {
         self.keys.as_ref().map(|k| k.current.kid())
     }
 
+    /// Copies every recording to the other node from now on.
+    pub fn copy_to(&self, copies: Arc<Copies>) {
+        let _ = self.copies.set(copies);
+    }
+
+    pub(crate) fn copies(&self) -> Option<&Arc<Copies>> {
+        self.copies.get()
+    }
+
+    /// Whether the files are append only, then immutable.
+    #[cfg(target_os = "linux")]
+    pub(crate) fn worm(&self) -> bool {
+        self.worm
+    }
+
+    /// Identifies this directory: drawn at its first use, lost with it.
+    #[cfg_attr(not(target_os = "linux"), expect(dead_code, reason = "a pair"))]
+    pub(crate) fn store_id(&self) -> std::io::Result<[u8; 16]> {
+        let path = self.dir.join(STORE);
+        match std::fs::read_to_string(&path) {
+            Ok(text) => {
+                return Uuid::parse(text.trim()).map(Uuid::to_bytes).ok_or_else(|| {
+                    std::io::Error::other(format!("{} : illisible", path.display()))
+                });
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        let id = Uuid::random().map_err(std::io::Error::other)?;
+        let new = self.dir.join(format!("{STORE}.new"));
+        let mut file = File::create(&new)?;
+        writeln!(file, "{id}")?;
+        file.sync_all()?;
+        std::fs::rename(&new, &path)?;
+        sync_dir(&self.dir)?;
+        Ok(id.to_bytes())
+    }
+
+    fn recording_key(&self, kid: &str) -> Result<&RecordingKey, Unreadable> {
+        self.keys
+            .as_ref()
+            .and_then(|k| k.find(kid))
+            .ok_or(Unreadable::UnknownKey)
+    }
+
+    /// The key of the states of a segment, from its wrapped key.
+    pub(crate) fn state_key(
+        &self,
+        session: Uuid,
+        segment: u16,
+        (wrapped, kid): (&[u8], &str),
+    ) -> Result<StateKey, Unreadable> {
+        self.recording_key(kid)?
+            .states
+            .key(session, segment, wrapped)
+            .map_err(|_| Unreadable::Key)
+    }
+
+    /// The file of the states of a segment.
+    pub(crate) fn state_path(&self, session: Uuid, segment: u16) -> PathBuf {
+        self.dir.join(if segment == 1 {
+            format!("{session}.{STATE_EXTENSION}")
+        } else {
+            format!("{session}.{segment}.{STATE_EXTENSION}")
+        })
+    }
+
+    /// The states kept in this directory, and their sessions.
+    fn states(&self) -> std::io::Result<Vec<(Uuid, PathBuf)>> {
+        let mut found = Vec::new();
+        for entry in std::fs::read_dir(&self.dir)? {
+            let path = entry?.path();
+            if path.extension().is_some_and(|e| e == STATE_EXTENSION)
+                && let Some(session) = path
+                    .file_name()
+                    .and_then(|name| name.to_str()?.split('.').next())
+                    .and_then(Uuid::parse)
+            {
+                found.push((session, path));
+            }
+        }
+        Ok(found)
+    }
+
+    /// Removes the states of `session`.
+    fn remove_states(&self, session: Uuid, segments: u16) -> std::io::Result<()> {
+        for segment in 1..=segments {
+            files::discard(&self.state_path(session, segment))?;
+        }
+        Ok(())
+    }
+
+    /// Removes the states of the recordings that are sealed, according to
+    /// `pool`.
+    pub(crate) async fn sweep_states(&self, pool: &PgPool) -> Result<(), CoreError> {
+        let io = |e: std::io::Error| {
+            CoreError::Startup(format!("[{WRITE_FAILED}] {} : {e}", self.dir.display()))
+        };
+        let states = self.states().map_err(io)?;
+        let sessions: Vec<String> = states.iter().map(|(s, _)| s.to_string()).collect();
+        let sealed: Vec<String> = sqlx::query_scalar(
+            "SELECT session_id::text FROM session_transcript
+             WHERE session_id = ANY($1::text[]::uuid[]) AND state <> 'recording'",
+        )
+        .bind(&sessions)
+        .fetch_all(pool)
+        .await?;
+        for (session, path) in states {
+            if sealed.contains(&session.to_string()) {
+                files::discard(&path).map_err(io)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The key of the recording `session`, unwrapped by the master key of
     /// identifier `kid`.
-    fn data_key(
+    pub(crate) fn data_key(
         &self,
         session: Uuid,
         format: Format,
         (wrapped, kid): (&[u8], &str),
     ) -> Result<DataKey, Unreadable> {
-        let master = self
-            .keys
-            .as_ref()
-            .and_then(|k| k.find(kid))
-            .ok_or(Unreadable::UnknownKey)?;
-        master
+        self.recording_key(kid)?
+            .master
             .open_data_key(wrapped, session.to_bytes(), format.content())
             .map_err(|_| Unreadable::Key)
     }
@@ -480,10 +707,20 @@ impl Transcripts {
 
     /// The file of the transcript of `session`.
     pub fn path(&self, session: Uuid, format: Format) -> PathBuf {
-        self.dir.join(format!("{session}.{}", format.extension()))
+        self.segment_path(session, 1, format)
     }
 
-    /// Whether the stored file of `session` is the sealed one (size and
+    /// The file of a segment of the recording of `session`.
+    pub(crate) fn segment_path(&self, session: Uuid, segment: u16, format: Format) -> PathBuf {
+        let extension = format.extension();
+        self.dir.join(if segment == 1 {
+            format!("{session}.{extension}")
+        } else {
+            format!("{session}.{segment}.{extension}")
+        })
+    }
+
+    /// Whether a stored file of `session` is the sealed one (size and
     /// SHA-256 of the stored bytes), read in a bounded buffer: the check
     /// made when a replay by windows opens (ADR-0023, § 7).
     ///
@@ -492,11 +729,12 @@ impl Transcripts {
     /// The file cannot be read.
     pub fn matches_seal(
         &self,
-        session: Uuid,
+        (session, segment): (Uuid, u16),
         format: Format,
         (sha256, size): ([u8; 32], u64),
     ) -> Result<bool, Unreadable> {
-        let file = File::open(self.path(session, format)).map_err(Unreadable::Io)?;
+        let path = self.segment_path(session, segment, format);
+        let file = File::open(path).map_err(Unreadable::Io)?;
         let mut limited = file.take(size.saturating_add(1));
         let mut hasher = ostena_crypto::sha256::Hasher::new();
         let mut buf = vec![0u8; WRITE_BUFFER];
@@ -510,7 +748,7 @@ impl Transcripts {
         Ok(hasher.len() == size && hasher.finish() == sha256)
     }
 
-    /// One window of the sealed file of `session`, from `cursor`: at least
+    /// One window of a sealed file of `session`, from `cursor`: at least
     /// `want` bytes of plaintext (whole chunks for an encrypted file), or
     /// up to the end. The seal is checked when the replay opens
     /// ([`Self::matches_seal`]); each window checks the size of the file,
@@ -522,7 +760,7 @@ impl Transcripts {
     /// The file cannot be read, or its key cannot be unwrapped.
     pub fn read_window(
         &self,
-        session: Uuid,
+        (session, segment): (Uuid, u16),
         format: Format,
         (size, complete): (u64, bool),
         key: Option<(&[u8], &str)>,
@@ -530,7 +768,8 @@ impl Transcripts {
         want: usize,
     ) -> Result<WindowRead, Unreadable> {
         use std::io::{Seek, SeekFrom};
-        let mut file = File::open(self.path(session, format)).map_err(Unreadable::Io)?;
+        let path = self.segment_path(session, segment, format);
+        let mut file = File::open(path).map_err(Unreadable::Io)?;
         if file.metadata().map_err(Unreadable::Io)?.len() != size {
             return Ok(WindowRead::Altered);
         }
@@ -577,39 +816,23 @@ impl Transcripts {
         })
     }
 
-    /// Removes the sealed file of `session` from the write-once storage
-    /// (ADR-0033), once its `recording.purged` record is written: its
-    /// attribute is cleared first (`CAP_LINUX_IMMUTABLE`, as for the
-    /// seal), then the file is removed and the directory synced. A file
-    /// already gone is not an error.
+    /// Removes the sealed files of `session`, those of its `segments` and
+    /// what a takeover cut short left, from the write-once storage
+    /// (ADR-0033), once its `recording.purged` records are written: their
+    /// attribute is cleared first (`CAP_LINUX_IMMUTABLE`, as for the seal),
+    /// then the files are removed and the directory synced. A file already
+    /// gone is not an error.
     ///
     /// # Errors
     ///
-    /// The attribute cannot be cleared or the file removed.
-    pub fn remove(&self, session: Uuid, format: Format) -> std::io::Result<()> {
-        let path = self.path(session, format);
-        let file = match File::open(&path) {
-            Ok(file) => file,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        };
-        // Read even without `worm`: a file sealed before the setting changed
-        // keeps its attribute.
-        match worm::protection(&file) {
-            Ok(Protection::None) => {}
-            Ok(_) => worm::protect(&file, Protection::None)?,
-            Err(e) if e.kind() == std::io::ErrorKind::Unsupported && !self.worm => {}
-            Err(e) => return Err(e),
+    /// The attribute cannot be cleared or a file removed.
+    pub fn remove(&self, session: Uuid, format: Format, segments: u16) -> std::io::Result<()> {
+        let last = segments.saturating_add(1);
+        for segment in 1..=last {
+            files::discard(&self.segment_path(session, segment, format))?;
         }
-        drop(file);
-        match std::fs::remove_file(&path) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => return Err(e),
-        }
-        #[cfg(unix)]
-        File::open(&self.dir)?.sync_all()?;
-        Ok(())
+        self.remove_states(session, last)?;
+        sync_dir(&self.dir)
     }
 
     /// The keyed hash of the command of `session`.
@@ -623,6 +846,13 @@ impl Transcripts {
     pub fn reason_tag(&self, request: Uuid, reason: &str) -> [u8; 32] {
         self.mac
             .tag(&[REASON_DOMAIN, &request.to_bytes(), reason.as_bytes()])
+    }
+
+    /// The keyed hash of the ticket number of the access request `request`,
+    /// for the audit chain (ADR-0039).
+    pub fn ticket_tag(&self, request: Uuid, ticket: &str) -> [u8; 32] {
+        self.mac
+            .tag(&[TICKET_DOMAIN, &request.to_bytes(), ticket.as_bytes()])
     }
 
     /// The identifier of the command key (16 hexadecimal digits), kept with
@@ -671,10 +901,14 @@ fn refused_event(agent: Uuid, session: Uuid, code: &str, reason: &str) -> Event 
         .text(field::REASON, truncate(reason))
 }
 
-/// How a transcript ended.
+/// How a file of a transcript ended.
 struct Ending {
-    /// The file as written or measured; `None`: no file (it could not be
-    /// created, or it is gone), which the seal says.
+    /// Its rank, and whether it is the last one.
+    segment: u16,
+    last: bool,
+    /// The file as written or measured, its counts from the start of the
+    /// transcript; `None`: no file (it could not be created, or it is gone),
+    /// which the seal says.
     sealed: Option<Sealed>,
     output_bytes: u64,
     reason: Option<EndReason>,
@@ -683,64 +917,38 @@ struct Ending {
     command: Option<Command>,
     /// The file is immutable (`core.audit.worm`).
     immutable: bool,
-    format: Format,
     /// Encrypted (ADR-0035): the identifier of its master key.
     kid: Option<String>,
+    /// The storage of the other node that has it too.
+    copied: Option<[u8; 16]>,
 }
 
-/// Seals the transcript of `session`: row and `transcript.sealed` record in
-/// one transaction.
-async fn seal(
-    pool: &PgPool,
-    recorder: &Recorder,
-    agent: Uuid,
-    session: Uuid,
-    ending: &Ending,
-    now: u64,
-) -> Result<(), CoreError> {
-    let complete = ending.code.is_none();
-    let state = if complete { "sealed" } else { "incomplete" };
-    let mut tx = pool.begin().await?;
-    let updated = sqlx::query!(
-        "UPDATE session_transcript SET state = $2, sealed_at = $3, sha256 = $4, size = $5,
-                events = $6, invalid_utf8 = $7, output_bytes = $8, end_reason = $9, code = $10,
-                command_hmac = $11, command_len = $12, command_kid = $13
-         WHERE session_id = $1::text::uuid AND state = 'recording'",
-        session.to_string(),
-        state,
-        i64_of(now),
-        ending.sealed.as_ref().map(|s| &s.sha256[..]),
-        ending.sealed.as_ref().map(|s| i64_of(s.size)),
-        ending.sealed.as_ref().map(|s| i64_of(s.events)),
-        ending.sealed.as_ref().map(|s| i64_of(s.invalid_utf8)),
-        i64_of(ending.output_bytes),
-        ending.reason.map(EndReason::name),
-        ending.code,
-        ending.command.as_ref().map(|c| &c.tag[..]),
-        ending
-            .command
-            .as_ref()
-            .map(|c| i32::try_from(c.len).unwrap_or(i32::MAX)),
-        ending.command.as_ref().map(|c| c.kid.as_str()),
-    )
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if updated == 0 {
-        return Err(CoreError::Database(format!(
-            "transcript {session} déjà scellé"
-        )));
+/// The format in the seal of a file: apart when a recording has several, so
+/// that a verifier that knows of one only refuses the seal instead of
+/// reading it as that of the whole recording. `None` for a lone asciicast,
+/// the format of the jalon M1.
+pub(crate) fn sealed_format(format: Format, alone: bool) -> Option<String> {
+    match (format, alone) {
+        (Format::Asciicast, true) => None,
+        (_, true) => Some(format.name().to_owned()),
+        (_, false) => Some(format!("{}-segment", format.name())),
     }
+}
+
+/// The `transcript.sealed` record of a file.
+fn sealed_event(at: &Context<'_>, ending: &Ending) -> Event {
+    let complete = ending.code.is_none();
     let mut event = agent_event(
         EventKind::TranscriptSealed,
-        if complete {
+        // Followed by another file, nothing is missing.
+        if complete || !ending.last {
             Outcome::Success
         } else {
             Outcome::Failure
         },
-        agent,
+        at.agent,
     )
-    .uuid(field::ACCESS_SESSION, session.to_bytes());
+    .uuid(field::ACCESS_SESSION, at.session.to_bytes());
     // Without a file, no digest: never a made-up value.
     if let Some(sealed) = &ending.sealed {
         event = event
@@ -765,70 +973,118 @@ async fn seal(
     if let Some(code) = ending.code {
         event = event.text(field::CODE, code);
     }
-    // Absent for asciicast, the format of the jalon M1.
-    if ending.format != Format::Asciicast {
-        event = event.text(field::FORMAT, ending.format.name());
+    let alone = ending.segment == 1 && ending.last;
+    if let Some(format) = sealed_format(at.format, alone) {
+        event = event.text(field::FORMAT, format);
+    }
+    if !alone {
+        event = event
+            .u64(field::SEGMENT, ending.segment.into())
+            .bool(field::FINAL, ending.last);
     }
     if let Some(kid) = &ending.kid {
         event = event
             .bool(field::ENCRYPTED, true)
             .text(field::RECORDING_KID, kid.as_str());
     }
-    let appended = audit::append(&mut tx, event).await?;
+    event
+}
+
+/// Seals the last file of a transcript, and the transcript with it: row and
+/// `transcript.sealed` record in one transaction.
+async fn seal(at: &Context<'_>, ending: &Ending, now: u64) -> Result<(), CoreError> {
+    let state = if ending.code.is_none() {
+        "sealed"
+    } else {
+        "incomplete"
+    };
+    let mut tx = at.pool.begin().await?;
+    let updated = sqlx::query!(
+        "UPDATE session_transcript SET state = $2, sealed_at = $3, sha256 = $4, size = $5,
+                events = $6, invalid_utf8 = $7, output_bytes = $8, end_reason = $9, code = $10,
+                command_hmac = $11, command_len = $12, command_kid = $13, copied_to = $14
+         WHERE session_id = $1::text::uuid AND state = 'recording' AND segment = $15",
+        at.session.to_string(),
+        state,
+        i64_of(now),
+        ending.sealed.as_ref().map(|s| &s.sha256[..]),
+        ending.sealed.as_ref().map(|s| i64_of(s.size)),
+        ending.sealed.as_ref().map(|s| i64_of(s.events)),
+        ending.sealed.as_ref().map(|s| i64_of(s.invalid_utf8)),
+        i64_of(ending.output_bytes),
+        ending.reason.map(EndReason::name),
+        ending.code,
+        ending.command.as_ref().map(|c| &c.tag[..]),
+        ending
+            .command
+            .as_ref()
+            .map(|c| i32::try_from(c.len).unwrap_or(i32::MAX)),
+        ending.command.as_ref().map(|c| c.kid.as_str()),
+        ending.copied.as_ref().map(|c| &c[..]),
+        i32::from(ending.segment),
+    )
+    .execute(&mut *tx)
+    .await?
+    .rows_affected();
+    if updated == 0 {
+        return Err(CoreError::Database(format!(
+            "transcript {} déjà scellé",
+            at.session
+        )));
+    }
+    let appended = audit::append(&mut tx, sealed_event(at, ending)).await?;
     tx.commit()
         .await
         .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
-    recorder.critical(&[appended]);
+    at.recorder.critical(&[appended]);
     Ok(())
 }
 
-/// Draws the key of the recording `session` and stores it wrapped in its
-/// row, with the identifier of the master key; `None` without master key
-/// (recording in clear, development only).
-async fn new_key(
-    pool: &PgPool,
-    store: &Transcripts,
-    session: Uuid,
-    format: Format,
-) -> Result<Option<DataKey>, String> {
-    let Some(keys) = &store.keys else {
+/// Draws the key of the first file of a recording and stores it wrapped in
+/// its row, with the identifier of the master key; `None` without master key
+/// (recording in clear, development only). Returned with its wrapped form.
+async fn new_key(at: &Context<'_>) -> Result<Option<(DataKey, Vec<u8>)>, String> {
+    let Some(keys) = &at.store.keys else {
         return Ok(None);
     };
     let (key, wrapped) = keys
         .current
-        .new_data_key(session.to_bytes(), format.content())
+        .master
+        .new_data_key(at.session.to_bytes(), at.format.content())
         .map_err(|e| format!("clé de l'enregistrement : {e}"))?;
     let stored = sqlx::query!(
         "UPDATE session_transcript SET wrapped_key = $2, key_kid = $3
          WHERE session_id = $1::text::uuid AND state = 'recording' AND wrapped_key IS NULL",
-        session.to_string(),
-        wrapped,
+        at.session.to_string(),
+        &wrapped[..],
         keys.current.kid(),
     )
-    .execute(pool)
+    .execute(at.pool)
     .await
     .map_err(|e| format!("clé de l'enregistrement non enregistrée : {e}"))?
     .rows_affected();
     if stored != 1 {
         return Err("clé de l'enregistrement non enregistrée".into());
     }
-    Ok(Some(key))
+    Ok(Some((key, wrapped)))
 }
 
 /// Registers the transcript of `session` for `agent`: an open SSH, RDP,
 /// VNC or web session of this agent, not yet recorded; its format follows the
-/// protocol. `None`: not recordable.
+/// protocol. The grace of the agent is kept, for the core that may have to
+/// go on with it. `None`: not recordable.
 async fn register(
     pool: &PgPool,
     agent: Uuid,
     session: Uuid,
+    grace: Duration,
     now: u64,
 ) -> Result<Option<Format>, CoreError> {
     let inserted = sqlx::query_scalar!(
-        "INSERT INTO session_transcript (session_id, agent_id, started_at, format)
+        "INSERT INTO session_transcript (session_id, agent_id, started_at, format, grace_secs)
          SELECT s.id, s.agent_id, $3,
                 CASE g.protocol WHEN 'ssh' THEN 'asciicast'
-                                WHEN 'web' THEN 'web-jsonl' ELSE 'mkv' END
+                                WHEN 'web' THEN 'web-jsonl' ELSE 'mkv' END, $4
          FROM access_session s JOIN access_grant g ON g.jti = s.jti
          WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid
            AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'vnc', 'web')
@@ -837,6 +1093,7 @@ async fn register(
         session.to_string(),
         agent.to_string(),
         i64_of(now.max(1)),
+        i32::try_from(grace.as_secs()).ok().filter(|g| *g > 0),
     )
     .fetch_optional(pool)
     .await?;
@@ -847,7 +1104,7 @@ async fn register(
 /// appending, then syncs its directory so that the file survives a crash.
 /// Its rights are final at once (read only by the owner on Unix: the
 /// descriptor returned stays writable); with `worm`, it is append only.
-fn create(path: &Path, worm: bool) -> std::io::Result<File> {
+pub(crate) fn create(path: &Path, worm: bool) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.append(true).create_new(true);
     #[cfg(unix)]
@@ -886,50 +1143,122 @@ fn sync_dir(dir: &Path) -> std::io::Result<()> {
     }
 }
 
-/// Writes the frames of `frames` to `file` until the queue is closed, then
+/// A file created for a recording.
+struct Created {
+    segment: u16,
+    path: PathBuf,
+    file: File,
+    /// Its key, and the wrapped form.
+    key: Option<(DataKey, Vec<u8>)>,
+    /// Where the states of an encrypted asciicast are kept.
+    states: Option<StateFile>,
+}
+
+/// What the files before this one hold: nothing, for the first.
+#[derive(Default)]
+struct Before {
+    /// Bytes of the stream of the agent.
+    mark: u64,
+    /// Where the asciicast stands.
+    cast: Option<CastState>,
+    /// Bytes of the next unit of a recording, cut by the end of the file.
+    cut: usize,
+    /// Messages of a recording.
+    messages: u64,
+}
+
+/// Writes the frames of `items` to a file until the queue is closed, then
 /// flushes, syncs and makes the file read-only: blocking, run by
-/// [`tokio::task::spawn_blocking`]. The buffer is flushed whenever the
-/// queue is empty. Stops at the first error.
+/// [`tokio::task::spawn_blocking`]. The buffer is flushed at each mark
+/// that leaves the queue empty, and the state of an asciicast kept. Stops at the first
+/// error.
 ///
 /// # Errors
 ///
 /// [`RecorderError::Io`] (`REC-E004`), or an error of the writer.
 fn write_file(
-    (file, key): (File, Option<DataKey>),
-    path: &Path,
+    created: Created,
+    before: &Before,
     (worm, format): (bool, Format),
     session: Uuid,
     mut items: mpsc::Receiver<Item>,
-    written: &watch::Sender<u64>,
+    written: &watch::Sender<Progress>,
 ) -> Result<Sealed, RecorderError> {
+    let Created {
+        path,
+        file,
+        key,
+        mut states,
+        ..
+    } = created;
     let out = match key {
         // The encrypting writer buffers one chunk, in place of the buffer.
-        Some(key) => Sink::Encrypted(
+        Some((key, _)) => Sink::Encrypted(
             EncryptWriter::new(file, key, session.to_bytes(), format.content())
                 .map_err(|e| io_error(&e))?,
         ),
         None => Sink::Plain(BufWriter::with_capacity(WRITE_BUFFER, file)),
     };
     let mut writer = match format {
-        Format::Asciicast => FileWriter::Cast(CastWriter::new(out, session.to_bytes())),
+        Format::Asciicast => FileWriter::Cast(match &before.cast {
+            Some(state) => CastWriter::resume(out, session.to_bytes(), state),
+            None => CastWriter::new(out, session.to_bytes()),
+        }),
         Format::Mkv | Format::WebJsonl => FileWriter::Raw {
             out,
             hasher: ostena_crypto::sha256::Hasher::new(),
-            messages: 0,
+            messages: before.messages,
+            cut: before.cut,
         },
     };
-    let mut mark = 0;
+    let mut mark = before.mark;
+    let mut ended = None;
+    let mut publish = |writer: &mut FileWriter, mark, ended| {
+        writer.flush()?;
+        let len = writer.stored();
+        let state = match (&mut states, writer.cast()) {
+            (Some(states), Some(cast)) => Some(
+                states
+                    .put(State {
+                        len,
+                        mark,
+                        cast,
+                        ended,
+                    })
+                    .map_err(|e| io_error(&e))?,
+            ),
+            _ => None,
+        };
+        let now = Progress { len, mark, state };
+        written.send_if_modified(|w| std::mem::replace(w, now) != now);
+        Ok::<_, RecorderError>(())
+    };
+    if mark > 0 {
+        // From here on, this file is the one to go on from.
+        publish(&mut writer, mark, None)?;
+    }
     while let Some(item) = items.blocking_recv() {
         match item {
-            Item::Frame(frame) => writer.push(&frame)?,
+            Item::Frame(frame) => {
+                writer.push(&frame)?;
+                if let ostena_recorder::Event::End { reason, .. } = frame.event {
+                    ended = Some(reason);
+                }
+            }
             Item::Unit(bytes, message) => writer.unit(&bytes, message)?,
-            Item::Mark(at) => mark = at,
-        }
-        if items.is_empty() {
-            writer.flush()?;
-            written.send_if_modified(|w| std::mem::replace(w, mark) != mark);
+            // Never back: the start of a unit may be in the file before.
+            Item::Mark(at) => {
+                mark = mark.max(at);
+                // Only here is the state that of the mark: between a frame
+                // and its mark, the queue may be empty too.
+                if items.is_empty() {
+                    publish(&mut writer, mark, ended)?;
+                }
+            }
         }
     }
+    drop(publish);
+    let cast = writer.cast();
     let (mut sealed, inner) = writer.finish()?;
     let (file, encrypted) = inner.finish().map_err(|e| io_error(&e))?;
     // Encrypted: the seal is over the file as written, the counts are of
@@ -940,8 +1269,23 @@ fn write_file(
     }
     file.sync_all()
         .map_err(|e| RecorderError::Io(e.to_string()))?;
-    seal_rights(path, worm).map_err(|e| RecorderError::Io(e.to_string()))?;
-    written.send_replace(mark);
+    seal_rights(&path, worm).map_err(|e| RecorderError::Io(e.to_string()))?;
+    let len = if encrypted.is_some() { sealed.size } else { 0 };
+    // Whole: nobody has to go on with it. Cut, the state stays that of the
+    // last frames.
+    let state = match (&mut states, cast, ended) {
+        (Some(states), Some(cast), Some(_)) => states
+            .put(State {
+                len,
+                mark,
+                cast,
+                ended,
+            })
+            .map(Some)
+            .map_err(|e| io_error(&e))?,
+        _ => None,
+    };
+    written.send_replace(Progress { len, mark, state });
     Ok(sealed)
 }
 
@@ -953,6 +1297,14 @@ enum Sink {
 }
 
 impl Sink {
+    /// Bytes of an encrypted file so far, those flushed.
+    fn stored(&self) -> u64 {
+        match self {
+            Self::Plain(_) => 0,
+            Self::Encrypted(out) => out.written().size,
+        }
+    }
+
     /// Flushes and returns the file, with what was written when encrypted.
     fn finish(self) -> std::io::Result<(File, Option<ostena_crypto::recording::Written>)> {
         match self {
@@ -996,6 +1348,8 @@ enum FileWriter {
         out: Sink,
         hasher: ostena_crypto::sha256::Hasher,
         messages: u64,
+        /// Bytes of the next unit that the file before has.
+        cut: usize,
     },
 }
 
@@ -1004,6 +1358,21 @@ fn io_error(e: &std::io::Error) -> RecorderError {
 }
 
 impl FileWriter {
+    /// Where an asciicast stands.
+    fn cast(&self) -> Option<CastState> {
+        match self {
+            Self::Cast(w) => w.last_state(),
+            Self::Raw { .. } => None,
+        }
+    }
+
+    fn stored(&self) -> u64 {
+        match self {
+            Self::Cast(w) => w.get_ref().stored(),
+            Self::Raw { out, .. } => out.stored(),
+        }
+    }
+
     fn push(&mut self, frame: &Frame) -> Result<(), RecorderError> {
         match self {
             Self::Cast(w) => w.push(frame),
@@ -1022,7 +1391,11 @@ impl FileWriter {
                 out,
                 hasher,
                 messages,
+                cut,
             } => {
+                let bytes = bytes
+                    .get(std::mem::take(cut)..)
+                    .ok_or(RecorderError::Malformed("unité plus courte que son début"))?;
                 out.write_all(bytes).map_err(|e| io_error(&e))?;
                 hasher.update(bytes);
                 *messages += u64::from(message);
@@ -1045,6 +1418,7 @@ impl FileWriter {
                 mut out,
                 hasher,
                 messages,
+                ..
             } => {
                 out.flush().map_err(|e| io_error(&e))?;
                 Ok((
@@ -1062,6 +1436,7 @@ impl FileWriter {
 }
 
 /// What the reading loop ended on.
+#[derive(Default)]
 struct Received {
     failure: Option<RecorderError>,
     reason: Option<EndReason>,
@@ -1156,6 +1531,11 @@ enum StreamReader {
 }
 
 impl StreamReader {
+    /// The reader of a transcript that goes on after `state`.
+    fn resume(store: &Transcripts, state: &CastState) -> Self {
+        Self::Cast(Decoder::resume(store.limits, state))
+    }
+
     fn new(format: Format, store: &Transcripts, session: Uuid) -> Self {
         match format {
             Format::Asciicast => Self::Cast(Decoder::new(store.limits)),
@@ -1225,6 +1605,28 @@ impl StreamReader {
     }
 }
 
+/// Where the reading of a stream starts.
+struct Start {
+    reader: StreamReader,
+    /// Bytes of the stream that the reader has.
+    received: u64,
+    /// Its command; its end reason, when the reader is past the end.
+    out: Received,
+    before: Before,
+}
+
+impl Start {
+    /// The start of a transcript.
+    fn fresh(store: &Transcripts, session: Uuid, format: Format) -> Self {
+        Self {
+            reader: StreamReader::new(format, store, session),
+            received: 0,
+            out: Received::default(),
+            before: Before::default(),
+        }
+    }
+}
+
 /// Where a transcript stream goes on after a loss.
 struct Resumption<'a> {
     /// Streams that resume the transcript.
@@ -1269,27 +1671,20 @@ async fn switch(
 
 /// Keeps what the seal needs from `frame`: the keyed hash of the command
 /// of an `exec` (consigned at once, `access.ssh_exec`), the end reason.
-async fn note(
-    pool: &PgPool,
-    store: &Transcripts,
-    recorder: &Recorder,
-    agent: Uuid,
-    session: Uuid,
-    frame: &Frame,
-    out: &mut Received,
-) {
+async fn note(at: &Context<'_>, frame: &Frame, out: &mut Received) {
+    let (agent, session) = (at.agent, at.session);
     match &frame.event {
         ostena_recorder::Event::Start {
             command: Some(command),
             ..
         } => {
             let hashed = Command {
-                tag: store.command_tag(session, command),
+                tag: at.store.command_tag(session, command),
                 len: command.len(),
-                kid: store.key_id().to_owned(),
+                kid: at.store.key_id().to_owned(),
             };
-            remember_command(pool, session, &hashed).await;
-            recorder.emit(
+            remember_command(at.pool, session, &hashed).await;
+            at.recorder.emit(
                 agent_event(EventKind::AccessSshExec, Outcome::Success, agent)
                     .uuid(field::ACCESS_SESSION, session.to_bytes())
                     .bytes(field::COMMAND_HMAC, hashed.tag)
@@ -1307,7 +1702,7 @@ async fn note(
         }
         ostena_recorder::Event::Note { kind, text } => {
             if let Some(event) = note_event(agent, session, *kind, text, out) {
-                recorder.emit(event);
+                at.recorder.emit(event);
             }
         }
         ostena_recorder::Event::End { reason, .. } => out.reason = Some(*reason),
@@ -1318,30 +1713,17 @@ async fn note(
 /// Reads the stream into the queue of the file writer until its end or
 /// the first failure, acknowledging what the writer wrote; a stream lost
 /// with its connection waits for its resumption.
-#[allow(clippy::too_many_arguments)]
 async fn read_stream(
-    pool: &PgPool,
-    store: &Transcripts,
-    recorder: &Recorder,
-    agent: Uuid,
-    session: Uuid,
+    at: &Context<'_>,
     channel: &mut Channel,
     writer: &mpsc::Sender<Item>,
-    written: &mut watch::Receiver<u64>,
+    written: &mut watch::Receiver<Progress>,
     resumption: Resumption<'_>,
-    format: Format,
+    (mut decoder, mut received, mut out): (StreamReader, u64, Received),
 ) -> Received {
+    let (agent, session) = (at.agent, at.session);
     let Resumption { streams, wait } = resumption;
-    let mut decoder = StreamReader::new(format, store, session);
     let mut buf = vec![0u8; READ_CHUNK];
-    let mut received = 0u64;
-    let mut out = Received {
-        failure: None,
-        reason: None,
-        command: None,
-        output_bytes: 0,
-        audited_notes: 0,
-    };
     'stream: loop {
         let read = tokio::select! {
             biased;
@@ -1350,7 +1732,7 @@ async fn read_stream(
                 continue;
             }
             Ok(()) = written.changed() => {
-                let acked = *written.borrow_and_update();
+                let acked = written.borrow_and_update().mark;
                 // A failure shows on the next read.
                 let _ = send_offset(channel, acked).await;
                 continue;
@@ -1365,7 +1747,7 @@ async fn read_stream(
                     let item = match &mut decoder {
                         StreamReader::Cast(d) => match d.next_frame() {
                             Ok(Some(frame)) => {
-                                note(pool, store, recorder, agent, session, &frame, &mut out).await;
+                                note(at, &frame, &mut out).await;
                                 Item::Frame(frame)
                             }
                             Ok(None) => break,
@@ -1425,42 +1807,56 @@ async fn read_stream(
     out
 }
 
-/// Reads the stream of `session` into `file`, written by a blocking task;
-/// returns what was read, what the writer sealed and the transcript bytes
-/// it wrote. A writer error is the failure of the stream if it had none.
-#[allow(clippy::too_many_arguments)]
+/// Reads the stream of a session into a file, written by a blocking task;
+/// returns what was read and what the writer sealed. A writer error is the
+/// failure of the stream if it had none. Without a stream, the transcript
+/// has its end already: only the file is missing.
 async fn record(
-    pool: &PgPool,
-    store: &Transcripts,
-    recorder: &Recorder,
-    agent: Uuid,
-    session: Uuid,
-    channel: &mut Channel,
-    (file, key, format): (File, Option<DataKey>, Format),
+    at: &Context<'_>,
+    channel: Option<&mut Channel>,
+    created: Created,
+    start: Start,
     resumption: Resumption<'_>,
-) -> (Received, Result<Sealed, RecorderError>, u64) {
-    let (items, queued) = mpsc::channel(WRITE_QUEUE);
-    let (acked, mut written) = watch::channel(0u64);
-    let writing = {
-        let path = store.path(session, format);
-        let worm = store.worm;
-        tokio::task::spawn_blocking(move || {
-            write_file((file, key), &path, (worm, format), session, queued, &acked)
-        })
-    };
-    let mut read = read_stream(
-        pool,
+) -> Recorded {
+    let &Context {
         store,
-        recorder,
-        agent,
         session,
-        channel,
-        &items,
-        &mut written,
-        resumption,
         format,
-    )
-    .await;
+        ..
+    } = at;
+    let (items, queued) = mpsc::channel(WRITE_QUEUE);
+    let (local, mut written) = watch::channel(Progress::default());
+    // With a pair, the agent is told what both nodes have.
+    let following = match (store.copies(), &created.key, store.recording_kid()) {
+        (Some(copies), Some((_, wrapped)), Some(kid)) => {
+            let source = copies::Source {
+                id: copies::file_id(session, created.segment, format),
+                path: created.path.clone(),
+                wrapped: wrapped.clone(),
+                kid: kid.to_owned(),
+            };
+            let (acked, both) = watch::channel(Progress::default());
+            Some(copies.follow(source, std::mem::replace(&mut written, both), acked))
+        }
+        _ => None,
+    };
+    let Start {
+        reader,
+        received,
+        out,
+        before,
+    } = start;
+    let worm = store.worm;
+    let writing = tokio::task::spawn_blocking(move || {
+        write_file(created, &before, (worm, format), session, queued, &local)
+    });
+    let mut read = match channel {
+        Some(channel) => {
+            let from = (reader, received, out);
+            read_stream(at, channel, &items, &mut written, resumption, from).await
+        }
+        None => out,
+    };
     drop(items);
     let sealed = writing
         .await
@@ -1470,8 +1866,29 @@ async fn record(
     {
         read.failure = Some(e.clone());
     }
-    let acked = *written.borrow();
-    (read, sealed, acked)
+    // After an error of the writer, the file is measured first: the copy is
+    // left to the catch-up.
+    let copied = match (following, &sealed) {
+        (Some(following), Ok(sealed)) => following.finish(copies::seal_of(sealed)).await,
+        _ => None,
+    };
+    let acked = written.borrow().mark;
+    Recorded {
+        read,
+        sealed,
+        acked,
+        copied,
+    }
+}
+
+/// A recording read and written.
+struct Recorded {
+    read: Received,
+    sealed: Result<Sealed, RecorderError>,
+    /// Bytes of the stream that the agent may forget.
+    acked: u64,
+    /// The storage of the other node that has the file.
+    copied: Option<[u8; 16]>,
 }
 
 /// Hands a stream that resumes the transcript of `session` to the task
@@ -1490,13 +1907,34 @@ fn hand_over(store: &Transcripts, agent: Uuid, session: Uuid, channel: Channel) 
     }
 }
 
+/// Stops a stream at once (the agent cuts the session), then gives the
+/// record to write, if this refusal is within the limit.
+fn refuse(
+    channel: &mut Channel,
+    (agent, session): (Uuid, Uuid),
+    (code, reason): (&str, &str),
+    allowed: impl FnOnce() -> bool,
+) -> Option<Event> {
+    recording::refuse(channel);
+    allowed().then(|| {
+        tracing::warn!(
+            event = "transcript.refused",
+            agent = %agent,
+            session = %session,
+            code,
+            "{reason}"
+        );
+        refused_event(agent, session, code, reason)
+    })
+}
+
 /// Receives the transcript stream of `session` from `agent`, writes it and
 /// seals it (see the module documentation); a stream that resumes a
 /// transcript is handed to the task recording it. Each refusal of the
 /// stream is first counted by `refusal_allowed`, which closes the tunnel of
 /// an agent beyond its limit: only refusals within the limit are reported
 /// one by one.
-#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+#[allow(clippy::too_many_arguments)]
 pub async fn receive(
     pool: &PgPool,
     recorder: &Recorder,
@@ -1507,20 +1945,8 @@ pub async fn receive(
     now: impl Fn() -> u64,
     refusal_allowed: impl Fn() -> bool,
 ) {
-    // Stops the stream at once (the agent cuts the session), then gives the
-    // record to write, within the limit of refusals.
     let refuse = |channel: &mut Channel, code: &str, reason: &str| {
-        recording::refuse(channel);
-        refusal_allowed().then(|| {
-            tracing::warn!(
-                event = "transcript.refused",
-                agent = %agent,
-                session = %session,
-                code,
-                "{reason}"
-            );
-            refused_event(agent, session, code, reason)
-        })
+        refuse(channel, (agent, session), (code, reason), &refusal_allowed)
     };
     let grace = match Preamble::read(&mut channel).await {
         Ok(Preamble::New { grace_secs }) => Duration::from_secs(grace_secs.into()),
@@ -1541,7 +1967,7 @@ pub async fn receive(
             return;
         }
     };
-    let format = match register(pool, agent, session, now()).await {
+    let format = match register(pool, agent, session, grace, now()).await {
         Ok(Some(format)) => format,
         Ok(None) => {
             let event = refuse(
@@ -1558,27 +1984,22 @@ pub async fn receive(
             return;
         }
     };
-    let (resume_to, mut resumed) = mpsc::channel(1);
-    if let Ok(mut recording) = store.recording.lock() {
-        recording.insert(session, (agent, resume_to));
-    }
-    let registered = Recording { store, session };
-    let path = store.path(session, format);
+    let at = Context {
+        pool,
+        recorder,
+        store,
+        agent,
+        session,
+        format,
+    };
+    let (registered, mut resumed) = Recording::new(store, agent, session);
     // The key of the recording, wrapped into its row before the file
     // exists: no encrypted file without its key (ADR-0035).
-    let created = match new_key(pool, store, session, format).await {
-        Ok(key) => {
-            let to = path.clone();
-            let worm = store.worm;
-            tokio::task::spawn_blocking(move || create(&to, worm))
-                .await
-                .unwrap_or_else(|e| Err(std::io::Error::other(e.to_string())))
-                .map(|file| (file, key))
-                .map_err(|e| format!("{} : {e}", path.display()))
-        }
+    let created = match new_key(&at).await {
+        Ok(key) => create_file(store, (session, 1, format), key).await,
         Err(e) => Err(e),
     };
-    let (file, key) = match created {
+    let created = match created {
         Ok(created) => created,
         Err(e) => {
             drop(registered);
@@ -1586,16 +2007,18 @@ pub async fn receive(
             protect(pool, recorder, event).await;
             // No file written: the seal says so, without a digest.
             let ending = Ending {
+                segment: 1,
+                last: true,
                 sealed: None,
                 output_bytes: 0,
                 reason: None,
                 code: Some(WRITE_FAILED),
                 command: None,
                 immutable: false,
-                format,
                 kid: None,
+                copied: None,
             };
-            if let Err(e) = seal(pool, recorder, agent, session, &ending, now()).await {
+            if let Err(e) = seal(&at, &ending, now()).await {
                 tracing::warn!(event = "transcript.seal_failed", session = %session, code = e.code(), "{e}");
             }
             return;
@@ -1609,34 +2032,87 @@ pub async fn receive(
             grace + RESUME_MARGIN
         },
     };
-    let (read, written, acked) = record(
-        pool,
-        store,
-        recorder,
-        agent,
-        session,
-        &mut channel,
-        (file, key, format),
-        resumption,
-    )
-    .await;
+    let start = Start::fresh(store, session, format);
+    let done = record(&at, Some(&mut channel), created, start, resumption).await;
     drop(registered);
+    conclude(&at, Some(channel), 1, done, now, refusal_allowed).await;
+}
+
+/// Creates the file of a segment under `key`, with where its states are
+/// kept, off the async workers.
+async fn create_file(
+    store: &Transcripts,
+    (session, segment, format): (Uuid, u16, Format),
+    key: Option<(DataKey, Vec<u8>)>,
+) -> Result<Created, String> {
+    let path = store.segment_path(session, segment, format);
+    let states = match (&key, store.recording_kid()) {
+        (Some((_, wrapped)), Some(kid)) if format == Format::Asciicast => Some((
+            store.state_path(session, segment),
+            store
+                .state_key(session, segment, (wrapped, kid))
+                .map_err(|e| e.to_string())?,
+        )),
+        _ => None,
+    };
+    let worm = store.worm;
+    tokio::task::spawn_blocking(move || {
+        let fail = |path: &Path, e: &std::io::Error| format!("{} : {e}", path.display());
+        let states = match states {
+            Some((at, key)) => Some(StateFile::open(&at, key).map_err(|e| fail(&at, &e))?),
+            None => None,
+        };
+        let file = create(&path, worm).map_err(|e| fail(&path, &e))?;
+        Ok(Created {
+            segment,
+            path,
+            file,
+            key,
+            states,
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Err(e.to_string()))
+}
+
+/// The end of a recording: answers the agent, then seals the last file.
+async fn conclude(
+    at: &Context<'_>,
+    channel: Option<Channel>,
+    segment: u16,
+    recorded: Recorded,
+    now: impl Fn() -> u64,
+    refusal_allowed: impl Fn() -> bool,
+) {
+    let (agent, session) = (at.agent, at.session);
+    let Recorded {
+        read,
+        sealed: written,
+        acked,
+        copied,
+    } = recorded;
+    let path = at.store.segment_path(session, segment, at.format);
     let code = read.failure.as_ref().map(RecorderError::code);
     if let Some(failure) = &read.failure {
         if matches!(failure, RecorderError::Incomplete(_)) {
             tracing::warn!(event = "transcript.incomplete", agent = %agent, session = %session, code = failure.code(), "{failure}");
-        } else {
+        } else if let Some(mut channel) = channel {
             // The agent cuts the session.
-            let event = refuse(&mut channel, failure.code(), &failure.to_string());
-            protect(pool, recorder, event).await;
+            let event = refuse(
+                &mut channel,
+                (agent, session),
+                (failure.code(), &failure.to_string()),
+                refusal_allowed,
+            );
+            protect(at.pool, at.recorder, event).await;
         }
-    } else {
+    } else if let Some(mut channel) = channel {
         // Written and synced: the agent may let the transcript go.
         let _ = send_offset(&mut channel, acked).await;
         let _ = channel.send.finish();
     }
-    let sealed_kid = store.recording_kid().map(str::to_owned);
-    let Some((sealed, code)) = finish(written, &path, store.worm, session, code).await else {
+    let sealed_kid = at.store.recording_kid().map(str::to_owned);
+    let Some((sealed, code)) = finish(written, &path, at.store.worm, session, code).await else {
         // Left unsealed, sealed at the next start of the core (or the
         // start is refused): never a made-up digest.
         tracing::error!(
@@ -1649,29 +2125,45 @@ pub async fn receive(
         return;
     };
     let ending = Ending {
+        segment,
+        last: true,
         immutable: sealed.is_some() && is_immutable(&path),
         sealed,
         output_bytes: read.output_bytes,
         reason: read.reason,
         code,
         command: read.command,
-        format,
         kid: sealed_kid,
+        copied,
     };
-    match seal(pool, recorder, agent, session, &ending, now()).await {
-        Ok(()) => tracing::info!(
-            event = "transcript.sealed",
-            agent = %agent,
-            session = %session,
-            size = ending.sealed.as_ref().map_or(0, |s| s.size),
-            complete = ending.code.is_none(),
-            code = ending.code.unwrap_or_default(),
-            "transcript scellé"
-        ),
-        Err(e) => {
-            tracing::warn!(event = "transcript.seal_failed", session = %session, code = e.code(), "{e}");
-        }
+    if let Err(e) = seal_last(at, &ending, now()).await {
+        tracing::warn!(event = "transcript.seal_failed", session = %session, code = e.code(), "{e}");
     }
+}
+
+/// [`seal`], then forgets the states and says it.
+async fn seal_last(at: &Context<'_>, ending: &Ending, now: u64) -> Result<(), CoreError> {
+    seal(at, ending, now).await?;
+    if let Err(e) = at.store.remove_states(at.session, ending.segment) {
+        // Swept at the next start.
+        tracing::warn!(event = "transcript.state_left", session = %at.session, "{e}");
+    }
+    tracing::info!(
+        event = "transcript.sealed",
+        agent = %at.agent,
+        session = %at.session,
+        segment = ending.segment,
+        size = ending.sealed.as_ref().map_or(0, |s| s.size),
+        complete = ending.code.is_none(),
+        code = ending.code.unwrap_or_default(),
+        "transcript scellé"
+    );
+    if ending.copied.is_none()
+        && let Some(copies) = at.store.copies()
+    {
+        copies.left_behind();
+    }
+    Ok(())
 }
 
 /// The seal and the code of a transcript, from what the file writer
@@ -1708,77 +2200,8 @@ async fn finish(
     }
 }
 
-/// Seals as incomplete (`REC-E005`) the transcripts left unsealed by a stop
-/// of the core, from their files as they are; returns how many.
-///
-/// # Errors
-///
-/// [`CoreError`] if they cannot be read or sealed: the start is refused,
-/// an unsealed transcript must not stay unnoticed.
-pub async fn recover(
-    pool: &PgPool,
-    recorder: &Recorder,
-    store: &Transcripts,
-    now: u64,
-) -> Result<usize, CoreError> {
-    let rows = sqlx::query!(
-        r#"SELECT session_id::text AS "session!", agent_id::text AS "agent!",
-                  command_hmac, command_len, command_kid, format, key_kid
-           FROM session_transcript WHERE state = 'recording'"#
-    )
-    .fetch_all(pool)
-    .await?;
-    for row in &rows {
-        let session = crate::store::uuid(&row.session)?;
-        let agent = crate::store::uuid(&row.agent)?;
-        // The hash of a command, kept in the row as soon as it was known.
-        let command = match (&row.command_hmac, row.command_len, &row.command_kid) {
-            (Some(tag), Some(len), Some(kid)) => Some(Command {
-                tag: <[u8; 32]>::try_from(tag.as_slice()).map_err(|_| {
-                    CoreError::Database(format!("empreinte de commande invalide ({session})"))
-                })?,
-                len: usize::try_from(len).unwrap_or(0),
-                kid: kid.clone(),
-            }),
-            _ => None,
-        };
-        let format = Format::parse(&row.format).ok_or_else(|| {
-            CoreError::Database(format!("format d'enregistrement inconnu ({session})"))
-        })?;
-        let path = store.path(session, format);
-        let on_disk =
-            measure(&path).map_err(|e| CoreError::Startup(format!("{} : {e}", path.display())))?;
-        if on_disk.is_some() {
-            seal_rights(&path, store.worm)
-                .map_err(|e| CoreError::Startup(format!("{} : {e}", path.display())))?;
-        }
-        let size = on_disk.map_or(0, |(size, _)| size);
-        let ending = Ending {
-            sealed: on_disk.map(|(size, sha256)| measured(size, sha256)),
-            output_bytes: 0,
-            reason: None,
-            code: Some(INCOMPLETE),
-            command,
-            immutable: on_disk.is_some() && is_immutable(&path),
-            format,
-            kid: row.key_kid.clone(),
-        };
-        seal(pool, recorder, agent, session, &ending, now).await?;
-        tracing::warn!(
-            event = "transcript.sealed",
-            agent = %agent,
-            session = %session,
-            size,
-            complete = false,
-            code = INCOMPLETE,
-            "transcript interrompu par l'arrêt du core, scellé incomplet"
-        );
-    }
-    Ok(rows.len())
-}
-
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     fn dir(label: &str) -> PathBuf {
@@ -1791,10 +2214,18 @@ mod tests {
         dir
     }
 
-    fn master(byte: u8) -> MasterKey {
+    fn secret(byte: u8) -> SecretBytes {
         let mut bytes = vec![byte; 32];
         bytes[0] = 0;
-        MasterKey::new(&ostena_common::secret::SecretBytes::from(bytes)).unwrap()
+        SecretBytes::from(bytes)
+    }
+
+    fn master(byte: u8) -> MasterKey {
+        MasterKey::new(&secret(byte)).unwrap()
+    }
+
+    pub(super) fn recording_key(byte: u8) -> RecordingKey {
+        RecordingKey::new(&secret(byte)).unwrap()
     }
 
     /// ADR-0035: an encrypted file is decrypted as it is read, checked
@@ -1809,7 +2240,7 @@ mod tests {
             WormSetting::Disabled,
         )
         .unwrap()
-        .with_recording_keys(RecordingKeys::new(master(1), vec![master(2)]));
+        .with_recording_keys(RecordingKeys::new(recording_key(1), vec![recording_key(2)]));
         let session = Uuid::from_bytes([4; 16]);
         let plain: Vec<u8> = (0..200_000u32).map(|i| (i % 251) as u8).collect();
         // Wrapped by the former key: still read after a rotation.
@@ -1826,11 +2257,18 @@ mod tests {
         let key = Some((wrapped.as_slice(), former.kid()));
         // As the portal: the seal, then the file in one window here.
         let read = |seal: ([u8; 32], u64), key, complete| {
-            if !t.matches_seal(session, Format::Mkv, seal)? {
+            if !t.matches_seal((session, 1), Format::Mkv, seal)? {
                 return Ok(None);
             }
             let sealed = (seal.1, complete);
-            match t.read_window(session, Format::Mkv, sealed, key, Cursor::START, 1 << 20)? {
+            match t.read_window(
+                (session, 1),
+                Format::Mkv,
+                sealed,
+                key,
+                Cursor::START,
+                1 << 20,
+            )? {
                 WindowRead::Bytes { plain, next: None } => Ok(Some(plain)),
                 WindowRead::Altered => Ok(None),
                 other => panic!("{other:?}"),
@@ -1885,7 +2323,14 @@ mod tests {
         let mut out = Vec::new();
         loop {
             match t
-                .read_window(session, Format::Mkv, (size, complete), key, cursor, want)
+                .read_window(
+                    (session, 1),
+                    Format::Mkv,
+                    (size, complete),
+                    key,
+                    cursor,
+                    want,
+                )
                 .unwrap()
             {
                 WindowRead::Bytes { plain, next } => {
@@ -1921,7 +2366,7 @@ mod tests {
             WormSetting::Disabled,
         )
         .unwrap()
-        .with_recording_keys(RecordingKeys::new(master(1), vec![]));
+        .with_recording_keys(RecordingKeys::new(recording_key(1), vec![]));
         let session = Uuid::from_bytes([5; 16]);
         let plain: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
         let path = t.path(session, Format::Mkv);
@@ -1930,13 +2375,13 @@ mod tests {
         std::fs::write(&path, &plain).unwrap();
         let size = plain.len() as u64;
         let seal = (ostena_crypto::sha256::digest(&plain), size);
-        assert!(t.matches_seal(session, Format::Mkv, seal).unwrap());
+        assert!(t.matches_seal((session, 1), Format::Mkv, seal).unwrap());
         assert!(
-            !t.matches_seal(session, Format::Mkv, ([0; 32], size))
+            !t.matches_seal((session, 1), Format::Mkv, ([0; 32], size))
                 .unwrap()
         );
         assert!(
-            !t.matches_seal(session, Format::Mkv, (seal.0, size - 1))
+            !t.matches_seal((session, 1), Format::Mkv, (seal.0, size - 1))
                 .unwrap()
         );
         for want in [1, 1000, 65_536, 1 << 20] {
@@ -1950,7 +2395,7 @@ mod tests {
             Err(WindowRead::Altered)
         );
         let forged = |cursor| {
-            t.read_window(session, Format::Mkv, (size, true), None, cursor, 10)
+            t.read_window((session, 1), Format::Mkv, (size, true), None, cursor, 10)
                 .unwrap()
         };
         assert_eq!(
@@ -1991,7 +2436,7 @@ mod tests {
         std::fs::write(&path, &file).unwrap();
         let key = Some((wrapped.as_slice(), master.kid()));
         assert!(
-            t.matches_seal(session, Format::Mkv, (written.sha256, written.size))
+            t.matches_seal((session, 1), Format::Mkv, (written.sha256, written.size))
                 .unwrap()
         );
         for want in [1, 1000, 65_536, 1 << 20] {
@@ -2003,7 +2448,7 @@ mod tests {
         // A position off a chunk boundary does not authenticate.
         assert_eq!(
             t.read_window(
-                session,
+                (session, 1),
                 Format::Mkv,
                 (written.size, true),
                 key,
@@ -2067,6 +2512,16 @@ mod tests {
         ]
     }
 
+    fn created(file: File, key: Option<DataKey>, path: PathBuf) -> Created {
+        Created {
+            segment: 1,
+            path,
+            file,
+            key: key.map(|key| (key, Vec::new())),
+            states: None,
+        }
+    }
+
     /// Writes `frames()` through the file writer to a new file of `dir`.
     fn write_frames(dir: &Path, session: Uuid, key: Option<DataKey>) -> (PathBuf, Sealed) {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -2075,15 +2530,15 @@ mod tests {
         let path = dir.join(format!("{session}.cast"));
         let file = create(&path, false).unwrap();
         assert!(create(&path, false).is_err(), "never over another file");
-        let (acked, written_mark) = watch::channel(0u64);
+        let (acked, written_mark) = watch::channel(Progress::default());
         let sealed = rt.block_on(async {
             let (tx, rx) = mpsc::channel(1);
             let written = {
                 let path = path.clone();
                 tokio::task::spawn_blocking(move || {
                     write_file(
-                        (file, key),
-                        &path,
+                        created(file, key, path),
+                        &Before::default(),
                         (false, Format::Asciicast),
                         session,
                         rx,
@@ -2099,7 +2554,7 @@ mod tests {
             written.await.unwrap().unwrap()
         });
         // Every mark is acknowledged once written, the last after the sync.
-        assert_eq!(*written_mark.borrow(), frames().len() as u64);
+        assert_eq!(written_mark.borrow().mark, frames().len() as u64);
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(sealed.size, bytes.len() as u64);
         assert_eq!(sealed.sha256, ostena_crypto::sha256::digest(&bytes));
@@ -2230,15 +2685,15 @@ mod tests {
         let file = create(&path, true).unwrap();
         assert_eq!(worm::protection(&file).unwrap(), Protection::AppendOnly);
         assert!(std::fs::remove_file(&path).is_err());
-        let (acked, _mark) = watch::channel(0u64);
+        let (acked, _mark) = watch::channel(Progress::default());
         let sealed = rt.block_on(async {
             let (tx, rx) = mpsc::channel(1);
             let written = {
                 let path = path.clone();
                 tokio::task::spawn_blocking(move || {
                     write_file(
-                        (file, None),
-                        &path,
+                        created(file, None, path),
+                        &Before::default(),
                         (true, Format::Asciicast),
                         session,
                         rx,

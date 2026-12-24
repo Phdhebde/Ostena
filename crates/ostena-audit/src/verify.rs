@@ -14,6 +14,7 @@ use std::io::Read;
 
 use crate::AuditError;
 use crate::epoch::{EpochClose, EpochStart, EpochTracker};
+use crate::event::EventKind;
 use crate::export::{ExportReader, Frame};
 use crate::head::{Head, TrustedKeys};
 use crate::ids::ChainId;
@@ -111,7 +112,8 @@ pub enum Finding {
         /// Time found, Unix ms.
         time_ms: u64,
     },
-    /// `AUD-W003`: two heads further apart than heartbeat plus tolerance.
+    /// `AUD-W003`: two heads further apart than heartbeat plus tolerance,
+    /// unless the first one covers the sealing of a vault.
     HeadGap {
         /// Number of the later head.
         head_no: u64,
@@ -165,6 +167,14 @@ pub enum Finding {
         /// The file its transcript would have.
         file: String,
         /// Seq of `access.session_opened`.
+        seq: u64,
+    },
+    /// `AUD-W013`: the first segments of a recording are sealed before the
+    /// start of the export: their files are not checked.
+    TranscriptStartsBefore {
+        /// The file of the first segment sealed in the export.
+        file: String,
+        /// Seq of its seal.
         seq: u64,
     },
     /// `AUD-E020`: a `transcript.sealed` record that is malformed, or a
@@ -309,12 +319,49 @@ impl SshSession {
 
     /// The file name of its transcript or recording.
     pub fn file_name(&self) -> String {
-        file_name(&self.session, self.extension)
+        file_name(&self.session, 1, self.extension)
     }
 }
 
-/// The file name of the transcript of `session`: `<uuid>.<extension>`.
-fn file_name(session: &[u8; 16], extension: &str) -> String {
+/// The format of a recorded file, as sealed or purged: its extension, and
+/// whether it is one segment of several (ADR-0041).
+///
+/// A segment has a format of its own name, `…-segment`, that a verifier
+/// older than the segments does not know: it refuses the seal
+/// (`AUD-E020`), and never takes a part for the whole.
+fn extension_of(format: Option<&Value>) -> Option<(&'static str, bool)> {
+    match format {
+        None => Some(("cast", false)),
+        Some(Value::Text(f)) => match f.as_str() {
+            "asciicast" => Some(("cast", false)),
+            "mkv" => Some(("mkv", false)),
+            "web-jsonl" => Some(("jsonl", false)),
+            "asciicast-segment" => Some(("cast", true)),
+            "mkv-segment" => Some(("mkv", true)),
+            "web-jsonl-segment" => Some(("jsonl", true)),
+            _ => None,
+        },
+        Some(_) => None,
+    }
+}
+
+/// The number of the segment of a record: 1 for a recording in one file.
+fn segment_of(field: Option<&Value>, segmented: bool) -> Option<u16> {
+    match (field, segmented) {
+        (None, false) => Some(1),
+        (Some(Value::U64(n)), true) => u16::try_from(*n).ok().filter(|n| *n > 0),
+        _ => None,
+    }
+}
+
+/// The file name of a segment of the transcript of `session`:
+/// `<uuid>.<extension>` for the first one, then `<uuid>.<n>.<extension>`.
+pub(crate) fn file_name(session: &[u8; 16], segment: u16, extension: &str) -> String {
+    let number = if segment == 1 {
+        String::new()
+    } else {
+        format!(".{segment}")
+    };
     let h = |range: std::ops::Range<usize>| {
         session[range].iter().fold(String::new(), |mut s, b| {
             use std::fmt::Write as _;
@@ -323,7 +370,7 @@ fn file_name(session: &[u8; 16], extension: &str) -> String {
         })
     };
     format!(
-        "{}-{}-{}-{}-{}.{extension}",
+        "{}-{}-{}-{}-{}{number}.{extension}",
         h(0..4),
         h(4..6),
         h(6..8),
@@ -350,6 +397,12 @@ pub struct TranscriptSeal {
     /// Extension of its file: `cast`, or `mkv` for an RDP recording
     /// (`format`, ADR-0023).
     pub extension: &'static str,
+    /// Its rank among the files of the recording, from 1 (ADR-0041).
+    pub segment: u16,
+    /// The last file of the recording.
+    pub last: bool,
+    /// Time of the record, Unix milliseconds.
+    pub time_ms: u64,
 }
 
 /// The purge of a sealed transcript or recording, read from a
@@ -366,6 +419,8 @@ pub struct TranscriptPurge {
     pub digest: (u64, [u8; 32]),
     /// Extension of its file.
     pub extension: &'static str,
+    /// Its rank among the files of the recording, from 1.
+    pub segment: u16,
 }
 
 impl TranscriptPurge {
@@ -392,18 +447,13 @@ impl TranscriptPurge {
             }
             _ => return None,
         };
-        let extension = match get(crate::field::FORMAT) {
-            None => "cast",
-            Some(Value::Text(f)) if f == "asciicast" => "cast",
-            Some(Value::Text(f)) if f == "mkv" => "mkv",
-            Some(Value::Text(f)) if f == "web-jsonl" => "jsonl",
-            Some(_) => return None,
-        };
+        let (extension, segmented) = extension_of(get(crate::field::FORMAT))?;
         Some(Self {
             seq: record.seq,
             session,
             digest,
             extension,
+            segment: segment_of(get(crate::field::SEGMENT), segmented)?,
         })
     }
 
@@ -411,6 +461,7 @@ impl TranscriptPurge {
     /// digest, after the seal.
     pub fn purges(&self, seal: &TranscriptSeal) -> bool {
         self.session == seal.session
+            && self.segment == seal.segment
             && self.extension == seal.extension
             && seal.digest == Some(self.digest)
             && self.seq > seal.seq
@@ -447,12 +498,16 @@ impl TranscriptSeal {
             Some(Value::Text(t)) => Some(t.clone()),
             _ => None,
         };
-        let extension = match get(crate::field::FORMAT) {
-            None => "cast",
-            Some(Value::Text(f)) if f == "mkv" => "mkv",
-            Some(Value::Text(f)) if f == "web-jsonl" => "jsonl",
-            Some(_) => return None,
+        let (extension, segmented) = extension_of(get(crate::field::FORMAT))?;
+        let last = match (get(crate::field::FINAL), segmented) {
+            (None, false) => true,
+            (Some(Value::Bool(last)), true) => *last,
+            _ => return None,
         };
+        // Only the last file of a recording can hold its end.
+        if complete && !last {
+            return None;
+        }
         Some(Self {
             seq: record.seq,
             session,
@@ -460,12 +515,30 @@ impl TranscriptSeal {
             complete,
             code,
             extension,
+            segment: segment_of(get(crate::field::SEGMENT), segmented)?,
+            last,
+            time_ms: record.time_ms,
         })
     }
 
-    /// The file name of the transcript: `<uuid>.cast` or `<uuid>.mkv`.
+    /// The file name of the transcript: `<uuid>.cast` or `<uuid>.mkv`,
+    /// `<uuid>.2.cast` for its second segment.
     pub fn file_name(&self) -> String {
-        file_name(&self.session, self.extension)
+        file_name(&self.session, self.segment, self.extension)
+    }
+
+    /// Why this seal cannot come after `previous`, the one before it for
+    /// the same session, if it cannot.
+    pub(crate) fn after(&self, previous: &Self) -> Result<(), &'static str> {
+        if previous.last {
+            Err("second sceau pour la même session")
+        } else if previous.segment.checked_add(1) != Some(self.segment) {
+            Err("segments d'une même session dans le désordre")
+        } else if previous.extension != self.extension {
+            Err("segments d'une même session de formats différents")
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -493,6 +566,7 @@ impl Finding {
             Self::TranscriptPending { .. } => "AUD-W007",
             Self::TranscriptSealInvalid { .. } => "AUD-E020",
             Self::TranscriptSealUncovered { .. } => "AUD-W008",
+            Self::TranscriptStartsBefore { .. } => "AUD-W013",
             Self::TimestampInvalid { .. } => "AUD-E021",
             Self::TimestampBeforeHead { .. } => "AUD-W009",
             Self::TranscriptPurgeUncovered { .. } => "AUD-W010",
@@ -512,6 +586,7 @@ impl Finding {
             | Self::TranscriptIncomplete { .. }
             | Self::TranscriptPending { .. }
             | Self::TranscriptSealUncovered { .. }
+            | Self::TranscriptStartsBefore { .. }
             | Self::TimestampBeforeHead { .. }
             | Self::TranscriptPurgeUncovered { .. }
             | Self::TranscriptPurgedPresent { .. } => Severity::Warning,
@@ -672,6 +747,12 @@ impl Finding {
                 f,
                 "[{code}] sceau du transcript {file} (enregistrement n° {seq}) non couvert par \
                  une tête signée : attendre la tête suivante et réexporter"
+            ),
+            Self::TranscriptStartsBefore { file, seq } => write!(
+                f,
+                "[{code}] segment {file} (enregistrement n° {seq}) : les segments précédents sont \
+                 scellés avant le début de l'export, leurs fichiers ne sont pas vérifiés ; vérifier \
+                 aussi l'export de l'époque précédente"
             ),
             Self::TranscriptPending { file, seq } => write!(
                 f,
@@ -835,6 +916,18 @@ struct LastHead {
     hash: Digest,
     time_ms: u64,
     heartbeat_secs: u32,
+    /// It covers a record that announces that no head follows for a time.
+    quiet: bool,
+}
+
+/// Whether `event` announces that the signer has no key any more: a vault
+/// sealed or stopped signs nothing until it is opened (ADR-0038, section
+/// 9). The next head may come late without `AUD-W003`; `AUD-W004` stays,
+/// because a chain cut there would look the same.
+fn silences(event: &str) -> bool {
+    [EventKind::VaultSealed, EventKind::VaultStopped]
+        .iter()
+        .any(|k| k.name() == event)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -855,6 +948,8 @@ pub struct Verifier {
     expected_first: Option<u64>,
     /// Seq and hash of the last record read, or of the anchor.
     tip: Option<(u64, Digest)>,
+    /// The last record read [`silences`] the signer.
+    tip_silences: bool,
     anchored: bool,
     last_time_ms: Option<u64>,
     last_head: Option<LastHead>,
@@ -867,8 +962,9 @@ pub struct Verifier {
     errors: u64,
     warnings: u64,
     transcripts: Vec<TranscriptSeal>,
-    /// Sessions sealed so far: a second seal is an error.
-    sealed_sessions: std::collections::HashSet<[u8; 16]>,
+    /// The last seal of each session, its rank in `transcripts`: only the
+    /// next segment may come after it.
+    sealed_sessions: std::collections::HashMap<[u8; 16], usize>,
     ssh_sessions: Vec<SshSession>,
     purges: Vec<TranscriptPurge>,
     tsa: Option<ostena_crypto::tsp::TsaTrust>,
@@ -893,6 +989,7 @@ impl Verifier {
             chain_id: None,
             expected_first: None,
             tip: None,
+            tip_silences: false,
             anchored: false,
             last_time_ms: None,
             last_head: None,
@@ -905,7 +1002,7 @@ impl Verifier {
             errors: 0,
             warnings: 0,
             transcripts: Vec::new(),
-            sealed_sessions: std::collections::HashSet::new(),
+            sealed_sessions: std::collections::HashMap::new(),
             ssh_sessions: Vec::new(),
             purges: Vec::new(),
             tsa: options.tsa,
@@ -1033,6 +1130,7 @@ impl Verifier {
             hash: head.hash(),
             time_ms: head.time_ms(),
             heartbeat_secs: head.heartbeat_secs(),
+            quiet: false,
         });
         self.remember_head(head);
         let mut ignored = None;
@@ -1041,16 +1139,34 @@ impl Verifier {
     }
 
     /// Keeps the SSH sessions opened and the transcript seals of the export
-    /// (ADR-0016); a malformed seal, or a second one for a session, is an
-    /// error (`AUD-E020`).
+    /// (ADR-0016); a malformed seal, or a second one for a session that is
+    /// not its next segment (ADR-0041), is an error (`AUD-E020`).
     fn collect_transcripts(&mut self, first: &mut Option<Finding>, record: &Record) {
         if record.event == "transcript.sealed" {
             let why = match TranscriptSeal::of(record) {
-                Some(seal) if self.sealed_sessions.insert(seal.session) => {
-                    self.transcripts.push(seal);
-                    return;
+                Some(seal) => {
+                    let previous = self
+                        .sealed_sessions
+                        .get(&seal.session)
+                        .and_then(|i| self.transcripts.get(*i));
+                    let ordered = match previous {
+                        Some(previous) => seal.after(previous),
+                        // Sealed before this export, unless it is whole.
+                        None if seal.segment > 1 && !self.anchored => {
+                            Err("segment sans les précédents")
+                        }
+                        None => Ok(()),
+                    };
+                    match ordered {
+                        Ok(()) => {
+                            self.sealed_sessions
+                                .insert(seal.session, self.transcripts.len());
+                            self.transcripts.push(seal);
+                            return;
+                        }
+                        Err(why) => why,
+                    }
                 }
-                Some(_) => "second sceau pour la même session",
                 None => "champs absents ou mal formés",
             };
             self.flag(
@@ -1167,6 +1283,7 @@ impl Verifier {
             .map(|(seq, _)| seq.saturating_add(1))
             .or(self.expected_first);
         let mut first = None;
+        self.tip_silences = false;
         let seq = match Record::decode(body) {
             Err(error) => {
                 self.flag(
@@ -1232,6 +1349,7 @@ impl Verifier {
                     );
                 }
                 self.last_time_ms = Some(record.time_ms);
+                self.tip_silences = silences(&record.event);
                 self.check_external(&mut first, record.seq, &hash);
                 self.collect_transcripts(&mut first, &record);
                 self.check_timestamp(&mut first, &record);
@@ -1295,7 +1413,7 @@ impl Verifier {
                 let allowed_secs =
                     u64::from(previous.heartbeat_secs).saturating_add(self.head_gap_tolerance_secs);
                 let gap_ms = head.time_ms().saturating_sub(previous.time_ms);
-                if gap_ms > allowed_secs.saturating_mul(1000) {
+                if !previous.quiet && gap_ms > allowed_secs.saturating_mul(1000) {
                     self.flag(
                         &mut first,
                         Finding::HeadGap {
@@ -1334,6 +1452,7 @@ impl Verifier {
             hash: head.hash(),
             time_ms: head.time_ms(),
             heartbeat_secs: head.heartbeat_secs(),
+            quiet: matches_tip && self.tip_silences,
         });
         self.remember_head(head);
         if matches_tip {

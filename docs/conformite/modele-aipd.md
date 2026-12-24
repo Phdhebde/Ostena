@@ -20,7 +20,7 @@
 
 **Cycle de vie** :
 
-1. **Collecte** : création du compte (administrateur, ou synchronisation d'un annuaire LDAPS, ou première connexion par un fournisseur OIDC/SAML) ; connexion (`ostena login` ou portail), avec l'adresse du poste ; demande d'accès éventuelle, avec motif ; ouverture de session par l'agent passerelle.
+1. **Collecte** : création du compte (administrateur, ou synchronisation d'un annuaire LDAPS, ou première connexion par un fournisseur OIDC/SAML, ou annonce SCIM de ce fournisseur) ; connexion (`ostena login` ou portail), avec l'adresse du poste ; demande d'accès éventuelle, avec motif ; ouverture de session par l'agent passerelle.
 2. **Enregistrement** : l'agent capte l'écran (RDP, VNC), la sortie du terminal (SSH) ou le journal des requêtes (web) et l'envoie au core par le tunnel mTLS, sans rien écrire sur son disque ; le core chiffre et écrit le fichier en ajout seul, puis le scelle dans la chaîne d'audit.
 3. **Consultation** : la personne rejoue ses propres sessions ; le rôle `audit` rejoue toute session (motif obligatoire pour celle d'autrui, tracé dans `recording.viewed`) et lit la chaîne.
 4. **Copies** : export SIEM au fil de l'eau ; exports de la chaîne et des époques ; export par personne ; sauvegardes.
@@ -47,7 +47,7 @@
 | Information des personnes ? | Mention `[core.notice]` sur la page de connexion du portail, en bannière SSH native et par la RD Gateway, avertissement `CFG-W001` tant que le modèle n'est pas personnalisé ; écrans du portail : « l'écran est enregistré, ni le clavier ni la souris ». Notice complète et note au CSE : [textes modèles](information-des-personnes.md), [note CSE](note-cse.md). | Accès natifs RDP et VNC : pas de mention affichée par le bastion, `[[information par la charte ou une note de service]]` |
 | Consentement ? | Sans objet (base autre que le consentement). | — |
 | Droit d'accès et à la portabilité ? | `ostena audit user-export` : fiche, rôles, droits, demandes, sessions, sceaux des enregistrements, événements de la chaîne, au format JSON ; tracé (`user.data_exported`). Visionnage des enregistrements avec un auditeur. | `[[délai et circuit de réponse]]` |
-| Droit de rectification et d'effacement ? | Rectification dans la source d'identités ; effacement à l'échéance. La chaîne d'audit et les enregistrements, preuves scellées, ne se rectifient pas. | `[[motivation des refus d'effacement anticipé]]` ; pas de suppression de compte dans le produit |
+| Droit de rectification et d'effacement ? | Rectification dans la source d'identités ; effacement à l'échéance. La chaîne d'audit et les enregistrements, preuves scellées, ne se rectifient pas ; l'effacement du compte retire à la chaîne les noms de la personne. | `[[motivation des refus d'effacement anticipé]]` ; pas de suppression de compte dans le produit |
 | Droit de limitation et d'opposition ? | Gel pour contentieux (conservation) ; pas d'opposition technique à l'enregistrement d'une session. | `[[procédure]]` |
 | Sous-traitance ? | Aucune par l'éditeur du logiciel. | `[[contrats art. 28 : infogérant, SIEM]]` |
 | Transferts hors UE ? | Aucun par le logiciel. | `[[SIEM, sauvegardes]]` |
@@ -64,8 +64,8 @@
 | Contrôle d'accès logique | deux facteurs ; sessions de 8 h au plus, liées à la source dans le portail ; rôles `admin`, `policy`, `audit` séparés ; consultation de la session d'autrui réservée à `audit`, motif de 10 à 256 caractères obligatoire (`WEB-E013` sans lui) | [ADR-0022](../adr/0022-pdp-et-roles-d-administration.md), [ADR-0023](../adr/0023-enregistrement-des-sessions-rdp.md) § 7 |
 | Traçabilité des consultations | `recording.viewed` (accordant : rien n'est servi sans lui), `user.data_exported`, `audit.name_hmac_computed`, `audit.exported` | [ADR-0012](../adr/0012-chaine-d-audit-du-core.md) |
 | Intégrité de la preuve | chaîne HMAC, têtes signées ECDSA P-256, horodatage RFC 3161, stockage en ajout seul puis immuable, vérification hors ligne sans secret | ADR-0012, [vérification de l'audit](../exploitation/audit-verification.md) |
-| Minimisation dans la chaîne | commandes, identifiants inconnus, motifs des demandes en HMAC | [ADR-0016](../adr/0016-transcripts-des-sessions.md) |
-| Pseudonymisation du SIEM | `core.audit.siem_pseudonym_key` : noms, adresses, comptes, motifs en pseudonymes à clé | [conservation hors produit](conservation-hors-produit.md) |
+| Minimisation dans la chaîne | commandes, identifiants inconnus, motifs des demandes en HMAC ; noms, comptes, adresses et motifs par référence, noms dans une table à part, effacés avec le compte | [ADR-0016](../adr/0016-transcripts-des-sessions.md), [ADR-0036](../adr/0036-pseudonymes-de-la-chaine-d-audit.md) |
+| Pseudonymisation du SIEM | aucun nom envoyé par défaut ; `core.audit.siem_pseudonym_key` ajoute des pseudonymes à clé, `core.audit.siem_names` les noms en clair `[[réglage retenu]]` | [conservation hors produit](conservation-hors-produit.md) |
 | Durées et purge | `[core.retention]`, purge horaire, époques de la chaîne retirées sous le compte propriétaire, jamais par le service | [ADR-0033](../adr/0033-conservation-et-purge.md), [ADR-0034](../adr/0034-epoques-de-la-chaine-d-audit.md) |
 | Cloisonnement | le service n'a aucun droit de suppression sur la chaîne ; l'agent n'a ni base ni enregistrement sur disque ; aucune connexion sortante hors des cibles administrées, des sources d'identités, de l'autorité d'horodatage et du SIEM configurés | [ADR-0011](../adr/0011-socle-du-core-et-postgresql.md) |
 | Mesures organisationnelles | `[[charte d'administration, habilitation des auditeurs, revue périodique des consultations, procédure de départ, séquestre de la clé maîtresse]]` | — |
@@ -78,7 +78,7 @@
 | Menaces | auditeur ou administrateur du système qui consulte sans motif légitime ; vol du disque ou d'une sauvegarde ; copie des fichiers sur la machine en marche ; SIEM aux droits larges ou conservé longtemps ; export par personne ou enregistrement emporté puis mal protégé |
 | Sources de risque | personnel interne habilité (auditeur, administrateur système, infogérant) ; attaquant ayant compromis le core ou le SIEM |
 | Mesures | chiffrement par enregistrement et LUKS ; rôles séparés ; motif obligatoire et tracé ; pseudonymisation du SIEM ; revue des `recording.viewed` |
-| Risque résiduel | l'administrateur du système du core, qui détient la clé maîtresse sur la machine en marche, peut lire les enregistrements (ADR-0035, conséquences) ; noms en clair dans la chaîne (R9 après M3) |
+| Risque résiduel | l'administrateur du système du core, qui détient la clé maîtresse sur la machine en marche, peut lire les enregistrements (ADR-0035, conséquences) ; noms en clair dans les enregistrements d'audit antérieurs à la migration 45, jusqu'au retrait de leur époque ; journal du coffre sans terme automatique |
 | Gravité | `[[proposition : importante]]` |
 | Vraisemblance | `[[proposition : limitée, avec les mesures]]` |
 
@@ -118,7 +118,7 @@
 | Personnaliser `[core.notice]` (aucun blanc `[[…]]`, `CFG-W001` absent du journal) | `[[…]]` | avant la mise en service |
 | Informer et consulter le CSE ([note](note-cse.md)) | `[[…]]` | avant la mise en service |
 | Fixer et justifier `[core.retention]` | `[[…]]` | avant la mise en service |
-| Régler `core.audit.siem_pseudonym_key` et la durée de conservation du SIEM | `[[…]]` | `[[…]]` |
+| Choisir ce que reçoit le SIEM (`siem_pseudonym_key`, `siem_names`) et la durée de conservation du SIEM | `[[…]]` | `[[…]]` |
 | Séquestre de la clé maîtresse des enregistrements | `[[…]]` | avant la mise en service |
 | Minuterie de retrait des époques échues | `[[…]]` | `[[…]]` |
 | Revue périodique des consultations (`recording.viewed`) | `[[…]]` | `[[périodicité]]` |

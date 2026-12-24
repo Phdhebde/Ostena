@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM shown_secret\n          WHERE shown_at < clock_timestamp() - make_interval(secs => $1::float8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8af2b953a5bc3031735c31fdbb94eda2754b16eb24b0fd9a6ca5af140e2f2a55"
+}

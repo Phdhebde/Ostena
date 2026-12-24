@@ -6,6 +6,8 @@
   - PR 10c : migration 11 (groupes de comptes, règles sur des groupes, interdictions, rôles `policy` et `audit`, ligne de version de la politique), commandes d'administration, `admin.role_cumulation_used` et le champ `restricted_by`.
   - PR 16a (ADR-0020) : catalogue de l'utilisateur pour le portail.
   - 2026-12-23 : fonctions des bureaux (migration `0033_desktop_functions`), voir « Fonctions des bureaux ».
+  - 2026-12-23 : décisions sur un instant passé, par le même PDP (ADR-0040) : `decisions_of_user`, `decisions_on_account`. Sur `access_right`, le service ne modifie plus que la révocation (migration 35).
+  - 2026-12-24 : une règle suspendue pour une personne ne vaut plus pour elle (ADR-0040, section 10, migration 39). Le rôle `policy` revoit les droits, le rôle `admin` ouvre les campagnes et rétablit.
 - **Date** : 2026-11-26
 
 ## Contexte
@@ -77,7 +79,7 @@ Le grant ne porte que ce que sa porte sait servir :
 | RDP natif (mot de passe unique, fichier `.rdp`, RD Gateway) | presse-papiers ; lecteurs du poste avec `transfer`, `upload` ou `download` |
 | VNC, portail et natif | presse-papiers |
 
-En RDP, un fichier ne passe que par un lecteur, et un lecteur ne sert qu'aux fichiers : l'un sans l'autre ne donne ni l'un ni l'autre. L'imprimante et l'audio ne sont pas servis et ne peuvent pas être accordés. Une **demande d'accès** (ADR-0031) ne peut toujours demander que les fonctions SSH : le presse-papiers et les lecteurs s'accordent par une règle.
+En RDP, un fichier ne passe que par un lecteur, et un lecteur ne sert qu'aux fichiers : l'un sans l'autre ne donne ni l'un ni l'autre. L'imprimante et l'audio ne sont pas servis et ne peuvent pas être accordés. Une **demande d'accès** peut nommer les fonctions de son protocole ([ADR-0039](0039-approbations-multiples-et-tickets.md), section 8).
 
 ### Décision
 
@@ -176,7 +178,7 @@ Trois rôles (la PR 10c étend la contrainte de `user_role` ; aujourd'hui seul `
 |---|---|
 | `admin` | utilisateurs, groupes et inventaire |
 | `policy` | règles d'autorisation et droits |
-| `audit` | lecture de la chaîne d'audit, des sessions et de leurs transcripts, export des données d'une personne (`ostena audit user-export`, plan M3, R6) ; rien d'autre |
+| `audit` | lecture de la chaîne d'audit, des sessions et de leurs transcripts, export des données d'une personne (`ostena audit user-export`, plan M3, R6), accès d'un instant passé (`ostena audit access-at`, ADR-0040) ; rien d'autre |
 
 **`audit` est incompatible avec `admin` et avec `policy`.** La demande vise le cumul « politique et audit » ; on l'étend à `admin`, parce qu'ajouter un utilisateur à un groupe, ou un compte à un groupe de comptes, **accorde** un accès aussi sûrement qu'une règle : sans cela, la séparation se contourne en changeant de rôle. `admin` et `policy` restent cumulables : ils élargissent tous deux les accès, les séparer ne protège pas l'audit.
 

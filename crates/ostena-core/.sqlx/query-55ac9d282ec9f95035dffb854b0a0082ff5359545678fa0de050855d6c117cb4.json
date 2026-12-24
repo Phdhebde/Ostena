@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO password_checkout_approval (checkout_id, user_id, approver_id,\n                                                     approved_at, reason)\n             VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5)\n             ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "55ac9d282ec9f95035dffb854b0a0082ff5359545678fa0de050855d6c117cb4"
+}

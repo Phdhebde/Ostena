@@ -25,6 +25,8 @@ La démonstration du jalon M3 commence par l'installation d'un **nœud tout-en-u
 | `ostena-agent` | scripts de l'ADR-0024 (compte `ostena`, service installé par `ostena agent setup`) | `ostena (= version)`, `systemd (>= 252)`, `passwd` |
 | `ostena-core` | unité `ostena-core.service`, `/usr/share/ostena/core.toml.example`, comptes système | `ostena (= version)`, `systemd (>= 252)`, `passwd`, `postgresql-16 \| postgresql (>= 16)` |
 
+Depuis la PR 12d du jalon M4, un quatrième, `ostena-witness`, porte la machine témoin d'une paire (unités et comptes seulement, incompatible avec `ostena-core`, [ADR-0041](0041-haute-disponibilite.md)). Il n'est pas dans le bundle tout-en-un.
+
 Le binaire passe dans un paquet commun, comme l'annonçait l'ADR-0024 ; `ostena` déclare `Replaces`/`Breaks: ostena-agent (<< version)` pour la mise à jour d'un ancien paquet de l'agent qui contenait le binaire. Le poste d'administrateur et le poste de cérémonie n'installent que `ostena`.
 
 ### Le core sous ses propres comptes et ses propres chemins
@@ -82,3 +84,13 @@ Le chronomètre mesure les commandes ; le temps humain (lecture, saisie, cérém
 - L'installation manuelle du core (`/etc/ostena/ostena.toml`, compte `ostena`) reste décrite et fonctionne ; le compte `ostena` y est incompatible avec un agent sur la même machine, ce que précise la documentation.
 - Une seule architecture (amd64) et une seule distribution (Debian 12) pour le bundle ; Debian 13 fournit PostgreSQL 17 et n'a besoin que des trois paquets Ostena.
 - Les données du core ne sont jamais supprimées par `apt-get purge` : désinstaller complètement demande des commandes explicites.
+
+## Amendement du 2026-12-24 : bundle signé, mise à jour d'une paire (M4, PR 22)
+
+- **Le dépôt n'est plus laissé en `trusted=yes`.** L'installation retire la source dès les paquets posés, épingle la clé de publication, vérifie et déballe de nouveau le bundle avec son manifeste. Toute mise à jour passe par `ostena update open` puis `ostena update apt` ([ADR-0017, amendement](0017-signature-des-livrables.md)), qui remplacent la vérification de `SHA256SUMS` à la main. Un dépôt signé au sens d'APT (OpenPGP) est écarté, pour les raisons données là.
+- `cargo xtask offline-bundle` écrit aussi `<bundle>.update`. Il ne signe pas : xtask ne tient aucune clé.
+- **Première mise à jour signée** : un binaire sans `ostena update` vérifie le manifeste avec `ostena release verify` et une clé dont l'empreinte est contrôlée par `sha256sum` ; le nouveau binaire n'est lancé qu'après.
+- **Retour à un bundle d'avant la signature** : comparé à l'empreinte de son `SHA256SUMS`, gardée à la sauvegarde. Ce chemin disparaîtra avec la dernière version non signée.
+- **`postinst` sur une paire** : le schéma n'est pas migré sur une réplique, ni quand PostgreSQL est arrêté sur une machine qui a `[pair]`. L'actif migre, la réplication le porte.
+- **Mise à jour d'une paire sans témoin** : `ostena update pair cede`, `take`, `follow`. `ostena core pair promote` exige une machine éteinte, parce qu'il ne peut pas savoir ce que l'actif a acquitté en dernier ; ici l'actif, encore debout, le dit. Il pose `standby.signal` **avant** de s'arrêter, donc ne peut plus redevenir primaire de lui-même, et donne un bon `<base>:<ligne de temps>:<position du dernier enregistrement>`. L'autre nœud n'est promu que s'il a rejoué cette position. Aucune copie de la base, aucune extinction. La promotion est dans la chaîne (`core.pair_solo`, raison `handover`).
+- Preuves en CI : `all-in-one-update` joue les refus puis la mise à jour et le retour, avec les paquets ; `core-db` joue le passage du service avec de vrais PostgreSQL et de vrais cores, sous charge, aller et retour, schéma en retard compris. **Les paquets sur une vraie paire de machines ne sont pas joués ensemble.**

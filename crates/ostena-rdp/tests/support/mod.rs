@@ -14,6 +14,8 @@
 )]
 #![allow(clippy::unwrap_used, reason = "test helpers outside #[test] functions")]
 
+pub mod licensing;
+
 use std::borrow::Cow;
 use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpListener, TcpStream};
@@ -50,6 +52,7 @@ use ironrdp_pdu::rdp::headers::{
 use ironrdp_pdu::rdp::server_error_info::{
     ErrorInfo, ProtocolIndependentCode, ServerSetErrorInfoPdu,
 };
+use ironrdp_pdu::rdp::server_redirection::ServerRedirectionPdu;
 use ironrdp_pdu::rdp::vc::{ChannelControlFlags, ChannelPduHeader};
 use ironrdp_pdu::x224::{X224, X224Data};
 use ostena_crypto::tls::ServerConnection;
@@ -118,6 +121,9 @@ pub enum Script {
     Drives,
 }
 
+/// The I/O channel of `ironrdp-acceptor`.
+const IO_CHANNEL: u16 = 1003;
+
 /// The file the drive script opens on the drive of the client.
 pub const DRIVE_FILE: &str = "\\report.txt";
 
@@ -154,6 +160,11 @@ pub struct Options {
     /// The echo script draws the whole desktop before the first key, as a
     /// real target does: a decoder shows nothing before a key picture.
     pub first_picture: bool,
+    /// Instead of the activation, redirect the client (ADR-0042) with
+    /// these PDUs, then wait for it to leave.
+    pub redirect: &'static [ServerRedirectionPdu],
+    /// Asks for a licence ([MS-RDPELE]) instead of taking any client.
+    pub licensing: Option<licensing::LicenseServer>,
 }
 
 impl Default for Options {
@@ -164,6 +175,8 @@ impl Default for Options {
             restricted_admin: false,
             clipboard_paste: false,
             first_picture: false,
+            redirect: &[],
+            licensing: None,
         }
     }
 }
@@ -193,6 +206,13 @@ pub struct Seen {
     pub accepted: bool,
     /// Auto-Detect responses received.
     pub autodetect_responses: Vec<AutoDetectResponse>,
+    /// The Client Cluster Data: flags and session asked for.
+    pub cluster: Option<(u32, u32)>,
+    /// The licence presented or asked for.
+    pub license: Option<licensing::LicenseAsked>,
+    /// The client closed the connection after a redirection, saying nothing
+    /// more.
+    pub left_after_redirection: bool,
     /// Why the target stopped, if early.
     pub error: Option<String>,
     /// Every PDU the target wrote, in clear (seeds of the fuzz corpora).
@@ -651,7 +671,28 @@ fn serve(
             break result;
         }
         buf.clear();
+        if !options.redirect.is_empty() && acceptor.state().name() == "CapabilitiesSendServer" {
+            for pdu in options.redirect {
+                let pdu = X224(McsMessage::SendDataIndication(SendDataIndication {
+                    initiator_id: 1002,
+                    channel_id: IO_CHANNEL,
+                    user_data: Cow::Owned(ostena_rdp::testing::redirect::enhanced(pdu)),
+                }));
+                stream
+                    .write_all(&encode_vec(&pdu).unwrap())
+                    .map_err(|e| err("redirection", e))?;
+            }
+            if options.redirect.iter().any(|p| !p.is_informational()) {
+                // Nothing more is said on this connection.
+                seen.left_after_redirection = stream.read_frame().is_err();
+                return Ok(());
+            }
+        }
         let licensing = acceptor.state().name() == "LicensingExchange";
+        let licensed = match options.licensing {
+            Some(server) if licensing => licensing::serve(stream, server, &mut seen.license)?,
+            _ => false,
+        };
         let written = match acceptor.next_pdu_hint() {
             Some(hint) => {
                 let pdu = stream.read_hinted(hint).map_err(|e| err("séquence", e))?;
@@ -662,6 +703,10 @@ fn serve(
                     let blocks = initial.conference_create_request.gcc_blocks();
                     seen.early_capabilities = blocks.core.optional_data.early_capability_flags;
                     seen.client_name.clone_from(&blocks.core.client_name);
+                    seen.cluster = blocks
+                        .cluster
+                        .as_ref()
+                        .map(|c| (c.flags.bits(), c.redirected_session_id));
                     seen.keyboard_layout = blocks.core.keyboard_layout;
                 }
                 acceptor.step(&pdu, None, &mut buf)
@@ -669,7 +714,9 @@ fn serve(
             None => acceptor.step_no_input(&mut buf),
         }
         .map_err(|e| err("séquence", e))?;
-        if let Some(n) = written.size() {
+        if let Some(n) = written.size()
+            && !licensed
+        {
             let mut out = buf.filled()[..n].to_vec();
             if licensing && options.misbehave == Misbehave::LicenseError {
                 // ERR_INVALID_CLIENT, ST_TOTAL_ABORT: the last fields of

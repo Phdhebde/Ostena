@@ -486,6 +486,15 @@ fn the_purge_deletes_the_ended_access_requests() {
                 request(n)
             ))
             .await;
+            if decided {
+                f.db.execute(&format!(
+                    "INSERT INTO access_request_approval (request_id, requester_id, approver_id,
+                                                          approved_at)
+                     VALUES ('{}', '{USER}', '{APPROVER}', {created});",
+                    request(n)
+                ))
+                .await;
+            }
             if state == "approved" {
                 f.db.execute(&format!(
                     "INSERT INTO access_rule (id, user_id, account_id, protocols, effect,
@@ -540,6 +549,9 @@ fn the_purge_deletes_the_ended_access_requests() {
         let requests = "SELECT id::text FROM access_request ORDER BY id";
         let rules = "SELECT id::text FROM access_rule ORDER BY id";
         assert_eq!(f.ids(requests).await, [6, 7, 8].map(request));
+        // Their approvals go with them.
+        let approvals = "SELECT request_id::text FROM access_request_approval ORDER BY 1";
+        assert_eq!(f.ids(approvals).await, [6, 7, 8].map(request));
         assert_eq!(f.ids(rules).await, [6, 8, 9].map(rule));
         assert_eq!(f.count("retention.purged").await, 1);
         assert_eq!(f.retention(f.now).purge().await.unwrap(), Purged::default());
@@ -551,6 +563,24 @@ fn the_purge_deletes_the_ended_access_requests() {
         let purged = f.retention(f.now).purge().await.unwrap();
         assert_eq!((purged.sessions, purged.access_requests), (1, 1));
         assert_eq!(f.ids(requests).await, [7, 8].map(request));
+
+        // Nor the rule of an approval that the history of the rights still
+        // covers (ADR-0040): an answer about its range would lose it.
+        f.db.execute(
+            "ALTER TABLE access_history_start DISABLE TRIGGER USER;
+             UPDATE access_history_start SET known_since = now() - interval '20 days';
+             ALTER TABLE access_history_start ENABLE TRIGGER USER;",
+        )
+        .await;
+        let covered = sqlx::query("DELETE FROM access_rule WHERE id = $1::uuid")
+            .bind(rule(8))
+            .execute(&f.pool)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            covered.as_database_error().unwrap().code().as_deref(),
+            Some("42501")
+        );
 
         // The service cannot delete the rule of an administrator, nor the
         // rule of an approval whose range is not over, nor a request whose
@@ -626,6 +656,108 @@ fn a_failed_removal_is_retried() {
         let (codes, purged_files) = f.verify().await;
         assert!(!codes.iter().any(|c| c.starts_with("AUD-E")), "{codes:?}");
         assert_eq!(purged_files, 1);
+        f.drop().await;
+    });
+}
+
+/// ADR-0041, section 8: a recording in several files is purged whole, one
+/// record and one key destroyed for each, and the chain still verifies.
+#[test]
+fn every_file_of_a_recording_is_purged() {
+    block_on(async {
+        let Some(f) = Fixture::new("every_file_of_a_recording_is_purged").await else {
+            return;
+        };
+        f.login(1, 100 * DAY, false).await;
+        f.grant(1, 1, 40 * DAY).await;
+        let (id, opened) = (session(1), f.now - 40 * DAY);
+        f.db.execute(&format!(
+            "INSERT INTO access_session (id, jti, agent_id, opened_at, closed_at)
+             VALUES ('{id}', decode(repeat('01', 16), 'hex'), '{AGENT}', {opened}, {opened} + 9);
+             INSERT INTO session_transcript (session_id, agent_id, started_at, state, sealed_at,
+                 sha256, size, segment, wrapped_key, key_kid, end_reason)
+             VALUES ('{id}', '{AGENT}', {opened}, 'sealed', {opened} + 9, decode('{}', 'hex'), 6,
+                 3, decode(repeat('ab', 61), 'hex'), '0123456789abcdef', 'closed');
+             INSERT INTO transcript_segment (session_id, segment, sealed_at, sha256, size,
+                 wrapped_key, key_kid)
+             VALUES ('{id}', 1, {opened} + 5, decode('{}', 'hex'), 6,
+                     decode(repeat('ab', 61), 'hex'), '0123456789abcdef'),
+                    ('{id}', 2, {opened} + 6, NULL, NULL,
+                     decode(repeat('ab', 61), 'hex'), '0123456789abcdef');",
+            hex(&ostena_crypto::sha256::digest(b"part 3")),
+            hex(&ostena_crypto::sha256::digest(b"part 1")),
+        ))
+        .await;
+        let files = [
+            f.dir.join(format!("{id}.cast")),
+            f.dir.join(format!("{id}.3.cast")),
+        ];
+        for (n, path) in [1, 3].into_iter().zip(&files) {
+            std::fs::write(path, format!("part {n}")).unwrap();
+        }
+        // Left by a takeover that never reached the database.
+        let left = [
+            format!("{id}.state"),
+            format!("{id}.3.state"),
+            format!("{id}.4.cast"),
+        ]
+        .map(|name| f.dir.join(name));
+        std::fs::write(&left[0], b"x").unwrap();
+        std::fs::write(&left[1], b"x").unwrap();
+        for n in 1..=3u64 {
+            let mut event = Event::new(
+                EventKind::TranscriptSealed,
+                Outcome::Success,
+                ActorKind::Agent,
+                AGENT,
+            )
+            .uuid(field::ACCESS_SESSION, id.to_bytes())
+            .bool(field::COMPLETE, n == 3)
+            .text(field::FORMAT, "asciicast-segment")
+            .u64(field::SEGMENT, n)
+            .bool(field::FINAL, n == 3);
+            if n != 2 {
+                event = event
+                    .bytes(
+                        field::SHA256,
+                        ostena_crypto::sha256::digest(format!("part {n}").as_bytes()),
+                    )
+                    .u64(field::SIZE, 6);
+            }
+            if n != 3 {
+                event = event.text(field::CODE, "REC-E007");
+            }
+            let mut tx = f.pool.begin().await.unwrap();
+            audit::append(&mut tx, event).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+        let errors = |codes: &[&str]| codes.iter().filter(|c| c.starts_with("AUD-E")).count();
+        let (codes, purged) = f.verify().await;
+        assert_eq!((errors(&codes), purged), (0, 0), "{codes:?}");
+        std::fs::write(&left[2], b"x").unwrap();
+
+        let done = f.retention(f.now).purge().await.unwrap();
+        assert_eq!((done.recordings, done.files_removed), (1, 1));
+        assert!(files.iter().chain(&left).all(|p| !p.exists()));
+        assert_eq!(f.count("recording.purged").await, 2);
+        let kept: i64 = sqlx::query_scalar(
+            "SELECT (SELECT count(*) FROM transcript_segment WHERE wrapped_key IS NOT NULL)
+                  + (SELECT count(*) FROM session_transcript WHERE wrapped_key IS NOT NULL)",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(kept, 0);
+        let (codes, purged) = f.verify().await;
+        assert_eq!((errors(&codes), purged), (0, 2), "{codes:?}");
+        // The rows of the files go with the one of the session.
+        let done = f.retention(f.now + 400 * DAY).purge().await.unwrap();
+        assert_eq!(done.sessions, 1);
+        assert_eq!(
+            f.ids("SELECT session_id::text FROM transcript_segment")
+                .await,
+            Vec::<String>::new()
+        );
         f.drop().await;
     });
 }
@@ -806,6 +938,7 @@ impl Fixture {
                 ))
                 .await;
         }
+        self.tickets_and_approvals().await;
         let rule = "b0000001-0000-4000-8000-000000000000";
         self.db
             .execute(&format!(
@@ -828,6 +961,23 @@ impl Fixture {
             .execute(&format!(
                 "UPDATE access_grant SET right_id = NULL, rule_id = '{rule}'
                  WHERE login_session_id = '{login_id}'"
+            ))
+            .await;
+    }
+
+    /// Gives each request a ticket and an approval of the one who decided
+    /// (a request approved once may be denied), with their words.
+    async fn tickets_and_approvals(&self) {
+        self.db
+            .execute(&format!(
+                "INSERT INTO access_request_approval (request_id, requester_id, approver_id,
+                                                      approved_at, reason)
+                 SELECT id, requester_id, decided_by, decided_at, 'vu avec Martine Durand'
+                 FROM access_request;
+                 ALTER TABLE access_request DISABLE TRIGGER access_request_ticket;
+                 UPDATE access_request SET ticket = CASE requester_id WHEN '{PERSON}'
+                     THEN 'mdurand-42' ELSE 'INC-42' END;
+                 ALTER TABLE access_request ENABLE TRIGGER access_request_ticket;"
             ))
             .await;
     }
@@ -863,6 +1013,7 @@ fn an_erased_account_leaves_its_name_nowhere() {
             f.tables_naming().await,
             [
                 "access_request",
+                "access_request_approval",
                 "app_user",
                 "login_session",
                 "web_session",
@@ -948,6 +1099,23 @@ fn an_erased_account_leaves_its_name_nowhere() {
             [
                 "a0000001motif effacé avec le compte",
                 "a0000003incident sur le serveur"
+            ]
+        );
+        assert_eq!(
+            f.ids(
+                "SELECT left(id::text, 8) || COALESCE(ticket, '-') FROM access_request ORDER BY id"
+            )
+            .await,
+            ["a0000001-", "a0000003INC-42"]
+        );
+        assert_eq!(
+            f.ids(
+                "SELECT left(request_id::text, 8) || reason FROM access_request_approval ORDER BY 1"
+            )
+            .await,
+            [
+                "a0000001motif effacé avec le compte",
+                "a0000003motif effacé avec le compte"
             ]
         );
         // The active accounts are untouched.

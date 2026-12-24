@@ -665,7 +665,6 @@ impl DirectorySource {
                     tracing::debug!(
                         event = "identity.entry_skipped",
                         source = %self.name,
-                        dn = %entry.dn.escape_debug(),
                         reason = ?skip,
                         "entrée d'annuaire ignorée"
                     );

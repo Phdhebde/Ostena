@@ -74,6 +74,11 @@ pub enum CoreError {
     /// message starts with the `IDN-` code of the cause.
     #[error("[CORE-E015] source d'identités inutilisable : {0}")]
     Directory(String),
+    /// This core may not be active: its database belongs to a pair and what
+    /// it acknowledges would not be safe, or another core is active
+    /// (ADR-0041).
+    #[error("[CORE-E016] activation du core refusée : {0}")]
+    NotActive(String),
     /// The access policy cannot be compiled or installed, or a rule of the
     /// separate administration roles is broken (ADR-0022): the code is the
     /// one of the decision point (`POL-E004` to `POL-E006`).
@@ -105,6 +110,7 @@ impl CoreError {
             Self::Roles(_) => "CORE-E013",
             Self::RolesWeak(_) => "CORE-E014",
             Self::Directory(_) => "CORE-E015",
+            Self::NotActive(_) => "CORE-E016",
             Self::Policy { code, .. } => code,
         }
     }
@@ -147,6 +153,7 @@ mod tests {
             CoreError::Roles("x".into()),
             CoreError::RolesWeak("x".into()),
             CoreError::Directory("x".into()),
+            CoreError::NotActive("x".into()),
         ];
         for (i, e) in samples.iter().enumerate() {
             let code = format!("CORE-E{:03}", i + 1);

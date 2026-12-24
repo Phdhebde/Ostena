@@ -1,7 +1,8 @@
 //! An in-memory directory that answers this client (feature `testing`,
 //! tests only): simple bind, search with the filters of the subset
 //! (`LDAP_MATCHING_RULE_IN_CHAIN` and the bitwise AND rule of Active
-//! Directory included), paged results, unbind.
+//! Directory included), paged results, unbind, and the reset of
+//! `unicodePwd` by an account that was delegated this right.
 //!
 //! Like Active Directory, it accepts an unauthenticated bind (empty
 //! password), so that a test can prove the client never sends one, and it
@@ -30,8 +31,43 @@ pub struct Directory {
     passwords: HashMap<String, String>,
     binds: usize,
     searches: usize,
+    /// Who may reset the password of the others.
+    resetters: Vec<String>,
+    /// Where to stop answering, once.
+    hold: Option<Hold>,
+    held: usize,
     /// Largest page served, whatever the client asks (0: as asked).
     pub max_page: usize,
+}
+
+/// Where the directory stops answering, as if the network or the client had
+/// died there: the connection stays open until the client closes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hold {
+    /// A password reset was received, and is not applied.
+    BeforeReset,
+    /// It is applied, and not answered.
+    AfterReset,
+    /// The bind of a DN was received (not of the account that resets).
+    Bind,
+}
+
+/// The form `unicodePwd` takes: the password between quotes, in UTF-16LE.
+pub fn unicode_password(password: &str) -> Vec<u8> {
+    format!("\"{password}\"")
+        .encode_utf16()
+        .flat_map(u16::to_le_bytes)
+        .collect()
+}
+
+fn read_unicode_password(value: &[u8]) -> Option<String> {
+    let units: Vec<u16> = value
+        .chunks(2)
+        .map(|c| Some(u16::from_le_bytes([c[0], *c.get(1)?])))
+        .collect::<Option<_>>()?;
+    let text = String::from_utf16(&units).ok()?;
+    let inner = text.strip_prefix('"')?.strip_suffix('"')?;
+    (!inner.is_empty()).then(|| inner.to_owned())
 }
 
 fn same(a: &str, b: &str) -> bool {
@@ -81,6 +117,99 @@ impl Directory {
     pub fn set_password(&mut self, dn: &str, password: &str) {
         self.passwords
             .insert(dn.to_ascii_lowercase(), password.to_owned());
+    }
+
+    /// Lets `dn` reset the password of every entry.
+    pub fn delegate_reset(&mut self, dn: &str) {
+        self.resetters.push(dn.to_ascii_lowercase());
+    }
+
+    /// Whether `password` is the one of `dn`.
+    pub fn has_password(&self, dn: &str, password: &str) -> bool {
+        self.passwords
+            .get(&dn.to_ascii_lowercase())
+            .is_some_and(|p| p == password)
+    }
+
+    /// Stops answering at `hold`, once.
+    pub fn hold(&mut self, hold: Hold) {
+        self.hold = Some(hold);
+    }
+
+    /// How many times it stopped answering.
+    pub fn held(&self) -> usize {
+        self.held
+    }
+
+    fn holds(&mut self, here: Hold) -> bool {
+        let holds = self.hold == Some(here);
+        if holds {
+            self.hold = None;
+            self.held += 1;
+        }
+        holds
+    }
+
+    /// The reset of a password by `by`, as Active Directory judges it.
+    fn reset(&mut self, by: Option<&str>, dn: &str, attribute: &str, value: &[u8]) -> LdapResult {
+        if !by.is_some_and(|by| self.resetters.iter().any(|r| r == by))
+            || !same(attribute, "unicodePwd")
+        {
+            return LdapResult::with(50, "00002098: SecErr: INSUFF_ACCESS_RIGHTS");
+        }
+        if self.entry(dn).is_none() {
+            return LdapResult::with(32, "0000208D: NameErr: NO_OBJECT");
+        }
+        match read_unicode_password(value) {
+            None => LdapResult::with(53, "0000001F: SvcErr: WILL_NOT_PERFORM"),
+            Some(password) => {
+                self.set_password(dn, &password);
+                LdapResult::success()
+            }
+        }
+    }
+
+    /// The answer to a reset; `None`: no answer.
+    fn replace(
+        &mut self,
+        by: Option<&str>,
+        dn: &str,
+        attribute: &str,
+        value: &[u8],
+    ) -> Option<LdapResult> {
+        if self.holds(Hold::BeforeReset) {
+            return None;
+        }
+        let result = self.reset(by, dn, attribute, value);
+        (!self.holds(Hold::AfterReset)).then_some(result)
+    }
+
+    /// The answer to a simple bind, and who is bound; `None`: no answer.
+    fn bind(&mut self, name: &str, password: &[u8]) -> Option<(LdapResult, Option<String>)> {
+        self.binds += 1;
+        let dn = self.bind_dn(name);
+        if !dn.as_ref().is_some_and(|dn| self.resetters.contains(dn)) && self.holds(Hold::Bind) {
+            return None;
+        }
+        if password.is_empty() {
+            // Unauthenticated bind, accepted like Active Directory.
+            return Some((LdapResult::success(), None));
+        }
+        let dn = dn.filter(|dn| {
+            self.passwords
+                .get(dn)
+                .is_some_and(|p| p.as_bytes() == password)
+        });
+        let result = if dn.is_some() {
+            LdapResult::success()
+        } else {
+            LdapResult::with(
+                49,
+                "80090308: LdapErr: DSID-0C09041C, comment: AcceptSecurityContext error, \
+                 data 52e, v4f7c",
+            )
+        };
+        Some((result, dn))
     }
 
     /// Bind requests received so far, with a password or not.
@@ -257,6 +386,57 @@ async fn read_message<S: AsyncRead + Unpin>(stream: &mut S) -> Result<Vec<u8>, L
     Ok(header)
 }
 
+/// Waits for the client to close, and says nothing.
+async fn silence<S: AsyncRead + Unpin>(stream: &mut S) -> Result<(), LdapError> {
+    let mut rest = [0u8; 256];
+    while stream.read(&mut rest).await.is_ok_and(|n| n > 0) {}
+    Ok(())
+}
+
+/// One page of `search`.
+fn answer_search(
+    directory: &Mutex<Directory>,
+    id: u32,
+    search: &SearchRequest,
+    controls: &[Control],
+    out: &mut Vec<u8>,
+) -> Result<(), LdapError> {
+    let paged = controls
+        .iter()
+        .find(|c| c.oid == PAGED_RESULTS_OID)
+        .map(Control::as_paged)
+        .transpose()?;
+    let (size, offset) = match &paged {
+        Some((size, cookie)) => (
+            usize::try_from(*size).unwrap_or(usize::MAX),
+            std::str::from_utf8(cookie)
+                .ok()
+                .and_then(|c| c.parse().ok())
+                .unwrap_or(0),
+        ),
+        None => (0, 0),
+    };
+    let (entries, next) = directory
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .search(search, offset, size);
+    for entry in entries {
+        message::encode_response(out, id, &Response::Entry(entry), &[]);
+    }
+    let controls = if paged.is_some() {
+        let cookie = if next == 0 {
+            Vec::new()
+        } else {
+            next.to_string().into_bytes()
+        };
+        vec![Control::paged(0, &cookie)]
+    } else {
+        Vec::new()
+    };
+    message::encode_response(out, id, &Response::Done(LdapResult::success()), &controls);
+    Ok(())
+}
+
 /// Serves `directory` on `stream` until the client unbinds or closes.
 ///
 /// # Errors
@@ -267,6 +447,7 @@ where
     S: AsyncRead + AsyncWrite + Unpin,
 {
     let mut bound = false;
+    let mut who: Option<String> = None;
     loop {
         let bytes = match read_message(&mut stream).await {
             Ok(b) => b,
@@ -278,78 +459,37 @@ where
         match request.op {
             Request::Unbind => return Ok(()),
             Request::Bind { name, password } => {
-                let mut d = directory.lock().unwrap_or_else(PoisonError::into_inner);
-                d.binds += 1;
-                let result = if password.is_empty() {
-                    // Unauthenticated bind, accepted like Active Directory.
-                    bound = false;
-                    LdapResult::success()
-                } else {
-                    let ok = d.bind_dn(&name).is_some_and(|dn| {
-                        d.passwords
-                            .get(&dn)
-                            .is_some_and(|p| p.as_bytes() == password.as_slice())
-                    });
-                    bound = ok;
-                    if ok {
-                        LdapResult::success()
-                    } else {
-                        LdapResult::with(
-                            49,
-                            "80090308: LdapErr: DSID-0C09041C, comment: AcceptSecurityContext \
-                             error, data 52e, v4f7c",
-                        )
-                    }
+                let answer = directory
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .bind(&name, &password);
+                let Some((result, dn)) = answer else {
+                    return silence(&mut stream).await;
                 };
-                drop(d);
+                bound = dn.is_some();
+                who = dn;
                 message::encode_response(&mut out, request.id, &Response::Bind(result), &[]);
             }
-            Request::Search(search) => {
-                if bound {
-                    let paged = request
-                        .controls
-                        .iter()
-                        .find(|c| c.oid == PAGED_RESULTS_OID)
-                        .map(Control::as_paged)
-                        .transpose()?;
-                    let (size, offset) = match &paged {
-                        Some((size, cookie)) => (
-                            usize::try_from(*size).unwrap_or(usize::MAX),
-                            std::str::from_utf8(cookie)
-                                .ok()
-                                .and_then(|c| c.parse().ok())
-                                .unwrap_or(0),
-                        ),
-                        None => (0, 0),
-                    };
-                    let (entries, next) = directory
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .search(&search, offset, size);
-                    for entry in entries {
-                        message::encode_response(
-                            &mut out,
-                            request.id,
-                            &Response::Entry(entry),
-                            &[],
-                        );
-                    }
-                    let controls = if paged.is_some() {
-                        let cookie = if next == 0 {
-                            Vec::new()
-                        } else {
-                            next.to_string().into_bytes()
-                        };
-                        vec![Control::paged(0, &cookie)]
-                    } else {
-                        Vec::new()
-                    };
-                    let done = Response::Done(LdapResult::success());
-                    message::encode_response(&mut out, request.id, &done, &controls);
-                } else {
-                    let done = Response::Done(LdapResult::with(1, "bind required"));
-                    message::encode_response(&mut out, request.id, &done, &[]);
-                }
+            Request::Replace {
+                dn,
+                attribute,
+                value,
+            } => {
+                let result = directory
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .replace(who.as_deref(), &dn, &attribute, &value);
+                let Some(result) = result else {
+                    return silence(&mut stream).await;
+                };
+                message::encode_response(&mut out, request.id, &Response::Modified(result), &[]);
+            }
+            Request::Search(search) if bound => {
+                answer_search(&directory, request.id, &search, &request.controls, &mut out)?;
+            }
+            Request::Search(_) => {
+                let done = Response::Done(LdapResult::with(1, "bind required"));
+                message::encode_response(&mut out, request.id, &done, &[]);
             }
         }
         stream.write_all(&out).await?;

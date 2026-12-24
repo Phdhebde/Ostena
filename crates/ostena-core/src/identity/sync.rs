@@ -113,6 +113,31 @@ impl Change {
     }
 }
 
+/// On whose word an account changes: its source, read by the core itself
+/// or announced by a SCIM client.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Origin<'a> {
+    /// The identity source.
+    pub source: &'a str,
+    /// The actor of the audit records.
+    pub actor: &'a str,
+    /// `revoked_by` of the login sessions.
+    pub revoked_by: &'a str,
+}
+
+impl Origin<'_> {
+    /// An event of the core on the word of this origin.
+    pub(crate) fn event(&self, kind: EventKind) -> Event {
+        Event::new(kind, Outcome::Success, ActorKind::Core, self.actor)
+            .text(field::IDENTITY_SOURCE, self.source)
+    }
+}
+
+/// `revoked_by` of a session closed on the word of `source`.
+pub(super) fn revoked_by(source: &str) -> String {
+    format!("core:identity/{source}")
+}
+
 fn core_event(kind: EventKind, outcome: Outcome, source: &str) -> Event {
     Event::new(kind, outcome, ActorKind::Core, audit::CORE_ACTOR)
         .text(field::IDENTITY_SOURCE, source)
@@ -122,20 +147,23 @@ fn core_event(kind: EventKind, outcome: Outcome, source: &str) -> Event {
 const ABSENT: &str = "absent de l'annuaire";
 /// The reason written when no ruled group admits the user any more.
 const OUT_OF_GROUPS: &str = "hors des groupes autorisés de la source";
+/// The reason written when the provider deleted the user through SCIM
+/// (ADR-0040, section 9): a statement, not an absence.
+pub(crate) const SCIM_DELETED: &str = "supprimé par son fournisseur d'identité";
 /// Whether an incident of the directory (a lock provoked by failed logins, a
 /// lost group, a wrong filter, a truncated answer) gives `reason` as well as
 /// a departure does.
 fn doubtful(reason: &str) -> bool {
     !matches!(
         reason,
-        super::directory::DISABLED | super::directory::EXPIRED
+        super::directory::DISABLED | super::directory::EXPIRED | SCIM_DELETED
     )
 }
 
 /// Since when the refusal `reason` given at `now` is established
 /// (`app_user.source_gone_at`): at once for a statement of the source,
 /// after [`DOUBT_SECS`] otherwise.
-pub(super) fn gone_at(reason: &str, now: u64) -> u64 {
+pub(crate) fn gone_at(reason: &str, now: u64) -> u64 {
     if doubtful(reason) {
         now.saturating_add(DOUBT_SECS)
     } else {
@@ -408,7 +436,6 @@ impl Identity {
                     event = "identity.name_conflict",
                     source = %source.name,
                     user = %id,
-                    name = %name,
                     "nom déjà pris par un autre utilisateur de la source : renommage différé"
                 );
                 return Ok(Change::Conflict);
@@ -416,15 +443,20 @@ impl Identity {
             return Err(e.into());
         }
         let active = row.state == "active";
+        let revoked_by = revoked_by(&source.name);
+        let origin = Origin {
+            source: &source.name,
+            actor: audit::CORE_ACTOR,
+            revoked_by: &revoked_by,
+        };
         let mut appended = Vec::new();
         let change = match (active, refused) {
             (true, Some(reason)) => {
-                let revoked =
-                    disable(&mut tx, id, &name, &source.name, reason, &mut appended).await?;
+                let revoked = disable(&mut tx, id, &name, origin, reason, &mut appended).await?;
                 Change::Disabled(id, revoked)
             }
             (false, None) if row.directory_disabled => {
-                appended.push(reenable(&mut tx, id, &name, &source.name).await?);
+                appended.push(reenable(&mut tx, id, &name, origin).await?);
                 Change::Reenabled(id)
             }
             (true, None) => match user.password_changed_at {
@@ -432,7 +464,7 @@ impl Identity {
                     let revoked = revoke(
                         &mut tx,
                         id,
-                        &source.name,
+                        origin,
                         PASSWORD_CHANGED,
                         Some(changed_at),
                         now,
@@ -497,7 +529,7 @@ impl Identity {
                 tracing::warn!(
                     event = "identity.name_conflict",
                     source = %source.name,
-                    name = %name,
+                    external_id = %user.external_id,
                     "nom déjà pris par un autre utilisateur de la source : utilisateur non créé"
                 );
                 return Ok(Change::Conflict);
@@ -522,7 +554,7 @@ impl Identity {
             .await
             .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         self.recorder.critical(&[appended]);
-        tracing::info!(event = "identity.user_provisioned", user = %id, name, "utilisateur créé depuis sa source d'identités");
+        tracing::info!(event = "identity.user_provisioned", user = %id, "utilisateur créé depuis sa source d'identités");
         Ok(Change::Created(id))
     }
 
@@ -559,8 +591,14 @@ impl Identity {
             tx.commit().await?;
             return Ok(Change::Ignored);
         }
+        let revoked_by = revoked_by(&source.name);
+        let origin = Origin {
+            source: &source.name,
+            actor: audit::CORE_ACTOR,
+            revoked_by: &revoked_by,
+        };
         let mut appended = Vec::new();
-        let revoked = disable(&mut tx, id, &row.name, &source.name, ABSENT, &mut appended).await?;
+        let revoked = disable(&mut tx, id, &row.name, origin, ABSENT, &mut appended).await?;
         tx.commit().await?;
         if !appended.is_empty() {
             self.recorder.critical(&appended);
@@ -723,17 +761,17 @@ pub(super) async fn set_groups(
     Ok(())
 }
 
-pub(super) fn is_unique_violation(e: &sqlx::Error) -> bool {
+pub(crate) fn is_unique_violation(e: &sqlx::Error) -> bool {
     matches!(e, sqlx::Error::Database(d) if d.code().as_deref() == Some("23505"))
 }
 
 /// Enables again `id`, disabled by its source `source`
 /// (`identity.user_reenabled`, granting).
-pub(super) async fn reenable(
+pub(crate) async fn reenable(
     tx: &mut Tx<'_>,
     id: Uuid,
     name: &str,
-    source: &str,
+    origin: Origin<'_>,
 ) -> Result<Appended, CoreError> {
     sqlx::query!(
         "UPDATE app_user SET state = 'active', disabled_at = NULL, directory_disabled = false,
@@ -746,7 +784,8 @@ pub(super) async fn reenable(
     notify_audit(tx).await?;
     audit::append(
         tx,
-        core_event(EventKind::IdentityUserReenabled, Outcome::Success, source)
+        origin
+            .event(EventKind::IdentityUserReenabled)
             .uuid(field::USER_ID, id.to_bytes())
             .text(field::NAME, name),
     )
@@ -756,11 +795,11 @@ pub(super) async fn reenable(
 /// Disables `id` (locked by the caller) for `reason` given by its source,
 /// revokes its open login sessions and deletes its factors, unless the
 /// reason is in doubt ([`gone_at`]). Returns how many sessions.
-pub(super) async fn disable(
+pub(crate) async fn disable(
     tx: &mut Tx<'_>,
     id: Uuid,
     name: &str,
-    source: &str,
+    origin: Origin<'_>,
     reason: &str,
     appended: &mut Vec<Appended>,
 ) -> Result<usize, CoreError> {
@@ -778,11 +817,12 @@ pub(super) async fn disable(
     } else {
         erasure::erase_factors(tx, id).await?
     };
-    let revoked = revoke(tx, id, source, reason, None, unix_now(), appended).await?;
+    let revoked = revoke(tx, id, origin, reason, None, unix_now(), appended).await?;
     appended.extend(
         audit::append_protective(
             tx,
-            core_event(EventKind::UserDisabled, Outcome::Success, source)
+            origin
+                .event(EventKind::UserDisabled)
                 .uuid(field::USER_ID, id.to_bytes())
                 .text(field::NAME, name)
                 .text(field::REASON, reason)
@@ -794,11 +834,7 @@ pub(super) async fn disable(
         appended.extend(
             audit::append_protective(
                 tx,
-                erasure::factors_event(
-                    core_event(EventKind::UserFactorsErased, Outcome::Success, source),
-                    id,
-                    &factors,
-                ),
+                erasure::factors_event(origin.event(EventKind::UserFactorsErased), id, &factors),
             )
             .await,
         );
@@ -811,7 +847,7 @@ pub(super) async fn disable(
 async fn revoke(
     tx: &mut Tx<'_>,
     id: Uuid,
-    source: &str,
+    origin: Origin<'_>,
     reason: &str,
     before: Option<u64>,
     now: u64,
@@ -824,7 +860,7 @@ async fn revoke(
              AND ($5::bigint IS NULL OR started_at < $5)
            RETURNING id::text AS "id!""#,
         id.to_string(),
-        format!("core:identity/{source}"),
+        origin.revoked_by,
         reason,
         i64_of(now),
         before.map(i64_of),
@@ -847,7 +883,8 @@ async fn revoke(
         appended.extend(
             audit::append_protective(
                 tx,
-                core_event(EventKind::LoginSessionRevoked, Outcome::Success, source)
+                origin
+                    .event(EventKind::LoginSessionRevoked)
                     .uuid(field::LOGIN_SESSION, session.to_bytes())
                     .uuid(field::USER_ID, id.to_bytes())
                     .text(field::REASON, reason),

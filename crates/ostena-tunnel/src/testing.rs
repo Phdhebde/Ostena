@@ -12,6 +12,7 @@
 use std::collections::HashMap;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::num::NonZeroU16;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -123,6 +124,9 @@ pub struct Behaviour {
     /// Drop QUIC connection attempts unanswered, as a firewall that blocks
     /// UDP: only the TCP fallback gets through.
     pub udp_blocked: bool,
+    /// Serve an agent that knows a higher term, as a core that does not
+    /// check it: the agent must.
+    pub any_term: bool,
 }
 
 /// What the test inventory answers for a granted resource.
@@ -330,6 +334,8 @@ impl std::fmt::Debug for Grants {
 
 #[derive(Debug)]
 struct State {
+    /// The term of this core (ADR-0041).
+    term: AtomicU64,
     errors: Mutex<Vec<TunnelError>>,
     tunnels: Mutex<Vec<([u8; 32], Arc<CoreTunnel>)>>,
     grants: Grants,
@@ -353,6 +359,7 @@ impl State {
                 .map_err(|e| TunnelError::Config(e.to_string()))
         };
         Ok(Self {
+            term: AtomicU64::new(1),
             errors: Mutex::default(),
             tunnels: Mutex::default(),
             recordings: Mutex::default(),
@@ -616,7 +623,13 @@ impl TestCore {
                 gateway_group: group,
                 config_fingerprint: format!("sha256:{}", "0".repeat(64)),
             },
+            known_term: 0,
         })
+    }
+
+    /// The term sent to the agents from now on (1 at the start).
+    pub fn set_term(&self, term: u64) {
+        self.state.term.store(term, Ordering::SeqCst);
     }
 
     /// Errors seen while accepting connections, oldest first.
@@ -1044,6 +1057,23 @@ impl TestCore {
         &self,
         grant: &str,
     ) -> Result<(crate::browser::Answer, Channel), TunnelError> {
+        self.open_browser_with(&crate::browser::Opening::Grant {
+            grant: grant.to_owned(),
+            resumable: false,
+        })
+        .await
+    }
+
+    /// The same, with any opening: a session that can be resumed, or its
+    /// resumption.
+    ///
+    /// # Errors
+    ///
+    /// No open tunnel, or the stream fails.
+    pub async fn open_browser_with(
+        &self,
+        opening: &crate::browser::Opening,
+    ) -> Result<(crate::browser::Answer, Channel), TunnelError> {
         let tunnel = self.open_tunnel()?;
         let session = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
         let mut channel = tunnel
@@ -1051,7 +1081,7 @@ impl TestCore {
             .await?;
         channel
             .send
-            .write_all(&crate::browser::encode_open(grant)?)
+            .write_all(&opening.encode()?)
             .await
             .map_err(|e| TunnelError::ConnectionLost(e.to_string()))?;
         let answer = crate::browser::read_answer(&mut channel.recv).await?;
@@ -1135,12 +1165,23 @@ async fn serve(
             }
             continue;
         }
+        let own = state.term.load(Ordering::SeqCst);
+        if let Some(known) = accepted.term.filter(|t| *t > own && !behaviour.any_term) {
+            let e = TunnelError::StaleTerm { own, known };
+            accepted.tunnel.close(e.clone());
+            if let Ok(mut errors) = state.errors.lock() {
+                errors.push(e);
+            }
+            continue;
+        }
         let heartbeat_secs =
             u16::try_from(limits.heartbeat_interval.as_secs().clamp(1, 60)).unwrap_or(10);
         let ack = CoreMessage::HelloAck {
             protocol: PROTOCOL_VERSION,
             core_version: "test".into(),
             heartbeat_secs,
+            term: accepted.term.map(|_| own),
+            messages: accepted.messages.map(|_| crate::control::MESSAGES_VERSION),
         };
         if accepted.tunnel.send(&ack).await.is_err() {
             continue;
@@ -1442,5 +1483,6 @@ async fn session(
             .then(|| web.map_or_else(|| serde_json::json!({}), |w| w.0)),
         vnc: (protocol == SessionProtocol::Vnc)
             .then(|| vnc.map_or_else(|| serde_json::json!({}), |v| v.0)),
+        vault: false,
     }
 }

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO right_activity AS a (user_id, right_id, rule_id, kept_day)\n         SELECT w.u::uuid, d.id, r.id, $3\n           FROM unnest($1::text[], $2::text[]) AS w (u, s)\n           LEFT JOIN access_right d ON d.id = w.s::uuid\n           LEFT JOIN access_rule r ON r.id = w.s::uuid\n          WHERE d.id IS NOT NULL OR r.id IS NOT NULL\n         ON CONFLICT (user_id, source) DO UPDATE SET kept_day = EXCLUDED.kept_day",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5474a158c78be95f5a9b444cd3ec3dcf124ec6007b5dd9cc6a4f38019fa6d099"
+}

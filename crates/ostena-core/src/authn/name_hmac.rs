@@ -75,7 +75,6 @@ impl PgAuthenticator {
             name_hmac = name_hmac.as_str(),
             kid = mac.kid(),
             length,
-            client_addr = %peer,
             "empreinte à clé d'un identifiant calculée pour le rôle audit"
         );
         Ok(NameHmacResponse {

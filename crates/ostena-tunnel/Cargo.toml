@@ -17,6 +17,9 @@ testing = ["ostena-crypto/testing"]
 base64.workspace = true
 ostena-common.workspace = true
 ostena-crypto.workspace = true
+# The numbers and the acknowledgements of the browser frames, to resume a
+# session on another connection (ADR-0041). No dependency of its own.
+ostena-frame.workspace = true
 ostena-grant.workspace = true
 ostena-scope.workspace = true
 quinn.workspace = true

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO approval_requirement (id, resource_id, account_group_id, approvals,\n                                               ticket_required, set_by)\n             VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, $5, $6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int2",
+        "Bool",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "645d7567f31fefe7106f1e4952dd9b8e854d326d95493cbeef2657b6fa7f79f1"
+}

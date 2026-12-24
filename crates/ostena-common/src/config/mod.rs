@@ -14,11 +14,16 @@
 
 pub mod agent;
 pub mod core;
+pub mod emergency;
 pub mod identity;
 pub mod notice;
+pub mod pair;
 mod permissions;
+pub mod rights_review;
+pub mod scim;
 pub mod scope;
 mod validation;
+pub mod vault;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -37,6 +42,7 @@ pub use agent::{
     AgentVncConfig, AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm,
     SecretStorage, SessionBounds, SshPaths, TunnelTransport,
 };
+pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
     GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
@@ -44,9 +50,19 @@ pub use identity::{
     SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
 pub use notice::{CoreNoticeConfig, Notice};
+pub use pair::{
+    PAIR_ACCOUNT, PairConfig, PairWitness, REPLICATION_ROLE, REPLICATION_SLOT, WitnessConfig,
+    shared_keys,
+};
 pub use permissions::{DefaultPermissions, PermissionChecker};
+pub use rights_review::{CoreRightsReviewConfig, PeriodicCampaignConfig};
+pub use scim::CoreScimConfig;
 pub use validation::{
     Code, GRANT_SIGNATURE_ALGORITHM, KNOWN_SIGNATURE_ALGORITHMS, Violation, Violations,
+};
+pub use vault::{
+    CoreVaultConfig, VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig,
+    VaultLimitsConfig, VaultLinkConfig, VaultPath, VaultRotationConfig,
 };
 
 /// The whole configuration file.
@@ -69,6 +85,12 @@ pub struct Config {
     pub agent: Option<AgentConfig>,
     /// The core (only on the core host).
     pub core: Option<CoreConfig>,
+    /// The vault (only on its own host).
+    pub vault: Option<VaultConfig>,
+    /// The relay to the other core node (only on the nodes of a pair).
+    pub pair: Option<PairConfig>,
+    /// The witness of a pair (only on its own machine).
+    pub witness: Option<WitnessConfig>,
 }
 
 /// Run mode. Production refuses every weakening option.
@@ -486,6 +508,21 @@ pub fn load_with(
 ///
 /// [`ConfigError`] with every problem found.
 pub fn load_for_database(
+    path: &Path,
+    checker: &dyn PermissionChecker,
+) -> Result<LoadedConfig, ConfigError> {
+    load_checked(path, checker, ServiceFiles::Ignored)
+}
+
+/// [`load_with`] for the relay between two core nodes (`ostena pair run`)
+/// and the commands of its PostgreSQL, which run under accounts of their
+/// own and read none of the files of the core service: as
+/// [`load_for_database`].
+///
+/// # Errors
+///
+/// [`ConfigError`] with every problem found.
+pub fn load_for_pair(
     path: &Path,
     checker: &dyn PermissionChecker,
 ) -> Result<LoadedConfig, ConfigError> {

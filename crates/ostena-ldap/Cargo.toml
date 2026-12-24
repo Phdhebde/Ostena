@@ -12,6 +12,9 @@ license.workspace = true
 # An in-memory directory that answers the requests of this client (tests of
 # the core, never in a release binary).
 testing = []
+# The only write operation: the replacement of one attribute, for the vault
+# (ADR-0038, section 12). The core does not enable it.
+modify = []
 
 # No TLS here: the core opens the LDAPS connection with the directory profile
 # of ostena-crypto and hands the stream over (ADR-0021).
@@ -23,7 +26,7 @@ tokio.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
-ostena-ldap = { path = ".", features = ["testing"] }
+ostena-ldap = { path = ".", features = ["testing", "modify"] }
 proptest.workspace = true
 
 [lints]

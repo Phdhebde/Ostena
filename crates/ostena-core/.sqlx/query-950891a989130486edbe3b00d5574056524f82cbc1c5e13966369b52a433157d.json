@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_rule SET revoked_at = now(), revoked_by = $2\n             WHERE emergency_id = $1::text::uuid AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "950891a989130486edbe3b00d5574056524f82cbc1c5e13966369b52a433157d"
+}

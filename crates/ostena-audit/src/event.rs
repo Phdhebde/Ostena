@@ -7,7 +7,7 @@ use crate::record::{ActorKind, Digest, Field, Outcome, Record, Value, ZERO_DIGES
 
 macro_rules! event_kinds {
     ($($(#[$doc:meta])* $variant:ident => $name:literal,)+) => {
-        /// Every event the core writes to the audit chain. The decoder accepts
+        /// Every event the core, or the vault, writes to its audit chain. The decoder accepts
         /// any well-formed name (an older verifier reads newer chains); the
         /// writer only emits these.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -151,6 +151,9 @@ event_kinds! {
     ResourceCreated => "resource.created",
     /// A target account was added to a resource.
     TargetAccountCreated => "target_account.created",
+    /// The password of a target account is now kept by the vault, or by the
+    /// gateways again (`custody`, ADR-0038, section 10). Granting.
+    TargetAccountCustodySet => "target_account.custody_set",
     /// A right was granted.
     RightGranted => "right.granted",
     /// A right was revoked.
@@ -202,6 +205,27 @@ event_kinds! {
     IdentityUserProvisioned => "identity.user_provisioned",
     /// A user disabled by its identity source was enabled again by it.
     IdentityUserReenabled => "identity.user_reenabled",
+    /// The identity provider changed the name of a user through SCIM
+    /// (ADR-0040, section 9). Granting.
+    IdentityUserUpdated => "identity.user_updated",
+    /// A SCIM client was created for an identity source. Granting.
+    ScimClientCreated => "scim.client_created",
+    /// A token was issued to a SCIM client: its expiry, never the token.
+    /// Granting.
+    ScimTokenIssued => "scim.token_issued",
+    /// A SCIM client was revoked. Protective.
+    ScimClientRevoked => "scim.client_revoked",
+    /// More departures were admitted for a time. Granting.
+    ScimDeparturesAllowed => "scim.departures_allowed",
+    /// A request was refused: too many people would lose something. Best
+    /// effort.
+    ScimDeparturesRefused => "scim.departures_refused",
+    /// A SCIM request without a valid token was refused. Best effort.
+    ScimClientRefused => "scim.client_refused",
+    /// A group of the provider was tied to a group of the core. Granting.
+    ScimGroupLinked => "scim.group_linked",
+    /// A group of the provider is no longer tied. Protective.
+    ScimGroupUnlinked => "scim.group_unlinked",
     /// A group of users was created for a group rule of a source.
     UserGroupCreated => "user_group.created",
     /// A user joined a group of users (rule of a source).
@@ -216,6 +240,10 @@ event_kinds! {
     /// A grant presented by its browser session opened the WebSocket of the
     /// gateway (ADR-0020): granting, with the marking of the grant.
     GatewayOpened => "gateway.opened",
+    /// A session of the portal goes on over another connection, on this
+    /// core or on the other one of the pair, once decided again (ADR-0041,
+    /// section 9). Granting.
+    GatewayResumed => "gateway.resumed",
     /// A WebSocket of the gateway refused after its session was
     /// authenticated (grant, agent).
     GatewayRefused => "gateway.refused",
@@ -247,6 +275,17 @@ event_kinds! {
     /// The display name of a resource was set or cleared: granting, users
     /// choose their target by it.
     ResourceDisplayNameSet => "resource.display_name_set",
+    /// A host was declared in the farm of an RDP resource, or its pinned
+    /// certificate replaced (ADR-0042): granting, a redirection may lead
+    /// there.
+    RdpFarmMemberSet => "rdp_farm.member_set",
+    /// A host was removed from the farm of an RDP resource (ADR-0042):
+    /// protective.
+    RdpFarmMemberRemoved => "rdp_farm.member_removed",
+    /// The load balancing information of a farm was set, or cleared
+    /// (without `load_balance_info`; ADR-0042): granting, protective when
+    /// it goes with the last member.
+    RdpFarmLoadBalanceInfoSet => "rdp_farm.load_balance_info_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -314,8 +353,12 @@ event_kinds! {
     /// the reason; at best.
     AccessRequestCreated => "access_request.created",
     /// A second account with the role `policy` approved a request: the
-    /// allowing rule created for its range (granting).
+    /// allowing rule created for its range (granting). With two approvals
+    /// required (ADR-0039), the last one.
     AccessRequestApproved => "access_request.approved",
+    /// An approval that leaves others to come (ADR-0039): how many count,
+    /// how many are required (granting).
+    AccessRequestApprovalAdded => "access_request.approval_added",
     /// A second account with the role `policy` denied a request, with a
     /// reason; at best.
     AccessRequestDenied => "access_request.denied",
@@ -324,6 +367,61 @@ event_kinds! {
     AccessRequestExpired => "access_request.expired",
     /// The requester withdrew a pending request; at best.
     AccessRequestCancelled => "access_request.cancelled",
+    /// The ticket system did not confirm the ticket of a request, or did not
+    /// answer (ADR-0039, section 12): nothing was created nor approved. Best
+    /// effort.
+    TicketRefused => "access_request.ticket_refused",
+    /// A person opened an emergency access, without approver, under a rule
+    /// that allows it (ADR-0039, section 11): the rule created, its end, the
+    /// review due. Granting; critical at the SIEM, sent ahead of the rest.
+    EmergencyOpened => "emergency.opened",
+    /// An emergency access was refused (code); best effort.
+    EmergencyRefused => "emergency.refused",
+    /// An emergency access was ended before its time, by the person or by a
+    /// holder of the role `policy`. Protective.
+    EmergencyEnded => "emergency.ended",
+    /// Someone else reviewed an emergency access: its verdict, the length
+    /// and the keyed hash of the note. Granting.
+    EmergencyReviewed => "emergency.reviewed",
+    /// The review of an emergency access is still to be made. Best effort.
+    EmergencyReviewReminder => "emergency.review_reminder",
+    /// The review of an emergency access is late; written again every day
+    /// until it is made. Granting; critical at the SIEM.
+    EmergencyReviewOverdue => "emergency.review_overdue",
+    /// What the requests for an access require (ADR-0039), for everything,
+    /// a resource or a group of accounts, was set: approvals and ticket.
+    /// Granting: it may ask for less than before.
+    ApprovalRequirementSet => "approval_requirement.set",
+    /// Such a requirement was removed (granting).
+    ApprovalRequirementRemoved => "approval_requirement.removed",
+    /// A campaign of review of the rights was opened, on the rights held at
+    /// its instant (ADR-0040, section 10). Granting.
+    ReviewOpened => "recertification.opened",
+    /// The deadline of a campaign was put off, once, for want of answers.
+    /// Granting.
+    ReviewPostponed => "recertification.postponed",
+    /// An administrator put off the deadline of a campaign. Granting.
+    ReviewExtended => "recertification.extended",
+    /// An administrator stopped a campaign: nothing unanswered is
+    /// suspended. Granting.
+    ReviewCancelled => "recertification.cancelled",
+    /// A campaign is over: what was confirmed, withdrawn, suspended.
+    /// Granting.
+    ReviewClosed => "recertification.closed",
+    /// The deadline of a campaign comes near. Best effort.
+    ReviewReminder => "recertification.reminder",
+    /// A periodic campaign could not be opened. Best effort.
+    ReviewOpenRefused => "recertification.open_refused",
+    /// A reviewer confirmed the right of a person. Granting.
+    RightConfirmed => "right.confirmed",
+    /// A right was taken from one person: withdrawn by a reviewer
+    /// (protective), not confirmed in time or unused for long (granting:
+    /// without its record, it stays).
+    RightSuspended => "right.suspended",
+    /// An administrator gave a suspended right back. Granting.
+    RightRestored => "right.restored",
+    /// Rights were found unused for long. Best effort.
+    RightsDormant => "right.dormant",
     /// A user of the audit role had the keyed hash of a login name computed
     /// by the core, to compare it with a `login.refused` for an unknown
     /// name (ADR-0016, amendment of 2026-12-07): the hash, its key
@@ -335,6 +433,11 @@ event_kinds! {
     /// number of events of the person in it and the range of the chain
     /// read. Granting: nothing is served unless it is recorded.
     UserDataExported => "user.data_exported",
+    /// A user of the audit role read who had access to what at a past
+    /// instant (`ostena audit access-at`, ADR-0040): the instant (`at`),
+    /// what was asked (person, resource, account), and the digest of the
+    /// answer.
+    AccessHistoryRead => "access_history.read",
     /// The current epoch of the chain was closed (ADR-0034): its number and
     /// its first seq. Granting; the head signed right after it, covering
     /// it, is the closing head of the epoch.
@@ -348,6 +451,212 @@ event_kinds! {
     /// closing head, heads deleted, SHA-256 of the export, retention.
     /// Granting, in the transaction of the deletion.
     AuditEpochRetired => "audit.epoch_retired",
+    /// The keys both nodes of a pair share were sealed for the other node
+    /// (`ostena core pair keys export`, ADR-0041): its name (`name`), the
+    /// SHA-256 of its request (`fingerprint`) and of the envelope
+    /// (`sha256`). Granting: the envelope is not written without it.
+    CorePairKeysExported => "core.pair_keys_exported",
+    /// The primary goes on without its standby (`ostena core pair solo`,
+    /// ADR-0041): the other node (`name`) and what the relay said of it
+    /// (`reason`). What is acknowledged from here on is on one disk only.
+    /// Written right after the change, which alone lets it be written.
+    CorePairSolo => "core.pair_solo",
+    /// The synchronous standby (`name`) is required again: this record is
+    /// acknowledged by both nodes.
+    CorePairRestored => "core.pair_restored",
+    /// A core became active on its database (ADR-0041, section 4): its
+    /// `term`, the `timeline` of PostgreSQL, `node` in a pair, `reason`
+    /// (`first_start`, `restart`, `promotion`), and `clean`: false if the
+    /// previous core did not stop in order, so that at most 256
+    /// best-effort events may be missing before it. Granting, before any
+    /// listener and any other record of this core.
+    CoreNodeActivated => "core.node_activated",
+    /// This core was paired with its vault (ADR-0038, section 3): the
+    /// authority of the vault (`fingerprint`), its identifier there
+    /// (`peer_id`), its certificate and the grant keys it gave. Granting:
+    /// the identity is not installed without it.
+    CoreVaultPaired => "core.vault_paired",
+    /// The certificate of this core at its vault was renewed, with a new
+    /// key: end of validity. Best effort.
+    CoreVaultRenewed => "core.vault_renewed",
+    /// The vault started, sealed (ADR-0038, section 9). Every `vault.…`
+    /// event is written to the chain of the vault, never to the core's; the
+    /// actor `core` of its records is the vault itself (`vault`). Granting.
+    VaultStarted => "vault.started",
+    /// The vault stopped, its keys erased. Protective.
+    VaultStopped => "vault.stopped",
+    /// The keys of the vault were created, or created again before its
+    /// first unsealing (`restart`): sharing, never a share. Granting.
+    VaultInitialised => "vault.initialised",
+    /// A custodian gave a share for `purpose`; more are needed. Protective.
+    VaultShareGiven => "vault.share_given",
+    /// A share was refused, or the shares given opened nothing (code).
+    /// Protective.
+    VaultShareRefused => "vault.share_refused",
+    /// The shares given so far were erased: by an administrator, or after
+    /// their time (`reason`). Protective.
+    VaultEntryErased => "vault.entry_erased",
+    /// A quorum of shares opened the vault. Granting.
+    VaultUnsealed => "vault.unsealed",
+    /// The keys were erased from memory. Protective.
+    VaultSealed => "vault.sealed",
+    /// New shares were made, the former ones still valid. Granting.
+    VaultRekeyStarted => "vault.rekey_started",
+    /// The new shares replaced the former ones. Granting.
+    VaultRekeyConfirmed => "vault.rekey_confirmed",
+    /// The new shares were given up. Protective.
+    VaultRekeyCancelled => "vault.rekey_cancelled",
+    /// A new master key is in use (`kid`). Granting.
+    VaultMasterRotated => "vault.master_rotated",
+    /// A former master key that protects nothing any more was destroyed
+    /// (`kid`). Granting: it is kept until this can be written.
+    VaultMasterDestroyed => "vault.master_destroyed",
+    /// A sheet and its first version were created: account, SHA-256 of the
+    /// sheet. Granting.
+    VaultSheetCreated => "vault.sheet_created",
+    /// A version was added to a sheet and put into use. Granting.
+    VaultVersionAdded => "vault.version_added",
+    /// A sheet was disabled for good. Protective.
+    VaultSheetDisabled => "vault.sheet_disabled",
+    /// Every version of every sheet was opened and checked: counts.
+    /// Granting: the result is not given without it.
+    VaultChecked => "vault.checked",
+    /// The certification authority of the vault was drawn, by the first
+    /// unsealing that finds none: its `fingerprint`. Granting.
+    VaultAuthorityCreated => "vault.authority_created",
+    /// The authority of the SSH certificates was drawn, by the first
+    /// unsealing that finds none: its public half and `fingerprint`.
+    /// Granting.
+    VaultSshAuthorityCreated => "vault.ssh_authority_created",
+    /// An administrator had the next authority of the SSH certificates drawn
+    /// (its public half and `fingerprint`); it signs nothing yet. In the
+    /// chain of the vault, as the next ones (ADR-0038, section 11).
+    /// Granting.
+    VaultSshAuthorityPrepared => "vault.ssh_authority_prepared",
+    /// Whether a target (`destinations`, `account`) trusts both authorities
+    /// was looked at, by a login or from its file (`method`: `probe`,
+    /// `file`); refused, with what it does not trust (`reason`), if not.
+    /// Granting: nothing is confirmed without it.
+    VaultSshAccessChecked => "vault.ssh_access_checked",
+    /// Another authority signs the SSH certificates from now on, the one of
+    /// this `fingerprint` (`reason`: `switch`, `revert`). Granting.
+    VaultSshAuthoritySwitched => "vault.ssh_authority_switched",
+    /// An authority of the SSH certificates was destroyed: the former one
+    /// (`reason`: `withdraw`), or the next one given up (`cancel`).
+    /// Granting: it is kept until this can be written.
+    VaultSshAuthorityDestroyed => "vault.ssh_authority_destroyed",
+    /// The authority certified a key of the network listener of the vault:
+    /// certificate, end of validity. Granting.
+    VaultServerCertified => "vault.server_certified",
+    /// An administrator made a pairing token (`enrollment_id`), for a core
+    /// or for one agent of a group; never its content. Granting.
+    VaultPeerInvited => "vault.peer_invited",
+    /// A core or an agent spent its token and got a certificate; an agent
+    /// gave its envelope key (`envelope_sha256`), a core its grant keys.
+    /// Granting.
+    VaultPeerEnrolled => "vault.peer_enrolled",
+    /// A pairing was refused (code, reason): wrong or used token, wrong
+    /// proof, other agent or group; `burned` when the token is of no more
+    /// use. Protective.
+    VaultPeerRefused => "vault.peer_refused",
+    /// An administrator compared the grant keys of a core and validated it.
+    /// Granting.
+    VaultPeerConfirmed => "vault.peer_confirmed",
+    /// An administrator said from which `addresses` an agent opens its SSH
+    /// sessions; none: it gets no certificate. Granting.
+    VaultPeerAddressesSet => "vault.peer_addresses_set",
+    /// A paired core announced another set of grant keys: version and
+    /// fingerprint. Accepted alone, so to watch. Granting.
+    VaultGrantKeysChanged => "vault.grant_keys_changed",
+    /// A paired client got a certificate for a new key. Granting.
+    VaultPeerRenewed => "vault.peer_renewed",
+    /// A paired client used its new certificate: the former one is refused
+    /// from now on. Protective.
+    VaultPeerCertificateRetired => "vault.peer_certificate_retired",
+    /// A core or an agent is refused from now on, its connections closed:
+    /// by an administrator of the vault, or an agent by its core.
+    /// Protective.
+    VaultPeerRevoked => "vault.peer_revoked",
+    /// The vault released a secret to an agent, against a grant (ADR-0038,
+    /// section 5): grant, login session, account and resource, sheet and
+    /// version, where it may be presented, by which path; never the secret
+    /// nor a digest of it. For SSH, a certificate and no secret: its
+    /// `serial`, its end (`valid_until`) and the `fingerprint` of the key it
+    /// certifies, which are in the log of `sshd`, as the grant (`ID`). In
+    /// the chain of the vault, as the next one.
+    /// Granting, in the transaction that spends the grant, before anything
+    /// is sent.
+    SecretReleased => "secret.released",
+    /// The vault refused a release to an authenticated agent (code): at
+    /// most 60 records a minute for one agent. Protective.
+    SecretReleaseRefused => "secret.release_refused",
+    /// An administrator set how the password of a sheet is rotated, or that
+    /// it no longer is (`method`: `none`). In the chain of the vault, as the
+    /// next ones (ADR-0038, section 12). Granting.
+    VaultRotationSet => "vault.rotation_set",
+    /// An administrator asked for a rotation now, or for a try of the
+    /// password in use (`reason`). Granting.
+    VaultRotationOrdered => "vault.rotation_ordered",
+    /// The next password of a sheet was drawn and sealed (`next_version`),
+    /// with why (`reason`); nothing was sent yet. Granting.
+    SecretRotationPrepared => "secret.rotation_prepared",
+    /// The next password is about to be sent to the target: from here on,
+    /// either may be the valid one. Granting, before it is sent.
+    SecretRotationStarted => "secret.rotation_started",
+    /// The target accepted the next password, which is in use from now on.
+    /// Granting: without it, the change is concluded again later.
+    SecretRotated => "secret.rotated",
+    /// A rotation did not go through (`code`, `reason`); the password in use
+    /// is still the one of the sheet, or is to be found out. Protective.
+    SecretRotationFailed => "secret.rotation_failed",
+    /// The target accepts none of the passwords kept: nothing is released
+    /// nor tried until an administrator acts. Protective.
+    SecretRotationIncident => "secret.rotation_incident",
+    /// The target accepted the password in use, tried at the request of an
+    /// administrator. Granting.
+    SecretRotationChecked => "secret.rotation_checked",
+    /// Former versions of a secret, out of use for longer than
+    /// `vault.rotation.keep_days`, were destroyed (`versions`). Granting.
+    SecretVersionsDestroyed => "secret.versions_destroyed",
+    /// An administrator of the vault let the password of a sheet be shown to
+    /// a person, or no longer (`duration_secs`: how long before it is
+    /// changed; none: no longer). Granting (ADR-0038, section 13).
+    VaultCheckoutSet => "vault.checkout_set",
+    /// A password was encrypted to the page of a person, against an order
+    /// signed by the core (`checkout`, `user_id`, `approvers`), and when it
+    /// is changed (`valid_until`). Never the password. Granting, before the
+    /// answer is sent.
+    SecretShown => "secret.shown",
+    /// The vault refused to show a password (`code`). Protective.
+    SecretShowRefused => "secret.show_refused",
+    /// A person asked to see a password of the vault: account, length and
+    /// keyed hash of the reason. Best effort.
+    CheckoutCreated => "checkout.created",
+    /// One of several people accepted such a request. Granting.
+    CheckoutApprovalAdded => "checkout.approval_added",
+    /// The last approval of such a request. Granting.
+    CheckoutApproved => "checkout.approved",
+    /// Such a request was refused. Protective.
+    CheckoutDenied => "checkout.denied",
+    /// The person gave up such a request. Protective.
+    CheckoutCancelled => "checkout.cancelled",
+    /// The core signs the order to show the password: written before it
+    /// leaves for the vault. Granting.
+    CheckoutOrdered => "checkout.ordered",
+    /// The vault answered, and the envelope goes to the page of the person
+    /// (`sheet_id`, `sheet_version`, `valid_until`). The core does not read
+    /// it. Granting: without it, nothing is sent to the page.
+    CheckoutShown => "checkout.shown",
+    /// A request to see a password, or its display, was refused (`code`).
+    /// Best effort.
+    CheckoutRefused => "checkout.refused",
+    /// A backup of the database was written (`backup_id`, `sha256`, `size`,
+    /// `backup_time`). Granting, after the file (ADR-0043).
+    BackupCreated => "backup.created",
+    /// The database was restored from a backup, whose chain ended at
+    /// `last_seq`: what was written after it is lost. Granting, before
+    /// anything else is written (ADR-0043).
+    AuditRestored => "audit.restored",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -437,6 +746,14 @@ pub mod field {
     pub const JTI: &str = "jti";
     /// A name: user, resource, group.
     pub const NAME: &str = "name";
+    /// Name of a core node in its pair (ADR-0041).
+    pub const NODE: &str = "node";
+    /// Term of the active core: higher at every activation (ADR-0041).
+    pub const TERM: &str = "term";
+    /// Timeline of PostgreSQL: one more after each promotion.
+    pub const TIMELINE: &str = "timeline";
+    /// Whether the previous core stopped in order.
+    pub const CLEAN: &str = "clean";
     /// Display name of a user, or of a resource (`-` when cleared).
     pub const DISPLAY_NAME: &str = "display_name";
     /// Resource name, as asked.
@@ -451,8 +768,15 @@ pub mod field {
     pub const PORT: &str = "port";
     /// SHA-256 of a user certificate.
     pub const CERTIFICATE_SHA256: &str = "certificate_sha256";
-    /// Address of a client, `ip:port`.
+    /// Address of a client, `ip:port`; by reference, without its port
+    /// (ADR-0036).
     pub const CLIENT_ADDR: &str = "client_addr";
+    /// Port of [`CLIENT_ADDR`], when the address is a reference.
+    pub const CLIENT_PORT: &str = "client_port";
+    /// Port of [`PEER_ADDR`], when the address is a reference.
+    pub const PEER_PORT: &str = "peer_port";
+    /// Names given with an export (ADR-0036).
+    pub const NAMES: &str = "names";
     /// Maximum session length, seconds.
     pub const MAX_SESSION_SECS: &str = "max_session_secs";
     /// Largest file transferred, MiB; absent without limit.
@@ -495,6 +819,11 @@ pub mod field {
     pub const IMMUTABLE: &str = "immutable";
     /// Format of a sealed recording file (`mkv`; absent: asciicast).
     pub const FORMAT: &str = "format";
+    /// Number, from 1, of a part of a recording that several cores wrote,
+    /// each in its own file (ADR-0041); absent from a recording in one file.
+    pub const SEGMENT: &str = "segment";
+    /// Whether a segment is the last one of its recording.
+    pub const FINAL: &str = "final";
     /// How a login session is opened: `cli` (`ostena login`) or `web` (the
     /// portal).
     pub const CHANNEL: &str = "channel";
@@ -603,6 +932,16 @@ pub mod field {
     pub const RDP_MODE: &str = "rdp_mode";
     /// The DNS name of an RDP target (ADR-0019).
     pub const RDP_TARGET_NAME: &str = "rdp_target_name";
+    /// The DNS name of a host of an RDS farm (ADR-0042).
+    pub const FARM_MEMBER: &str = "farm_member";
+    /// The load balancing information a farm is asked with (ADR-0042).
+    pub const LOAD_BALANCE_INFO: &str = "load_balance_info";
+    /// The host of the farm an RDP session was redirected to and lived on,
+    /// as the agent reports it (ADR-0042); absent without redirection.
+    pub const REDIRECTED_TO: &str = "redirected_to";
+    /// Whether [`REDIRECTED_TO`] was a declared member of the farm when the
+    /// session ended.
+    pub const REDIRECTED_TO_DECLARED: &str = "redirected_to_declared";
     /// The door of a native access (ADR-0028, ADR-0029): `rdp-direct`,
     /// `vnc-native`.
     pub const DOOR: &str = "door";
@@ -668,6 +1007,44 @@ pub mod field {
     /// the command key of the transcripts (ADR-0016); the reason itself
     /// stays in the database.
     pub const REASON_HMAC: &str = "reason_hmac";
+    /// Approvals of a request that count, the one recorded included
+    /// (ADR-0039).
+    pub const APPROVALS: &str = "approvals";
+    /// Approvals that a request, or a requirement, asks for.
+    pub const APPROVALS_REQUIRED: &str = "approvals_required";
+    /// The earlier approvers counted with the actor of the last approval:
+    /// UUIDs, comma separated.
+    pub const EARLIER_APPROVERS: &str = "earlier_approvers";
+    /// A request to see a password of the vault (UUID), the same in the
+    /// chain of the core and in the one of the vault (ADR-0038).
+    pub const CHECKOUT: &str = "checkout";
+    /// Everybody who approved: UUIDs, comma separated.
+    pub const APPROVERS: &str = "approvers";
+    /// Identifier of a backup (ADR-0043).
+    pub const BACKUP_ID: &str = "backup_id";
+    /// When a backup was begun, Unix seconds.
+    pub const BACKUP_TIME: &str = "backup_time";
+    /// Whether a requirement asks for a ticket number.
+    pub const TICKET_REQUIRED: &str = "ticket_required";
+    /// Length of the ticket number of a request.
+    pub const TICKET_LENGTH: &str = "ticket_length";
+    /// HMAC-SHA-256 of the ticket number of a request, keyed as
+    /// [`REASON_HMAC`]; the number itself stays in the database.
+    pub const TICKET_HMAC: &str = "ticket_hmac";
+    /// What the ticket system answered for an emergency access: `none`,
+    /// `unchecked`, `valid`, `refused` or `unavailable` (ADR-0039).
+    pub const TICKET_CHECK: &str = "ticket_check";
+    /// The emergency access (UUID) that a rule, a grant or a session comes
+    /// from (ADR-0039, section 11).
+    pub const EMERGENCY_ACCESS: &str = "emergency_access";
+    /// The longest emergency access that a rule allows, seconds.
+    pub const EMERGENCY_SECS: &str = "emergency_secs";
+    /// When the review of an emergency access is due, Unix seconds.
+    pub const REVIEW_DUE_AT: &str = "review_due_at";
+    /// Announcements made of a review still to be made, this one included.
+    pub const NOTICES: &str = "notices";
+    /// Verdict of a review: `justified` or `not_justified`.
+    pub const VERDICT: &str = "verdict";
     /// Keyed hash (HMAC-SHA-256) of a login name that matches no account
     /// (ADR-0016, amendment of 2026-12-07): written instead of the name.
     pub const NAME_HMAC: &str = "name_hmac";
@@ -685,8 +1062,116 @@ pub mod field {
     /// Why an account was erased: `command` or `retention` (ADR-0033).
     pub const ORIGIN: &str = "origin";
 
+    /// Past instant an answer is about, Unix seconds (ADR-0040).
+    pub const AT: &str = "at";
+    /// Accesses in an answer about the past (ADR-0040).
+    pub const RESULTS: &str = "results";
+    /// SHA-256 of the pinned SSH host key of a resource (uncompressed SEC1
+    /// point); absent: not served in SSH.
+    pub const SSH_HOST_SHA256: &str = "ssh_host_sha256";
+    /// Rows of the history of the rights deleted by the retention.
+    pub const PURGED_HISTORY: &str = "purged_history";
+
+    /// Identifier of a vault (ADR-0038).
+    pub const VAULT_ID: &str = "vault_id";
+    /// A sheet of the vault, its identifier.
+    pub const SHEET_ID: &str = "sheet_id";
+    /// Number of the version of a sheet in use.
+    pub const SHEET_VERSION: &str = "sheet_version";
+    /// Number of the version that a rotation puts into use.
+    pub const NEXT_VERSION: &str = "next_version";
+    /// How a password is rotated: `active-directory`, `linux` or `none`.
+    pub const METHOD: &str = "method";
+    /// What the custodians give their shares for (`unseal`, `rekey`,
+    /// `rekey-confirm`, `rotate`).
+    pub const PURPOSE: &str = "purpose";
+    /// Shares given so far (their number, never a share).
+    pub const SHARES_GIVEN: &str = "shares_given";
+    /// Shares made.
+    pub const SHARES: &str = "shares";
+    /// Shares needed.
+    pub const THRESHOLD: &str = "threshold";
+    /// Whether the vault was initialised again before its first unsealing.
+    pub const RESTART: &str = "restart";
+    /// Whether the vault was open.
+    pub const WAS_OPEN: &str = "was_open";
+    /// Sheets checked.
+    pub const SHEETS: &str = "sheets";
+    /// Versions opened by a check.
+    pub const VERSIONS: &str = "versions";
+    /// Sheets found altered by a check.
+    pub const ALTERED: &str = "altered";
+    /// Identifier of a client of the vault, core or agent.
+    pub const PEER_ID: &str = "peer_id";
+    /// SHA-256 of the public envelope key of an agent.
+    pub const ENVELOPE_SHA256: &str = "envelope_sha256";
+    /// Version of a set of grant keys.
+    pub const GRANT_SET_VERSION: &str = "grant_set_version";
+    /// Fingerprint of a set of grant keys.
+    pub const GRANT_SET_SHA256: &str = "grant_set_sha256";
+
+    /// Who keeps the password of a target account: `local` (the gateways) or
+    /// `vault`.
+    pub const CUSTODY: &str = "custody";
+    /// How the request of an agent came to the vault: `direct` or
+    /// `relayed` by the core `peer_id`.
+    pub const PATH: &str = "path";
+    /// Where a released secret may be presented: `host:port`, comma
+    /// separated; ends with `…` when some are left out.
+    pub const DESTINATIONS: &str = "destinations";
+
+    /// A campaign of review of the rights (ADR-0040, section 10).
+    pub const CAMPAIGN_ID: &str = "campaign_id";
+    /// Rights a campaign, or a record, is about.
+    pub const REVIEWED_RIGHTS: &str = "reviewed_rights";
+    /// Rights of a campaign nobody decided on yet.
+    pub const UNDECIDED: &str = "undecided";
+    /// Rights of a campaign its reviewers confirmed.
+    pub const CONFIRMED: &str = "confirmed";
+    /// Rights of a campaign its reviewers withdrew.
+    pub const WITHDRAWN: &str = "withdrawn";
+    /// Rights of a campaign suspended at its deadline.
+    pub const EXPIRED: &str = "expired";
+    /// Rights of a campaign left at its deadline to the last
+    /// administrators who have one.
+    pub const SPARED: &str = "spared";
+    /// Campaigns deleted by the retention.
+    pub const PURGED_REVIEWS: &str = "purged_reviews";
+    /// Emergency accesses purged, with their reviews (ADR-0039).
+    pub const PURGED_EMERGENCIES: &str = "purged_emergencies";
+
+    /// Name of a SCIM client (`scim.*`, ADR-0040).
+    pub const SCIM_CLIENT: &str = "scim_client";
+    /// Name of a group at its identity provider.
+    pub const SCIM_GROUP: &str = "scim_group";
+    /// People who lost their account or a group in 24 hours.
+    pub const DEPARTURES: &str = "departures";
+    /// How many of them are admitted, or added to that number.
+    pub const DEPARTURES_LIMIT: &str = "departures_limit";
+    /// Networks a SCIM client may call from, or an agent opens its SSH
+    /// sessions from, comma separated.
+    pub const ADDRESSES: &str = "addresses";
+    /// Whether the people of a revoked SCIM client go back to what their
+    /// provider asserts at their logins.
+    pub const RELEASED: &str = "released";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
+        CAMPAIGN_ID,
+        REVIEWED_RIGHTS,
+        UNDECIDED,
+        CONFIRMED,
+        WITHDRAWN,
+        EXPIRED,
+        SPARED,
+        PURGED_REVIEWS,
+        PURGED_EMERGENCIES,
+        SCIM_CLIENT,
+        SCIM_GROUP,
+        DEPARTURES,
+        DEPARTURES_LIMIT,
+        ADDRESSES,
+        RELEASED,
         HEAD_HASH,
         STAMPED_AT,
         POLICY,
@@ -735,6 +1220,9 @@ pub mod field {
         PORT,
         CERTIFICATE_SHA256,
         CLIENT_ADDR,
+        CLIENT_PORT,
+        PEER_PORT,
+        NAMES,
         MAX_SESSION_SECS,
         MAX_FILE_MIB,
         VALID_UNTIL,
@@ -756,6 +1244,8 @@ pub mod field {
         COMPLETE,
         IMMUTABLE,
         FORMAT,
+        SEGMENT,
+        FINAL,
         CHANNEL,
         ROLE,
         SOURCE,
@@ -795,6 +1285,10 @@ pub mod field {
         RDP_PORT,
         RDP_MODE,
         RDP_TARGET_NAME,
+        FARM_MEMBER,
+        LOAD_BALANCE_INFO,
+        REDIRECTED_TO,
+        REDIRECTED_TO_DECLARED,
         DOOR,
         TTL_SECS,
         RDP_FILE_MODE,
@@ -822,6 +1316,22 @@ pub mod field {
         VALID_FROM,
         DURATION_SECS,
         REASON_HMAC,
+        APPROVALS,
+        APPROVALS_REQUIRED,
+        EARLIER_APPROVERS,
+        CHECKOUT,
+        APPROVERS,
+        BACKUP_ID,
+        BACKUP_TIME,
+        TICKET_REQUIRED,
+        TICKET_LENGTH,
+        TICKET_HMAC,
+        TICKET_CHECK,
+        EMERGENCY_ACCESS,
+        EMERGENCY_SECS,
+        REVIEW_DUE_AT,
+        NOTICES,
+        VERDICT,
         DEADLINE_AT,
         REFUSED,
         NAME_HMAC,
@@ -830,17 +1340,42 @@ pub mod field {
         CRYPTO_ERASED,
         FACTORS,
         ORIGIN,
+        AT,
+        RESULTS,
+        SSH_HOST_SHA256,
+        PURGED_HISTORY,
+        VAULT_ID,
+        SHEET_ID,
+        SHEET_VERSION,
+        NEXT_VERSION,
+        METHOD,
+        PURPOSE,
+        SHARES_GIVEN,
+        SHARES,
+        THRESHOLD,
+        RESTART,
+        WAS_OPEN,
+        SHEETS,
+        VERSIONS,
+        ALTERED,
+        PEER_ID,
+        ENVELOPE_SHA256,
+        GRANT_SET_VERSION,
+        GRANT_SET_SHA256,
+        PATH,
+        DESTINATIONS,
+        CUSTODY,
     ];
 }
 
 /// An audit event before it gets its place in a chain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Event {
-    kind: EventKind,
+    pub(crate) kind: EventKind,
     outcome: Outcome,
-    actor_kind: ActorKind,
-    actor: String,
-    fields: Vec<Field>,
+    pub(crate) actor_kind: ActorKind,
+    pub(crate) actor: String,
+    pub(crate) fields: Vec<Field>,
 }
 
 impl Event {
@@ -976,8 +1511,25 @@ impl ChainTip {
     /// # Errors
     ///
     /// [`AuditError::MalformedRecord`] if the event breaks a rule of the
-    /// format, or if the chain is full.
+    /// format, if it holds the name of a person, or another personal text,
+    /// in place of a reference ([`crate::names`]), or if the chain is full.
     pub fn append(&mut self, event: Event, time_ms: u64) -> Result<Appended, AuditError> {
+        if event.is_clear() {
+            return Err(AuditError::MalformedRecord(
+                "texte personnel en clair (ADR-0036)",
+            ));
+        }
+        self.append_clear(event, time_ms)
+    }
+
+    /// [`ChainTip::append`] as before ADR-0036, personal texts in clear: for
+    /// a schema that has no table of names (its migration reverted), and to
+    /// make old chains in tests.
+    ///
+    /// # Errors
+    ///
+    /// As [`ChainTip::append`], personal texts aside.
+    pub fn append_clear(&mut self, event: Event, time_ms: u64) -> Result<Appended, AuditError> {
         let seq = self
             .seq
             .checked_add(1)
@@ -999,7 +1551,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 117);
+        assert_eq!(names.len(), 216);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

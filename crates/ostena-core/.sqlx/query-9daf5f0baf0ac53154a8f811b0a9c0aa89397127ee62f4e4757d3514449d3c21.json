@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT extra_departures, extra_until FROM scim_client\n             WHERE id = $1::text::uuid AND revoked_at IS NULL FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "extra_departures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "scim_client",
+            "name": "extra_departures"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "extra_until",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "scim_client",
+            "name": "extra_until"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9daf5f0baf0ac53154a8f811b0a9c0aa89397127ee62f4e4757d3514449d3c21"
+}

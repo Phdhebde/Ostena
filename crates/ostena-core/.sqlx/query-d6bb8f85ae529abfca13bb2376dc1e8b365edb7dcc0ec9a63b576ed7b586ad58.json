@@ -1,0 +1,186 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT e.id::text AS \"id!\", res.name AS resource, a.name AS account, e.protocol,\n                  e.source_rule_id::text AS \"rule!\", e.reason, e.ticket, e.ticket_check,\n                  e.opened_at, e.valid_until, e.ended_at, e.review_due_at, e.reviewed_at,\n                  e.verdict, e.review_note\n           FROM emergency_access e\n           JOIN target_account a ON a.id = e.account_id\n           JOIN resource res ON res.id = a.resource_id\n           WHERE e.user_id = $1::text::uuid ORDER BY e.opened_at, e.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "rule!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "reason"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "ticket",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "ticket"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "ticket_check",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "ticket_check"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "valid_until",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "valid_until"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "ended_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "review_due_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "review_due_at"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "reviewed_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "reviewed_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "verdict",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "verdict"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "review_note",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "emergency_access",
+            "name": "review_note"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      null,
+      false,
+      true,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "d6bb8f85ae529abfca13bb2376dc1e8b365edb7dcc0ec9a63b576ed7b586ad58"
+}

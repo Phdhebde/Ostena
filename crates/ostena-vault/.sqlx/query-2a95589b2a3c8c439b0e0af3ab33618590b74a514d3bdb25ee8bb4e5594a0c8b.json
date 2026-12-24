@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE rotation SET failures = $2, last_code = $3,\n                not_before = now() + make_interval(secs => $4::float8)\n          WHERE secret = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2a95589b2a3c8c439b0e0af3ab33618590b74a514d3bdb25ee8bb4e5594a0c8b"
+}
