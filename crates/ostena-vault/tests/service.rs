@@ -207,6 +207,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("peer.kid", &["UPDATE"]),
     ("peer.revoked_at", &["UPDATE"]),
     ("peer.tag", &["UPDATE"]),
+    ("released_grant", &["DELETE", "INSERT", "SELECT"]),
     ("sealed_master_key", &["INSERT", "SELECT"]),
     ("secret", &["INSERT", "SELECT"]),
     ("secret.kid", &["UPDATE"]),

@@ -6,8 +6,8 @@
 //! authenticated, and strictly.
 
 use std::collections::BTreeSet;
-use std::net::IpAddr;
 
+pub use ostena_vault_proto::destination::{Destination, Identity, MAX_DESTINATIONS};
 use serde::{Deserialize, Serialize};
 
 use crate::error::VaultError;
@@ -17,8 +17,6 @@ use crate::id::Id;
 const FORMAT: u8 = 1;
 /// Most resources, and most groups, of a sheet.
 pub const MAX_IDS: usize = 64;
-/// Most destinations of a sheet.
-pub const MAX_DESTINATIONS: usize = 32;
 /// Longest account, in characters.
 const MAX_ACCOUNT: usize = 256;
 /// Longest label, in characters.
@@ -32,35 +30,6 @@ const MAX_LABEL: usize = 128;
 pub enum Kind {
     /// A password: RDP, VNC, web application.
     Password = 1,
-}
-
-/// How the target of a destination proves its identity.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(
-    tag = "kind",
-    content = "value",
-    rename_all = "kebab-case",
-    deny_unknown_fields
-)]
-pub enum Identity {
-    /// SHA-256 of its certificate, 64 hexadecimal digits in lower case.
-    CertificateSha256(String),
-    /// Name in its certificate, issued by a PKI the gateway trusts.
-    PkiName(String),
-    /// SSH host key, `SHA256:` and 43 base64 characters.
-    SshHostKey(String),
-}
-
-/// Where a secret may be presented.
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Destination {
-    /// IP address or DNS name, in lower case.
-    pub host: String,
-    /// TCP port.
-    pub port: u16,
-    /// Proof of identity of the target.
-    pub identity: Identity,
 }
 
 /// Settings of a sheet. The later functions (rotation, consultation) add
@@ -156,22 +125,6 @@ fn is_text(s: &str, max: usize) -> bool {
     s.chars().count() <= max && !s.chars().any(char::is_control) && s.trim() == s
 }
 
-/// A DNS name in lower case, not a number that could be read as an address.
-fn is_dns_name(s: &str) -> bool {
-    s.len() <= 253
-        && s.split('.').all(|label| {
-            (1..=63).contains(&label.len())
-                && !label.starts_with('-')
-                && !label.ends_with('-')
-                && label
-                    .bytes()
-                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
-        })
-        && s.rsplit('.')
-            .next()
-            .is_some_and(|last| !last.bytes().all(|b| b.is_ascii_digit()))
-}
-
 impl Scope {
     /// Bounds and forms.
     ///
@@ -194,83 +147,9 @@ impl Scope {
                  aux extrémités"
             )));
         }
-        self.destinations.iter().try_for_each(Destination::check)
-    }
-}
-
-impl Destination {
-    fn check(&self) -> Result<(), VaultError> {
-        // An address in its canonical form only: compared as text later.
-        let address = self
-            .host
-            .parse::<IpAddr>()
-            .is_ok_and(|ip| ip.to_string() == self.host);
-        if !address && !is_dns_name(&self.host) {
-            return Err(invalid(format!(
-                "destination « {} » : adresse IP ou nom DNS en minuscules attendu",
-                self.host
-            )));
-        }
-        if self.port == 0 {
-            return Err(invalid(format!("destination « {} » : port 0", self.host)));
-        }
-        let ok = match &self.identity {
-            Identity::CertificateSha256(v) => {
-                v.len() == 64
-                    && v.bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-            }
-            Identity::PkiName(v) => is_dns_name(v),
-            Identity::SshHostKey(v) => v.strip_prefix("SHA256:").is_some_and(|d| {
-                d.len() == 43
-                    && d.bytes()
-                        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
-            }),
-        };
-        if ok {
-            Ok(())
-        } else {
-            Err(invalid(format!(
-                "destination « {} » : preuve d'identité mal formée",
-                self.host
-            )))
-        }
-    }
-
-    /// Parses `host:port,kind=value`, the form of the command line; an
-    /// IPv6 address is between brackets.
-    ///
-    /// # Errors
-    ///
-    /// [`VaultError::Invalid`].
-    pub fn parse(text: &str) -> Result<Self, VaultError> {
-        let form = || {
-            invalid(format!(
-                "destination « {text} » : attendu hôte:port,certificate-sha256=…, \
-                 hôte:port,pki-name=… ou hôte:port,ssh-host-key=SHA256:…"
-            ))
-        };
-        let (address, identity) = text.split_once(',').ok_or_else(form)?;
-        let (host, port) = address.rsplit_once(':').ok_or_else(form)?;
-        let host = match host.strip_prefix('[') {
-            Some(inner) => inner.strip_suffix(']').ok_or_else(form)?,
-            None if host.contains(':') => return Err(form()),
-            None => host,
-        };
-        let (kind, value) = identity.split_once('=').ok_or_else(form)?;
-        let value = value.to_owned();
-        let destination = Self {
-            host: host.to_owned(),
-            port: port.parse().map_err(|_| form())?,
-            identity: match kind {
-                "certificate-sha256" => Identity::CertificateSha256(value),
-                "pki-name" => Identity::PkiName(value),
-                "ssh-host-key" => Identity::SshHostKey(value),
-                _ => return Err(form()),
-            },
-        };
-        destination.check()?;
-        Ok(destination)
+        self.destinations
+            .iter()
+            .try_for_each(|d| d.check().map_err(invalid))
     }
 }
 

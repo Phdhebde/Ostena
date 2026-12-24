@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO released_grant (jti, agent, keep_until)\n         VALUES ($1::text::uuid, $2::text::uuid, to_timestamp($3::bigint::float8))\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f72aec1f1e87ce8cb00fe75a5875cd248fd67dfe73900c714393bd0a7aafc1fb"
+}

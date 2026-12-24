@@ -7,8 +7,9 @@
 //! A **whole** former state put back (a restored backup) is authentic: it
 //! is not detected here (ADR-0038, section 14).
 //!
-//! No function here returns the value of a secret. [`Vault::check`] opens
-//! each version and drops it at once.
+//! No public function returns the value of a secret. [`Vault::check`] opens
+//! each version and drops it at once; [`crate::release`] encrypts it for one
+//! agent.
 
 use ostena_audit::{EventKind, Outcome, field};
 use ostena_common::secret::SecretBytes;
@@ -189,6 +190,62 @@ async fn lock_row(conn: &mut sqlx::PgConnection, id: Id) -> Result<Row, VaultErr
     .fetch_optional(conn)
     .await?
     .ok_or_else(|| VaultError::NotFound(id.to_string()))
+}
+
+/// The sheet in use that covers `account` on `resource`, kept as it is until
+/// the end of the transaction.
+pub(crate) async fn covering(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+    resource: Id,
+    account: &str,
+) -> Result<(Id, Sheet), VaultError> {
+    let row = sqlx::query_as!(
+        Row,
+        r#"SELECT s.id::text AS "id!", s.sheet, s.kid, s.tag
+             FROM secret_account a JOIN secret s ON s.id = a.secret
+            WHERE a.resource = $1::text::uuid AND a.account = $2 FOR SHARE OF s"#,
+        resource.to_string(),
+        account
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or(VaultError::NoSecret)?;
+    let id = row_id(&row.id)?;
+    let sheet = authentic(keys, id, &row)?;
+    // The index is not authenticated, the sheet is: it decides.
+    let covers = sheet.scope.account == account && sheet.scope.resources.contains(&resource);
+    if covers && !sheet.disabled {
+        Ok((id, sheet))
+    } else {
+        Err(altered(id))
+    }
+}
+
+/// The value in use of `sheet`: only for a release, which encrypts it again
+/// at once.
+pub(crate) async fn current_value(
+    conn: &mut sqlx::PgConnection,
+    keys: &Keyring,
+    id: Id,
+    sheet: &Sheet,
+) -> Result<SecretBytes, VaultError> {
+    let version = sheet.current_version;
+    let sealed = sqlx::query_scalar!(
+        "SELECT sealed FROM secret_version WHERE secret = $1::text::uuid AND version = $2",
+        id.to_string(),
+        number(version)?
+    )
+    .fetch_optional(conn)
+    .await?
+    .ok_or_else(|| altered(id))?;
+    kid(&sealed)
+        .and_then(|kid| keys.get(kid))
+        .and_then(|k| {
+            k.open_secret(&sealed, &binding(keys, id, sheet, version))
+                .ok()
+        })
+        .ok_or_else(|| altered(id))
 }
 
 /// The record of a change of a sheet: its account and the SHA-256 of what

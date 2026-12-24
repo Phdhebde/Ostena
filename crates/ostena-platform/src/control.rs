@@ -71,6 +71,18 @@ pub async fn write_message(
 ///
 /// `AGT-E008` for an oversized message, an I/O error or a timeout.
 pub async fn read_message(stream: &mut (impl Duplex + ?Sized)) -> Result<Vec<u8>, PlatformError> {
+    read_message_within(stream, IO_TIMEOUT).await
+}
+
+/// As [`read_message`], for an answer that takes longer to come.
+///
+/// # Errors
+///
+/// As [`read_message`].
+pub async fn read_message_within(
+    stream: &mut (impl Duplex + ?Sized),
+    limit: Duration,
+) -> Result<Vec<u8>, PlatformError> {
     let read = async {
         let mut len = [0u8; 4];
         stream.read_exact(&mut len).await?;
@@ -82,7 +94,7 @@ pub async fn read_message(stream: &mut (impl Duplex + ?Sized)) -> Result<Vec<u8>
         stream.read_exact(&mut buf).await?;
         Ok(buf)
     };
-    tokio::time::timeout(IO_TIMEOUT, read)
+    tokio::time::timeout(limit, read)
         .await
         .map_err(|_| io("lecture", "délai dépassé"))?
         .map_err(|e| io("lecture", e))

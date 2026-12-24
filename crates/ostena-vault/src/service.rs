@@ -66,7 +66,11 @@ pub async fn run(
     db::enforce(&pool, &config.database, mode).await?;
     let held = db::hold(&pool).await?;
     let listener = Listener::bind(&config.control_socket)?;
-    let vault = Arc::new(Vault::new(pool.clone(), Options::default()));
+    let options = Options {
+        limits: config.limits,
+        ..Options::default()
+    };
+    let vault = Arc::new(Vault::new(pool.clone(), options));
     let network = match config.listen {
         None => None,
         Some(address) => {

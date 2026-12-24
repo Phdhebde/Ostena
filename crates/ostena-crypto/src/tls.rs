@@ -389,6 +389,16 @@ impl Identity {
         &self.chain[0]
     }
 
+    /// Signs `message` with the key of the certificate. The message starts
+    /// with a domain of its own: a handshake never signs one.
+    ///
+    /// # Errors
+    ///
+    /// [`crate::CryptoError`] if the library fails.
+    pub fn sign(&self, message: &[u8]) -> Result<p256::Signature, crate::CryptoError> {
+        p256::SigningKey::from_pkcs8(&self.key)?.sign(message)
+    }
+
     fn rustls_key(&self) -> PrivateKeyDer<'static> {
         // SECRET-EXPOSURE: rustls keeps its own copy of the key to sign the handshake.
         #[expect(clippy::disallowed_methods)]

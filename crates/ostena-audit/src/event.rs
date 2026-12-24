@@ -151,6 +151,9 @@ event_kinds! {
     ResourceCreated => "resource.created",
     /// A target account was added to a resource.
     TargetAccountCreated => "target_account.created",
+    /// The password of a target account is now kept by the vault, or by the
+    /// gateways again (`custody`, ADR-0038, section 10). Granting.
+    TargetAccountCustodySet => "target_account.custody_set",
     /// A right was granted.
     RightGranted => "right.granted",
     /// A right was revoked.
@@ -525,6 +528,16 @@ event_kinds! {
     /// by an administrator of the vault, or an agent by its core.
     /// Protective.
     VaultPeerRevoked => "vault.peer_revoked",
+    /// The vault released a secret to an agent, against a grant (ADR-0038,
+    /// section 5): grant, login session, account and resource, sheet and
+    /// version, where it may be presented, by which path; never the secret
+    /// nor a digest of it. In the chain of the vault, as the next one.
+    /// Granting, in the transaction that spends the grant, before anything
+    /// is sent.
+    SecretReleased => "secret.released",
+    /// The vault refused a release to an authenticated agent (code): at
+    /// most 60 records a minute for one agent. Protective.
+    SecretReleaseRefused => "secret.release_refused",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -939,6 +952,16 @@ pub mod field {
     /// Fingerprint of a set of grant keys.
     pub const GRANT_SET_SHA256: &str = "grant_set_sha256";
 
+    /// Who keeps the password of a target account: `local` (the gateways) or
+    /// `vault`.
+    pub const CUSTODY: &str = "custody";
+    /// How the request of an agent came to the vault: `direct` or
+    /// `relayed` by the core `peer_id`.
+    pub const PATH: &str = "path";
+    /// Where a released secret may be presented: `host:port`, comma
+    /// separated; ends with `…` when some are left out.
+    pub const DESTINATIONS: &str = "destinations";
+
     /// A campaign of review of the rights (ADR-0040, section 10).
     pub const CAMPAIGN_ID: &str = "campaign_id";
     /// Rights a campaign, or a record, is about.
@@ -1160,6 +1183,9 @@ pub mod field {
         ENVELOPE_SHA256,
         GRANT_SET_VERSION,
         GRANT_SET_SHA256,
+        PATH,
+        DESTINATIONS,
+        CUSTODY,
     ];
 }
 
@@ -1329,7 +1355,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 177);
+        assert_eq!(names.len(), 180);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

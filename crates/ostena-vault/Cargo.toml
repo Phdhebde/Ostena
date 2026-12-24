@@ -18,6 +18,8 @@ ostena-common.workspace = true
 # The journal: format of the chain, signed heads, export (ADR-0012).
 ostena-audit.workspace = true
 ostena-crypto.workspace = true
+# The grants of the core, verified again here before a secret leaves.
+ostena-grant.workspace = true
 # The file of the certificate of the listener.
 ostena-platform.workspace = true
 ostena-vault-proto.workspace = true

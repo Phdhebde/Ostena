@@ -71,7 +71,7 @@ pub async fn pass(
     if now >= due_at(stored.not_before, stored.not_after) {
         let (key, pkcs8) = client::new_key()?;
         let issued = session.renew(&key).await?;
-        store.save(&issued.certificate, &pkcs8, stored.envelope_bytes())?;
+        store.save_renewed(&issued.certificate, &pkcs8, &stored)?;
         drop(session);
         // First use of the new certificate: the vault forgets the former.
         let mut session = Session::open(endpoint, &store.load()?.identity).await?;

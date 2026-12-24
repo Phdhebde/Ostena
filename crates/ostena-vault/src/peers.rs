@@ -14,7 +14,7 @@
 //! **Revocation** works on a sealed vault: memory first, then the database,
 //! where the tag is erased.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::{Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::Duration;
@@ -27,9 +27,10 @@ use ostena_crypto::pki::{self, Validity};
 use ostena_crypto::tls::{self, ClientAuthorizer, ClientRefusal, Identity};
 use ostena_crypto::vault::{Binding, Kid, MasterKey, kid};
 use ostena_vault_proto::message::{
-    Answer, Bytes, Claim, EnvelopeKey, GrantKeys, KeySetState, PairRequest, PeerRequest, Role,
-    pair_transcript, renew_transcript, verify,
+    Answer, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, KeySetState, PairRequest, PeerRequest,
+    Role, pair_transcript, renew_transcript, verify,
 };
+use ostena_vault_proto::release::{Carried, NO_CONNECTION};
 use ostena_vault_proto::store::IdentityStore;
 use ostena_vault_proto::token::PairingToken;
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,8 @@ use tokio::time::Instant;
 use crate::error::VaultError;
 use crate::id::Id;
 use crate::journal::{Actor, Tx, done, event};
+use crate::net::refusal;
+use crate::release::Path;
 use crate::vault::{Keyring, Vault, signer};
 
 /// Life of a pairing token.
@@ -211,15 +214,15 @@ struct Certificate {
 /// A client, as authenticated in the database.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Body {
-    id: Id,
+pub(crate) struct Body {
+    pub(crate) id: Id,
     role: Role,
     label: String,
     /// Gateway group; an agent only.
-    group: Option<Id>,
+    pub(crate) group: Option<Id>,
     /// What its secrets are encrypted to; an agent only, given with its
     /// token and never changed since.
-    envelope_key: Option<EnvelopeKey>,
+    pub(crate) envelope_key: Option<EnvelopeKey>,
     /// What verifies its grants; a core only.
     grant_keys: Option<GrantKeys>,
     /// An administrator compared these keys; always true for an agent.
@@ -311,6 +314,8 @@ async fn write(
 #[derive(Debug, Default)]
 struct Known {
     certificates: HashMap<[u8; 32], Id>,
+    /// Those that are cores.
+    cores: BTreeSet<Id>,
     revoked: HashSet<Id>,
 }
 
@@ -339,6 +344,9 @@ impl Registry {
     fn set(&self, body: &Body) {
         self.change(|known| {
             known.certificates.retain(|_, id| *id != body.id);
+            if body.role == Role::Core {
+                known.cores.insert(body.id);
+            }
             let given = std::iter::once(&body.current).chain(&body.next);
             known
                 .certificates
@@ -362,6 +370,13 @@ impl Registry {
             return Err(ClientRefusal::Revoked);
         }
         Ok(id)
+    }
+
+    /// The cores not revoked.
+    fn cores(&self) -> Vec<Id> {
+        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
+        let active = known.cores.iter().filter(|id| !known.revoked.contains(id));
+        active.copied().collect()
     }
 
     /// To be told of the changes; [`ClientAuthorizer::authorize`] says who
@@ -722,12 +737,30 @@ impl Vault {
     ) -> Result<Answer, VaultError> {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
+        self.enrol(keys, Actor::Address(from), nonce, certificate, request)
+            .await
+    }
+
+    /// [`Vault::peer_enrol`], asked by `from`: an address, or the core that
+    /// carries the request.
+    async fn enrol(
+        &self,
+        keys: &Keyring,
+        from: Actor,
+        nonce: &[u8; 32],
+        certificate: &[u8; 32],
+        request: PairRequest,
+    ) -> Result<Answer, VaultError> {
         let authority = keys.authority.as_ref().ok_or_else(authority_altered)?;
         // Spent here, whatever happens next.
         let admitted = match self.peers.spend(nonce, certificate, &request) {
             None => {
                 // Not in the journal: anyone could fill it.
-                tracing::warn!(event = "vault.peer_refused", %from, "jeton inconnu ou expiré");
+                tracing::warn!(
+                    event = "vault.peer_refused",
+                    ?from,
+                    "jeton inconnu ou expiré"
+                );
                 return Err(VaultError::Token);
             }
             Some(Err(refusal)) => {
@@ -765,13 +798,10 @@ impl Vault {
         };
         let mut tx = self.pool.begin().await?;
         write(&mut tx, &keys.active, keys.vault, &body).await?;
-        let record = about(
-            done(EventKind::VaultPeerEnrolled, Actor::Address(from)),
-            &body,
-        )
-        .uuid(field::ENROLLMENT_ID, token_id.0)
-        .bytes(field::CERTIFICATE_SHA256, current.sha256.0)
-        .u64(field::NOT_AFTER, current.not_after);
+        let record = about(done(EventKind::VaultPeerEnrolled, from), &body)
+            .uuid(field::ENROLLMENT_ID, token_id.0)
+            .bytes(field::CERTIFICATE_SHA256, current.sha256.0)
+            .u64(field::NOT_AFTER, current.not_after);
         let record = match &body.envelope_key {
             Some(key) => record.bytes(field::ENVELOPE_SHA256, key.sha256()),
             None => with_grant_keys(record, &body),
@@ -784,7 +814,7 @@ impl Vault {
         self.peers.registry.change(|known| {
             known.revoked.remove(&body.id);
         });
-        tracing::info!(event = "vault.peer_enrolled", peer = %body.id, role = role.as_str(), %from);
+        tracing::info!(event = "vault.peer_enrolled", peer = %body.id, role = role.as_str(), ?from);
         Ok(Answer::Paired {
             id: body.id,
             certificate: given.certificate,
@@ -793,11 +823,11 @@ impl Vault {
         })
     }
 
-    async fn refuse(&self, keys: &Keyring, from: IpAddr, request: &PairRequest, refusal: &Refusal) {
+    async fn refuse(&self, keys: &Keyring, from: Actor, request: &PairRequest, refusal: &Refusal) {
         let PairRequest::Pair { token_id, .. } = request;
         tracing::warn!(
             event = "vault.peer_refused",
-            %from,
+            ?from,
             peer = %refusal.peer,
             burned = refusal.burned,
             "{}",
@@ -806,16 +836,12 @@ impl Vault {
         if refusal.recorded {
             return;
         }
-        let record = event(
-            EventKind::VaultPeerRefused,
-            Actor::Address(from),
-            Outcome::Refused,
-        )
-        .uuid(field::ENROLLMENT_ID, token_id.0)
-        .uuid(field::PEER_ID, refusal.peer.to_bytes())
-        .text(field::CODE, VaultError::Token.code())
-        .text(field::REASON, refusal.reason)
-        .bool(field::BURNED, refusal.burned);
+        let record = event(EventKind::VaultPeerRefused, from, Outcome::Refused)
+            .uuid(field::ENROLLMENT_ID, token_id.0)
+            .uuid(field::PEER_ID, refusal.peer.to_bytes())
+            .text(field::CODE, VaultError::Token.code())
+            .text(field::REASON, refusal.reason)
+            .bool(field::BURNED, refusal.burned);
         self.journal
             .note(&self.pool, signer(Some(keys)), record)
             .await;
@@ -864,26 +890,29 @@ impl Vault {
     ) -> Result<Answer, VaultError> {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
-        let mut tx = self.pool.begin().await?;
-        let mut body = self.authenticated(&mut tx, keys, certificate).await?;
-        if let Some(next) = body.next.filter(|n| n.sha256.0 == *certificate) {
-            // Its first use: the former certificate is refused from here on.
-            let retired = std::mem::replace(&mut body.current, next);
-            body.next = None;
-            write(&mut tx, &keys.active, keys.vault, &body).await?;
-            let record = about(
-                done(EventKind::VaultPeerCertificateRetired, actor(&body)),
-                &body,
-            )
-            .bytes(field::CERTIFICATE_SHA256, retired.sha256.0);
-            self.journal
-                .commit_protective(tx, signer(Some(keys)), record)
-                .await?;
-            self.peers.registry.set(&body);
-            tx = self.pool.begin().await?;
-            body = self.authenticated(&mut tx, keys, certificate).await?;
-        }
+        let (tx, body) = self.client(keys, certificate).await?;
         match request {
+            PeerRequest::Release { request } => {
+                // One certificate: the one of the connection.
+                if body.role != Role::Agent || request.certificate_sha256() != *certificate {
+                    return Err(VaultError::UnknownPeer);
+                }
+                match self.release(tx, keys, &body, Path::Direct, &request).await {
+                    Err(e) if kept_open(&e) => Ok(refusal(&e)),
+                    other => other,
+                }
+            }
+            PeerRequest::Relay { carried } => {
+                require_confirmed(&body)?;
+                drop(tx);
+                match self.relayed(keys, body.id, carried).await {
+                    Err(VaultError::Sealed) => Err(VaultError::Sealed),
+                    // About the agent, not about this core: its connection
+                    // goes on.
+                    Err(e) => Ok(refusal(&e)),
+                    ok => ok,
+                }
+            }
             PeerRequest::Status {} => Ok(Answer::State {
                 id: body.id,
                 role: body.role,
@@ -910,12 +939,7 @@ impl Vault {
                 self.change_grant_keys(tx, keys, body, grant_keys).await
             }
             PeerRequest::RevokeAgents { agents } => {
-                require_core(&body)?;
-                if !body.confirmed {
-                    return Err(VaultError::Invalid(
-                        "appairage de ce core non validé (ostena vault peer confirm)".into(),
-                    ));
-                }
+                require_confirmed(&body)?;
                 drop(tx);
                 for agent in agents {
                     self.revoke_agent(keys, actor(&body), agent).await?;
@@ -923,6 +947,123 @@ impl Vault {
                 Ok(Answer::Done {})
             }
         }
+    }
+
+    /// The client of `certificate`, its row locked. The first use of a new
+    /// certificate retires the former one.
+    async fn client(
+        &self,
+        keys: &Keyring,
+        certificate: &[u8; 32],
+    ) -> Result<(Tx<'_>, Body), VaultError> {
+        let mut tx = self.pool.begin().await?;
+        let mut body = self.authenticated(&mut tx, keys, certificate).await?;
+        if let Some(next) = body.next.filter(|n| n.sha256.0 == *certificate) {
+            // Its first use: the former certificate is refused from here on.
+            let retired = std::mem::replace(&mut body.current, next);
+            body.next = None;
+            write(&mut tx, &keys.active, keys.vault, &body).await?;
+            let record = about(
+                done(EventKind::VaultPeerCertificateRetired, actor(&body)),
+                &body,
+            )
+            .bytes(field::CERTIFICATE_SHA256, retired.sha256.0);
+            self.journal
+                .commit_protective(tx, signer(Some(keys)), record)
+                .await?;
+            self.peers.registry.set(&body);
+            tx = self.pool.begin().await?;
+            body = self.authenticated(&mut tx, keys, certificate).await?;
+        }
+        Ok((tx, body))
+    }
+
+    /// Runs the request of an agent, carried by the confirmed core `core`.
+    /// The core is believed on nothing: the agent signed what it asks.
+    async fn relayed(
+        &self,
+        keys: &Keyring,
+        core: Id,
+        carried: Carried,
+    ) -> Result<Answer, VaultError> {
+        let authority = keys.authority.as_ref().ok_or_else(authority_altered)?;
+        let authority = tls::fingerprint(authority.certificate());
+        let certificate = carried.certificate_sha256();
+        let signed = carried.renewal_is_signed(&authority);
+        let (request, certificate) = match (carried, certificate) {
+            (Carried::Pair { request }, _) => {
+                return self
+                    .enrol(
+                        keys,
+                        Actor::Core(core),
+                        &NO_CONNECTION,
+                        &authority,
+                        *request,
+                    )
+                    .await;
+            }
+            (_, None) => return Err(VaultError::UnknownPeer),
+            (request, Some(certificate)) => (request, certificate),
+        };
+        // Before anything is written for this agent.
+        if !signed {
+            return Err(VaultError::UnknownPeer);
+        }
+        let (tx, body) = self.client(keys, &certificate).await?;
+        if body.role != Role::Agent {
+            return Err(VaultError::UnknownPeer);
+        }
+        match request {
+            Carried::Release { request } => {
+                self.release(tx, keys, &body, Path::Relayed(core), &request)
+                    .await
+            }
+            Carried::Renew { public_key, .. } => self.renew(tx, keys, body, &public_key.0).await,
+            Carried::Pair { .. } => Err(VaultError::UnknownPeer),
+        }
+    }
+
+    /// The keys that verify the grants: the last set announced by the cores
+    /// that an administrator confirmed. Two cores of a pair have the same
+    /// one. None: no grant is worth anything.
+    pub(crate) async fn grant_keys(
+        &self,
+        tx: &mut Tx<'_>,
+        keys: &Keyring,
+    ) -> Result<Vec<GrantKey>, VaultError> {
+        let mut last = 0;
+        let mut trusted: Vec<GrantKey> = Vec::new();
+        for id in self.peers.registry.cores() {
+            let row = sqlx::query_as!(
+                Row,
+                r#"SELECT id::text AS "id!", body, kid, tag, revoked_at IS NOT NULL AS "revoked!"
+                     FROM peer WHERE id = $1::text::uuid"#,
+                id.to_string()
+            )
+            .fetch_optional(&mut **tx)
+            .await?;
+            let Some(row) = row.filter(|r| !r.revoked) else {
+                continue;
+            };
+            let body = row.authentic(keys)?;
+            let Some(set) = body
+                .grant_keys
+                .filter(|_| body.confirmed && body.role == Role::Core)
+            else {
+                continue;
+            };
+            if trusted.is_empty() || set.version > last {
+                last = set.version;
+                trusted = set.keys;
+            } else if set.version == last {
+                for key in set.keys {
+                    if !trusted.contains(&key) {
+                        trusted.push(key);
+                    }
+                }
+            }
+        }
+        Ok(trusted)
     }
 
     async fn renew(
@@ -1213,6 +1354,23 @@ fn require_core(body: &Body) -> Result<(), VaultError> {
     } else {
         Err(VaultError::Invalid("réservé à un core".into()))
     }
+}
+
+fn require_confirmed(body: &Body) -> Result<(), VaultError> {
+    require_core(body)?;
+    if body.confirmed {
+        Ok(())
+    } else {
+        Err(VaultError::Invalid(
+            "appairage de ce core non validé (ostena vault peer confirm)".into(),
+        ))
+    }
+}
+
+/// Whether a release refused for `e` leaves the connection of the agent
+/// open.
+fn kept_open(e: &VaultError) -> bool {
+    !matches!(e, VaultError::Sealed | VaultError::UnknownPeer)
 }
 
 /// A certificate as given to a client.
