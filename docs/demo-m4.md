@@ -8,7 +8,7 @@ Quatre états, comme pour M3 : **prouvé** (tout ce que demande le critère a é
 
 **Exécutions de référence.**
 
-- *Démonstration locale* : `lab/demo-m4.sh` du 2026-12-24, sur une machine de développement partagée (4 processeurs), binaire de développement. Le code est le commit `978dcd0` avec les lots 14, 24 et 25 et le remplacement de l'autorité SSH, pas encore validés par un commit ce jour-là : **à rejouer sur le commit final**.
+- *Démonstration locale* : `lab/demo-m4.sh` du 2026-12-24, sur le commit `1044b46`, machine de développement partagée (4 processeurs), binaire de développement.
 - *CI* : exécution [51604613472](https://github.com/Phdhebde/Ostena/actions/runs/51604613472) (commit `cde05f0`, avant ces mêmes lots), pour ce qui demande Docker et le bundle hors ligne, et pour les bancs.
 
 **Vérification des références.** `tests/docs/demo-m4-refs.sh` vérifie que chaque test, fichier et job cité existe et que chaque exigence a son état.
@@ -45,26 +45,26 @@ Les exigences que M4 change. Les autres gardent l'état du [dossier de M3](demo-
 | Étape | Critère | Résultat | Durée |
 |---|---|---|---|
 | 1. Coffre ajouté sans réseau à un groupe de passerelles en service, par son [guide](exploitation/coffre-installation.md) | 1 | **non joué** localement (ni Docker ni bundle) ; réussi en CI, job `vault-add` | 19,1 s |
-| 2. Coffre appairé au core et à un agent ; mots de passe VNC et web libérés, en direct et par le core | 1 | réussi, 3 scénarios | 189,7 s |
-| 3. Les quatre refus : grant consommé, autre zone, autre compte, passerelle non enrôlée | 1 | réussi, 3 scénarios, par les deux chemins | 1,2 s |
-| 4. Session SSH par un certificat éphémère du coffre | 1 | réussi, vrais `sshd` | 125,2 s |
-| 5. Autorité SSH du coffre remplacée sous une session ouverte, coffre tué six fois | 1 | réussi, vrais `sshd` | 48,9 s |
-| 6. Mot de passe changé, coffre tué à chaque moment | 1 | réussi : Linux réel ; **annuaire de test**, pas un Active Directory | 39,0 s |
-| 7. Passerelle compromise : trois sessions, dix comptes | 2 | réussi | 1,6 s |
-| 8. Demande approuvée par deux personnes, avec un ticket | 3 | réussi, 8 scénarios | 1,7 s |
-| 9. Accès d'urgence, puis revue par une autre personne | 3 | réussi, 3 scénarios | 1,6 s |
-| 10. « Qui avait le droit à cet instant ? » | 3 | réussi : 5 404 questions, mêmes réponses par la base et par la chaîne d'audit | 23,2 s |
-| 11. Départ annoncé par SCIM | 3 | réussi | 25,8 s |
-| 12. Perte brutale du nœud actif, reprise par une commande | 4 | réussi, 3 scénarios | 98,3 s |
-| 13. Enregistrements et bureaux repris par l'autre nœud | 4 | **échec** de deux scénarios sur trois, intermittent (section 5) ; bureau de test, porte native | — |
-| 14. Sessions du portail (terminal, bureau VNC, application web) gardées | 4 | réussi, à la perte et à une bascule voulue | 42,0 s |
-| 15. Bascule décidée par un témoin : trois machines simulées, pannes et partitions sous charge | 4 | **échec** à l'avant-dernière étape, `ostena witness forget` (section 5) ; les pannes elles-mêmes ont toutes passé | 397 s |
+| 2. Coffre appairé au core et à un agent ; mots de passe VNC et web libérés, en direct et par le core | 1 | réussi, 3 scénarios | 189,2 s |
+| 3. Les quatre refus : grant consommé, autre zone, autre compte, passerelle non enrôlée | 1 | réussi, 3 scénarios, par les deux chemins | 1,0 s |
+| 4. Session SSH par un certificat éphémère du coffre | 1 | réussi, vrais `sshd` | 119,7 s |
+| 5. Autorité SSH du coffre remplacée sous une session ouverte, coffre tué six fois | 1 | réussi, vrais `sshd` | 49,3 s |
+| 6. Mot de passe changé, coffre tué à chaque moment | 1 | réussi : Linux réel ; **annuaire de test**, pas un Active Directory | 39,1 s |
+| 7. Passerelle compromise : trois sessions, dix comptes | 2 | réussi | 1,7 s |
+| 8. Demande approuvée par deux personnes, avec un ticket | 3 | réussi, 8 scénarios | 2,0 s |
+| 9. Accès d'urgence, puis revue par une autre personne | 3 | réussi, 3 scénarios | 2,0 s |
+| 10. « Qui avait le droit à cet instant ? » | 3 | réussi : 5 404 questions, mêmes réponses par la base et par la chaîne d'audit | 31,5 s |
+| 11. Départ annoncé par SCIM | 3 | réussi | 25,9 s |
+| 12. Perte brutale du nœud actif, reprise par une commande | 4 | réussi, 3 scénarios | 97,3 s |
+| 13. Enregistrements et bureaux repris par l'autre nœud | 4 | réussi, 3 scénarios ; bureau de test, porte native | 116,8 s |
+| 14. Sessions du portail (terminal, bureau VNC, application web) gardées | 4 | réussi, à la perte et à une bascule voulue | 43,0 s |
+| 15. Bascule décidée par un témoin : trois machines simulées, pannes et partitions sous charge | 4 | réussi, 2 scénarios : aucun enregistrement acquitté perdu, jamais deux cores actifs | 544 s |
 | 16. Redirection d'une ferme | 5 | réussi, 5 scénarios, **cibles de test** | 0,6 s |
 | 17. Vraie ferme RDS : Broker, deux hôtes, serveur de licences | 5 | **non joué** | — |
-| 18. Sauvegardes du core et du coffre, restaurées | 6 | réussi, 2 scénarios | 2,8 s |
+| 18. Sauvegardes du core et du coffre, restaurées | 6 | réussi, 2 scénarios | 3,2 s |
 | 19. Restauration par le [guide](exploitation/sauvegarde.md), sur des machines Debian 12 | 6 | **non joué** localement ; réussi en CI, job `backup` | — |
-| 20. Mise à jour signée : altérée, mal signée ou plus ancienne, refusée | 6 | réussi, 4 scénarios | 1,5 s |
-| 21. Mise à jour d'une paire, un nœud après l'autre | 6 | réussi, 2 scénarios | 44,1 s |
+| 20. Mise à jour signée : altérée, mal signée ou plus ancienne, refusée | 6 | réussi, 4 scénarios | 1,7 s |
+| 21. Mise à jour d'une paire, un nœud après l'autre | 6 | réussi, 2 scénarios | 44,9 s |
 | 22. Mot de passe d'un vrai Active Directory changé après la session | 1 | **non joué** | — |
 | 23. Bureau Windows ouvert avec un mot de passe du coffre, `mstsc` compris | 1 | **non joué** | — |
 
@@ -76,26 +76,28 @@ Relevés uniques, binaire de développement, machine partagée, tout sur la mêm
 
 | Mesure | Valeur | Objectif |
 |---|---|---|
-| Certificat SSH demandé par l'agent, en direct | p50 8,3 ms, p99 15,5 ms | 20 ms au p99 |
-| Certificat SSH demandé par l'agent, par le core | p50 14,7 ms, p99 **32,0 ms** : dépassé dans cette série | 20 ms au p99 |
+| Certificat SSH demandé par l'agent, en direct | p50 7,7 ms, p99 10,0 ms | 20 ms au p99 |
+| Certificat SSH demandé par l'agent, par le core | p50 11,3 ms, p99 14,3 ms ; une série antérieure, machine chargée, avait donné **32,0 ms** | 20 ms au p99 |
 | Compte désactivé par SCIM → session coupée | 0,06 s | < 60 s |
 | Membre retiré d'un groupe par SCIM → session coupée | 25,1 s | < 60 s |
 | Commande de reprise → l'autre core sert | 11,9 s | — |
-| L'autre core sert → image d'un bureau de retour | 3,1 s | dans la grâce, 60 s par défaut |
-| Portail : perte du nœud, reprise commandée aussitôt → terminal de retour | 14,6 s | dans la grâce |
-| Mise à jour d'une paire : reprise demandée → l'autre core sert | 0,25 s | — |
+| L'autre core sert → image d'un bureau de retour | 3,9 s | dans la grâce, 60 s par défaut |
+| Portail : perte du nœud, reprise commandée aussitôt → terminal de retour | 15,0 s | dans la grâce |
+| Mise à jour d'une paire : reprise demandée → l'autre core sert | 0,27 s | — |
 
 Avec un témoin (étape 15, `pg_auto_failover` 2.1 ; les acquittés s'additionnent d'une panne à l'autre ; « perdus » : acquittés absents ensuite) :
 
 | Panne | Relevé | Acquittés | Perdus | Deux cores actifs |
 |---|---|---|---|---|
-| actif isolé | core actif ailleurs après 25,1 s | 651 | 0 | 0 |
-| perte du nœud actif | core actif après 24,4 s | 1 741 | 0 | 0 |
-| perte du nœud passif | écritures en attente 9,2 s | 6 989 | 0 | 0 |
-| perte du témoin | rien ne bascule | 9 916 | 0 | 0 |
-| témoin puis actif perdus | core actif 26,4 s après le retour du témoin | 10 809 | 0 | 0 |
-| lien entre nœuds coupé seul, 25 s | rien d'acquitté, reprise 0,1 s après son retour | 11 332 | 0 | 0 |
-| PostgreSQL figé sur l'actif | écrit de nouveau après 17,9 s | 11 793 | 0 | 0 |
+| actif isolé | core actif ailleurs après 24,8 s | 660 | 0 | 0 |
+| perte du nœud actif | core actif après 25,5 s | 1 927 | 0 | 0 |
+| perte du nœud passif | écritures en attente 10,0 s | 7 237 | 0 | 0 |
+| perte du témoin | rien ne bascule | 10 006 | 0 | 0 |
+| témoin puis actif perdus | core actif 25,9 s après le retour du témoin | 10 868 | 0 | 0 |
+| lien entre nœuds coupé seul, 25 s | rien d'acquitté, reprise 0,1 s après son retour | 11 295 | 0 | 0 |
+| PostgreSQL figé sur l'actif | écrit de nouveau après 10,9 s | 11 667 | 0 | 0 |
+| bascule pendant un rapport de l'actif (section 5) | écrit par l'autre nœud après 5,3 s | 12 856 | 0 | 0 |
+| fin du laboratoire | retour au mode manuel, sans copie | 27 106 | 0 | 0 |
 
 En CI (exécution 51604613472) :
 
@@ -143,13 +145,14 @@ Tous corrigés. Les quatre premiers touchent la paire de nœuds ; ils étaient i
 - **bureau Windows avec un secret du coffre**, et une session RDP gardée ouverte pendant l'ajout du coffre ;
 - **perte d'un nœud** avec une session RDP d'un vrai Windows, et sur deux vraies machines ;
 - **`mstsc`**, toujours pas joué, avant tout pilote ;
-- cette démonstration sur le commit final, étapes 1 et 19 comprises.
+- les étapes 1 et 19 dans la démonstration elle-même ; elles sont jouées en CI (jobs `vault-add` et `backup`).
 
 ## 7. Historique des exécutions
 
 | Exécution | Portée | Résultat |
 |---|---|---|
 | locale, 2026-12-24, première complète | tout ce qui se joue sans Docker ni Windows | échec du script aux étapes des enregistrements et de la mise à jour d'une paire : noms de scénarios faux, aucun test lancé, et l'étape l'a dit |
-| **locale, 2026-12-24, référence** | la même, avec les sessions du portail | 16 étapes jouées réussies, 2 en échec (13 et 15), 5 non jouées |
+| locale, 2026-12-24, deuxième | la même, avec les sessions du portail | 16 étapes jouées réussies, 2 en échec (13 et 15), 5 non jouées |
 | locale, 2026-12-24 | étape 13, deux scénarios seuls, cinq fois chacun, machine au repos | réussie dix fois |
 | locale, 2026-12-24 | étapes 13 et 15 rejouées | étape 15 réussie en 415 s ; étape 13 en échec, fichier d'un segment absent |
+| **locale, 2026-12-24, référence** (commit `1044b46`) | la même, défauts de la section 5 corrigés | 18 étapes jouées, 18 réussies ; 5 non jouées |
