@@ -408,6 +408,14 @@ event_kinds! {
     /// The synchronous standby (`name`) is required again: this record is
     /// acknowledged by both nodes.
     CorePairRestored => "core.pair_restored",
+    /// A core became active on its database (ADR-0041, section 4): its
+    /// `term`, the `timeline` of PostgreSQL, `node` in a pair, `reason`
+    /// (`first_start`, `restart`, `promotion`), and `clean`: false if the
+    /// previous core did not stop in order, so that at most 256
+    /// best-effort events may be missing before it. Granting, before any
+    /// listener and any other record of this core.
+    CoreNodeActivated => "core.node_activated",
+    /// This core was paired with its vault (ADR-0038, section 3): the
     /// The vault started, sealed (ADR-0038, section 9). Every `vault.…`
     /// event is written to the chain of the vault, never to the core's; the
     /// actor `core` of its records is the vault itself (`vault`). Granting.
@@ -539,6 +547,14 @@ pub mod field {
     pub const JTI: &str = "jti";
     /// A name: user, resource, group.
     pub const NAME: &str = "name";
+    /// Name of a core node in its pair (ADR-0041).
+    pub const NODE: &str = "node";
+    /// Term of the active core: higher at every activation (ADR-0041).
+    pub const TERM: &str = "term";
+    /// Timeline of PostgreSQL: one more after each promotion.
+    pub const TIMELINE: &str = "timeline";
+    /// Whether the previous core stopped in order.
+    pub const CLEAN: &str = "clean";
     /// Display name of a user, or of a resource (`-` when cleared).
     pub const DISPLAY_NAME: &str = "display_name";
     /// Resource name, as asked.
@@ -1208,7 +1224,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 153);
+        assert_eq!(names.len(), 154);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
