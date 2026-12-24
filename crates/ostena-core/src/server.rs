@@ -757,6 +757,9 @@ pub struct StartInfo {
     pub notice: ostena_common::config::Notice,
     /// The pair this core belongs to, with `[pair]` (ADR-0041).
     pub pair: Option<crate::node::Pair>,
+    /// The directory of the sockets of its relay, through which the
+    /// recordings are copied to the other node.
+    pub pair_sockets: Option<PathBuf>,
 }
 
 /// What leaves the core besides the chain itself: the time-stamps of the
@@ -1188,6 +1191,7 @@ impl RunningCore {
     /// # Panics
     ///
     /// Outside a Tokio runtime.
+    #[allow(clippy::too_many_lines, reason = "the start, in order")]
     pub async fn start(
         config: &CoreConfig,
         store: PgStore,
@@ -1267,7 +1271,9 @@ impl RunningCore {
         let stamping = exports.timestamper.clone();
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
+        let copying = copy_recordings(keys, info, &shared.store, &lease)?;
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
+        tasks.extend(copying);
         tasks.extend([retention(&shared, config), reviews(&shared, config)]);
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
@@ -1551,6 +1557,43 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
             shared.clone(),
         ));
     }
+}
+
+/// With a pair, copies the recordings to the other node (ADR-0041), from
+/// before the first agent; returns the tasks to stop with the core.
+#[cfg(target_os = "linux")]
+fn copy_recordings(
+    keys: &Keys,
+    info: &StartInfo,
+    store: &PgStore,
+    lease: &crate::node::Lease,
+) -> Result<Vec<JoinHandle<()>>, CoreError> {
+    let (Some(pair), Some(sockets), Some(transcripts)) =
+        (&info.pair, &info.pair_sockets, &keys.transcripts)
+    else {
+        return Ok(Vec::new());
+    };
+    let (copies, tasks) = crate::copies::Copies::start(
+        sockets,
+        &pair.peer_node,
+        transcripts,
+        store.pool(),
+        lease.alone(),
+    )?;
+    transcripts.copy_to(copies);
+    Ok(tasks)
+}
+
+/// No pair outside Linux.
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unnecessary_wraps, reason = "as on Linux")]
+fn copy_recordings(
+    _: &Keys,
+    _: &StartInfo,
+    _: &PgStore,
+    _: &crate::node::Lease,
+) -> Result<Vec<JoinHandle<()>>, CoreError> {
+    Ok(Vec::new())
 }
 
 /// Refuses SSH without its transcripts (ADR-0016), then seals as

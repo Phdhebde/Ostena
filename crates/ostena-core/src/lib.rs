@@ -26,6 +26,11 @@ pub mod identity;
 pub mod inventory;
 pub mod login;
 pub mod name_mac;
+#[cfg(target_os = "linux")]
+pub mod copies;
+#[cfg(not(target_os = "linux"))]
+#[path = "copies_absent.rs"]
+pub mod copies;
 pub mod node;
 pub mod pair;
 pub mod policy;

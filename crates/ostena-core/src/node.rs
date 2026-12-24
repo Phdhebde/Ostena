@@ -264,6 +264,7 @@ pub struct Lease {
     term: u64,
     lost: watch::Receiver<Option<String>>,
     stalled: watch::Receiver<bool>,
+    alone: watch::Receiver<bool>,
     release: oneshot::Sender<()>,
     task: JoinHandle<()>,
 }
@@ -326,7 +327,8 @@ pub async fn activate(pool: &PgPool, pair: Option<Pair>) -> Result<(Lease, Appen
     let (lost_tx, lost) = watch::channel(None);
     let (stalled_tx, stalled) = watch::channel(false);
     let (release, released) = oneshot::channel();
-    let told = (lost_tx, stalled_tx);
+    let (alone_tx, alone) = watch::channel(false);
+    let told = (lost_tx, stalled_tx, alone_tx);
     let task = tokio::spawn(hold(conn, pool.clone(), pair, term, told, released));
     let term = audit::u64_of(term);
     Ok((
@@ -334,6 +336,7 @@ pub async fn activate(pool: &PgPool, pair: Option<Pair>) -> Result<(Lease, Appen
             term,
             lost,
             stalled,
+            alone,
             release,
             task,
         },
@@ -443,6 +446,12 @@ impl Lease {
         self.stalled.clone()
     }
 
+    /// Whether this node of a pair is declared alone: what it writes is on
+    /// one disk.
+    pub fn alone(&self) -> watch::Receiver<bool> {
+        self.alone.clone()
+    }
+
     /// Gives the lock back, after a stop in order.
     pub async fn release(self) {
         let _ = self.release.send(());
@@ -456,13 +465,17 @@ async fn hold(
     pool: PgPool,
     pair: Option<Pair>,
     term: i64,
-    (lost_tx, stalled_tx): (watch::Sender<Option<String>>, watch::Sender<bool>),
+    (lost_tx, stalled_tx, alone_tx): (
+        watch::Sender<Option<String>>,
+        watch::Sender<bool>,
+        watch::Sender<bool>,
+    ),
     released: oneshot::Receiver<()>,
 ) {
     let reason = {
         let watching = async {
             match &pair {
-                Some(pair) => watch_pair(&mut conn, pair, &stalled_tx).await,
+                Some(pair) => watch_pair(&mut conn, pair, &stalled_tx, &alone_tx).await,
                 None => watch_single(&mut conn, &pool, term).await,
             }
         };
@@ -543,12 +556,12 @@ async fn watch_pair(
     conn: &mut PgConnection,
     pair: &Pair,
     stalled_tx: &watch::Sender<bool>,
+    alone_tx: &watch::Sender<bool>,
 ) -> String {
     let mut stalled = false;
     let mut writer = Since::<String>(None);
     let mut undeclared = Since::<()>(None);
     loop {
-        tokio::time::sleep(POLL).await;
         let seen = match answered(look(conn)).await {
             Some(Ok(seen)) => seen,
             Some(Err(e)) => return format!("PostgreSQL perdu : {e}"),
@@ -558,6 +571,8 @@ async fn watch_pair(
             return "PostgreSQL est redevenu réplique".into();
         }
         let now = Instant::now();
+        let alone = seen.solo && !pair.is_required(&seen.required);
+        alone_tx.send_if_modified(|told| std::mem::replace(told, alone) != alone);
         let lifted = !pair.is_required(&seen.required) && !seen.solo;
         if undeclared.update(now, lifted.then_some(())) >= UNDECLARED {
             return format!(
@@ -585,6 +600,7 @@ async fn watch_pair(
         }
         stalled = waits;
         stalled_tx.send_if_modified(|told| std::mem::replace(told, waits) != waits);
+        tokio::time::sleep(POLL).await;
     }
 }
 

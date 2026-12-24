@@ -441,6 +441,13 @@ impl Report {
                     .into(),
             );
         }
+        if let Some(behind) = database.recordings_behind.filter(|n| *n > 0) {
+            problems.push(format!(
+                "{behind} enregistrement(s) scellé(s) pas encore sur {} (rattrapage en cours si les \
+                 deux cores tournent)",
+                pair.peer_node
+            ));
+        }
         let relay = match relay {
             Ok(relay) => {
                 if database.standby && is_left_behind(&database, &relay) {
@@ -1320,6 +1327,7 @@ mod tests {
             solo: Some(false),
             generation: 2,
             activation: None,
+            recordings_behind: Some(0),
         }
     }
 
