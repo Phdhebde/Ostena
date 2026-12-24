@@ -6,6 +6,7 @@
 use std::io::Write;
 
 use ostena_audit::{AuditError, ChainId, EventKind, ExportWriter, Head, field, unix_now_ms};
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::VerifyingKey;
 use ostena_crypto::pki;
 use serde::{Deserialize, Serialize};
@@ -160,6 +161,11 @@ impl Vault {
             .await?;
         let public_key = public
             .map(|bytes| {
+                if super::is_hybrid(&bytes) {
+                    return hybrid::VerifyingKey::from_bytes(&bytes)
+                        .map(|key| key_file::encode_public(&key))
+                        .map_err(|_| VaultError::Altered("clé de signature du journal".into()));
+                }
                 <&[u8; 65]>::try_from(&bytes[..])
                     .ok()
                     .and_then(|b| VerifyingKey::from_bytes(b).ok())

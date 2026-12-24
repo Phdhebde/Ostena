@@ -281,6 +281,10 @@ async fn handle(
                 .export_names(first_seq, last_seq, after.as_deref())
                 .await?,
         ),
+        Request::JournalUpgradeKey {} => {
+            vault.upgrade_signing_key(by).await?;
+            Ok(Answer::new(json!({})))
+        }
         Request::JournalAcknowledge { first_seq } => {
             let signed = vault.acknowledge_break(by, first_seq).await?;
             tracing::warn!(

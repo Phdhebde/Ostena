@@ -19,7 +19,11 @@ use ostena_audit::names::{Directory, resolved, write_header};
 use ostena_audit::{
     ActorKind, Options as VerifyOptions, Outcome, Record, Report, TrustedKeys, Value, verify_export,
 };
+use ostena_crypto::hybrid::key_file;
+use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki;
+use ostena_crypto::sealed::{RootSecret, Sharing};
+use ostena_crypto::vault::{Binding, MasterKey};
 use ostena_vault::VaultError;
 use ostena_vault::journal::Actor;
 use ostena_vault::journal::export::Writer;
@@ -72,8 +76,47 @@ async fn export(vault: &Vault, from_head: Option<u64>) -> Vec<u8> {
 async fn trusted(vault: &Vault) -> TrustedKeys {
     let text = vault.journal_status().await.unwrap().public_key.unwrap();
     let mut keys = TrustedKeys::new();
-    keys.insert(pki::decode_public_key(&text).unwrap()).unwrap();
+    if key_file::is_public(&text) {
+        keys.insert(key_file::decode_public(&text).unwrap())
+    } else {
+        keys.insert(pki::decode_public_key(&text).unwrap())
+    }
+    .unwrap();
     keys
+}
+
+/// The P-256 key a former version drew at the first unsealing, in a vault
+/// not opened yet.
+async fn former_key(db: &TestDb, shares: &[String]) {
+    let sharing = Sharing::vault(5, 3).unwrap();
+    let shares: Vec<_> = shares[..3]
+        .iter()
+        .map(|s| sharing.parse(&secret(s)).unwrap())
+        .collect();
+    let root = RootSecret::combine_shared(sharing, &shares).unwrap();
+    let pool = db.pool().await;
+    let (id, sealed): (Vec<u8>, Vec<u8>) =
+        sqlx::query_as("SELECT uuid_send(vault.id), sealed FROM vault, sealed_master_key")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let vault: [u8; 16] = id.try_into().unwrap();
+    let master = MasterKey::open(&sealed, &root, vault).unwrap();
+    let (key, pkcs8) = SigningKey::generate().unwrap();
+    let binding = Binding {
+        vault,
+        secret: [0; 16],
+        version: 1,
+        kind: 0xff,
+    };
+    sqlx::query("INSERT INTO audit_signing_key (public, kid, sealed) VALUES ($1, $2, $3)")
+        .bind(key.verifying_key().to_bytes().to_vec())
+        .bind(master.kid().to_vec())
+        .bind(master.seal(&pkcs8, &binding).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
 }
 
 fn verify(export: &[u8], keys: TrustedKeys) -> Report {
@@ -576,6 +619,70 @@ fn the_signing_key_survives_a_rotation() {
         unseal(&second, &shares).await;
         assert_eq!(second.journal_status().await.unwrap().public_key, public);
         assert_eq!(verified(&second).await.exit_code(), 0);
+        db.drop_database().await;
+    });
+}
+
+/// A vault of a former version keeps its P-256 key until an administrator
+/// replaces it; the chain then goes on in double signature, across a
+/// rotation and a restart, and never back (ADR-0044).
+#[test]
+fn a_former_signing_key_is_replaced_once() {
+    block_on(async {
+        let Some(db) = TestDb::create("a_former_signing_key_is_replaced").await else {
+            return;
+        };
+        let first = vault(&db).await;
+        let shares = init(&first).await;
+        former_key(&db, &shares).await;
+        refused(first.upgrade_signing_key(ROOT).await, "VLT-E001");
+        unseal(&first, &shares).await;
+        let mut keys = trusted(&first).await;
+        let old = first.journal_status().await.unwrap();
+        assert!(old.head.unwrap().starts_with("ostena-audit-head-v1:"));
+        assert_eq!(verified(&first).await.exit_code(), 0);
+        // The way back is open until then, and the key follows a rotation.
+        give(&first, ROTATE, &shares[..3]).await.unwrap();
+        first.rewrap_all().await.unwrap();
+
+        // Not recorded, not replaced.
+        block_records(&db).await;
+        refused(first.upgrade_signing_key(ROOT).await, "VLT-E028");
+        unblock_records(&db).await;
+        let kept = first.journal_status().await.unwrap().public_key;
+        assert_eq!(kept, old.public_key);
+
+        first.upgrade_signing_key(ROOT).await.unwrap();
+        let new = first.journal_status().await.unwrap();
+        assert!(new.head.unwrap().starts_with("ostena-audit-head-v2:"));
+        let started = records(&db).await;
+        let started = all(&started, "audit.signing_started");
+        let last = db.named(started.last().unwrap()).await;
+        assert_eq!(last.actor, "uid:0");
+        refused(first.upgrade_signing_key(ROOT).await, "VLT-E021");
+        give(&first, ROTATE, &shares[..3]).await.unwrap();
+        first.rewrap_all().await.unwrap();
+        first.stop().await;
+
+        let second = vault(&db).await;
+        unseal(&second, &shares).await;
+        let text = second.journal_status().await.unwrap().public_key.unwrap();
+        assert_eq!(Some(&text), new.public_key.as_ref());
+        // Both keys verify the whole chain, neither one alone.
+        let whole = export(&second, None).await;
+        for alone in [keys.clone(), trusted(&second).await] {
+            assert_eq!(verify(&whole, alone).exit_code(), 1);
+        }
+        keys.insert(key_file::decode_public(&text).unwrap())
+            .unwrap();
+        assert_eq!(verify(&whole, keys).exit_code(), 0);
+
+        // A former version can no longer take this database.
+        let owner = db.owner_pool().await;
+        let down = include_str!("../migrations/0010_hybrid_heads.down.sql");
+        let error = sqlx::raw_sql(down).execute(&owner).await.unwrap_err();
+        assert!(error.to_string().contains("double signature"), "{error}");
+        owner.close().await;
         db.drop_database().await;
     });
 }

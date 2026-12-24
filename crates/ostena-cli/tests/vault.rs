@@ -333,6 +333,9 @@ fn the_auditor_reads(site: &Site) -> String {
     let key = site.ok(&["audit", "public-key"], "");
     std::fs::write(site.dir.join("vault.pub"), key).unwrap();
     let head = site.ok(&["audit", "head"], "").trim().to_owned();
+    // A new vault signs with a hybrid key (ADR-0044): nothing to replace.
+    assert!(head.starts_with("ostena-audit-head-v2:"), "{head}");
+    assert!(!site.run(&["audit", "upgrade-key"], "").status.success());
     let out = site.export("first.bin");
     let (code, text) = site.verify(&out, &["--head", &head]);
     assert_eq!(code, Some(0), "{text}");

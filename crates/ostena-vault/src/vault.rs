@@ -644,11 +644,18 @@ impl Vault {
             done(EventKind::VaultUnsealed, by)
                 .uuid(field::VAULT_ID, vault.to_bytes())
                 .bytes(field::KID, opened.active.kid()),
-            signer.announce(self.journal.heartbeat()),
+            signer.announce(Actor::Service, self.journal.heartbeat()),
         ];
         records.extend(created);
         records.extend(ssh_created);
         self.journal.commit(tx, Some(&signer), records).await?;
+        if !signer.is_hybrid() {
+            tracing::warn!(
+                event = "vault.journal_signing_classical",
+                "journal signé par ECDSA P-256 seul : « ostena vault audit upgrade-key » lui donne \
+                 une clé hybride, pour qu'il reste probant à long terme"
+            );
+        }
         opened.signer = Some(signer);
         opened.authority = Some(authority);
         *keys = Some(opened);
@@ -867,6 +874,46 @@ impl Vault {
         self.journal
             .acknowledge(&self.pool, signer(keys.as_ref()), by, first_seq)
             .await
+    }
+
+    /// Replaces the P-256 key that signs the journal by a hybrid one, ECDSA
+    /// P-256 and ML-DSA-65 (ADR-0044). There is no way back.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Sealed`]; [`VaultError::Invalid`] if the key is hybrid
+    /// already; [`VaultError::Journal`], [`VaultError::JournalBroken`],
+    /// [`VaultError::Database`].
+    pub async fn upgrade_signing_key(&self, by: Actor) -> Result<(), VaultError> {
+        let mut keys = self.keys.write().await;
+        let opened = keys.as_ref().ok_or(VaultError::Sealed)?;
+        let former = opened.signer.as_ref().ok_or(VaultError::Sealed)?;
+        if former.is_hybrid() {
+            return Err(VaultError::Invalid(
+                "le journal est déjà signé en double signature".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        let signer = former.upgrade(&mut tx, opened).await?;
+        let record = signer.announce(by, self.journal.heartbeat());
+        if let Err(e) = self.journal.commit(tx, Some(&signer), vec![record]).await {
+            if matches!(e, VaultError::Database(_)) {
+                // Committed or not: unknown. As for a rotation, the next
+                // unsealing reads what the database says.
+                self.close(&mut keys, Actor::Service, EventKind::VaultSealed)
+                    .await;
+            }
+            return Err(e);
+        }
+        if let Some(opened) = keys.as_mut() {
+            opened.signer = Some(signer.settled());
+        }
+        tracing::warn!(
+            event = "vault.journal_key_upgraded",
+            ?by,
+            "journal signé en double signature à partir de maintenant"
+        );
+        Ok(())
     }
 
     /// The state shown to the operator.

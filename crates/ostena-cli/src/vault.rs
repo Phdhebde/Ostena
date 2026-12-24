@@ -182,6 +182,10 @@ pub(crate) enum AuditCommand {
     /// Print the public key that signs the heads, a key file for `ostena
     /// audit verify --key`. To note once, at the ceremony.
     PublicKey(ConfigArg),
+    /// Replace the P-256 key that signs the journal by a hybrid one, ECDSA
+    /// P-256 and ML-DSA-65 (ADR-0044), and print its public key. The vault
+    /// must be open. There is no way back.
+    UpgradeKey(ConfigArg),
     /// Record that an administrator acknowledged a break of the journal from
     /// record `--seq`, so that the vault grants and signs again.
     AcknowledgeBreak {
@@ -774,6 +778,13 @@ fn audit(command: AuditCommand) -> Result<(), String> {
             let key = journal(&config)?
                 .public_key
                 .ok_or("pas encore de clé de signature : elle est créée à la première ouverture")?;
+            say(key.trim_end())
+        }
+        AuditCommand::UpgradeKey(config) => {
+            send(&config, &Request::JournalUpgradeKey {})?;
+            let key = journal(&config)?
+                .public_key
+                .ok_or("clé publique absente après le changement")?;
             say(key.trim_end())
         }
         AuditCommand::AcknowledgeBreak { seq, config } => {
