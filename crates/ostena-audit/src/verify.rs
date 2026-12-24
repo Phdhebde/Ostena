@@ -14,6 +14,7 @@ use std::io::Read;
 
 use crate::AuditError;
 use crate::epoch::{EpochClose, EpochStart, EpochTracker};
+use crate::event::EventKind;
 use crate::export::{ExportReader, Frame};
 use crate::head::{Head, TrustedKeys};
 use crate::ids::ChainId;
@@ -111,7 +112,8 @@ pub enum Finding {
         /// Time found, Unix ms.
         time_ms: u64,
     },
-    /// `AUD-W003`: two heads further apart than heartbeat plus tolerance.
+    /// `AUD-W003`: two heads further apart than heartbeat plus tolerance,
+    /// unless the first one covers the sealing of a vault.
     HeadGap {
         /// Number of the later head.
         head_no: u64,
@@ -835,6 +837,18 @@ struct LastHead {
     hash: Digest,
     time_ms: u64,
     heartbeat_secs: u32,
+    /// It covers a record that announces that no head follows for a time.
+    quiet: bool,
+}
+
+/// Whether `event` announces that the signer has no key any more: a vault
+/// sealed or stopped signs nothing until it is opened (ADR-0038, section
+/// 9). The next head may come late without `AUD-W003`; `AUD-W004` stays,
+/// because a chain cut there would look the same.
+fn silences(event: &str) -> bool {
+    [EventKind::VaultSealed, EventKind::VaultStopped]
+        .iter()
+        .any(|k| k.name() == event)
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -855,6 +869,8 @@ pub struct Verifier {
     expected_first: Option<u64>,
     /// Seq and hash of the last record read, or of the anchor.
     tip: Option<(u64, Digest)>,
+    /// The last record read [`silences`] the signer.
+    tip_silences: bool,
     anchored: bool,
     last_time_ms: Option<u64>,
     last_head: Option<LastHead>,
@@ -893,6 +909,7 @@ impl Verifier {
             chain_id: None,
             expected_first: None,
             tip: None,
+            tip_silences: false,
             anchored: false,
             last_time_ms: None,
             last_head: None,
@@ -1033,6 +1050,7 @@ impl Verifier {
             hash: head.hash(),
             time_ms: head.time_ms(),
             heartbeat_secs: head.heartbeat_secs(),
+            quiet: false,
         });
         self.remember_head(head);
         let mut ignored = None;
@@ -1167,6 +1185,7 @@ impl Verifier {
             .map(|(seq, _)| seq.saturating_add(1))
             .or(self.expected_first);
         let mut first = None;
+        self.tip_silences = false;
         let seq = match Record::decode(body) {
             Err(error) => {
                 self.flag(
@@ -1232,6 +1251,7 @@ impl Verifier {
                     );
                 }
                 self.last_time_ms = Some(record.time_ms);
+                self.tip_silences = silences(&record.event);
                 self.check_external(&mut first, record.seq, &hash);
                 self.collect_transcripts(&mut first, &record);
                 self.check_timestamp(&mut first, &record);
@@ -1295,7 +1315,7 @@ impl Verifier {
                 let allowed_secs =
                     u64::from(previous.heartbeat_secs).saturating_add(self.head_gap_tolerance_secs);
                 let gap_ms = head.time_ms().saturating_sub(previous.time_ms);
-                if gap_ms > allowed_secs.saturating_mul(1000) {
+                if !previous.quiet && gap_ms > allowed_secs.saturating_mul(1000) {
                     self.flag(
                         &mut first,
                         Finding::HeadGap {
@@ -1334,6 +1354,7 @@ impl Verifier {
             hash: head.hash(),
             time_ms: head.time_ms(),
             heartbeat_secs: head.heartbeat_secs(),
+            quiet: matches_tip && self.tip_silences,
         });
         self.remember_head(head);
         if matches_tip {

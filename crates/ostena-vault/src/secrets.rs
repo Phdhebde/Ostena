@@ -10,6 +10,7 @@
 //! No function here returns the value of a secret. [`Vault::check`] opens
 //! each version and drops it at once.
 
+use ostena_audit::{EventKind, Outcome, field};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::vault::{Binding, Kid, MAX_SECRET, kid};
 use serde::{Deserialize, Serialize};
@@ -17,8 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::db::is_duplicate;
 use crate::error::VaultError;
 use crate::id::Id;
+use crate::journal::{Actor, done, event};
 use crate::sheet::{Scope, Sheet};
-use crate::vault::{Keyring, Vault, hex};
+use crate::vault::{Keyring, Vault, hex, signer};
 
 /// Most sheets of one page of [`Vault::list`].
 pub const PAGE: i64 = 100;
@@ -189,6 +191,23 @@ async fn lock_row(conn: &mut sqlx::PgConnection, id: Id) -> Result<Row, VaultErr
     .ok_or_else(|| VaultError::NotFound(id.to_string()))
 }
 
+/// The record of a change of a sheet: its account and the SHA-256 of what
+/// is stored of it (resources, groups, destinations, version in use), never
+/// anything of the value of the secret.
+fn sheet_record(
+    kind: EventKind,
+    by: Actor,
+    id: Id,
+    sheet: &Sheet,
+    bytes: &[u8],
+) -> ostena_audit::Event {
+    done(kind, by)
+        .uuid(field::SHEET_ID, id.to_bytes())
+        .text(field::ACCOUNT, sheet.scope.account.clone())
+        .u64(field::SHEET_VERSION, sheet.current_version.into())
+        .bytes(field::SHA256, ostena_crypto::sha256::digest(bytes))
+}
+
 impl Vault {
     /// Creates a sheet and its first version. One sheet in use per account
     /// of a resource.
@@ -197,7 +216,12 @@ impl Vault {
     ///
     /// [`VaultError::Sealed`], [`VaultError::Invalid`],
     /// [`VaultError::Duplicate`], [`VaultError::Database`].
-    pub async fn create(&self, scope: Scope, value: &SecretBytes) -> Result<Id, VaultError> {
+    pub async fn create(
+        &self,
+        by: Actor,
+        scope: Scope,
+        value: &SecretBytes,
+    ) -> Result<Id, VaultError> {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
         let sheet = Sheet::new(scope)?;
@@ -231,7 +255,10 @@ impl Vault {
             }
         })?;
         insert_version(&mut tx, keys, id, &sheet, value).await?;
-        tx.commit().await?;
+        let record = sheet_record(EventKind::VaultSheetCreated, by, id, &sheet, &bytes);
+        self.journal
+            .commit(tx, signer(guard.as_ref()), vec![record])
+            .await?;
         Ok(id)
     }
 
@@ -242,7 +269,12 @@ impl Vault {
     ///
     /// As [`Vault::create`], [`VaultError::NotFound`],
     /// [`VaultError::Altered`].
-    pub async fn add_version(&self, id: Id, value: &SecretBytes) -> Result<u32, VaultError> {
+    pub async fn add_version(
+        &self,
+        by: Actor,
+        id: Id,
+        value: &SecretBytes,
+    ) -> Result<u32, VaultError> {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
         let mut tx = self.pool.begin().await?;
@@ -252,8 +284,12 @@ impl Vault {
         }
         sheet.current_version = sheet.current_version.saturating_add(1);
         insert_version(&mut tx, keys, id, &sheet, value).await?;
-        update_sheet(&mut tx, keys, id, &sheet.encode()?).await?;
-        tx.commit().await?;
+        let bytes = sheet.encode()?;
+        update_sheet(&mut tx, keys, id, &bytes).await?;
+        let record = sheet_record(EventKind::VaultVersionAdded, by, id, &sheet, &bytes);
+        self.journal
+            .commit(tx, signer(guard.as_ref()), vec![record])
+            .await?;
         Ok(sheet.current_version)
     }
 
@@ -263,7 +299,7 @@ impl Vault {
     /// # Errors
     ///
     /// As [`Vault::add_version`].
-    pub async fn disable(&self, id: Id) -> Result<(), VaultError> {
+    pub async fn disable(&self, by: Actor, id: Id) -> Result<(), VaultError> {
         let guard = self.keys.read().await;
         let keys = guard.as_ref().ok_or(VaultError::Sealed)?;
         let mut tx = self.pool.begin().await?;
@@ -272,15 +308,18 @@ impl Vault {
             return Err(VaultError::Invalid(format!("fiche {id} déjà désactivée")));
         }
         sheet.disabled = true;
-        update_sheet(&mut tx, keys, id, &sheet.encode()?).await?;
+        let bytes = sheet.encode()?;
+        update_sheet(&mut tx, keys, id, &bytes).await?;
         sqlx::query!(
             "DELETE FROM secret_account WHERE secret = $1::text::uuid",
             id.to_string()
         )
         .execute(&mut *tx)
         .await?;
-        tx.commit().await?;
-        Ok(())
+        let record = sheet_record(EventKind::VaultSheetDisabled, by, id, &sheet, &bytes);
+        self.journal
+            .commit_protective(tx, signer(guard.as_ref()), record)
+            .await
     }
 
     /// A sheet and its versions, without any value.
@@ -367,12 +406,33 @@ impl Vault {
 
     /// Opens every version of every sheet and checks the index of the
     /// accounts: what an administrator runs after a restoration or a doubt.
-    /// The vault stays usable meanwhile.
+    /// The vault stays usable meanwhile. The result is recorded before it is
+    /// given.
     ///
     /// # Errors
     ///
-    /// [`VaultError::Sealed`], [`VaultError::Database`].
-    pub async fn check(&self) -> Result<Checked, VaultError> {
+    /// [`VaultError::Sealed`], [`VaultError::Database`],
+    /// [`VaultError::Journal`].
+    pub async fn check(&self, by: Actor) -> Result<Checked, VaultError> {
+        let checked = self.check_all().await?;
+        let outcome = if checked.altered == 0 {
+            Outcome::Success
+        } else {
+            Outcome::Failure
+        };
+        let record = event(EventKind::VaultChecked, by, outcome)
+            .u64(field::SHEETS, checked.secrets)
+            .u64(field::VERSIONS, checked.versions)
+            .u64(field::ALTERED, checked.altered);
+        let guard = self.keys.read().await;
+        let tx = self.pool.begin().await?;
+        self.journal
+            .commit(tx, signer(guard.as_ref()), vec![record])
+            .await?;
+        Ok(checked)
+    }
+
+    async fn check_all(&self) -> Result<Checked, VaultError> {
         let mut out = Checked::default();
         let mut after = None;
         loop {
@@ -562,27 +622,38 @@ impl Vault {
     /// Deletes the former keys nothing depends on, from the database then
     /// from memory. The foreign keys refuse any other.
     async fn destroy_retired_keys(&self) -> Result<Vec<Kid>, VaultError> {
-        if !self
-            .keys
-            .read()
-            .await
-            .as_ref()
-            .is_some_and(Keyring::has_retiring)
-        {
+        let guard = self.keys.read().await;
+        if !guard.as_ref().is_some_and(Keyring::has_retiring) {
             return Ok(Vec::new());
         }
+        let mut tx = self.pool.begin().await?;
         let destroyed: Vec<Kid> = sqlx::query_scalar!(
             "DELETE FROM master_key m
               WHERE state = 'retiring'
                 AND NOT EXISTS (SELECT FROM secret s WHERE s.kid = m.kid)
                 AND NOT EXISTS (SELECT FROM secret_version v WHERE v.kid = m.kid)
+                AND NOT EXISTS (SELECT FROM audit_signing_key a WHERE a.kid = m.kid)
               RETURNING kid"
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .filter_map(|kid| kid.try_into().ok())
         .collect();
+        if destroyed.is_empty() {
+            return Ok(destroyed);
+        }
+        let records = destroyed
+            .iter()
+            .map(|kid| {
+                done(EventKind::VaultMasterDestroyed, Actor::Service).bytes(field::KID, *kid)
+            })
+            .collect();
+        self.journal
+            .commit(tx, signer(guard.as_ref()), records)
+            .await?;
+        // Taken again for writing.
+        drop(guard);
         self.forget_keys(&destroyed).await;
         Ok(destroyed)
     }

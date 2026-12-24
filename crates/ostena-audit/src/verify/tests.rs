@@ -575,6 +575,37 @@ fn sealed(session: u8) -> Event {
     .bool(crate::field::COMPLETE, true)
 }
 
+/// A sealed vault has no key to sign with (ADR-0038, section 9): the head
+/// that covers its sealing may be followed late, not one that covers
+/// something else; and the age of the last head is told all the same.
+#[test]
+fn a_sealed_vault_signs_nothing_meanwhile() {
+    let late = 1000 * u64::from(HEARTBEAT + 61);
+    for (kind, expected) in [
+        (EventKind::VaultSealed, &[][..]),
+        (EventKind::VaultStopped, &[]),
+        (EventKind::VaultUnsealed, &["AUD-W003"]),
+    ] {
+        let mut chain = Chain::new();
+        let event = Event::new(kind, Outcome::Success, ActorKind::Core, "vault");
+        let mut items = vec![chain.record(), chain.event(event), chain.head()];
+        chain.time_ms += late;
+        // The start, unsigned, does not change it.
+        items.push(chain.record());
+        items.push(chain.head());
+        let report = chain.verify(&items, 1, Options::default());
+        assert_eq!(codes(&report), expected, "{kind:?}");
+        // The head before the sealing is held to its heartbeat.
+        chain.time_ms += late;
+        items.push(chain.head());
+        let report = chain.verify(&items, 1, Options::default());
+        assert!(report.has("AUD-W003"), "{kind:?}");
+        let export = chain.export(&items[..3], 1, chain.time_ms);
+        let report = verify_export(export.as_slice(), chain.keys(), Options::default()).unwrap();
+        assert_eq!(codes(&report), ["AUD-W004"], "{kind:?}");
+    }
+}
+
 /// A malformed seal, or a second seal for one session, is an error; the
 /// sessions opened and the seals are collected for the transcript check.
 #[test]

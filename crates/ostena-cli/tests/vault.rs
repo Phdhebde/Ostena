@@ -1,6 +1,7 @@
 //! `ostena vault` with the real binary (ADR-0038): the database, the
-//! ceremony, a secret, a restart, a change of custodians, and the refusal
-//! of the production mode. Needs a PostgreSQL server (see
+//! ceremony, a secret, a restart, a change of custodians, the journal
+//! verified by `ostena audit verify`, and a service killed in the middle of
+//! an act. Needs a PostgreSQL server (see
 //! `ostena_vault::testing`).
 
 #![cfg(target_os = "linux")]
@@ -113,7 +114,9 @@ impl Site {
             .unwrap();
         let service = Service { child };
         let start = Instant::now();
-        while !self.dir.join("run/control.sock").exists() {
+        // A killed service leaves its socket behind.
+        let socket = self.dir.join("run/control.sock");
+        while std::os::unix::net::UnixStream::connect(&socket).is_err() {
             assert!(
                 start.elapsed() < WAIT,
                 "{}",
@@ -122,6 +125,28 @@ impl Site {
             std::thread::sleep(Duration::from_millis(20));
         }
         service
+    }
+
+    /// `ostena vault audit export` to a new file of this directory.
+    #[track_caller]
+    fn export(&self, name: &str) -> PathBuf {
+        let out = self.dir.join(name);
+        self.ok(&["audit", "export", "--out", out.to_str().unwrap()], "");
+        out
+    }
+
+    /// `ostena audit verify` with the public key noted in `vault.pub`: the
+    /// exit code and the report.
+    fn verify(&self, export: &Path, more: &[&str]) -> (Option<i32>, String) {
+        let out = Command::new(env!("CARGO_BIN_EXE_ostena"))
+            .args(["audit", "verify", "--key"])
+            .arg(self.dir.join("vault.pub"))
+            .args(more)
+            .arg(export)
+            .output()
+            .unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (out.status.code(), String::from_utf8(text).unwrap())
     }
 
     fn state(&self) -> serde_json::Value {
@@ -239,6 +264,7 @@ fn the_whole_ceremony() {
     let show = site.ok(&["secret", "show", &id], "");
     assert!(show.contains("version 2 (en service)"), "{show}");
     assert!(show.contains("pki-name=srv1.corp.example"), "{show}");
+    let noted = the_auditor_reads(&site);
 
     // A restart seals the vault; the secrets are still there.
     service.stop();
@@ -292,27 +318,173 @@ fn the_whole_ceremony() {
     site.ok(&unseal, &second[2]);
     site.ok(&["secret", "disable", &id], "");
     assert!(site.ok(&["secret", "list"], "").contains("désactivée"));
+
+    let printed: Vec<&str> = first.iter().chain(&second).map(String::as_str).collect();
+    the_auditor_comes_back(&site, &noted, &printed);
     service.stop();
 
-    // Neither a share nor a password in the journal of the service.
-    let log = std::fs::read_to_string(site.dir.join("service.log")).unwrap();
-    assert!(log.contains("vault.unsealed"), "{log}");
-    assert!(!log.contains(PASSWORD));
-    for share in first.iter().chain(&second) {
-        assert!(!log.contains(share.as_str()));
-    }
+    nothing_in_the_service_log(&site, &printed);
     block_on(db.drop_database());
 }
 
+/// The public key and a head, noted; an export, verified offline. Returns
+/// the head.
+fn the_auditor_reads(site: &Site) -> String {
+    let key = site.ok(&["audit", "public-key"], "");
+    std::fs::write(site.dir.join("vault.pub"), key).unwrap();
+    let head = site.ok(&["audit", "head"], "").trim().to_owned();
+    let out = site.export("first.bin");
+    let (code, text) = site.verify(&out, &["--head", &head]);
+    assert_eq!(code, Some(0), "{text}");
+    let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    // Never overwritten; nothing left of an export that fails.
+    let path = out.to_str().unwrap();
+    let again = site.refused(&["audit", "export", "--out", path], "");
+    assert!(again.contains("existe déjà"), "{again}");
+    let none = site.dir.join("none.bin");
+    let args = ["audit", "export", "--from-head", "9999", "--out"];
+    let args = [&args[..], &[none.to_str().unwrap()]].concat();
+    assert!(site.refused(&args, "").contains("VLT-E021"));
+    assert!(!none.exists());
+    head
+}
+
+/// The same key, and the head `noted` before, still hold; a sealed vault,
+/// then an altered and a cut export. None of the `shares` is in them.
+fn the_auditor_comes_back(site: &Site, noted: &str, shares: &[&str]) {
+    let out = site.export("last.bin");
+    let (code, text) = site.verify(&out, &["--head", noted]);
+    assert_eq!(code, Some(0), "{text}");
+    // Sealed: what follows the last head is told, not refused.
+    site.ok(&["seal"], "");
+    let out = site.export("sealed.bin");
+    let (code, text) = site.verify(&out, &[]);
+    assert_eq!(code, Some(2), "{text}");
+    assert!(text.contains("AUD-W001"), "{text}");
+    // One bit changed.
+    let mut bytes = std::fs::read(&out).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 1;
+    let forged = site.dir.join("forged.bin");
+    std::fs::write(&forged, &bytes).unwrap();
+    assert_eq!(site.verify(&forged, &[]).0, Some(1));
+    // Cut short.
+    std::fs::write(&forged, &std::fs::read(&out).unwrap()[..middle]).unwrap();
+    assert_eq!(site.verify(&forged, &[]).0, Some(1));
+    for file in ["last.bin", "sealed.bin"] {
+        let bytes = std::fs::read(site.dir.join(file)).unwrap();
+        for hidden in shares.iter().chain(&[PASSWORD]) {
+            assert!(!bytes.windows(hidden.len()).any(|w| w == hidden.as_bytes()));
+        }
+    }
+}
+
+/// Neither a share nor a password in the journal of the service.
+fn nothing_in_the_service_log(site: &Site, shares: &[&str]) {
+    let log = std::fs::read_to_string(site.dir.join("service.log")).unwrap();
+    assert!(log.contains("vault.unsealed"), "{log}");
+    for hidden in shares.iter().chain(&[PASSWORD]) {
+        assert!(!log.contains(hidden));
+    }
+}
+
+/// `kill -9` while the record of an act is being written: neither the act
+/// nor the record remains, and the chain goes on.
 #[test]
-fn production_is_refused() {
-    // Refused before the database is reached: none is needed.
-    let site = Site::new("prod", &VaultDatabaseConfig::default(), "production");
+fn killed_between_the_act_and_its_record() {
+    let Some(db) = block_on(TestDb::create("killed_between")) else {
+        return;
+    };
+    let site = Site::new("kill", &db.config, "development");
+    let mut service = site.start();
+    let parts = shares(&site.ok(&["init"], ""));
+    for share in &parts[..3] {
+        site.ok(&["unseal", "--stdin"], share);
+    }
+    let put = [
+        "secret",
+        "put",
+        "--stdin",
+        "--resource",
+        RESOURCE,
+        "--group",
+        GROUP,
+        "--account",
+        "svc",
+        "--destination",
+        "srv1.corp.example:3389,pki-name=srv1.corp.example",
+    ];
+    let sheets = "SELECT count(*) FROM secret";
+    let records = "SELECT count(*) FROM audit_record";
+    let before = block_on(async {
+        let before = db.number(records).await;
+        let lock = db.lock_journal().await;
+        let mut client = vault(&put, &site.config())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        client
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(format!("{PASSWORD}\n").as_bytes())
+            .unwrap();
+        lock.wait_for_a_record().await;
+        // SIGKILL.
+        service.child.kill().unwrap();
+        service.child.wait().unwrap();
+        assert!(!client.wait().unwrap().success());
+        lock.release().await;
+        // PostgreSQL sees that the service is gone.
+        let begin = Instant::now();
+        let held = "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND database =
+                    (SELECT oid FROM pg_database WHERE datname = current_database())";
+        while db.number(held).await > 0 {
+            assert!(begin.elapsed() < WAIT);
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        before
+    });
+
+    let service = site.start();
+    for share in &parts[..3] {
+        site.ok(&["unseal", "--stdin"], share);
+    }
+    // A start, two shares, the opening and its signing key: no other record.
+    block_on(async {
+        assert_eq!(db.number(sheets).await, 0);
+        assert_eq!(db.number(records).await, before + 5);
+    });
+    site.ok(&put, PASSWORD);
+    let key = site.ok(&["audit", "public-key"], "");
+    std::fs::write(site.dir.join("vault.pub"), key).unwrap();
+    let (code, text) = site.verify(&site.export("killed.bin"), &[]);
+    assert_eq!(code, Some(0), "{text}");
+    service.stop();
+    block_on(db.drop_database());
+}
+
+/// The production mode is no longer refused for want of a journal
+/// (`VLT-E024`, retired): here, only the missing database stops it, or an
+/// active swap.
+#[test]
+fn production_is_not_refused_as_such() {
+    let database = VaultDatabaseConfig {
+        socket_dir: "/nonexistent".into(),
+        ..VaultDatabaseConfig::default()
+    };
+    let site = Site::new("prod", &database, "production");
     let out = site.run(&["run"], "");
     assert_eq!(out.status.code(), Some(1));
     let text = [out.stdout, out.stderr].concat();
     let text = String::from_utf8(text).unwrap();
-    assert!(text.contains("VLT-E024"), "{text}");
+    assert!(
+        text.contains("VLT-E013") || text.contains("VLT-E026"),
+        "{text}"
+    );
 }
 
 #[test]

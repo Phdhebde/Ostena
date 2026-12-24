@@ -1,0 +1,299 @@
+# ADR-0041 : Haute disponibilité, paire de nœuds core
+
+- **Statut** : Proposé
+  - PR 5 du [plan M4](../plan-m4.md) (lot L15, exigence NF-04) : essai et décision. Aucun code.
+  - Mise en œuvre : PR 12 (`core-two-nodes`), PR 13 (`recording-handover`), PR 14 (`web-session-handover`), PR 22 (`signed-updates`).
+- **Date** : 2026-12-23
+- **Complète** : ADR-0008 (tunnel, reconnexion), ADR-0011 (base, socket local), ADR-0012 (chaîne d'audit), ADR-0016 et ADR-0023 (enregistrements), ADR-0020 (portail), ADR-0032 (installation tout-en-un)
+- **Choix révisable** : témoin sur une troisième machine et `pg_auto_failover`, retenus le 2026-12-23 pour ne pas abandonner le critère 4. Le mainteneur du projet peut encore en décider autrement ; la section 3 dit ce que cela changerait et comment la bascule reste remplaçable
+
+## Contexte
+
+Le critère 4 du jalon M4 : perte brutale d'un nœud core, sans session interrompue, sans enregistrement d'audit acquitté perdu, avec une seule chaîne sans fourche. Aujourd'hui, un core est seul. Sa perte coupe toutes les sessions en 60 s au plus, et la perte de son disque emporte la base et les enregistrements.
+
+Contraintes :
+
+- en production, le core ne joint PostgreSQL que par le socket local, en `peer` (`CFG-P014`, `CORE-E003`) ;
+- toute la cryptographie du produit passe par `ostena-crypto`, pas d'OpenSSL ;
+- fonctionnement hors ligne ; ni Python (donc pas Patroni), ni consensus écrit par le projet ;
+- une session native survit à l'absence du core pendant sa grâce seulement : 60 s par défaut, 300 s au plus (ADR-0016), et encore, pour SSH seulement ;
+- un nœud tout-en-un isolé ne doit rien payer.
+
+### Ce qu'un core garde pour lui seul
+
+Relevé dans `ostena-core` le 2026-12-23.
+
+| État | Où | À la bascule |
+|---|---|---|
+| Copie du registre des agents, politique compilée, clés JWKS, serveur d'annuaire préféré | mémoire | relu ou recalculé au démarrage |
+| Compteurs de tentatives et de débit, connexions par source, budget de journal | mémoire | remis à zéro : une fenêtre d'une minute de tentatives en plus. Le verrouillage des comptes, lui, est en base |
+| File « au mieux » de l'audit (256 événements) et compteur des pertes | mémoire | **perdus sans décompte** |
+| Dernière tête et enregistrements récents du signataire | mémoire | relus en base ; le contrôle de ce qu'il a écrit lui-même repart de zéro |
+| Tunnels, relais du portail (`Relays`), sessions des applications web (`AppSessions`), lectures d'enregistrements ouvertes | mémoire | perdus : l'agent se reconnecte, le portail non (PR 14) |
+| Transcripts en cours : décodeur, fichier ouvert, clé de données en clair, table des reprises | mémoire | perdus : une reprise est refusée (`REC-E002`), donc la session est coupée (PR 13) |
+| Enregistrements | **disque local** | absents de l'autre nœud (PR 13) |
+| Clés et credentials, chiffrés pour la machine (TPM) | disque local | à installer sur chaque nœud (section 6) |
+| Grants et jti consommés, sessions de connexion, `web_session` (empreinte du cookie), flux SSO, rejeux d'assertions, pas TOTP, position de l'export SIEM (dans la chaîne) | base | répliqués |
+
+**Tâches qui ne doivent tourner que sur un nœud** : écouteurs (tunnel, enrôlement, connexion, portail), signature des têtes et battement, écriture de la file d'audit, export SIEM, horodatage, clôture des époques, purge et effacement des comptes, synchronisation des annuaires, réévaluation des sessions et échéances, renouvellement des certificats d'hôte, balayage des sessions web, scellement des transcripts interrompus.
+
+Deux défauts trouvés pendant ce relevé :
+
+- `access.session_closed` est mis dans la file en mémoire **puis** le bilan est accusé à l'agent, qui l'oublie. Un core tué entre les deux perd cet enregistrement, et un nouvel envoi n'écrirait rien puisque la ligne est déjà close. Cela existe aussi sur un nœud seul.
+- Les enregistrements RDP et VNC n'ont **aucune** grâce, portes natives comprises : la perte du core coupe ces sessions aussitôt. Le plan ne comptait que le portail.
+
+### Essai
+
+Machine Linux à 4 cœurs, partagée, Ubuntu 24.04, PostgreSQL 16.16, `pg_auto_failover` 2.1-2ubuntu0.1. Instances réelles sur des ports et sockets à part, un espace de noms réseau par nœud pour les partitions, coupées par `iptables`. L'écrivain imite la chaîne d'audit : verrou consultatif, lecture du bout, ajout du seq suivant ; un seq n'est noté qu'une fois acquitté.
+
+**Réplication synchrone nue**, par sockets Unix en `peer`, sans écouteur TCP :
+
+| Essai | Résultat |
+|---|---|
+| Ajout, une connexion | 0,47 ms avec réplique synchrone, 0,23 ms sans |
+| Perte de la réplique | l'ajout attend sans limite, le verrou consultatif reste tenu : **toute la chaîne s'arrête**, et reprend dès le retour de la réplique. `statement_timeout` ne débloque pas l'attente |
+| `kill -9` du primaire sous charge (4 écrivains, 6 essais) | 0 acquitté perdu sur 402 à 1 148 selon l'essai, aucun trou |
+| Promotion manuelle | 115 à 127 ms jusqu'à la première écriture acquittée, une fois la commande lancée |
+| Ancien primaire redémarré tel quel | **deux primaires**. Tant que la réplique est exigée, l'ancien n'acquitte rien. Mais l'écriture bloquée est déjà dans son journal local |
+| Synchronisation levée à la main sur l'ancien | **fourche** : les seq 1149 et 1150 existent des deux côtés avec des contenus différents |
+| Attente annulée (`pg_cancel_backend`) | l'écriture est validée et visible localement sans être répliquée |
+| Retour de l'ancien par `pg_rewind` | 0,4 à 0,6 s sur une base minuscule ; la branche morte disparaît |
+| Réglage `synchronous_standby_names` | propre à chaque instance : posé après la copie de base, il manquait sur la réplique promue |
+
+**`pg_auto_failover`**, un témoin et deux nœuds :
+
+| Essai | Réglages par défaut | Réglages resserrés (ci-dessous) |
+|---|---|---|
+| Primaire tué, écritures interrompues | 52,4 s | 13,2, 18,4 et 18,5 s |
+| Primaire isolé du témoin et de la réplique : ancien arrêté / nouveau écrit | 51,0 s / 56,3 s | **11,0 s / 22,4 s** |
+| Acquittés perdus ; seq acquittés en double | 0 ; 0 | 0 ; 0 |
+| Réplique tuée | non mesuré | écritures suspendues 1 s, puis primaire seul |
+| Témoin tué | non mesuré | aucun effet sur les écritures |
+| Témoin tué, puis réplique tuée | non mesuré | écritures arrêtées jusqu'au retour du témoin ; le primaire se démet |
+| Primaire redémarré pendant son isolement | non mesuré | PostgreSQL n'est **jamais** relancé tant que le témoin est injoignable |
+
+Réglages resserrés : contrôle toutes les 1 s, délai 2 s, 2 reprises à 1 s, nœud déclaré perdu après 6 s, démission laissée au primaire 12 s, partition constatée après 8 s, `wal_sender_timeout` et `wal_receiver_timeout` à 4 s.
+
+Ce que l'essai a révélé et que ses valeurs par défaut cachent :
+
+1. **`wal_sender_timeout` fait partie de la sécurité.** Resserré sans lui (60 s par défaut), le primaire isolé croit encore avoir une réplique et **ne s'arrête pas avant la promotion** : deux primaires coexistent. Seule la réplication synchrone a alors empêché une fourche acquittée.
+2. **Lien coupé entre les deux nœuds seulement**, témoin joignable des deux : la version 2.1 ne réagit pas. Écritures bloquées pendant les 40 s de l'essai, jusqu'au retour du lien. La documentation de la branche principale décrit un réglage qui traite ce cas (`replication_stall_timeout`), absent de la 2.1.
+3. **Double panne** (témoin et réplique, puis primaire tué avant que l'état soit réconcilié) : aucune promotion, alors que la réplique était saine. Il faut un opérateur.
+4. Des noms d'hôtes sont exigés : un chemin de socket Unix est refusé. PostgreSQL doit donc écouter en TCP.
+5. En chiffrement propre : TLS 1.3, P-256 et `TLS_AES_256_GCM_SHA384` négociés, mais TLS 1.2 reste admis par défaut, et OpenSSL 3.0 ne connaît aucun groupe hybride post-quantique.
+
+**Relais TLS** (programme jetable en Python, qui tient la place d'un relais du produit) :
+
+- réplication de socket Unix à socket Unix : PostgreSQL sans aucun écouteur TCP, réplique synchrone, 0,9 à 1,1 ms par ajout au lieu de 0,4 à 0,5 ;
+- `pg_auto_failover` entier derrière le relais, PostgreSQL et témoin n'écoutant que sur `127.0.1.x` : bascule après partition en 22,7 s, ancien primaire arrêté à 14,6 s, aucune perte, `pg_rewind` réussi.
+
+**Ce que la machine n'a pas pu montrer** : vraie coupure de courant et perte de cache disque, latence entre deux sites, base volumineuse, tenue sur plusieurs jours, dérive d'horloge, temps d'activation d'un core réel, comportement des navigateurs et des agents pendant la bascule. Les temps ci-dessus sont ceux de quelques essais, pas des garanties.
+
+**`pg_auto_failover`, état du projet** : écrit en C, licence PostgreSQL (permissive), sans accès réseau autre que ses nœuds ; il lie `libpq`, donc OpenSSL. Version 2.2 empaquetée le [3 avril 2025](https://ftp.postgresql.org/pub/repos/apt/pool/main/p/pg-auto-failover/pg-auto-failover_2.2-4.pgdg%2B1.changelog), reconstruite depuis. Le wiki de PostgreSQL le classe parmi les extensions [abandonnées pour PostgreSQL 18](https://wiki.postgresql.org/wiki/PostgreSQL_18_Extension_Bugs) (« mainteneur absent »), ce que confirme une [réponse du 8 décembre 2026](https://www.postgresql.org/message-id/DD2FEFAC-8238-4EE7-82FC-37F948613A1D%40yesql.se) sur la liste du projet. Sa [documentation](https://pg-auto-failover.readthedocs.io/en/main/faq.html) évolue pourtant encore. Le dépôt amont n'était pas joignable depuis la machine d'essai : l'activité des derniers mois n'a pas été vérifiée à la source.
+
+## Décision
+
+### 1. Actif/passif, chaque core avec sa base
+
+Deux nœuds identiques portent chacun un core et un PostgreSQL. **Le core actif est celui dont le PostgreSQL local est primaire.** L'autre réplique la base et les enregistrements, et n'ouvre aucun écouteur aux clients ni aux agents.
+
+- `CFG-P014` et `CORE-E003` ne changent pas : le core joint toujours sa base par le socket local en `peer`. Seule la réplication passe d'une machine à l'autre.
+- **Deux cores actifs écartés** : il faudrait une base en réseau, partager entre cores les tunnels, relais, quotas et notifications, et la base resterait un point unique. Le gain (répartir la charge) ne répond à aucune exigence.
+- Un seul primaire donne un seul écrivain de la chaîne et une seule exécution de chaque tâche unique, sans verrou réparti.
+
+### 2. Réplication synchrone, et repli déclaré
+
+`synchronous_commit = on`, une réplique synchrone nommée des deux côtés, sommes de contrôle et `wal_log_hints` activés. Rien n'est acquitté (à un agent, un navigateur, un SIEM) avant le retour du `COMMIT` : ce qui est acquitté est sur deux disques.
+
+Quand la réplique manque, le primaire ne peut continuer que **seul**, et ce passage est toujours décidé et visible :
+
+- avec témoin, `pg_auto_failover` le décide (1 s dans l'essai) et retient que l'absente n'est plus promouvable ;
+- sans témoin, les écritures attendent, et l'exploitant lance `ostena core pair solo`. Un repli automatique serait dangereux : la réplique ne saurait pas qu'elle a pris du retard, et sa promotion perdrait des enregistrements acquittés.
+
+« Seul », la garantie du critère 4 est suspendue jusqu'au retour de la réplique : c'est affiché, alerté et écrit dans la chaîne.
+
+Le core n'annule jamais une requête en attente de réplication. L'emplacement de réplication est borné (`max_slot_wal_keep_size`), pour qu'une réplique absente ne remplisse pas le disque.
+
+### 3. Bascule : automatique avec un témoin, ou par une commande
+
+| | Avec témoin (**recommandé**) | Sans témoin |
+|---|---|---|
+| Machines à fournir | **trois** | deux |
+| Perte du nœud actif | bascule seule, 13 à 23 s dans l'essai, plus l'activation du core | `ostena core pair promote`, au rythme de l'exploitant |
+| Perte du nœud passif | l'actif continue seul | nouveaux accès et écritures arrêtés jusqu'à `ostena core pair solo` |
+| Critère 4 | tenu, après les PR 13 et 14 | **non tenu** : aucune astreinte n'agit de façon sûre en moins d'une minute |
+
+**Ce que le client doit fournir.** Le témoin est une troisième machine, petite (une instance PostgreSQL de quelques dizaines de Mio, sans donnée du bastion), dans un troisième domaine de panne : autre hôte physique, autre alimentation, et réseau propre si possible. Sur l'un des deux nœuds, il ne servirait à rien. Il ne peut pas être la machine du coffre-fort : le témoin se connecte aux nœuds pour les contrôler, et le coffre n'ouvre aucune connexion vers le bastion (ADR-0038). Ni un agent passerelle, moins protégé que le core.
+
+Deux machines seules ne peuvent pas distinguer « l'autre est morte » de « je suis coupée ». Toute bascule automatique à deux finit un jour en deux primaires. Le produit n'en propose pas.
+
+**`pg_auto_failover`, sous conditions.** C'est le seul candidat essayé qui respecte les règles du projet, et il n'a perdu ni dédoublé aucun enregistrement acquitté. Son suivi incertain est le principal risque de cet ADR :
+
+- il est limité à PostgreSQL 16, seule version livrée pour une paire ;
+- les réglages resserrés ci-dessus sont posés par le produit, contrôlés au démarrage et rejoués en CI ; l'ordre `wal_sender_timeout` < partition constatée < perte déclarée + démission laissée est vérifié ;
+- la version livrée est choisie en PR 12, après avoir rejoué ces essais sur la 2.2 et regardé l'activité amont à la source ;
+- **le core ne lui parle pas** : il ne lit que le rôle de son PostgreSQL local. Changer d'outil, ou revenir à la commande, ne touche pas au core ;
+- s'il n'est plus corrigé, la paire garde le mode sans témoin, et un nouvel ADR choisit la suite avant de quitter PostgreSQL 16.
+
+**Ce choix peut être revu**, par le mainteneur du projet ou si l'amont s'arrête. Pour que cela reste peu coûteux :
+
+- les deux modes sont livrés, et la PR 12b (rôle actif ou passif, mandat) est finie et essayée **sans témoin** avant que la PR 12d n'ajoute l'outil ;
+- tout ce qui connaît `pg_auto_failover` (réglages, installation, lecture de son état) tient dans la PR 12d et dans un seul module ; le core, le relais et les quatre barrières de la section 4 n'en dépendent pas ;
+- une paire avec témoin repasse au mode manuel par une commande documentée, sans refaire la base.
+
+Sans témoin, le critère 4 n'est plus tenu et doit être réécrit. Cela ne se décide pas en silence.
+
+**`ostena core pair promote`** (sans témoin) refuse si l'autre nœud répond encore, affiche l'heure du dernier état synchrone connu, puis exige de l'exploitant qu'il confirme par saisie que l'autre machine est **éteinte ou débranchée**, et qu'elle n'était pas passée « seule ». `ostena core pair rejoin` réintègre l'ancien nœud (`pg_rewind`, sinon copie complète). Aucun nœud ne redevient actif de lui-même après une panne.
+
+### 4. Isolement de l'ancien actif et chaîne sans fourche
+
+Quatre barrières successives. La première suffit contre une fourche acquittée tant que personne ne la lève à la main ; les suivantes couvrent ce cas et réduisent le temps où deux primaires coexistent :
+
+1. **Réplication synchrone** : un primaire isolé n'acquitte aucune écriture.
+2. **Arrêt du primaire isolé** par `pg_auto_failover`, avant la promotion, et refus de le relancer sans le témoin.
+3. **Barrière d'activation du core.** Avant tout écouteur et tout envoi, le core actif prend un verrou de session dans sa base (un seul core par base), refuse de continuer si la réplication synchrone n'est ni exigée ni levée par un mode « seul » déclaré, puis écrit `core.node_activated` (nœud, mandat, ligne de temps PostgreSQL, raison). Ce `COMMIT` n'aboutit que si tout ce qui le précède est répliqué : une écriture locale orpheline, visible après un redémarrage, ne peut donc être ni signée ni exportée.
+4. **Mandat** (`term`) : un numéro tiré de la séquence `push_version` dans la même transaction, envoyé dans `hello_ack`. L'agent garde le plus haut sur son disque, comme la version du jeu de clés, et refuse un core au mandat inférieur. Un ancien actif relancé à tort ne reprend aucun agent.
+
+Dès que le core perd son verrou, ou que son PostgreSQL s'arrête ou repasse en réplique, il ferme écouteurs et tunnels en moins d'une seconde, n'écrit rien de plus et redémarre en passif. Une écriture bloquée depuis 10 s ne ferme rien (le lien entre nœuds peut seul être en cause) : elle alerte et fait refuser les nouveaux accès.
+
+**Limite.** Un administrateur de la base qui lève la synchronisation sur un nœud isolé peut fabriquer une seconde branche. Elle se voit : deux têtes de même numéro, donc `AUD-E013` face à une tête externe ou au SIEM (`AUD-E026`).
+
+**Événements « au mieux »** : au plus 256 événements non acquittés peuvent disparaître avec la mémoire du nœud, sans décompte. `core.node_activated` porte `clean = false` après un arrêt non constaté, ce qui date la perte possible. En contrepartie, `access.session_closed` devient accordant, écrit dans la transaction qui clôt la session, **avant** l'accusé rendu à l'agent.
+
+### 5. Le lien entre nœuds : un relais d'Ostena
+
+PostgreSQL chiffre avec OpenSSL. La règle du projet interdit OpenSSL dans son propre code, pas dans PostgreSQL, déjà admis comme logiciel externe. Mais ce qui passe ici est toute la base du bastion, sur le réseau :
+
+| | TLS de PostgreSQL | Relais d'Ostena |
+|---|---|---|
+| Cryptographie | OpenSSL du système ; TLS 1.3 à imposer ; pas de groupe hybride en 3.0, donc un trafic capté aujourd'hui serait lisible par un calcul quantique futur | `ostena-crypto`, profil du tunnel : TLS 1.3, `SecP256r1MLKEM768`, AES-256-GCM |
+| Surface réseau de PostgreSQL | port 5432 ouvert entre machines | aucune |
+| Coût | rien à écrire | un composant à écrire et à tester ; environ 0,5 ms par écriture dans l'essai |
+
+**Le relais est retenu.** `ostena pair run`, unité `ostena-pair.service`, compte `ostena_pair`, distinct du core : il doit tourner quand le core est passif ou arrêté. TCP 8447, TLS 1.3 au profil du tunnel, certificat exigé des deux côtés. Chaque machine a un certificat de paire signé par la racine à la cérémonie, et n'accepte que les empreintes nommées dans `[pair]`. Un octet d'en-tête choisit une destination parmi une liste fixe (réplication, témoin, copie des enregistrements) : ce n'est pas un transfert de port générique, et ce décodeur a sa cible de fuzz.
+
+- **Sans témoin** : du socket Unix au socket Unix. PostgreSQL garde `listen_addresses = ''`. Le rôle `ostena_repl` n'a que `REPLICATION`, réservé en `peer` au compte `ostena_pair`.
+- **Avec témoin** : `pg_auto_failover` exige TCP. PostgreSQL écoute alors sur la **boucle locale seulement** (`127.0.1.x`), et le relais fait le reste. L'authentification locale y est SCRAM-SHA-256, mots de passe tirés à l'installation, lisibles par le seul compte `postgres`. **Écart à l'ADR-0011, à accepter** : SCRAM et TCP local pour les rôles de `pg_auto_failover` ; les rôles du core restent en `local … peer`, et `pg_hba.conf` leur refuse TCP. Le chiffrement de PostgreSQL est désactivé sur la boucle locale ; OpenSSL ne protège rien sur le réseau.
+
+### 6. Clés et certificats
+
+**Propres à chaque machine** : clé et certificat TLS du serveur (`core.tls_private_key`), clé et certificat de paire. Le certificat serveur porte le nom du nœud **et** le nom commun du portail ; `ostena ca server sign` accepte déjà plusieurs noms.
+
+**Identiques sur les deux nœuds** :
+
+| Clé | Si elle différait |
+|---|---|
+| CA émettrice | agents enrôlés par l'un inconnus de l'autre |
+| Grants (`grant_signing_key`) | chaque bascule activerait une autre clé et changerait le jeu poussé |
+| Têtes d'audit | l'auditeur aurait deux clés à suivre ; la chaîne le permet, sans rien y gagner |
+| CA SSH (utilisateurs, hôtes), CA des écouteurs RDP | certificats refusés après la bascule |
+| Clé maîtresse des enregistrements et précédentes | enregistrements illisibles |
+| TOTP, HMAC des commandes, pseudonymes SIEM | seconds facteurs refusés, empreintes et pseudonymes incomparables |
+| SAML, éditeur `.rdp`, secrets OIDC, LDAP et RADIUS, keytab du portail | fédération en échec |
+
+**Transport.** Un credential est chiffré pour sa machine : le fichier `.cred` ne se copie pas. Le nœud B crée une clé d'enveloppe hybride éphémère (`ostena core pair keys request`). Sur A, `keys export` enveloppe toutes les clés pour elle (`ostena_crypto::hybrid`, P-256 + ML-KEM-768), après comparaison de l'empreinte affichée des deux côtés. Sur B, `keys import` les rechiffre en credentials liés à son TPM et détruit la clé éphémère. Le fichier peut voyager par n'importe quel support, l'export est écrit dans la chaîne, et aucune clé ne passe par le relais ni par la base. Une rotation suit le même chemin : B d'abord, puis A.
+
+**Contrôle.** Le passif compare ses clés à celles de l'actif par leurs identifiants publics (`kid`, empreintes à clé d'une constante), et sa configuration par champ. Un écart alerte (`pair.mismatch`) avant la bascule, pas pendant.
+
+**Coût de sécurité accepté** : les secrets du core sont sur deux machines. Compromettre le passif vaut compromettre l'actif ; il se durcit et se surveille de même.
+
+**Versions poussées aux agents.** Jeu de clés, politique et confiance SSH viennent de la séquence `push_version`, répliquée. Une version n'est poussée qu'après son `COMMIT` : le nouvel actif n'en a jamais une inférieure. Au pire, la séquence saute en avant, ce que les agents acceptent. Un test le vérifie, tué entre l'activation d'une clé et la poussée.
+
+### 7. Adresses
+
+- **Agents** : `core_addresses`, une liste de 1 à 4 ; `core_address` reste admis seul. Même racine épinglée, nom vérifié pour chaque adresse. L'agent essaie d'abord la dernière qui a répondu, puis les autres en parallèle après 1 s. Le passif n'écoute pas : le refus est immédiat ; une machine morte coûte le délai. L'enrôlement suit la même liste.
+- **`ostena login`** : même liste dans son `config.toml`, essayée dans l'ordre. Un refus d'authentification n'est jamais rejoué sur l'autre nœud.
+- **Portail** : **un seul nom** pour les deux nœuds, exigé par le cookie, WebAuthn, OIDC, SAML et Kerberos. Trois façons de l'amener à l'actif, au choix du client : une adresse virtuelle ou un répartiteur de niveau 4 qui interroge `/api/v1/health` (recommandé), ou deux adresses dans le DNS. Le répartiteur ne termine pas TLS. Avec le DNS seul, un nœud mort sans refus de connexion fait attendre le navigateur ; ce délai est à mesurer en PR 14. Le produit ne fournit pas d'adresse virtuelle.
+- **Portes natives** (SSH, RDP, VNC, RD Gateway) : sur les agents, inchangées.
+
+### 8. Enregistrements : deux copies, puis des segments (PR 13)
+
+**Deux copies avant l'accusé.** L'actif écrit le morceau chiffré, l'envoie au passif par le relais, et n'accuse à l'agent que ce que les deux ont écrit. L'accusé ne retarde aucun affichage : il libère seulement le tampon de l'agent. « Seul », l'accusé redevient local. Le passif rattrape ensuite les fichiers scellés manquants, vérifiés par leur SHA-256. Il applique lui-même les purges qu'il lit dans sa réplique, et les deux retraits sont constatés avant `removed_at`.
+
+**Segments.** Un fichier scellé n'est jamais rouvert, et une clé de données ne sert qu'à un fichier (ADR-0035). Le nouvel actif scelle donc le segment 1 tel qu'il l'a (raison « poursuivi », prochain code `REC` libre), puis ouvre `<session>.2` avec sa propre clé.
+
+- L'agent demande une reprise ; le core répond par l'offset que porte la copie, toujours au moins égal à ce qui a été accusé. Les sorties non accusées sont renvoyées : ni trou, ni doublon.
+- La copie porte, avec chaque morceau, l'état de reprise borné de l'écrivain (offset, dernier temps, compteurs, fin de séquence UTF-8), chiffré comme lui.
+- Le **clair** des segments mis bout à bout est l'enregistrement canonique : un seul lecteur, aucun nouveau format de contenu.
+- `transcript.sealed` gagne `segment` et `final`. Le vérificateur accepte plusieurs sceaux pour une session si les numéros se suivent et que le dernier est final (`AUD-E020` et `AUD-E019` sont précisés).
+- À l'activation, le core **ne scelle plus aussitôt** les transcripts laissés ouverts : il attend leur reprise pendant la grâce plus 30 s.
+
+**Grâce.** Bascule de base (13 à 23 s mesurées), activation du core (objectif 5 s), reconnexion de l'agent (4 s au plus) : environ 32 s, dans les 60 s par défaut. Une paire conseille 120 s. Trois changements sont nécessaires pour qu'elle serve :
+
+- **RDP et VNC natifs reçoivent la grâce**, qu'ils n'ont pas aujourd'hui ;
+- pendant la coupure, un tampon plein **fige** la session (contre-pression) au lieu de la couper. À 10 Mbit/s, 1 Mio est plein en moins d'une seconde. L'image s'arrête, puis reprend ; au-delà de la grâce, la coupure reste la règle. Rien n'est montré sans être gardé ;
+- le tampon des sessions graphiques est relevé, borné par agent, valeur fixée par mesure.
+
+### 9. Sessions du portail (PR 14)
+
+La session de connexion survit déjà : cookie et `web_session` sont en base. C'est la session d'accès qui meurt avec sa WebSocket. L'agent la garde désormais **détachée**, liaison vers la cible ouverte, pendant la même grâce.
+
+1. À l'ouverture, le navigateur reçoit un **ticket de reprise** de 256 bits, dont la base garde le SHA-256. Usage unique, remplacé à chaque reprise. Il suit les règles du grant : jamais dans l'URL, `Origin` vérifiée.
+2. WebSocket perdue, la page reste en place, affiche « reconnexion » et retente. Le nouvel actif vérifie cookie, source, ticket et session ouverte, décide de nouveau par le PDP, écrit `gateway.resumed` (accordant) et demande à l'agent de rattacher la session. Aucun nouveau grant.
+3. Navigateur et agent échangent `Resume` (ADR-0006) et renvoient ce que l'autre n'a pas reçu. Le décodeur graphique du navigateur n'a pas été détruit : une suite exacte suffit, sans rafraîchir l'écran. L'agent garde au plus une fenêtre de trames non acquittées, et la cible attend au-delà. Les frappes non acquittées sont renvoyées une fois, dans l'ordre, jamais en double.
+4. Recharger la page perd le ticket et la session : limite acceptée.
+
+**Applications web** : l'empreinte du cookie d'application passe en base ; cookies et connexions vers la cible sont déjà chez l'agent. Une requête en cours échoue et se relance.
+
+Ordre : terminal SSH, puis RDP et VNC, puis applications web, une PR chacun. L'essai commence dès la fin de la PR 12, comme le prévoit le plan. S'il échoue, le critère 4 vaut pour les accès natifs, et l'écart est écrit dans le dossier.
+
+### 10. Mise à jour d'une paire (PR 22)
+
+Réplication physique : même version majeure de PostgreSQL et **même version du système** (un ordre de tri différent dans la glibc corrompt les index de texte). Ordre :
+
+1. bundle vérifié et installé sur le **passif**, PostgreSQL compris ;
+2. bascule volontaire : l'actif vide ses files, écrit `core.stopped`, signe une tête, puis cède ;
+3. sur le nouvel actif, `ostena core migrate`, puis activation. Une bascule vers un schéma en retard refuse d'activer (`CORE-E005`) ;
+4. même mise à jour sur l'autre nœud, qui revient en passif.
+
+La bascule automatique est suspendue pendant l'opération. La migration compte dans la grâce : une migration longue est annoncée dans les notes de version. Retour arrière par `--revert-to`, tant que le second nœud n'est pas mis à jour. Un core plus récent n'envoie à un agent plus ancien que les messages de sa version : aujourd'hui, un type inconnu ferme le tunnel (`TUN-E010`), ce qui couperait tout à la première mise à jour.
+
+### 11. Surveillance
+
+- `GET /api/v1/health` : 200 sur l'actif prêt, 503 s'il est bloqué, connexion refusée sur le passif. Aucun détail sans authentification.
+- `ostena core pair status [--json]` sur chaque nœud : rôle, mandat, état synchrone, retard de la réplique et des enregistrements, témoin, écarts de clés et de configuration, échéance des certificats. Code de sortie non nul si une panne de plus ne serait pas couverte.
+- Chaîne et SIEM : `core.node_activated`, `core.pair_solo`, `core.pair_restored`, `core.pair_keys_exported`. Journal : `pair.link_lost`, `pair.replication_stalled` (10 s), `pair.mismatch`, `pair.witness_lost`.
+- La perte du **témoin** n'interrompt rien, donc ne se remarque pas : elle alerte comme une panne.
+
+### 12. Nœud seul
+
+Sans section `[pair]`, rien ne change : ni relais, ni second compte, ni écouteur, ni port. Restent l'activation (verrou et `core.node_activated`, sans réplique exigée) et la correction de `access.session_closed`. Un nœud seul devient une paire sans réinstallation : second nœud, cérémonie des certificats, transfert des clés, copie de base en ligne.
+
+## Travail par PR
+
+| PR | Contenu |
+|---|---|
+| **12a** | crate du relais, `[pair]`, certificats de paire, `ostena core pair init, status, solo, promote, rejoin`, transfert des clés |
+| **12b** | rôle actif ou passif du core, barrière d'activation, mandat, arrêt à la perte du rôle, `access.session_closed` accordant |
+| **12c** | listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages |
+| **12d** | témoin : version choisie, paquet, réglages contrôlés ; laboratoire à trois nœuds ; essais de partition en CI |
+| **13a** | copie des enregistrements avant l'accusé, rattrapage, purge sur les deux nœuds |
+| **13b** | segments, reprise par l'autre core, vérificateur, rejeu ; amendement de l'ADR-0016 |
+| **13c** | grâce et contre-pression pour RDP et VNC natifs |
+| **14a, b, c** | reprise du terminal, des bureaux, des applications web |
+| **22** | mise à jour ordonnée d'une paire, retour arrière, en plus du manifeste signé |
+
+Sans la PR 13, une bascule coupe encore toutes les sessions : la PR 12 seule ne tient que « aucun enregistrement acquitté perdu » et « une seule chaîne ».
+
+## Essais exigés
+
+Avec de vrais processus, trois machines virtuelles ou espaces de noms, et un écrivain qui note ce qui lui est acquitté. Après chaque essai : zéro acquitté absent, zéro seq en double, `ostena core audit verify` sans erreur, têtes reçues par le SIEM de test cohérentes.
+
+1. `kill -9` de l'actif, puis coupure de sa machine, sous charge ; répété, avec le temps maximal retenu comme seuil.
+2. Partition : actif isolé de tous ; actif joignable des seuls agents ; lien entre nœuds coupé seul ; témoin isolé. L'ancien PostgreSQL doit s'arrêter **avant** la première écriture du nouveau.
+3. Ancien actif relancé isolé, puis relancé avec la synchronisation levée à la main : aucun agent repris, aucune tête exportée.
+4. Double panne : témoin puis passif, témoin puis actif. L'écriture s'arrête plutôt que de se dédoubler.
+5. Core tué entre chaque écriture et son accusé : bilan, sceau, activation de clé, ouverture de session.
+6. Session SSH, RDP et VNC native, puis portail, pendant la bascule : même session, enregistrement continu, comparé octet à octet à ce que la cible a envoyé.
+7. Témoin et relais sans réseau extérieur ; captures réseau : aucun octet de PostgreSQL en clair, aucun port PostgreSQL hors de la boucle locale.
+8. Nœud seul : suites, empreinte et bancs inchangés.
+
+## Conséquences
+
+- La perte d'un nœud ne perd plus d'enregistrement acquitté. Les sessions natives la traversent après la PR 13, le portail après la PR 14. Pendant 20 à 35 s, aucune nouvelle session ne s'ouvre et une session peut se figer.
+- **Le client fournit trois machines pour une bascule automatique.** Avec deux, il gagne une copie à jour et une reprise par une commande, pas la continuité. Une paire sans témoin est même moins disponible qu'un nœud seul pour les nouveaux accès, puisque la perte de l'un ou de l'autre demande un opérateur : le guide le dit d'emblée.
+- Chaque écriture attend un aller-retour entre nœuds. La chaîne n'ayant qu'un écrivain, son débit suit cette latence : la paire est prévue pour un même site ou des sites proches (objectif sous 2 ms). Le chemin des sessions n'est pas touché.
+- Le produit dépend, pour la bascule automatique, d'un outil au suivi incertain, lié à PostgreSQL 16. La dépendance est isolée et réversible, pas supprimée.
+- Un relais et un compte de plus par nœud, le port 8447 entre nœuds et témoin, un nouveau passage à la cérémonie.
+- La destruction d'une clé d'enregistrement (ADR-0035) atteint la réplique comme toute écriture. L'ancienne valeur peut subsister dans les journaux WAL jusqu'à leur recyclage, et sur un nœud hors service : son disque se détruit ou se réintègre.
+- **Non couvert** : panne des deux nœuds (sauvegarde, PR 21), corruption logique répliquée aussitôt, plus de deux nœuds, bascule entre sites éloignés, coffre-fort en paire, perte d'un agent passerelle. Une erreur d'administration en base se réplique : la paire ne remplace pas une sauvegarde.

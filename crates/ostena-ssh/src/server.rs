@@ -101,6 +101,8 @@ use ostena_recorder::{EndReason, Exit, NoteKind};
 pub const MAX_COMMAND: usize = 32 * 1024;
 /// Longest terminal type.
 const MAX_TERM: usize = 64;
+/// Recorded type of a terminal requested without one.
+const NO_TERM: &str = "dumb";
 /// Largest terminal, in characters.
 const MAX_CELLS: u32 = 10_000;
 /// Largest terminal, in pixels.
@@ -1787,8 +1789,8 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
         modes: &[(Pty, u32)],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
-        let bounded = !term.is_empty()
-            && term.len() <= MAX_TERM
+        // Empty when the client has no `TERM`: relayed as it is.
+        let bounded = term.len() <= MAX_TERM
             && term.bytes().all(|b| b.is_ascii_graphic())
             && col_width <= MAX_CELLS
             && row_height <= MAX_CELLS
@@ -1808,8 +1810,9 @@ impl<A: Authorizer> russh::server::Handler for Handler<A> {
         {
             return session.channel_failure(channel);
         }
+        // A recorded terminal has a type (it tells a terminal from none).
         self.terminal = Some(Terminal {
-            term: term.to_owned(),
+            term: if term.is_empty() { NO_TERM } else { term }.to_owned(),
             cols: col_width,
             rows: row_height,
         });

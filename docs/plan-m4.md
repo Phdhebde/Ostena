@@ -58,7 +58,7 @@ Celles de M3, avec ce que M3 a appris :
 | 2 | `hybrid-crypto` | L12 | Dans `ostena-crypto` : enveloppe hybride P-256 + ML-KEM-768 vers AES-256-GCM, double signature ECDSA P-256 + ML-DSA-65, identifiant de suite sur chaque objet ; vecteurs de test, cibles de fuzz, mesure d'empreinte. | 0009 (amendement) | — | en revue ; empreinte à mesurer quand le coffre liera le code (PR 7) |
 | 3 | `multi-approval` | L11 | Règle demandant une ou deux approbations par des personnes différentes, jamais le demandeur ; numéro de ticket exigible, au format vérifié ; demandes portant aussi sur les fonctions des bureaux RDP et VNC ; écrans du portail. | 0039 | — | en revue |
 | 4 | `policy-history` | L11 | Historique des droits et commande « qui avait le droit à cet instant ? », comparée en test à une reconstitution depuis l'audit. | 0040 | — | en revue |
-| 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | à faire |
+| 5 | `ha-adr` | L15 | Essai des deux bascules de PostgreSQL, isolement de l'ancien primaire, adresse des nœuds, clés partagées par les deux cores ; ADR. | 0041 | — | en revue |
 | 6 | `rds-redirection` | L13 | Décodage de la PDU de redirection et de l'information de répartition ; nouvelle connexion vers l'hôte désigné, refusé s'il sort du périmètre ou n'est pas un membre déclaré de la ferme. | 0042 | — | en revue (driver seul) |
 | 6b | `rds-farm-inventory` | L13 | Ferme et membres dans l'inventaire du core, message du tunnel, commandes ; hôte final dans l'audit (ADR-0042, section 7). | 0042 | 3, 6 | à faire |
 
@@ -66,15 +66,20 @@ Celles de M3, avec ce que M3 a appris :
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 7a | `vault-core` | L12 | Crate `ostena-vault` et rôle du binaire : base PostgreSQL propre, initialisation et descellement, clés maîtresses et leur rotation, fiches de secrets chiffrées avant écriture, commandes `ostena vault`. Production refusée (`VLT-E024`) jusqu'à la PR 7b. Descellement par TPM pas encore là. | 0038 | 1, 2 | en revue |
-| 7b | `vault-journal` | L12 | Journal scellé propre au coffre, vérifiable hors ligne ; levée du refus du mode production. | 0038 | 7a | à faire |
+| 7a | `vault-core` | L12 | Crate `ostena-vault` et rôle du binaire : base PostgreSQL propre, initialisation et descellement, clés maîtresses et leur rotation, fiches de secrets chiffrées avant écriture, commandes `ostena vault`. Production refusée jusqu'à la PR 7b. Descellement par TPM pas encore là. | 0038 | 1, 2 | en revue |
+| 7b | `vault-journal` | L12 | Journal scellé propre au coffre (chaîne, clé de signature sous la clé maîtresse, actes accordants et protecteurs), exporté par `ostena vault audit export` et vérifié hors ligne par `ostena audit verify` ; refus du mode production levé. | 0038 | 7a | en revue |
 | 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | à faire |
 | 9 | `vault-release` | L12 | Libération pour une session (RDP, VNC, applications web) sur présentation du grant ; effacement après l'authentification ; les quatre refus du critère 1 ; rapprochement des deux journaux. | 0038 | 8 | à faire |
 | 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | à faire |
 | 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | à faire |
-| 12 | `core-two-nodes` | L15 | Deux cores, liste d'adresses et bascule côté agent, tâches uniques (têtes d'audit, purges, export SIEM) tenues par un seul nœud à la fois. | 0041 | 5 | à faire |
-| 13 | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement) | 12 | à faire |
-| 14 | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur sans nouvelle ouverture. | 0041 | 12, 13 | à faire |
+| 12a | `pair-relay` | L15 | Relais de réplication entre les deux nœuds, section `[pair]`, certificats de paire, commandes `ostena core pair`, transfert des clés. | 0041 | 5 | à faire |
+| 12b | `core-two-nodes` | L15 | Core actif ou passif, barrière d'activation, mandat, arrêt à la perte du rôle. Fini et essayé sans témoin. | 0041 | 12a | à faire |
+| 12c | `agent-addresses` | L15 | Listes d'adresses de l'agent et d'`ostena login`, mandat gardé par l'agent, versions des messages du tunnel. | 0041 | 12b | à faire |
+| 12d | `pair-witness` | L15 | Bascule automatique par un témoin, isolée dans un seul module et remplaçable ; laboratoire à trois nœuds, partitions réseau en CI. | 0041 | 12b | à faire |
+| 13a | `recording-copies` | L15 | Enregistrements copiés sur les deux nœuds avant l'accusé ; rattrapage et purge des deux côtés. | 0041 | 12b | à faire |
+| 13b | `recording-handover` | L15 | Enregistrement repris par l'autre core en un nouveau segment, chaque segment scellé, rejeu et `ostena audit verify` sur l'ensemble. | 0016 (amendement) | 13a | à faire |
+| 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | à faire |
+| 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | à faire |
 | 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | à faire |
 | 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | à faire |
 | 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | à faire |
@@ -108,11 +113,11 @@ Une file par sujet, trois files actives au plus. La file RDS est la plus courte 
 
 ## Laboratoire
 
-S'y ajoutent une machine pour le coffre, un second nœud core, un témoin si l'ADR-0041 le retient, et une ferme RDS (Broker, deux hôtes, serveur de licences) sur Windows Server 2022 en évaluation. La ferme ne tient pas forcément avec le reste sur un exécuteur de la CI : elle aura alors son propre job, à la demande. Les règles du pare-feu du laboratoire prouvent que le coffre n'appelle jamais le bastion.
+S'y ajoutent une machine pour le coffre, un second nœud core, un témoin (ADR-0041), et une ferme RDS (Broker, deux hôtes, serveur de licences) sur Windows Server 2022 en évaluation. La ferme ne tient pas forcément avec le reste sur un exécuteur de la CI : elle aura alors son propre job, à la demande. Les règles du pare-feu du laboratoire prouvent que le coffre n'appelle jamais le bastion.
 
 ## Repris de M3 hors découpage
 
-`ssh -tt` sans variable `TERM` est refusé (`SSH-E017`) : à corriger dans la première PR qui touche `ostena-ssh`. Les exigences encore partielles de M3 sont listées dans son [dossier](demo-m3.md) ; la PR 25 repart de cette liste.
+`ssh -tt` sans variable `TERM`, refusé en M3 (`SSH-E017`), est accepté : le type de terminal vide est relayé tel quel et enregistré comme `dumb`. Les exigences encore partielles de M3 sont listées dans son [dossier](demo-m3.md) ; la PR 25 repart de cette liste.
 
 ## Reporté après M4
 
@@ -131,6 +136,7 @@ S'y ajoutent une machine pour le coffre, un second nœud core, un témoin si l'A
 |---|---|
 | Sessions du portail coupées à la perte d'un core (PR 14 plus difficile que prévu) | Essai dès la fin de la PR 12. Sinon, le critère 4 est tenu pour les accès natifs seulement, l'écart est écrit dans le dossier et présenté au mainteneur, pas masqué |
 | Deux primaires PostgreSQL après une coupure réseau, donc deux chaînes d'audit | Isolement de l'ancien primaire exigé par l'ADR-0041 ; essai de partition réseau en CI ; en cas de doute, le nœud s'arrête |
+| Avenir incertain de `pg_auto_failover`, et troisième machine à fournir par l'exploitant | Outil isolé dans la PR 12d et remplaçable ; mode manuel à deux machines livré dans tous les cas (ADR-0041, section 3). Choix révisable |
 | Assemblages cryptographiques propres au projet (enveloppe hybride) | Construction publiée, vecteurs de test, fuzzing, revue dans la PR 24, puis audit externe avant la v1.0 |
 | Rotation interrompue : mot de passe changé sur la cible, pas dans le coffre | Nouveau secret écrit avant le changement, ancien gardé jusqu'à la vérification ; pannes injectées en test |
 | Empreinte du binaire unique | Mesurée à chaque PR du coffre ; le coffre n'est jamais chargé par un agent |

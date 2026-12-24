@@ -11,6 +11,7 @@
 use std::time::Duration;
 
 use ostena_common::secret::{SecretBytes, SecretString};
+use ostena_vault::journal::Actor;
 use ostena_vault::sheet::{Destination, Kind, Scope, Settings};
 use ostena_vault::vault::{Options, Outcome, Purpose, Vault};
 use ostena_vault::{Id, VaultError};
@@ -34,17 +35,31 @@ pub fn typed(shares: &[SecretString]) -> Vec<String> {
         .collect()
 }
 
+/// Who acts in the tests.
+pub const ROOT: Actor = Actor::Admin(0);
+
+/// A service started on the database.
 pub async fn vault(db: &TestDb) -> Vault {
-    Vault::new(db.pool().await, Options::default())
+    with_options(db, Options::default()).await
+}
+
+pub async fn with_options(db: &TestDb, options: Options) -> Vault {
+    let vault = Vault::new(db.pool().await, options);
+    vault.start().await.unwrap();
+    vault
 }
 
 /// A vault with a short life of its incomplete entries.
 pub async fn impatient(db: &TestDb, share_ttl: Duration) -> Vault {
-    Vault::new(db.pool().await, Options { share_ttl })
+    let options = Options {
+        share_ttl,
+        ..Options::default()
+    };
+    with_options(db, options).await
 }
 
 pub async fn init(vault: &Vault) -> Vec<String> {
-    let (_, shares) = vault.init(5, 3, false).await.unwrap();
+    let (_, shares) = vault.init(ROOT, 5, 3, false).await.unwrap();
     typed(&shares)
 }
 
@@ -56,7 +71,7 @@ pub async fn give(
 ) -> Result<Outcome, VaultError> {
     let mut last = Err(VaultError::Share("aucune"));
     for (i, share) in shares.iter().enumerate() {
-        last = vault.submit(purpose, &secret(share)).await;
+        last = vault.submit(ROOT, purpose, &secret(share)).await;
         if i + 1 < shares.len() {
             assert!(
                 matches!(last, Ok(Outcome::Waiting { given, .. }) if given == i + 1),

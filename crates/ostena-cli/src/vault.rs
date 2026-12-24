@@ -17,8 +17,10 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use ostena_common::config::{self, LoggingConfig, Mode, VaultConfig, VaultDatabaseConfig};
 use ostena_common::secret::{SecretBytes, SecretString};
+use ostena_platform::private_file::{self, Reader};
 use ostena_vault::control::{self, Answer, Request};
 use ostena_vault::db::{self, Role};
+use ostena_vault::journal::export::{ExportStart, Item, JournalStatus, Writer};
 use ostena_vault::secrets::{Checked, Details, Summary};
 use ostena_vault::sheet::{Destination, Identity, Kind, Scope, Settings};
 use ostena_vault::vault::{Purpose, Status};
@@ -106,6 +108,42 @@ pub(crate) enum VaultCommand {
     Secret {
         #[command(subcommand)]
         command: SecretCommand,
+    },
+    /// The sealed journal of the vault: export, last head, public key,
+    /// break acknowledgement.
+    Audit {
+        #[command(subcommand)]
+        command: AuditCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+pub(crate) enum AuditCommand {
+    /// Export the journal (records and signed heads) to a file, for
+    /// `ostena audit verify` on another workstation.
+    Export {
+        /// File to create (mode 0600, never overwritten).
+        #[arg(long)]
+        out: PathBuf,
+        /// Export only what follows this head (partial export anchored on it).
+        #[arg(long)]
+        from_head: Option<u64>,
+        #[command(flatten)]
+        config: ConfigArg,
+    },
+    /// Print the last signed head, in text form, to keep outside the vault.
+    Head(ConfigArg),
+    /// Print the public key that signs the heads, a key file for `ostena
+    /// audit verify --key`. To note once, at the ceremony.
+    PublicKey(ConfigArg),
+    /// Record that an administrator acknowledged a break of the journal from
+    /// record `--seq`, so that the vault grants and signs again.
+    AcknowledgeBreak {
+        /// First record of the break.
+        #[arg(long)]
+        seq: u64,
+        #[command(flatten)]
+        config: ConfigArg,
     },
 }
 
@@ -248,6 +286,7 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
         },
         VaultCommand::RotateKey(input) => share(&input, Purpose::RotateKey {}),
         VaultCommand::Secret { command } => secret(command),
+        VaultCommand::Audit { command } => audit(command),
     };
     match done {
         Ok(()) => ExitCode::SUCCESS,
@@ -608,6 +647,90 @@ fn secret(command: SecretCommand) -> Result<(), String> {
                 checked.altered,
                 first.join(", ")
             ))
+        }
+    }
+}
+
+fn audit(command: AuditCommand) -> Result<(), String> {
+    let journal = |config: &ConfigArg| -> Result<JournalStatus, String> {
+        decode(send(config, &Request::JournalStatus {})?)
+    };
+    match command {
+        AuditCommand::Export {
+            out,
+            from_head,
+            config,
+        } => export(&config, &out, from_head),
+        AuditCommand::Head(config) => say(&journal(&config)?
+            .head
+            .ok_or("aucune tête signée : le coffre n'a jamais été ouvert")?),
+        AuditCommand::PublicKey(config) => {
+            let key = journal(&config)?
+                .public_key
+                .ok_or("pas encore de clé de signature : elle est créée à la première ouverture")?;
+            say(key.trim_end())
+        }
+        AuditCommand::AcknowledgeBreak { seq, config } => {
+            let answer = send(&config, &Request::JournalAcknowledge { first_seq: seq })?;
+            let signed = answer
+                .value
+                .get("signed")
+                .and_then(serde_json::Value::as_bool);
+            say(&format!(
+                "rupture à partir de l'enregistrement n° {seq} reconnue{}",
+                if signed == Some(true) {
+                    " ; signature reprise"
+                } else {
+                    " ; aucune tête signée pour l'instant : elle le sera à l'ouverture, si la \
+                     rupture ne commence pas plus tôt"
+                }
+            ))
+        }
+    }
+}
+
+/// `ostena vault audit export`: a new file, mode 0600; nothing is left of
+/// an export that failed.
+fn export(config: &ConfigArg, out: &Path, from_head: Option<u64>) -> Result<(), String> {
+    let failed = |e: &dyn std::fmt::Display| format!("{} : {e}", out.display());
+    if out.exists() {
+        return Err(failed(&"existe déjà : jamais écrasé"));
+    }
+    let file = private_file::create_new(out, Reader::CurrentProcess).map_err(|e| failed(&e))?;
+    let written = (|| {
+        let start: ExportStart = decode(send(config, &Request::JournalExport { from_head })?)?;
+        let mut writer = Writer::new(io::BufWriter::new(file), &start).map_err(|e| failed(&e))?;
+        let (mut after, through) = (start.after, start.through);
+        loop {
+            let page: Vec<Item> = decode(send(config, &Request::JournalPage { after, through })?)?;
+            let Some(last) = page.last() else { break };
+            if last.at <= after {
+                return Err("réponse du service incohérente : page déjà reçue".into());
+            }
+            after = last.at;
+            writer.page(&page).map_err(|e| failed(&e))?;
+        }
+        writer
+            .finish()
+            .map_err(|e| failed(&e))?
+            .into_inner()
+            .map_err(|e| failed(&e))?
+            .sync_all()
+            .map_err(|e| failed(&e))?;
+        Ok(start)
+    })();
+    match written {
+        Ok(start) => say(&format!(
+            "{}\tchaîne {}\tenregistrements n° {} à {}\tdernière tête n° {}",
+            out.display(),
+            start.chain,
+            start.first_seq,
+            start.through.seq,
+            start.through.head
+        )),
+        Err(e) => {
+            let _ = std::fs::remove_file(out);
+            Err(e)
         }
     }
 }

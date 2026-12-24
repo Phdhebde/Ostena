@@ -7,7 +7,7 @@ use crate::record::{ActorKind, Digest, Field, Outcome, Record, Value, ZERO_DIGES
 
 macro_rules! event_kinds {
     ($($(#[$doc:meta])* $variant:ident => $name:literal,)+) => {
-        /// Every event the core writes to the audit chain. The decoder accepts
+        /// Every event the core, or the vault, writes to its audit chain. The decoder accepts
         /// any well-formed name (an older verifier reads newer chains); the
         /// writer only emits these.
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -363,6 +363,48 @@ event_kinds! {
     /// closing head, heads deleted, SHA-256 of the export, retention.
     /// Granting, in the transaction of the deletion.
     AuditEpochRetired => "audit.epoch_retired",
+    /// The vault started, sealed (ADR-0038, section 9). Every `vault.…`
+    /// event is written to the chain of the vault, never to the core's; the
+    /// actor `core` of its records is the vault itself (`vault`). Granting.
+    VaultStarted => "vault.started",
+    /// The vault stopped, its keys erased. Protective.
+    VaultStopped => "vault.stopped",
+    /// The keys of the vault were created, or created again before its
+    /// first unsealing (`restart`): sharing, never a share. Granting.
+    VaultInitialised => "vault.initialised",
+    /// A custodian gave a share for `purpose`; more are needed. Protective.
+    VaultShareGiven => "vault.share_given",
+    /// A share was refused, or the shares given opened nothing (code).
+    /// Protective.
+    VaultShareRefused => "vault.share_refused",
+    /// The shares given so far were erased: by an administrator, or after
+    /// their time (`reason`). Protective.
+    VaultEntryErased => "vault.entry_erased",
+    /// A quorum of shares opened the vault. Granting.
+    VaultUnsealed => "vault.unsealed",
+    /// The keys were erased from memory. Protective.
+    VaultSealed => "vault.sealed",
+    /// New shares were made, the former ones still valid. Granting.
+    VaultRekeyStarted => "vault.rekey_started",
+    /// The new shares replaced the former ones. Granting.
+    VaultRekeyConfirmed => "vault.rekey_confirmed",
+    /// The new shares were given up. Protective.
+    VaultRekeyCancelled => "vault.rekey_cancelled",
+    /// A new master key is in use (`kid`). Granting.
+    VaultMasterRotated => "vault.master_rotated",
+    /// A former master key that protects nothing any more was destroyed
+    /// (`kid`). Granting: it is kept until this can be written.
+    VaultMasterDestroyed => "vault.master_destroyed",
+    /// A sheet and its first version were created: account, SHA-256 of the
+    /// sheet. Granting.
+    VaultSheetCreated => "vault.sheet_created",
+    /// A version was added to a sheet and put into use. Granting.
+    VaultVersionAdded => "vault.version_added",
+    /// A sheet was disabled for good. Protective.
+    VaultSheetDisabled => "vault.sheet_disabled",
+    /// Every version of every sheet was opened and checked: counts.
+    /// Granting: the result is not given without it.
+    VaultChecked => "vault.checked",
 }
 
 /// Field names of the documented events. None contains a fragment that the
@@ -725,6 +767,32 @@ pub mod field {
     /// Rows of the history of the rights deleted by the retention.
     pub const PURGED_HISTORY: &str = "purged_history";
 
+    /// Identifier of a vault (ADR-0038).
+    pub const VAULT_ID: &str = "vault_id";
+    /// A sheet of the vault, its identifier.
+    pub const SHEET_ID: &str = "sheet_id";
+    /// Number of the version of a sheet in use.
+    pub const SHEET_VERSION: &str = "sheet_version";
+    /// What the custodians give their shares for (`unseal`, `rekey`,
+    /// `rekey-confirm`, `rotate`).
+    pub const PURPOSE: &str = "purpose";
+    /// Shares given so far (their number, never a share).
+    pub const SHARES_GIVEN: &str = "shares_given";
+    /// Shares made.
+    pub const SHARES: &str = "shares";
+    /// Shares needed.
+    pub const THRESHOLD: &str = "threshold";
+    /// Whether the vault was initialised again before its first unsealing.
+    pub const RESTART: &str = "restart";
+    /// Whether the vault was open.
+    pub const WAS_OPEN: &str = "was_open";
+    /// Sheets checked.
+    pub const SHEETS: &str = "sheets";
+    /// Versions opened by a check.
+    pub const VERSIONS: &str = "versions";
+    /// Sheets found altered by a check.
+    pub const ALTERED: &str = "altered";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
         HEAD_HASH,
@@ -880,6 +948,18 @@ pub mod field {
         RESULTS,
         SSH_HOST_SHA256,
         PURGED_HISTORY,
+        VAULT_ID,
+        SHEET_ID,
+        SHEET_VERSION,
+        PURPOSE,
+        SHARES_GIVEN,
+        SHARES,
+        THRESHOLD,
+        RESTART,
+        WAS_OPEN,
+        SHEETS,
+        VERSIONS,
+        ALTERED,
     ];
 }
 
@@ -1049,7 +1129,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 121);
+        assert_eq!(names.len(), 138);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
