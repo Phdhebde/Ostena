@@ -13,6 +13,7 @@
     requestAccess,
     reviews,
     sessionEnded,
+    vault,
   } from "./api";
   import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
   import AccountView from "./AccountView.svelte";
@@ -27,6 +28,7 @@
   import HomeView from "./HomeView.svelte";
   import Icon from "./Icon.svelte";
   import { noticeGate } from "./native-notice";
+  import PasswordsView from "./PasswordsView.svelte";
   import Passage from "./Passage.svelte";
   import RequestForm from "./RequestForm.svelte";
   import RequestsView from "./RequestsView.svelte";
@@ -36,6 +38,8 @@
   import SessionView from "./SessionView.svelte";
   import type { Ending } from "./SessionView.svelte";
   import SessionsView from "./SessionsView.svelte";
+  import VaultView from "./VaultView.svelte";
+  import { openOnes } from "./checkouts";
   import { toReview } from "./emergencies";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
@@ -50,6 +54,7 @@
     "approvals",
     "reviews",
     "emergencies",
+    "passwords",
     "sessions",
     "audit",
     "account",
@@ -58,6 +63,7 @@
     "groups",
     "campaigns",
     "suspended",
+    "vault",
   ] as const;
   type View = (typeof VIEWS)[number];
   /** Addresses of the portal before ADR-0037, kept for the bookmarks. */
@@ -86,6 +92,7 @@
       case "groups":
       case "campaigns":
       case "suspended":
+      case "vault":
         return has("admin");
       case "approvals":
       case "reviews":
@@ -102,6 +109,10 @@
   let reviewing = $state(0);
   /** The emergency accesses of the others still to review. */
   let urgent = $state(0);
+  /** The passwords of the vault can be shown on this core, and the requests
+   *  of the others that wait for the user (ADR-0038, section 13). */
+  let passwords = $state(false);
+  let asked = $state(0);
   // A review is an occasion, not a habit: its entry comes with one.
   let nav = $derived<View[]>([
     "home",
@@ -110,8 +121,9 @@
     ...(has("policy") ? (["approvals"] as const) : []),
     ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
     ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
+    ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
   ]);
-  const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended";
+  const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(shown === "request" ? "requests" : shown);
 
@@ -132,6 +144,8 @@
   let waiting = $state(0);
   let flash = $state<Flash | null>(null);
   let known: Map<string, RequestState> | null = null;
+  /** The requests of the user to see a password that can be used. */
+  let usable: Set<string> | null = null;
   /** Counts the decisions seen: the page of the requests reads them again. */
   let decisions = $state(0);
   let watch: number | undefined;
@@ -268,6 +282,7 @@
         }
         urgent = opened;
       }
+      message = (await pollPasswords()) ?? message;
       if (message !== null) {
         flash = { text: message };
       }
@@ -279,6 +294,33 @@
     }
   }
 
+  /** The passwords asked for: a notice when one can be seen, or when
+   *  someone else asks. */
+  async function pollPasswords(): Promise<string | null> {
+    const own = await vault.mine(true);
+    passwords = own.enabled;
+    if (!own.enabled) {
+      return null;
+    }
+    let message: string | null = null;
+    const before = usable;
+    const now = openOnes(own.checkouts).filter((c) => c.state === "approved");
+    usable = new Set(now.map((c) => c.id));
+    const fresh = before === null ? undefined : now.find((c) => !before.has(c.id));
+    if (fresh !== undefined) {
+      message = t("notice.password", { target: nameOf(fresh) });
+      decisions += 1;
+    }
+    if (has("policy")) {
+      const count = (await vault.toApprove(true)).checkouts.length;
+      if (count > asked && shown !== "passwords") {
+        message = t("notice.passwordAsked", { count });
+      }
+      asked = count;
+    }
+    return message;
+  }
+
   /** Nothing of a closed session is kept for the next one: its remote
    *  sessions are closed with their views. */
   function forget() {
@@ -286,6 +328,9 @@
     waiting = 0;
     reviewing = 0;
     urgent = 0;
+    passwords = false;
+    asked = 0;
+    usable = null;
     flash = null;
     draft = null;
     emergency = null;
@@ -589,6 +634,7 @@
           <a href="#groups" aria-current={shown === "groups" ? "page" : undefined}>{t("admin.groups")}</a>
           <a href="#campaigns" aria-current={shown === "campaigns" ? "page" : undefined}>{t("title.campaigns")}</a>
           <a href="#suspended" aria-current={shown === "suspended" ? "page" : undefined}>{t("title.suspended")}</a>
+          <a href="#vault" aria-current={shown === "vault" ? "page" : undefined}>{t("title.vault")}</a>
         </nav>
         <a class="leave" href="#account"><Icon name="back" />{t("admin.leave")}</a>
       </header>
@@ -602,6 +648,8 @@
                 <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
               {:else if v === "reviews" && reviewing > 0}
                 <span class="badge">{reviewing}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
+              {:else if v === "passwords" && asked > 0}
+                <span class="badge">{asked}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
               {:else if v === "emergencies" && urgent > 0}
                 <span class="badge">{urgent}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
               {/if}
@@ -673,6 +721,10 @@
         <ReviewsView {session} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "emergencies"}
         <EmergenciesView {session} onFailure={failed} onChange={() => void poll()} />
+      {:else if shown === "passwords"}
+        <PasswordsView {session} {decisions} onFailure={failed} onChange={() => void poll()} />
+      {:else if shown === "vault"}
+        <VaultView onFailure={failed} />
       {:else if shown === "campaigns" || shown === "suspended"}
         {#key shown}
           <ReviewsAdmin {session} suspended={shown === "suspended"} onFailure={failed} />
