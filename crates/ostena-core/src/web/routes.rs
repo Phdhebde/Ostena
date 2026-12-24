@@ -7,6 +7,7 @@
 //! canonical UUID), never a wildcard.
 
 use hyper::Method;
+use ostena_common::api::review::MAX_DECISION_BODY;
 use ostena_common::api::web::Role;
 use ostena_tunnel::Uuid;
 
@@ -159,6 +160,26 @@ pub enum Handler {
     AdminSchedules,
     /// Creates an access window.
     AdminAddSchedule,
+    /// The campaigns of review the user decides on (ADR-0040, section 10).
+    Reviews,
+    /// The rights of a campaign still to decide.
+    ReviewRights,
+    /// Confirms rights of a campaign.
+    ReviewConfirm,
+    /// Withdraws rights of a campaign.
+    ReviewWithdraw,
+    /// Every campaign of review.
+    AdminReviews,
+    /// Opens a campaign.
+    AdminOpenReview,
+    /// Puts the deadline of a campaign off.
+    AdminExtendReview,
+    /// Stops a campaign.
+    AdminCancelReview,
+    /// The rights suspended, and those unused for long.
+    AdminSuspendedRights,
+    /// Gives a suspended right back.
+    AdminRestoreRight,
 }
 
 /// One route.
@@ -544,6 +565,91 @@ pub static ROUTES: &[Route] = &[
             "/api/v1/admin/schedules",
             Access::Role(Role::Policy),
             Handler::AdminAddSchedule,
+        )
+    },
+    // The review of the rights (ADR-0040, section 10): the role `policy`
+    // decides, never on its own rights (checked by the backend); the role
+    // `admin` opens the campaigns and gives the suspended rights back. A
+    // confirmation keeps an access: fresh authentication, as a change that
+    // grants. A withdrawal only takes away. Putting a deadline off, or
+    // stopping a campaign, keeps rights nobody confirmed.
+    route(
+        Verb::Get,
+        "/api/v1/reviews",
+        Access::Role(Role::Policy),
+        Handler::Reviews,
+    ),
+    Route {
+        max_body: MAX_DECISION_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/reviews/{id}/withdraw",
+            Access::Role(Role::Policy),
+            Handler::ReviewWithdraw,
+        )
+    },
+    Route {
+        fresh: true,
+        max_body: MAX_DECISION_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/reviews/{id}/confirm",
+            Access::Role(Role::Policy),
+            Handler::ReviewConfirm,
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/reviews/{id}/rights",
+        Access::Role(Role::Policy),
+        Handler::ReviewRights,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/reviews",
+        Access::Role(Role::Admin),
+        Handler::AdminReviews,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/reviews",
+            Access::Role(Role::Admin),
+            Handler::AdminOpenReview,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/reviews/{id}/extend",
+            Access::Role(Role::Admin),
+            Handler::AdminExtendReview,
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/reviews/{id}/cancel",
+            Access::Role(Role::Admin),
+            Handler::AdminCancelReview,
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/suspended-rights",
+        Access::Role(Role::Admin),
+        Handler::AdminSuspendedRights,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/suspended-rights/restore",
+            Access::Role(Role::Admin),
+            Handler::AdminRestoreRight,
         )
     },
 ];

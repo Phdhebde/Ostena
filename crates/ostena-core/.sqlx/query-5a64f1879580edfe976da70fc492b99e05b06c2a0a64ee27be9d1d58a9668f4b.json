@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT h.kind, CASE h.kind WHEN 'user_role' THEN h.value ELSE g.name END AS name,\n                  extract(epoch FROM h.started_at)::bigint AS \"started_at!\",\n                  extract(epoch FROM h.ended_at)::bigint AS \"ended_at!\"\n           FROM access_history h LEFT JOIN user_group g ON g.id = h.object\n           WHERE h.kind IN ('user_role', 'user_group_member', 'user_disabled')\n             AND h.subject = $1::text::uuid\n           ORDER BY h.started_at, h.id",
+  "query": "SELECT h.kind, CASE h.kind WHEN 'user_role' THEN h.value\n                              WHEN 'right_suspended' THEN h.object::text\n                              ELSE g.name END AS name,\n                  extract(epoch FROM h.started_at)::bigint AS \"started_at!\",\n                  extract(epoch FROM h.ended_at)::bigint AS \"ended_at!\"\n           FROM access_history h LEFT JOIN user_group g ON g.id = h.object\n           WHERE h.kind IN ('user_role', 'user_group_member', 'user_disabled', 'right_suspended')\n             AND h.subject = $1::text::uuid\n           ORDER BY h.started_at, h.id",
   "describe": {
     "columns": [
       {
@@ -45,5 +45,5 @@
       null
     ]
   },
-  "hash": "9fee38e6fa2e5a231fde958270b39f609f99cd975e2aa823395547e155ad6004"
+  "hash": "5a64f1879580edfe976da70fc492b99e05b06c2a0a64ee27be9d1d58a9668f4b"
 }

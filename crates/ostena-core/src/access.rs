@@ -736,10 +736,19 @@ async fn confirm(
         Decision::Deny(d) if d.code == Code::NoRule => Ok(Confirmed::Refused(
             Refusal::new(
                 NO_RIGHT,
-                format!(
-                    "{} : aucun droit {name} valide de {user} sur « {target} »",
-                    d.code.as_str()
-                ),
+                match d.rule {
+                    // Withdrawn by a review, or unused for long (ADR-0040,
+                    // section 10): restored by an administrator.
+                    Some(rule) => format!(
+                        "{} : droit {name} de {user} sur « {target} » suspendu (règle {})",
+                        d.code.as_str(),
+                        policy::uuid_of(rule.0)
+                    ),
+                    None => format!(
+                        "{} : aucun droit {name} valide de {user} sur « {target} »",
+                        d.code.as_str()
+                    ),
+                },
             )
             .version(d.version),
         )),

@@ -1,0 +1,49 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id::text AS \"user!\", source::text AS \"source!\", flagged_at,\n                  count(*) OVER () AS \"total!\"\n           FROM dormant_right ORDER BY flagged_at, user_id, source LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "flagged_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "dormant_right",
+            "name": "flagged_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "267a0f8838d6a97319479b182073324dfb8779eaf7f8350a434a9e208562016c"
+}

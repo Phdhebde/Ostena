@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT handled_at FROM review_schedule WHERE name = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "handled_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "review_schedule",
+            "name": "handled_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c0299cd45ada998969931b1e80ca1682a29e31f24f0e3503a6abc6d9e0f36c19"
+}

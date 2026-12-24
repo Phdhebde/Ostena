@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM dormant_right\n         WHERE (user_id, source) IN (SELECT u::uuid, s::uuid\n                                       FROM unnest($1::text[], $2::text[]) AS w (u, s))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "caaffc92912af08210c027642ba6d201951bb4a6ec78edc7f75d1062d3806e22"
+}

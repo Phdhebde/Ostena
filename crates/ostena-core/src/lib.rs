@@ -32,6 +32,7 @@ pub mod pushes;
 pub mod rate;
 pub mod rdp_file;
 pub mod retention;
+pub mod review;
 pub mod roles;
 pub mod schema;
 pub mod scim;

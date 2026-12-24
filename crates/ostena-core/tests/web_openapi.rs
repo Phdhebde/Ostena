@@ -194,6 +194,34 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "RequestDecision" => serde_json::to_value(RequestDecision::parse(bytes).unwrap()).unwrap(),
         "ScheduleItem" => serde_json::to_value(ScheduleItem::parse(bytes).unwrap()).unwrap(),
         "ScheduleList" => serde_json::to_value(ScheduleList::parse(bytes).unwrap()).unwrap(),
+        _ => return review_round_trip(name, bytes),
+    })
+}
+
+/// The messages of the review of the rights (ADR-0040, section 10).
+fn review_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::review::{
+        DormantRight, NewReview, ReviewDecision, ReviewExtension, ReviewItem, ReviewList,
+        ReviewState, ReviewedRight, ReviewedRights, RightRef, SuspendedRight, SuspendedRights,
+        SuspensionOrigin,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "NewReview" => serde_json::to_value(NewReview::parse(bytes).unwrap()).unwrap(),
+        "ReviewExtension" => serde_json::to_value(ReviewExtension::parse(bytes).unwrap()).unwrap(),
+        "RightRef" => serde_json::to_value(RightRef::parse(bytes).unwrap()).unwrap(),
+        "ReviewDecision" => serde_json::to_value(ReviewDecision::parse(bytes).unwrap()).unwrap(),
+        "ReviewState" => strict::<ReviewState>(bytes),
+        "ReviewItem" => strict::<ReviewItem>(bytes),
+        "ReviewList" => strict::<ReviewList>(bytes),
+        "ReviewedRight" => strict::<ReviewedRight>(bytes),
+        "ReviewedRights" => strict::<ReviewedRights>(bytes),
+        "SuspensionOrigin" => strict::<SuspensionOrigin>(bytes),
+        "SuspendedRight" => strict::<SuspendedRight>(bytes),
+        "DormantRight" => strict::<DormantRight>(bytes),
+        "SuspendedRights" => strict::<SuspendedRights>(bytes),
         _ => return None,
     })
 }

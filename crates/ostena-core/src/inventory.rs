@@ -81,7 +81,7 @@ pub enum Admin {
 
 impl Admin {
     /// The actor of the record and of the `created_by` columns.
-    async fn actor(self, tx: &mut Tx<'_>) -> Result<String, CoreError> {
+    pub(crate) async fn actor(self, tx: &mut Tx<'_>) -> Result<String, CoreError> {
         match self {
             Self::Database => audit::admin_actor(tx).await,
             Self::Portal(user) => Ok(format!("user:{user}")),
@@ -89,7 +89,7 @@ impl Admin {
     }
 
     /// The record of a change made by `self` as `actor`.
-    fn event(self, kind: EventKind, actor: String) -> Event {
+    pub(crate) fn event(self, kind: EventKind, actor: String) -> Event {
         let event = admin_event(kind, actor);
         match self {
             Self::Database => event,

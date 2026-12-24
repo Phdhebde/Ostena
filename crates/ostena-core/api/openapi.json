@@ -1999,6 +1999,422 @@
           }
         }
       }
+    },
+    "/api/v1/reviews": {
+      "get": {
+        "operationId": "listReviews",
+        "summary": "Les campagnes de revue ouvertes que l'appelant décide.",
+        "description": "Campagnes ouvertes à toute personne qui tient le rôle policy, ou qui la nomment (ADR-0040, section 10). `undecided` ne compte pas les droits de l'appelant, qu'une autre personne décide. Le portail la sonde en arrière-plan.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les campagnes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/{id}/rights": {
+      "get": {
+        "operationId": "listReviewRights",
+        "summary": "Les droits d'une campagne encore à décider.",
+        "description": "Un droit est une règle d'autorisation (ou un droit direct) pour une personne. 200 au plus par page, dans un ordre stable, sans ceux de l'appelant ; `next` donne le paramètre `after` de la page suivante. Une campagne close, échue ou qui n'est pas à l'appelant répond RVW-E001.",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "required": false,
+            "description": "`next` de la page précédente.",
+            "schema": {
+              "type": "string",
+              "minLength": 73,
+              "maxLength": 73
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Une page de droits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewedRights"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/{id}/confirm": {
+      "post": {
+        "operationId": "confirmReviewRights",
+        "summary": "Confirme des droits.",
+        "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Le droit reste tel quel et compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Un événement accordant `right.confirmed` par droit.",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Confirmés."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ReviewRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/reviews/{id}/withdraw": {
+      "post": {
+        "operationId": "withdrawReviewRights",
+        "summary": "Retire des droits.",
+        "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Chaque droit est suspendu aussitôt pour sa seule personne, dont les sessions ouvertes se terminent ; un administrateur peut le rétablir. Un événement protecteur `right.suspended` par droit (origine review).",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewDecision"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Retirés."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ReviewRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews": {
+      "get": {
+        "operationId": "adminListReviews",
+        "summary": "Toutes les campagnes de revue.",
+        "description": "100 au plus, les plus récentes d'abord, closes comprises tant qu'elles sont conservées (core.retention.sessions_days).",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les campagnes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReviewList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminOpenReview",
+        "summary": "Ouvre une campagne de revue des droits.",
+        "description": "La liste à confirmer est celle des accès en vigueur à l'instant de l'ouverture, reconstruite par l'historique des droits et figée. À l'échéance, un droit non confirmé est suspendu. Refusée sans relecteur possible pour chaque droit (RVW-E005), si un relecteur nommé ne convient pas (RVW-E006), sans droit à revoir (RVW-E009), si une campagne est ouverte sur le même périmètre (RVW-E010), au-delà de 200 000 droits ou de 10 campagnes ouvertes (RVW-E011), pour un groupe inconnu (RVW-E013). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.opened`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Ouverte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/ReviewBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews/{id}/extend": {
+      "post": {
+        "operationId": "adminExtendReview",
+        "summary": "Repousse l'échéance d'une campagne.",
+        "description": "À 90 jours au plus de l'instant présent (RVW-E012). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.extended`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewExtension"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Repoussée."
+          },
+          "400": {
+            "$ref": "#/components/responses/ReviewBad"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/reviews/{id}/cancel": {
+      "post": {
+        "operationId": "adminCancelReview",
+        "summary": "Annule une campagne.",
+        "description": "Aucun droit non décidé n'est suspendu ; ceux qu'un relecteur a retirés le restent. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.cancelled`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Annulée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/ReviewConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/suspended-rights": {
+      "get": {
+        "operationId": "adminListSuspendedRights",
+        "summary": "Les droits suspendus et les droits inutilisés.",
+        "description": "Suspendus par un relecteur, à une échéance ou faute d'usage, les plus récents d'abord ; puis ceux signalés inutilisés depuis core.rights_review.dormant_after_days, encore en vigueur. 500 au plus de chaque, avec leur nombre.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les droits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SuspendedRights"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/suspended-rights/restore": {
+      "post": {
+        "operationId": "adminRestoreRight",
+        "summary": "Rétablit un droit suspendu.",
+        "description": "Jamais le sien (RVW-E004). Le droit compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `right.restored`.",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RightRef"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Rétabli."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/ReviewRefused"
+          },
+          "404": {
+            "$ref": "#/components/responses/ReviewUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -2323,6 +2739,46 @@
       },
       "ApprovalUnavailable": {
         "description": "APR-E009 : décision d'accès indisponible (POL-E003) ; AUTH-E006 : base indisponible ; CORE-E010 : chaîne d'audit indisponible (pas d'enregistrement, pas d'approbation) ; APR-E016 : ticket exigé, mais aucun format configuré.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewBad": {
+        "description": "Corps refusé (WEB-E001, WEB-E002), relecteur nommé inconnu, désactivé ou sans le rôle policy (RVW-E006), échéance trop lointaine (RVW-E012).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewRefused": {
+        "description": "Rôle absent ou authentification trop ancienne (WEB-E006, WEB-E007), l'appelant n'est pas relecteur (RVW-E003), ou le droit est le sien (RVW-E004).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewUnknown": {
+        "description": "Campagne inconnue (RVW-E001), droit absent de la campagne ou non suspendu (RVW-E002), groupe inconnu (RVW-E013).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "ReviewConflict": {
+        "description": "Aucun relecteur possible (RVW-E005), campagne terminée ou échue (RVW-E007), droit déjà décidé (RVW-E008), rien à revoir (RVW-E009), périmètre déjà en revue (RVW-E010), trop de droits ou de campagnes (RVW-E011).",
         "content": {
           "application/json": {
             "schema": {
@@ -5350,6 +5806,686 @@
                 ]
               }
             ]
+          }
+        ]
+      },
+      "NewReview": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une campagne à ouvrir.",
+        "required": [
+          "duration_days"
+        ],
+        "properties": {
+          "account_group": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Seulement les règles qui atteignent un compte de ce groupe ; chacune est revue en entier."
+          },
+          "user_group": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Seulement les droits des membres de ce groupe d'utilisateurs."
+          },
+          "duration_days": {
+            "type": "integer",
+            "minimum": 7,
+            "maximum": 90,
+            "description": "Jours pour répondre."
+          },
+          "reviewers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            },
+            "description": "Relecteurs nommés, actifs et porteurs du rôle policy ; absent : toute personne qui le tient."
+          }
+        },
+        "examples": [
+          {
+            "duration_days": 30
+          },
+          {
+            "account_group": "production",
+            "duration_days": 14,
+            "reviewers": [
+              "bob",
+              "carol"
+            ]
+          }
+        ],
+        "x-ostena-optional": [
+          "account_group",
+          "user_group",
+          "reviewers"
+        ]
+      },
+      "ReviewExtension": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "days"
+        ],
+        "properties": {
+          "days": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 90,
+            "description": "Jours ajoutés à l'échéance."
+          }
+        },
+        "examples": [
+          {
+            "days": 7
+          }
+        ]
+      },
+      "RightRef": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit d'une personne : l'unité de la revue.",
+        "required": [
+          "user_id",
+          "right"
+        ],
+        "properties": {
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+            "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+          }
+        ]
+      },
+      "ReviewDecision": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les droits décidés, tous ou aucun.",
+        "required": [
+          "rights"
+        ],
+        "properties": {
+          "rights": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 200,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/RightRef"
+            }
+          }
+        },
+        "examples": [
+          {
+            "rights": [
+              {
+                "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+              }
+            ]
+          }
+        ]
+      },
+      "ReviewState": {
+        "type": "string",
+        "enum": [
+          "open",
+          "expiring",
+          "closed",
+          "cancelled"
+        ],
+        "description": "open : les relecteurs décident ; expiring : échéance passée, suspensions en cours ; closed : terminée ; cancelled : annulée.",
+        "examples": [
+          "open"
+        ]
+      },
+      "ReviewItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une campagne de revue.",
+        "required": [
+          "id",
+          "schedule",
+          "account_group",
+          "user_group",
+          "state",
+          "opened_at",
+          "deadline_at",
+          "postponed",
+          "closed_at",
+          "reviewers",
+          "rights",
+          "undecided",
+          "confirmed",
+          "withdrawn",
+          "expired"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Campagne périodique de la configuration qui l'a ouverte."
+          },
+          "account_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Périmètre : un groupe de comptes."
+          },
+          "user_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Périmètre : un groupe d'utilisateurs."
+          },
+          "state": {
+            "$ref": "#/components/schemas/ReviewState"
+          },
+          "opened_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instant dont les accès sont revus, secondes Unix."
+          },
+          "deadline_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, secondes Unix."
+          },
+          "postponed": {
+            "type": "boolean",
+            "description": "L'échéance a été repoussée, faute de réponses."
+          },
+          "closed_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Fin, secondes Unix."
+          },
+          "reviewers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "string"
+            },
+            "description": "Relecteurs nommés ; vide : toute personne qui tient le rôle policy."
+          },
+          "rights": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Droits à confirmer."
+          },
+          "undecided": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pas encore décidés ; pour un relecteur, sans les siens."
+          },
+          "confirmed": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Confirmés."
+          },
+          "withdrawn": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Retirés par un relecteur."
+          },
+          "expired": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Suspendus à l'échéance."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "schedule": "annuelle",
+            "account_group": null,
+            "user_group": null,
+            "state": "open",
+            "opened_at": 1800000000,
+            "deadline_at": 1802592000,
+            "postponed": false,
+            "closed_at": null,
+            "reviewers": [],
+            "rights": 42,
+            "undecided": 12,
+            "confirmed": 28,
+            "withdrawn": 2,
+            "expired": 0
+          }
+        ]
+      },
+      "ReviewList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reviews"
+        ],
+        "properties": {
+          "reviews": {
+            "type": "array",
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/ReviewItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "reviews": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "schedule": "annuelle",
+                "account_group": null,
+                "user_group": null,
+                "state": "open",
+                "opened_at": 1800000000,
+                "deadline_at": 1802592000,
+                "postponed": false,
+                "closed_at": null,
+                "reviewers": [],
+                "rights": 42,
+                "undecided": 12,
+                "confirmed": 28,
+                "withdrawn": 2,
+                "expired": 0
+              }
+            ]
+          },
+          {
+            "reviews": []
+          }
+        ]
+      },
+      "ReviewedRight": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit, pour qui en décide.",
+        "required": [
+          "user_id",
+          "user",
+          "display_name",
+          "right",
+          "user_group",
+          "target",
+          "target_group",
+          "protocols",
+          "functions",
+          "schedule",
+          "valid_until",
+          "last_used_at",
+          "dormant"
+        ],
+        "properties": {
+          "user_id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string"
+          },
+          "right": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user_group": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Groupe d'utilisateurs qui le donne ; null : donné à la personne."
+          },
+          "target": {
+            "type": "string",
+            "description": "compte@ressource, ou le groupe de comptes."
+          },
+          "target_group": {
+            "type": "boolean",
+            "description": "target est un groupe de comptes."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "schedule": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Fenêtre horaire."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin du droit, secondes Unix."
+          },
+          "last_used_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Jour de la dernière session ouverte sous ce droit, à 0 h UTC, secondes Unix."
+          },
+          "dormant": {
+            "type": "boolean",
+            "description": "Signalé inutilisé depuis longtemps."
+          }
+        },
+        "examples": [
+          {
+            "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+            "user": "alice",
+            "display_name": "Alice Martin",
+            "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+            "user_group": "exploitation",
+            "target": "production",
+            "target_group": true,
+            "protocols": [
+              "ssh"
+            ],
+            "functions": [
+              "transfer"
+            ],
+            "schedule": null,
+            "valid_until": 1820000000,
+            "last_used_at": 1799971200,
+            "dormant": false
+          }
+        ]
+      },
+      "ReviewedRights": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rights",
+          "next"
+        ],
+        "properties": {
+          "rights": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/ReviewedRight"
+            }
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Paramètre after de la page suivante ; null : dernière page."
+          }
+        },
+        "examples": [
+          {
+            "rights": [
+              {
+                "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                "user": "alice",
+                "display_name": "Alice Martin",
+                "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+                "user_group": "exploitation",
+                "target": "production",
+                "target_group": true,
+                "protocols": [
+                  "ssh"
+                ],
+                "functions": [
+                  "transfer"
+                ],
+                "schedule": null,
+                "valid_until": 1820000000,
+                "last_used_at": 1799971200,
+                "dormant": false
+              }
+            ],
+            "next": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f.9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f"
+          },
+          {
+            "rights": [],
+            "next": null
+          }
+        ]
+      },
+      "SuspensionOrigin": {
+        "type": "string",
+        "enum": [
+          "review",
+          "expiry",
+          "dormant"
+        ],
+        "description": "review : retiré par un relecteur ; expiry : non confirmé à l'échéance ; dormant : inutilisé.",
+        "examples": [
+          "expiry"
+        ]
+      },
+      "SuspendedRight": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit suspendu pour une personne.",
+        "required": [
+          "right",
+          "origin",
+          "review",
+          "suspended_at"
+        ],
+        "properties": {
+          "right": {
+            "$ref": "#/components/schemas/ReviewedRight"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/SuspensionOrigin"
+          },
+          "review": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "La campagne, tant qu'elle est conservée."
+          },
+          "suspended_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Suspension, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "right": {
+              "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+              "user": "alice",
+              "display_name": "Alice Martin",
+              "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+              "user_group": "exploitation",
+              "target": "production",
+              "target_group": true,
+              "protocols": [
+                "ssh"
+              ],
+              "functions": [
+                "transfer"
+              ],
+              "schedule": null,
+              "valid_until": 1820000000,
+              "last_used_at": 1799971200,
+              "dormant": false
+            },
+            "origin": "expiry",
+            "review": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "suspended_at": 1802592060
+          }
+        ]
+      },
+      "DormantRight": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit signalé inutilisé, encore en vigueur.",
+        "required": [
+          "right",
+          "flagged_at",
+          "suspended_from"
+        ],
+        "properties": {
+          "right": {
+            "$ref": "#/components/schemas/ReviewedRight"
+          },
+          "flagged_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Signalement, secondes Unix."
+          },
+          "suspended_from": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Suspension au plus tôt, si core.rights_review.suspend_after_days est réglé, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "right": {
+              "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+              "user": "alice",
+              "display_name": "Alice Martin",
+              "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+              "user_group": "exploitation",
+              "target": "production",
+              "target_group": true,
+              "protocols": [
+                "ssh"
+              ],
+              "functions": [
+                "transfer"
+              ],
+              "schedule": null,
+              "valid_until": 1820000000,
+              "last_used_at": null,
+              "dormant": true
+            },
+            "flagged_at": 1800000000,
+            "suspended_from": null
+          }
+        ]
+      },
+      "SuspendedRights": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "suspended",
+          "suspended_total",
+          "dormant",
+          "dormant_total"
+        ],
+        "properties": {
+          "suspended": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/SuspendedRight"
+            }
+          },
+          "suspended_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Droits suspendus en tout."
+          },
+          "dormant": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/DormantRight"
+            }
+          },
+          "dormant_total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Droits signalés en tout."
+          }
+        },
+        "examples": [
+          {
+            "suspended": [
+              {
+                "right": {
+                  "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                  "user": "alice",
+                  "display_name": "Alice Martin",
+                  "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+                  "user_group": "exploitation",
+                  "target": "production",
+                  "target_group": true,
+                  "protocols": [
+                    "ssh"
+                  ],
+                  "functions": [
+                    "transfer"
+                  ],
+                  "schedule": null,
+                  "valid_until": 1820000000,
+                  "last_used_at": 1799971200,
+                  "dormant": false
+                },
+                "origin": "expiry",
+                "review": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "suspended_at": 1802592060
+              }
+            ],
+            "suspended_total": 1,
+            "dormant": [
+              {
+                "right": {
+                  "user_id": "5e0f9a34-1c2b-4d3e-8f60-7a8b9c0d1e2f",
+                  "user": "alice",
+                  "display_name": "Alice Martin",
+                  "right": "9c1d2e3f-4a5b-4c6d-8e7f-0a1b2c3d4e5f",
+                  "user_group": "exploitation",
+                  "target": "production",
+                  "target_group": true,
+                  "protocols": [
+                    "ssh"
+                  ],
+                  "functions": [
+                    "transfer"
+                  ],
+                  "schedule": null,
+                  "valid_until": 1820000000,
+                  "last_used_at": null,
+                  "dormant": true
+                },
+                "flagged_at": 1800000000,
+                "suspended_from": null
+              }
+            ],
+            "dormant_total": 1
           }
         ]
       }

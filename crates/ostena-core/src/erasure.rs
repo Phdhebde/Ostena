@@ -214,6 +214,13 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
         "DELETE FROM scim_user WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_group_member WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM device_authorization WHERE user_id = ANY($1::text[]::uuid[])",
+        // The review of their rights (ADR-0040, section 10), before the
+        // rights themselves. Their own decisions keep the UUID.
+        "DELETE FROM dormant_right WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM right_activity WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM right_suspension WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM review_item WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM review_reviewer WHERE user_id = ANY($1::text[]::uuid[])",
         // The flows and the portal sessions hold the subject at the provider
         // and the address of the workstation.
         "DELETE FROM federated_flow WHERE user_id = ANY($1::text[]::uuid[])
@@ -275,8 +282,8 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
 
 /// One batch of emptied rows that nothing kept refers to any more (no
 /// login session, so no grant nor access session; no request decided nor
-/// approved for someone else): deleted, with what the kept grants held back. Returns
-/// how many.
+/// approved, no right reviewed for someone else): deleted, with what the
+/// kept grants held back. Returns how many.
 pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> {
     let free = sqlx::query_scalar!(
         r#"SELECT u.id::text AS "id!" FROM app_user u
@@ -284,6 +291,7 @@ pub(crate) async fn remove_emptied(tx: &mut Tx<'_>) -> Result<usize, CoreError> 
              AND NOT EXISTS (SELECT 1 FROM login_session l WHERE l.user_id = u.id)
              AND NOT EXISTS (SELECT 1 FROM access_request q WHERE q.decided_by = u.id)
              AND NOT EXISTS (SELECT 1 FROM access_request_approval a WHERE a.approver_id = u.id)
+             AND NOT EXISTS (SELECT 1 FROM review_item i WHERE i.decided_by = u.id)
            ORDER BY u.erased_at, u.id
            LIMIT $1
            FOR UPDATE OF u"#,

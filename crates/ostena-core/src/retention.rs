@@ -23,6 +23,9 @@
 //!   batch, and what ended before goes with it. The core then answers that
 //!   it does not know, never that nobody had access; the rules of the
 //!   approvals, which the answers name, never go before that.
+//! - **Campaigns of review** (`sessions_days`, from their end,
+//!   [`crate::review`], ADR-0040, section 10): with their lists and their
+//!   decisions. The suspensions they left stay as long as the rights.
 //! - **Accounts** ([`crate::erasure`]): the factors of the disabled accounts,
 //!   then the accounts disabled for longer than `accounts_days`, erased
 //!   (`user.erased`), then the emptied rows nothing refers to any more.
@@ -93,6 +96,8 @@ pub struct Purged {
     /// Ended memberships, roles, disablings, zones and requirements deleted
     /// from the history of the rights.
     pub history: u64,
+    /// Campaigns of review of the rights deleted, with their decisions.
+    pub reviews: u64,
     /// Disabled accounts whose factors were deleted.
     pub factors: u64,
     /// Accounts erased, their row emptied.
@@ -209,6 +214,7 @@ impl Retention {
                 login_sessions = purged.login_sessions,
                 access_requests = purged.access_requests,
                 history = purged.history,
+                reviews = purged.reviews,
                 factors = purged.factors,
                 accounts = purged.accounts,
                 emptied_rows = purged.emptied_rows,
@@ -438,47 +444,19 @@ impl Retention {
         .execute(&mut *tx)
         .await?
         .rows_affected();
-        // Expired login sessions without grant, with their portal session
-        // and their flows.
-        let logins = sqlx::query_scalar!(
-            r#"SELECT l.id::text AS "id!" FROM login_session l
-               WHERE l.expires_at < $1
-                 AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.login_session_id = l.id)
-               ORDER BY l.expires_at, l.id
-               LIMIT $2"#,
-            i64_of(limit),
-            batch,
-        )
-        .fetch_all(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "DELETE FROM federated_flow WHERE login_session_id = ANY($1::text[]::uuid[])",
-            &logins,
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "DELETE FROM web_session WHERE login_session_id = ANY($1::text[]::uuid[])",
-            &logins,
-        )
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query!(
-            "DELETE FROM login_session WHERE id = ANY($1::text[]::uuid[])",
-            &logins,
-        )
-        .execute(&mut *tx)
-        .await?;
+        let logins = delete_logins(&mut tx, limit).await?;
         let requests = delete_requests(&mut tx, limit.min(known_since)).await?;
-        let counts = (sessions.len() as u64, grants, logins.len() as u64, requests);
+        let reviews = delete_reviews(&mut tx, limit).await?;
+        let counts = (sessions.len() as u64, grants, logins, requests);
         let mut appended = Vec::new();
-        if counts != (0, 0, 0, 0) || history > 0 {
+        if counts != (0, 0, 0, 0) || history > 0 || reviews > 0 {
             let event = core_event(EventKind::RetentionPurged)
                 .u64(field::PURGED_SESSIONS, counts.0)
                 .u64(field::PURGED_GRANTS, counts.1)
                 .u64(field::PURGED_LOGIN_SESSIONS, counts.2)
                 .u64(field::PURGED_ACCESS_REQUESTS, counts.3)
                 .u64(field::PURGED_HISTORY, history)
+                .u64(field::PURGED_REVIEWS, reviews)
                 .u64(field::PURGED_BEFORE, limit)
                 .u64(field::RETENTION_DAYS, u64::from(self.periods.sessions_days));
             appended.push(audit::append(&mut tx, event).await?);
@@ -492,6 +470,7 @@ impl Retention {
         purged.login_sessions += counts.2;
         purged.access_requests += counts.3;
         purged.history += history;
+        purged.reviews += reviews;
         let largest = counts.0.max(counts.1).max(counts.2).max(counts.3);
         Ok(usize::try_from(largest).unwrap_or(usize::MAX))
     }
@@ -604,6 +583,54 @@ async fn purge_history(tx: &mut Tx<'_>, limit: u64) -> Result<(u64, u64), CoreEr
         u64::try_from(gone).unwrap_or(0),
         u64::try_from(known_since).unwrap_or(0),
     ))
+}
+
+/// Deletes one batch of the login sessions expired before `limit` without
+/// grant, with their portal session and their flows; returns how many.
+async fn delete_logins(tx: &mut Tx<'_>, limit: u64) -> Result<u64, CoreError> {
+    let logins = sqlx::query_scalar!(
+        r#"SELECT l.id::text AS "id!" FROM login_session l
+           WHERE l.expires_at < $1
+             AND NOT EXISTS (SELECT 1 FROM access_grant g WHERE g.login_session_id = l.id)
+           ORDER BY l.expires_at, l.id
+           LIMIT $2"#,
+        i64_of(limit),
+        i64_of(BATCH as u64),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM federated_flow WHERE login_session_id = ANY($1::text[]::uuid[])",
+        &logins,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM web_session WHERE login_session_id = ANY($1::text[]::uuid[])",
+        &logins,
+    )
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query!(
+        "DELETE FROM login_session WHERE id = ANY($1::text[]::uuid[])",
+        &logins,
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(logins.len() as u64)
+}
+
+/// Deletes the campaigns ended before `limit`, with their lists; returns how
+/// many. There are never more than a few: ten may be open at once, for a
+/// week at least.
+async fn delete_reviews(tx: &mut Tx<'_>, limit: u64) -> Result<u64, CoreError> {
+    Ok(sqlx::query!(
+        "DELETE FROM review_campaign WHERE closed_at < $1",
+        i64_of(limit),
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected())
 }
 
 /// Deletes one batch of the access requests ended before `limit`, with the

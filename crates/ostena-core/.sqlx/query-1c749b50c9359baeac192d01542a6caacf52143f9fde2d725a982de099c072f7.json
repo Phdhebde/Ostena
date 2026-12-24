@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM right_suspension\n             WHERE (user_id, source) IN (SELECT u::uuid, s::uuid\n                                           FROM unnest($1::text[], $2::text[]) AS w (u, s))",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1c749b50c9359baeac192d01542a6caacf52143f9fde2d725a982de099c072f7"
+}

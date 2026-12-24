@@ -8,7 +8,8 @@
 //!
 //! - the rights and rules, created then revoked, never changed;
 //! - the memberships, the disablings, the time zones and the approval
-//!   requirements still in place, by the date they started;
+//!   requirements, the rights suspended for one person (section 10), still
+//!   in place, by the date they started;
 //! - those that ended since, in `access_history` (migration 35).
 //!
 //! What the core checks before the decision point (user active, resource
@@ -35,8 +36,8 @@ use ostena_common::api::history::{
     RequestAt, ResourceAt, RuleAt, StateAt,
 };
 use ostena_policy::{
-    AccountGroupId, AccountId, CompiledPolicy, Decision, NamedDecision, Protocol, Rule, Snapshot,
-    UserGroupId, UserId,
+    AccountGroupId, AccountId, CompiledPolicy, Decision, NamedDecision, Protocol, Rule, RuleId,
+    Snapshot, UserGroupId, UserId,
 };
 use ostena_tunnel::Uuid;
 use sqlx::{PgConnection, PgPool};
@@ -96,9 +97,9 @@ struct Account {
 }
 
 /// A person, as they were.
-struct Person {
+pub(crate) struct Person {
     name: String,
-    state: StateAt,
+    pub(crate) state: StateAt,
 }
 
 fn seconds(value: Option<i64>) -> u64 {
@@ -378,7 +379,7 @@ async fn accesses(
 }
 
 /// Runs `work`, long for a large policy, off the threads of the runtime.
-async fn off_runtime<T: Send + 'static>(
+pub(crate) async fn off_runtime<T: Send + 'static>(
     work: impl FnOnce() -> T + Send + 'static,
 ) -> Result<T, CoreError> {
     tokio::task::spawn_blocking(work)
@@ -572,7 +573,7 @@ async fn accounts_named(
 }
 
 /// The people who existed at `at`, or only `user`.
-async fn people(
+pub(crate) async fn people(
     conn: &mut PgConnection,
     user: Option<UserId>,
     at: u64,
@@ -776,16 +777,37 @@ pub async fn snapshot_at(conn: &mut PgConnection, at: u64) -> Result<Snapshot, C
     .into_iter()
     .map(|r| Ok((AccountId(id128(uuid(&r.account)?)), r.zone)))
     .collect::<Result<Vec<_>, CoreError>>()?;
-    // Windows never change; one created since is named by no rule of then.
-    let schedules = policy::schedules(conn).await?;
     Ok(Snapshot {
         version: 0,
         user_groups,
         account_groups,
         rules,
-        schedules,
+        // They never change; one created since is named by no rule of then.
+        schedules: policy::schedules(conn).await?,
         account_zones,
+        suspended: suspended_at(conn, instant).await?,
     })
+}
+
+/// The rights suspended for one person at `instant` (section 10).
+async fn suspended_at(
+    conn: &mut PgConnection,
+    instant: i64,
+) -> Result<Vec<(RuleId, UserId)>, CoreError> {
+    sqlx::query!(
+        r#"SELECT source::text AS "source!", user_id::text AS "user!" FROM right_suspension
+            WHERE created_at <= to_timestamp($1::bigint)
+           UNION ALL
+           SELECT object::text, subject::text FROM access_history
+            WHERE kind = 'right_suspended' AND started_at <= to_timestamp($1::bigint)
+              AND ended_at > to_timestamp($1::bigint)"#,
+        instant,
+    )
+    .fetch_all(&mut *conn)
+    .await?
+    .into_iter()
+    .map(|r| policy::suspended(&r.source, &r.user))
+    .collect()
 }
 
 /// The rules and rights `ids`, as the answer shows them.

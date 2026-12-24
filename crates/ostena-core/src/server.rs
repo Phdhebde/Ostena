@@ -955,6 +955,17 @@ fn approvals(
     .with_ticket_formats(tickets))
 }
 
+/// The review of the rights (ADR-0040, section 10).
+fn reviews(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
+    crate::review::Reviews::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        config.rights_review.clone(),
+        Arc::new(SystemClock),
+    )
+    .spawn()
+}
+
 /// The listeners of `[core.login]` (ADR-0010, ADR-0015) and of
 /// `[core.web]` (ADR-0020): one authenticator and one attempt limiter for
 /// both.
@@ -1041,6 +1052,7 @@ async fn start_login(
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_approvals(approvals(config, shared, recorder)?)
+                .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
                 .with_oidc(oidc)
@@ -1210,7 +1222,7 @@ impl RunningCore {
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
-        tasks.push(retention(&shared, config));
+        tasks.extend([retention(&shared, config), reviews(&shared, config)]);
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
         tasks.extend(vault_link::spawn(config, &shared.store, &shared.recorder));

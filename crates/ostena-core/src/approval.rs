@@ -227,9 +227,11 @@ async fn kept_limit(
         Decision::Allow(a) => Ok(a.max_file_mib),
         Decision::Deny(d) => match (d.code, d.rule) {
             (Code::DeniedByRule, _) => Err(ApprovalCode::Forbidden),
-            (Code::NoRule, _) | (Code::OutsideWindow, None) => Ok(None),
-            (Code::OutsideWindow, Some(closed)) => {
-                Ok(limit_of(tx, policy::uuid_of(closed.0)).await?)
+            (Code::NoRule | Code::OutsideWindow, None) => Ok(None),
+            // Out of its window, or suspended for the requester: an approval
+            // gives no more than the rule did.
+            (Code::NoRule | Code::OutsideWindow, Some(rule)) => {
+                Ok(limit_of(tx, policy::uuid_of(rule.0)).await?)
             }
             _ => Err(ApprovalCode::Unavailable),
         },

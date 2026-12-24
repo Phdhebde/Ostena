@@ -27,6 +27,7 @@ use hyper::StatusCode;
 use ostena_audit::{Record, Value};
 use ostena_common::api::approval::{AccessRequestList, RequestState};
 use ostena_common::api::portal::{AccessSessionList, Created, InventoryView};
+use ostena_common::api::review::{ReviewList, ReviewedRights, SuspendedRights};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::CoreLoginConfig;
 use ostena_common::config::WormSetting;
@@ -1679,6 +1680,132 @@ fn two_people_approve_through_the_portal() {
             1
         );
         assert_eq!(audit_count(&f.pool, "access_request.approved").await, 1);
+        f.end().await;
+    });
+}
+
+/// The review of the rights through the portal (ADR-0040, section 10).
+#[test]
+fn rights_are_reviewed_through_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_review").await else {
+            return;
+        };
+        inventory::grant_role(&f.pool, "paul", Role::Policy, Separation::Strict)
+            .await
+            .unwrap();
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        // The history answers for the start of a second.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+
+        // The administrator opens, the role policy decides: neither has the
+        // routes of the other, and a user has none.
+        let (all, mine) = ("/api/v1/admin/reviews", "/api/v1/reviews");
+        let suspended = "/api/v1/admin/suspended-rights";
+        let new = r#"{"duration_days":14}"#;
+        for (cookie, path) in [
+            (&alice, all),
+            (&alice, mine),
+            (&alice, suspended),
+            (&paul, all),
+            (&paul, suspended),
+            (&root, mine),
+        ] {
+            assert_eq!(get(cookie, path).await.code(), "WEB-E004", "{path}");
+        }
+        assert_eq!(post(&paul, all, new).await.code(), "WEB-E004");
+        let reply = post(&root, all, r#"{"duration_days":14,"account_group":"none"}"#).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (StatusCode::NOT_FOUND, "RVW-E013")
+        );
+        let reply = post(&root, all, new).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let id = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(post(&root, all, new).await.code(), "RVW-E010");
+
+        let list = serde_json::from_slice::<ReviewList>(&get(&paul, mine).await.body).unwrap();
+        assert_eq!((list.reviews.len(), list.reviews[0].undecided), (1, 1));
+        let rights = format!("{mine}/{id}/rights");
+        let page =
+            serde_json::from_slice::<ReviewedRights>(&get(&paul, &rights).await.body).unwrap();
+        let right = &page.rights[0];
+        assert_eq!(
+            (right.user.as_str(), right.target.as_str()),
+            ("alice", "root@srv-lab01")
+        );
+        let named = format!(
+            r#"{{"user_id":"{}","right":"{}"}}"#,
+            right.user_id, right.right
+        );
+        let decision = format!(r#"{{"rights":[{named}]}}"#);
+        assert_eq!(get(&paul, &format!("{rights}?after=x")).await.status, 400);
+
+        // Confirming takes a recent authentication; withdrawing does not.
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let confirm = format!("{mine}/{id}/confirm");
+        assert_eq!(post(&paul, &confirm, &decision).await.code(), "WEB-E007");
+        let withdraw = format!("{mine}/{id}/withdraw");
+        let reply = post(&paul, &withdraw, &decision).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(post(&paul, &withdraw, &decision).await.code(), "RVW-E008");
+
+        // Refused from now on, then given back by the administrator.
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        assert_eq!(ask_access(&f, &alice, "root").await.code(), "ACC-E006");
+        let listed =
+            serde_json::from_slice::<SuspendedRights>(&get(&root, suspended).await.body).unwrap();
+        assert_eq!((listed.suspended_total, listed.dormant_total), (1, 0));
+        assert_eq!(listed.suspended[0].review.as_deref(), Some(id.as_str()));
+        let restore = format!("{suspended}/restore");
+        assert_eq!(post(&root, &restore, &named).await.code(), "WEB-E007");
+        let extend = format!("{all}/{id}/extend");
+        assert_eq!(
+            post(&root, &extend, r#"{"days":3}"#).await.code(),
+            "WEB-E007"
+        );
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at + 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            post(&root, &restore, &named).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(post(&root, &restore, &named).await.code(), "RVW-E002");
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        assert_eq!(ask_access(&f, &alice, "root").await.status, StatusCode::OK);
+
+        assert_eq!(
+            post(&root, &extend, r#"{"days":3}"#).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let cancel = format!("{all}/{id}/cancel");
+        assert_eq!(
+            post(&root, &cancel, "{}").await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(post(&root, &cancel, "{}").await.code(), "RVW-E007");
+        assert_eq!(get(&paul, &rights).await.code(), "RVW-E001");
+        let restored = last_record(&f.pool, "right.restored").await;
+        assert!(restored.actor.starts_with("user:"), "{}", restored.actor);
         f.end().await;
     });
 }

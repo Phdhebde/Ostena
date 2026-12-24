@@ -71,7 +71,8 @@ fn protocols(names: &[String]) -> Protocols {
 /// The policy valid at `now` or later and its version, read in one
 /// repeatable-read transaction: the rights neither revoked nor ended, the
 /// access rules likewise, the members of the groups, the windows and the
-/// time zones of the resources (ADR-0031).
+/// time zones of the resources (ADR-0031), the rights taken from one person
+/// (ADR-0040, section 10).
 ///
 /// # Errors
 ///
@@ -122,6 +123,14 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
     .into_iter()
     .map(|r| Ok((AccountId(id128(uuid(&r.account)?)), r.zone)))
     .collect::<Result<Vec<_>, CoreError>>()?;
+    let suspended = sqlx::query!(
+        r#"SELECT source::text AS "source!", user_id::text AS "user!" FROM right_suspension"#
+    )
+    .fetch_all(&mut *tx)
+    .await?
+    .into_iter()
+    .map(|r| suspended(&r.source, &r.user))
+    .collect::<Result<Vec<_>, CoreError>>()?;
     tx.commit().await?;
     Ok(Snapshot {
         version,
@@ -130,7 +139,13 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         rules,
         schedules,
         account_zones,
+        suspended,
     })
+}
+
+/// A right or rule taken from one person, as stored.
+pub(crate) fn suspended(source: &str, user: &str) -> Result<(RuleId, UserId), CoreError> {
+    Ok((RuleId(id128(uuid(source)?)), UserId(id128(uuid(user)?))))
 }
 
 /// The windows and their ranges (ADR-0031). A range out of the CHECK
