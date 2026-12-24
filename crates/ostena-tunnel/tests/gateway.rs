@@ -347,6 +347,51 @@ fn rdp_recordings_are_kept_or_refused_by_the_test_core() {
     }
 }
 
+/// A window smaller than what the pump writes at once: the core acknowledges
+/// the start of a piece whose end is still held back, and the recording goes
+/// on.
+#[test]
+fn a_piece_acknowledged_before_its_end_is_written_is_no_refusal() {
+    use ostena_tunnel::recording;
+    run(async {
+        let limits = Limits {
+            stream_window: 16 * 1024,
+            ..Limits::default()
+        };
+        let core = TestCore::start(limits, Behaviour::default()).unwrap();
+        let dir = dir("held-back");
+        let gateway = agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await;
+        push_all(&core, &gateway, allow(&["10.0.0.0/8"])).await;
+        let grant = core
+            .issue_grant(group(), Protocol::Ssh, "10.20.0.9", 22)
+            .unwrap();
+        let store = MemoryReplayStore::new();
+        let session = gateway.open_session(&grant, now(), &store).await.unwrap();
+        let channel = gateway.open_recording(session.session_id).await.unwrap();
+        let (tx, rx) = tokio::sync::mpsc::channel(recording::QUEUE);
+        let pumped = tokio::spawn(recording::pump(rx, channel));
+        let mut sent: Vec<u8> = Vec::new();
+        for n in 0..16u8 {
+            let piece = vec![n; 64 * 1024];
+            sent.extend(&piece);
+            if tx.send(piece).await.is_err() {
+                break;
+            }
+        }
+        drop(tx);
+        tokio::time::timeout(Duration::from_secs(20), pumped)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        let (bytes, finished) = core
+            .finished_recording(session.session_id, Duration::from_secs(5))
+            .await
+            .unwrap();
+        assert!(finished && bytes == sent, "{} bytes kept", bytes.len());
+    });
+}
+
 #[test]
 fn empty_local_policy_lets_nothing_pass() {
     run(async {
