@@ -644,6 +644,75 @@ fn transcript_seals_are_well_formed_and_unique() {
     assert!(report.export_time_ms.is_some());
 }
 
+/// ADR-0041: the segments of a recording follow one another, the last one
+/// says so, and nothing comes after it.
+#[test]
+fn the_seals_of_segments_follow_one_another() {
+    let made = |session: u8, n: u64, format: &str, (complete, last): (bool, bool)| {
+        Event::new(
+            EventKind::TranscriptSealed,
+            Outcome::Success,
+            ActorKind::Agent,
+            "agent",
+        )
+        .uuid(crate::field::ACCESS_SESSION, [session; 16])
+        .bytes(crate::field::SHA256, [0; 32])
+        .u64(crate::field::SIZE, 3)
+        .bool(crate::field::COMPLETE, complete)
+        .text(crate::field::FORMAT, format)
+        .u64(crate::field::SEGMENT, n)
+        .bool(crate::field::FINAL, last)
+    };
+    let segment = |session, n, last| made(session, n, "asciicast-segment", (last, last));
+    let refused = |events: Vec<Event>| {
+        let mut chain = Chain::new();
+        let mut items: Vec<_> = events.into_iter().map(|e| chain.event(e)).collect();
+        items.push(chain.head());
+        let report = chain.verify(&items, 1, Options::default());
+        let codes = codes(&report);
+        assert!(codes.iter().all(|c| *c == "AUD-E020"), "{codes:?}");
+        (codes.len(), report.transcripts.len())
+    };
+    let three = || {
+        vec![
+            segment(1, 1, false),
+            segment(1, 2, false),
+            segment(1, 3, true),
+        ]
+    };
+    assert_eq!(refused(three()), (0, 3));
+    // Two recordings at once.
+    let mut both = three();
+    both.insert(1, segment(2, 1, false));
+    both.push(segment(2, 2, true));
+    assert_eq!(refused(both), (0, 5));
+    // One twice, one missing, the first one missing, one after the last.
+    let mut twice = three();
+    twice.insert(1, segment(1, 1, false));
+    assert_eq!(refused(twice), (1, 3));
+    let mut gap = three();
+    gap.remove(1);
+    assert_eq!(refused(gap), (1, 1));
+    assert_eq!(refused(three().split_off(1)), (2, 0));
+    let mut more = three();
+    more.push(segment(1, 4, true));
+    assert_eq!(refused(more), (1, 3));
+    // A whole recording is no segment, nor has it any after it.
+    assert_eq!(refused(vec![sealed(1), segment(1, 2, true)]), (1, 1));
+    for bad in [
+        segment(1, 0, true),
+        segment(1, 70_000, true),
+        made(1, 1, "mkv-parts", (true, true)),
+        made(1, 1, "mkv", (true, true)),
+        sealed(1).u64(crate::field::SEGMENT, 1),
+        sealed(1).bool(crate::field::FINAL, true),
+        // Complete, and yet to be continued.
+        made(1, 1, "mkv-segment", (true, false)),
+    ] {
+        assert_eq!(refused(vec![bad]), (1, 0));
+    }
+}
+
 /// Time-stamps of heads: verified against the trusted authority when one
 /// is given, checked against the head they name, counted otherwise.
 #[test]

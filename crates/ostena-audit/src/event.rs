@@ -791,6 +791,11 @@ pub mod field {
     pub const IMMUTABLE: &str = "immutable";
     /// Format of a sealed recording file (`mkv`; absent: asciicast).
     pub const FORMAT: &str = "format";
+    /// Number, from 1, of a part of a recording that several cores wrote,
+    /// each in its own file (ADR-0041); absent from a recording in one file.
+    pub const SEGMENT: &str = "segment";
+    /// Whether a segment is the last one of its recording.
+    pub const FINAL: &str = "final";
     /// How a login session is opened: `cli` (`ostena login`) or `web` (the
     /// portal).
     pub const CHANNEL: &str = "channel";
@@ -1208,6 +1213,8 @@ pub mod field {
         COMPLETE,
         IMMUTABLE,
         FORMAT,
+        SEGMENT,
+        FINAL,
         CHANNEL,
         ROLE,
         SOURCE,

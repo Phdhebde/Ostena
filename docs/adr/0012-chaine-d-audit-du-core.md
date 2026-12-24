@@ -43,6 +43,7 @@
 - **Révision** : 2026-12-24, revue des droits (jalon M4, PR 17, [ADR-0040](0040-historique-des-droits.md), section 10) : `recertification.opened`, `recertification.postponed`, `recertification.extended`, `recertification.cancelled`, `recertification.closed`, `right.confirmed`, `right.restored` (accordants), `right.suspended` (protecteur par un relecteur, accordant par le core : sans enregistrement, le droit reste), `recertification.reminder`, `recertification.open_refused`, `right.dormant` (au mieux) ; champs `campaign_id`, `reviewed_rights`, `undecided`, `confirmed`, `withdrawn`, `expired`, `spared`, et `purged_reviews` de `retention.purged`
 - **Révision** : 2026-12-24, accès d'urgence (jalon M4, PR 15, [ADR-0039](0039-approbations-multiples-et-tickets.md), sections 11 et 12) : `emergency.opened`, `emergency.reviewed`, `emergency.review_overdue` (accordants), `emergency.ended` (protecteur), `emergency.refused`, `emergency.review_reminder`, `access_request.ticket_refused` (au mieux) ; champs `emergency_access`, `emergency_secs`, `review_due_at`, `notices`, `verdict`, `ticket_check`, et `purged_emergencies` de `retention.purged` ; **alertes** critiques envoyées aux collecteurs sans attendre leur tour (« Export syslog TLS en OCSF »)
 - **Révision** : 2026-12-24, consultation d'un mot de passe (jalon M4, PR 19, [ADR-0038](0038-coffre-fort.md), sections 9 et 13) : `checkout.created`, `checkout.approval_added`, `checkout.approved`, `checkout.ordered`, `checkout.shown` (accordants), `checkout.denied`, `checkout.cancelled` (protecteurs), `checkout.refused` (au mieux) ; dans la chaîne du coffre, `vault.checkout_set`, `secret.shown` (accordants), `secret.show_refused` (protecteur) ; champs `checkout` et `approvers`
+- **Révision** : 2026-12-24, reprise d'un enregistrement (jalon M4, PR 13b, [ADR-0041](0041-haute-disponibilite.md)) : champs `segment` et `final` de `transcript.sealed`, absents d'un enregistrement d'un seul fichier ; `AUD-W013` ; `AUD-E019` et `AUD-E020` couvrent les segments. Un vérificateur plus ancien refuse une telle chaîne (`AUD-E020`) au lieu de la dire intacte
 
 ## Contexte
 
@@ -182,8 +183,8 @@ Codes stables, jamais renumérotés ni réutilisés. Chaque message commence par
 | `AUD-E018` | erreur | transcript modifié depuis son scellement (taille ou SHA-256) |
 | `AUD-W005` | avertissement | fichier de transcript sans scellé dans l'export |
 | `AUD-W006` | avertissement | transcript scellé incomplet (avec son code `REC-E…`) |
-| `AUD-E019` | erreur | session SSH ouverte dans l'export (`access.session_opened`) sans `transcript.sealed`, alors qu'elle aurait dû finir (`--transcripts`) |
-| `AUD-E020` | erreur | `transcript.sealed` aux champs absents ou mal formés, ou second sceau pour la même session |
+| `AUD-E019` | erreur | session SSH ouverte dans l'export (`access.session_opened`) sans `transcript.sealed`, ou sans le sceau de son dernier fichier (ADR-0041), alors qu'elle aurait dû finir (`--transcripts`) |
+| `AUD-E020` | erreur | `transcript.sealed` aux champs absents ou mal formés, second sceau pour le même fichier, ou `segment` qui ne suit pas le précédent |
 | `AUD-W007` | avertissement | session SSH sans transcript scellé, peut-être encore ouverte à l'instant de l'export (`--transcripts`) |
 | `AUD-W008` | avertissement | sceau de transcript postérieur à la dernière tête signée (`--transcripts`) |
 | `AUD-E021` | erreur | horodatage d'une tête invalide : champs mal formés, hash différent de celui de la tête, tête pas encore lue, ou jeton refusé par les ancres de l'autorité (`--tsa-ca`, avec son code `TSP-E…`) |
@@ -196,6 +197,7 @@ Codes stables, jamais renumérotés ni réutilisés. Chaque message commence par
 | `AUD-E026` | erreur | copie d'un SIEM : tête reçue mal formée, non signée par une clé de confiance, portée par un autre événement que le sien, ou différente d'une autre tête reçue sous le même numéro |
 | `AUD-E027` | erreur | copie d'un SIEM : aucune tête valide de la chaîne reçue, complétude non prouvée |
 | `AUD-W012` | avertissement | copie d'un SIEM : messages d'une autre chaîne, non comparés |
+| `AUD-W013` | avertissement | premiers fichiers d'un enregistrement scellés avant le début de l'export (époques, ADR-0034) |
 
 ### Place réservée
 
