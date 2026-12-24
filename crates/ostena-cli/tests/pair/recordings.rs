@@ -165,29 +165,36 @@ impl Place {
     }
 
     /// The wrapped keys of the segments, in order, from their rows on
-    /// `node`.
-    fn keys(&self, site: &Site, node: &Node) -> Vec<(Vec<u8>, String)> {
+    /// `node`; `None` for a closed segment sealed as empty: the core that
+    /// opened it was stopped before its first bytes reached the disk.
+    fn keys(&self, site: &Site, node: &Node) -> Vec<Option<(Vec<u8>, String)>> {
         let rows = sql(
             site,
             node,
             &format!(
-                "SELECT string_agg(encode(wrapped_key, 'hex') || ' ' || key_kid, ';'
-                                   ORDER BY segment)
-                 FROM (SELECT session_id, segment, wrapped_key, key_kid FROM session_transcript
+                "SELECT string_agg(CASE WHEN empty THEN 'empty'
+                                        ELSE encode(wrapped_key, 'hex') || ' ' || key_kid END,
+                                   ';' ORDER BY segment)
+                 FROM (SELECT session_id, segment, wrapped_key, key_kid, false AS empty
+                       FROM session_transcript
                        UNION ALL
-                       SELECT session_id, segment, wrapped_key, key_kid FROM transcript_segment) s
+                       SELECT session_id, segment, wrapped_key, key_kid, sha256 IS NULL
+                       FROM transcript_segment) s
                  WHERE session_id = '{}'",
                 self.session
             ),
         );
         rows.split(';')
             .map(|row| {
+                if row == "empty" {
+                    return None;
+                }
                 let (wrapped, kid) = row.split_once(' ').unwrap();
                 let wrapped = (0..wrapped.len())
                     .step_by(2)
                     .map(|i| u8::from_str_radix(&wrapped[i..i + 2], 16).unwrap())
                     .collect();
-                (wrapped, kid.to_owned())
+                Some((wrapped, kid.to_owned()))
             })
             .collect()
     }
@@ -196,7 +203,14 @@ impl Place {
     fn whole(&self, site: &Site, node: &Node, active: &Node) -> Vec<u8> {
         let mut clear = Vec::new();
         for (segment, key) in (1..).zip(self.keys(site, active)) {
-            clear.extend(self.clear(node, segment, &key));
+            match key {
+                Some(key) => clear.extend(self.clear(node, segment, &key)),
+                None => assert!(
+                    !self.file(node, segment).exists(),
+                    "segment {segment} is sealed as empty, but {} has its file",
+                    node.name
+                ),
+            }
         }
         clear
     }
@@ -497,8 +511,15 @@ impl Take {
         });
         for segment in 1..=self.segments(duo, &duo.site.a) {
             let [a, b] =
-                [&duo.site.a, &duo.site.b].map(|n| std::fs::read(self.file(n, segment)).unwrap());
-            assert!(a == b, "{} and {} bytes", a.len(), b.len());
+                [&duo.site.a, &duo.site.b].map(|n| match std::fs::read(self.file(n, segment)) {
+                    Ok(bytes) => Some(bytes),
+                    // `stored` below checks that such a segment is sealed
+                    // as empty.
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => panic!("segment {segment}: {e}"),
+                });
+            let len = |bytes: &Option<Vec<u8>>| bytes.as_ref().map(Vec::len);
+            assert!(a == b, "{:?} and {:?} bytes", len(&a), len(&b));
         }
         assert_eq!(
             self.stored(&duo.site, &duo.site.b, &duo.site.a),
