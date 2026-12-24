@@ -81,7 +81,7 @@ Celles de M3, avec ce que M3 a appris :
 | 13c | `desktop-grace` | L15 | Grâce et contre-pression pour RDP et VNC natifs, qui n'en ont aucune aujourd'hui. | 0041 | 13b | à faire |
 | 14a à 14c | `web-session-handover` | L15 | Session du portail gardée par l'agent pendant la bascule et retrouvée par le navigateur : terminal, puis bureaux, puis applications web. | 0041 | 12c, 13c | à faire |
 | 15 | `break-glass` | L11 | Accès d'urgence auto-approuvé avec motif, alerte immédiate au SIEM et revue obligatoire ensuite ; vérification du ticket par un webhook sortant, sous contrôle de périmètre. | 0039 | 3 | à faire |
-| 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | à faire |
+| 16 | `scim` | L11 | SCIM 2.0 entrant : arrivée, changement et départ ; un départ coupe les sessions en moins d'une minute. | 0040 | — | en revue |
 | 17 | `recertification` | L11 | Campagnes périodiques, droit non confirmé expiré, droits dormants signalés puis suspendus ; écrans du portail. | 0040 | 4 | à faire |
 | 18 | `rds-licences` | L13 | Licence d'accès conservée et présentée à la connexion suivante, par ferme ; ferme du laboratoire (Broker, deux hôtes, serveur de licences). | 0042 | 6b | à faire |
 
