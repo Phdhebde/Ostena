@@ -228,6 +228,7 @@ async fn serve(loaded: Loaded) -> Result<End, CoreError> {
     let pair = config.pair.as_ref().map(|p| Pair {
         node: p.node.clone(),
         peer_node: p.peer_node.clone(),
+        witness: p.witness.is_some(),
     });
     let paired = pair.is_some();
     let pool = match &pair {

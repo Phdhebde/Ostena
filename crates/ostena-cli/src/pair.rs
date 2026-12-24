@@ -39,6 +39,7 @@ use ostena_pair::status::{self, LinkState, RelayStatus};
 use serde::Serialize;
 
 use crate::core::{fail, init_admin_logging, runtime};
+use crate::witness::Seen;
 
 /// The configuration of the core, which holds `[pair]`.
 #[derive(Debug, Args)]
@@ -57,6 +58,21 @@ pub(crate) struct Superuser {
     superuser: String,
     #[command(flatten)]
     config: ConfigArg,
+}
+
+impl Superuser {
+    pub(crate) fn config(&self) -> &Path {
+        &self.config.config
+    }
+
+    /// The database of the core, as this superuser.
+    pub(crate) fn target(&self, loaded: &Loaded) -> DatabaseConfig {
+        DatabaseConfig {
+            user: self.superuser.clone(),
+            max_connections: 2,
+            ..loaded.core.database.clone()
+        }
+    }
 }
 
 /// `ostena pair`.
@@ -174,19 +190,19 @@ pub(crate) struct Ephemeral {
     key: PathBuf,
 }
 
-fn say(text: &str) {
+pub(crate) fn say(text: &str) {
     let _ = writeln!(io::stdout(), "{text}");
 }
 
 /// `[core]` and `[pair]` of a configuration, checked but for the files of
 /// the core service, which these commands may not read.
-struct Loaded {
-    mode: Mode,
-    core: CoreConfig,
-    pair: PairConfig,
+pub(crate) struct Loaded {
+    pub(crate) mode: Mode,
+    pub(crate) core: CoreConfig,
+    pub(crate) pair: PairConfig,
 }
 
-fn load(path: &Path) -> Result<Loaded, String> {
+pub(crate) fn load(path: &Path) -> Result<Loaded, String> {
     let loaded = config::load_for_pair(path, ostena_platform::permission_checker())
         .map_err(|e| e.to_string())?;
     loaded.log_weakenings();
@@ -199,6 +215,18 @@ fn load(path: &Path) -> Result<Loaded, String> {
     })
 }
 
+/// The relay of a node, or the one of the witness.
+fn relay_settings(path: &Path) -> Result<Settings, String> {
+    let credentials = server::credentials_directory();
+    let credentials = credentials.as_deref();
+    if let Some(witness) = crate::witness::section(path)? {
+        return Settings::load_witness(&witness, credentials, Limits::default())
+            .map_err(|e| e.to_string());
+    }
+    let Loaded { core, pair, .. } = load(path)?;
+    Settings::load(&pair, &core, credentials, Limits::default()).map_err(|e| e.to_string())
+}
+
 /// `ostena pair …`.
 pub(crate) fn main(command: PairCommand) -> ExitCode {
     let PairCommand::Run(ConfigArg { config }) = command;
@@ -207,11 +235,7 @@ pub(crate) fn main(command: PairCommand) -> ExitCode {
     if ostena_common::logging::init(&logging).is_err() {
         let _ = ostena_common::logging::init(&LoggingConfig::default());
     }
-    let settings = load(&config).and_then(|Loaded { core, pair, .. }| {
-        let credentials = server::credentials_directory();
-        Settings::load(&pair, &core, credentials.as_deref(), Limits::default())
-            .map_err(|e| e.to_string())
-    });
+    let settings = relay_settings(&config);
     let ran = settings.and_then(|settings| {
         // One thread carries well over the write rate of a core.
         runtime(1)?.block_on(async {
@@ -286,16 +310,12 @@ pub(crate) fn core(command: CorePairCommand) -> ExitCode {
 
 /// Runs `task` as the superuser on the database of the core, where the
 /// audit chain is.
-fn as_superuser<T>(
+pub(crate) fn as_superuser<T>(
     args: &Superuser,
     loaded: &Loaded,
     task: impl AsyncFnOnce(&db::Pool) -> Result<T, CoreError>,
 ) -> Result<T, String> {
-    let target = DatabaseConfig {
-        user: args.superuser.clone(),
-        max_connections: 2,
-        ..loaded.core.database.clone()
-    };
+    let target = args.target(loaded);
     runtime(1)?
         .block_on(async {
             let pool = db::connect(&target, loaded.mode, Role::Login).await?;
@@ -309,6 +329,7 @@ fn as_superuser<T>(
 fn init(args: &Superuser) -> Result<ExitCode, String> {
     init_admin_logging(&args.config.config);
     let loaded = load(&args.config.config)?;
+    crate::witness::refuse_manual(&loaded, "pair init")?;
     let pair = &loaded.pair;
     let done = as_superuser(args, &loaded, async |pool| {
         database::prepare(pool, &pair.node, &pair.peer_node).await
@@ -368,6 +389,9 @@ struct Report {
     problems: Vec<String>,
     database: Database,
     relay: Option<RelayStatus>,
+    /// The machine that decides the failover, once this node was handed
+    /// over to it.
+    witness: Option<Seen>,
 }
 
 impl Report {
@@ -375,14 +399,25 @@ impl Report {
         pair: &PairConfig,
         database: Database,
         relay: Result<RelayStatus, String>,
+        witness: Option<Seen>,
         now: u64,
     ) -> Self {
         let mut problems = Vec::new();
-        if !database.is_covered(&pair.peer_node) {
+        let covered = if witness.is_some() {
+            database.is_covered_with_witness()
+        } else {
+            database.is_covered(&pair.peer_node)
+        };
+        if !covered {
             problems.push(if database.standby {
                 "ce nœud ne reçoit plus le journal du primaire : ne le promouvez pas sans savoir \
                  depuis quand"
                     .to_owned()
+            } else if witness.is_some() {
+                format!(
+                    "la réplique {} manque ou rattrape son retard ; le témoin s'en charge",
+                    pair.peer_node
+                )
             } else if database.required.is_empty() {
                 "ce nœud écrit seul, sans exiger de réplique".to_owned()
             } else {
@@ -424,6 +459,15 @@ impl Report {
                 if relay.certificate_not_after <= now {
                     problems.push("le certificat de paire de ce nœud a expiré".into());
                 }
+                if let Some(third) = &relay.witness
+                    && third.link != LinkState::Ready
+                {
+                    problems.push(format!(
+                        "lien vers le témoin {} : {}",
+                        third.node,
+                        link_text(third.link)
+                    ));
+                }
                 Some(relay)
             }
             Err(e) => {
@@ -431,6 +475,9 @@ impl Report {
                 None
             }
         };
+        if let Some(witness) = &witness {
+            problems.extend(witness.problems.iter().cloned());
+        }
         Self {
             node: pair.node.clone(),
             peer_node: pair.peer_node.clone(),
@@ -438,6 +485,7 @@ impl Report {
             problems,
             database,
             relay,
+            witness,
         }
     }
 
@@ -488,6 +536,9 @@ impl Report {
                 relay.certificate_not_after.saturating_sub(now) / 86_400
             ));
         }
+        if let Some(witness) = &self.witness {
+            witness.print();
+        }
         if self.covered {
             say("Une panne de plus est couverte : ce qui est acquitté est sur les deux nœuds.");
         } else {
@@ -496,7 +547,11 @@ impl Report {
                 say(&format!("  - {problem}"));
             }
         }
-        say("La bascule n'est pas automatique (docs/exploitation/paire-de-noeuds.md).");
+        say(if self.witness.is_some() {
+            "Le témoin décide de la bascule (docs/exploitation/paire-de-noeuds.md)."
+        } else {
+            "La bascule n'est pas automatique (docs/exploitation/paire-de-noeuds.md)."
+        });
     }
 }
 
@@ -519,7 +574,7 @@ fn link_text(link: LinkState) -> &'static str {
     }
 }
 
-fn now() -> u64 {
+pub(crate) fn now() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
@@ -530,8 +585,9 @@ fn pair_status(args: &Superuser, json: bool) -> Result<ExitCode, String> {
     let loaded = load(&args.config.config)?;
     let state = as_superuser(args, &loaded, async |pool| database::database(pool).await)?;
     let relay = status::query(&loaded.pair.socket_dir).map_err(|e| e.to_string());
+    let witness = crate::witness::seen(&loaded)?;
     let now = now();
-    let report = Report::new(&loaded.pair, state, relay, now);
+    let report = Report::new(&loaded.pair, state, relay, witness, now);
     if json {
         say(&serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?);
     } else {
@@ -547,6 +603,7 @@ fn pair_status(args: &Superuser, json: bool) -> Result<ExitCode, String> {
 fn solo(args: &Superuser, end: bool) -> Result<ExitCode, String> {
     init_admin_logging(&args.config.config);
     let loaded = load(&args.config.config)?;
+    crate::witness::refuse_manual(&loaded, "pair solo")?;
     let peer = &loaded.pair.peer_node;
     if end {
         as_superuser(args, &loaded, async |pool| {
@@ -620,7 +677,7 @@ fn confirm_solo(peer: &str, link: LinkState, state: &Database) -> Result<(), Str
 }
 
 /// Asks to type `expected`.
-fn confirm(question: &str, expected: &str) -> Result<(), String> {
+pub(crate) fn confirm(question: &str, expected: &str) -> Result<(), String> {
     let mut err = io::stderr().lock();
     let _ = write!(err, "{question}");
     let _ = err.flush();
@@ -662,6 +719,7 @@ fn silent(pair: &PairConfig) -> Result<RelayStatus, String> {
 fn promote(args: &Superuser) -> Result<ExitCode, String> {
     init_admin_logging(&args.config.config);
     let loaded = load(&args.config.config)?;
+    crate::witness::refuse_manual(&loaded, "pair promote")?;
     let pair = &loaded.pair;
     let peer = &pair.peer_node;
     let relay = silent(pair)?;
@@ -766,7 +824,7 @@ fn history(answer: &str) -> Vec<i32> {
 /// data directory.
 const OWN_FILES: [&str; 3] = ["postgresql.conf", "pg_hba.conf", "pg_ident.conf"];
 
-fn beside(data: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn beside(data: &Path, suffix: &str) -> PathBuf {
     let mut name = data.as_os_str().to_owned();
     name.push(suffix);
     name.into()
@@ -836,6 +894,7 @@ fn adapt(data: &Path, copy: &Path, peer: &str) -> io::Result<()> {
 fn rejoin(args: &Superuser, relay_account: &str) -> Result<ExitCode, String> {
     init_admin_logging(&args.config.config);
     let loaded = load(&args.config.config)?;
+    crate::witness::refuse_manual(&loaded, "pair rejoin")?;
     let pair = &loaded.pair;
     let (node, peer) = (&pair.node, &pair.peer_node);
     let link = status::query(&pair.socket_dir)
@@ -1240,6 +1299,7 @@ mod tests {
             connections_in: 1,
             connections_out: 0,
             left_behind: None,
+            witness: None,
         }
     }
 
@@ -1265,7 +1325,7 @@ mod tests {
 
     #[test]
     fn covered_only_when_nothing_is_missing() {
-        let report = |db, relay, now| Report::new(&pair(), db, relay, now);
+        let report = |db, relay, now| Report::new(&pair(), db, relay, None, now);
         assert!(report(primary(), Ok(relay(LinkState::Ready)), 1_000).covered);
         for (db, relay, now) in [
             (primary(), Err("no relay".to_owned()), 1_000),
@@ -1295,6 +1355,37 @@ mod tests {
     }
 
     #[test]
+    fn a_pair_whose_witness_is_lost_is_not_covered() {
+        // The tool names the standby as it likes.
+        let mut database = primary();
+        database.required = "ANY 1 (standby_2)".into();
+        database.standbys[0].node = "standby_2".into();
+        database.standbys[0].sync_state = "quorum".into();
+        let seen = |problems: Vec<String>| Seen {
+            answers: problems.is_empty(),
+            ready: problems.is_empty(),
+            nodes: Vec::new(),
+            problems,
+        };
+        let report = |witness, link| {
+            let relay = RelayStatus {
+                witness: Some(status::WitnessLink {
+                    node: "w".into(),
+                    link,
+                    detail: None,
+                    certificate_not_after: None,
+                }),
+                ..relay(LinkState::Ready)
+            };
+            Report::new(&pair(), database.clone(), Ok(relay), witness, 1_000)
+        };
+        assert!(report(Some(seen(vec![])), LinkState::Ready).covered);
+        assert!(!report(Some(seen(vec![])), LinkState::Unreachable).covered);
+        assert!(!report(Some(seen(vec!["muet".into()])), LinkState::Ready).covered);
+        assert!(!report(None, LinkState::Ready).covered);
+    }
+
+    #[test]
     fn a_standby_left_behind_is_not_covered() {
         let standby = Database {
             standby: true,
@@ -1311,7 +1402,7 @@ mod tests {
                 left_behind: mark,
                 ..relay(LinkState::Ready)
             };
-            Report::new(&pair(), db, Ok(relay), 1_000)
+            Report::new(&pair(), db, Ok(relay), None, 1_000)
         };
         assert!(report(Some(false), None).covered);
         // A mark of a former passage alone, ended since.

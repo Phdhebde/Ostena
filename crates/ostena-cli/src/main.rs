@@ -61,6 +61,8 @@ mod web_rdp;
 mod web_ssh;
 #[cfg(feature = "vnc")]
 mod web_vnc;
+#[cfg(target_os = "linux")]
+mod witness;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -118,6 +120,12 @@ enum Command {
     Pair {
         #[command(subcommand)]
         command: pair::PairCommand,
+    },
+    /// Automatic failover of a pair, decided by a third machine (Linux).
+    #[cfg(target_os = "linux")]
+    Witness {
+        #[command(subcommand)]
+        command: witness::WitnessCommand,
     },
     /// Open a session on the bastion: password, TOTP code, then an SSH
     /// certificate for the session in ~/.ostena (administrator workstation).
@@ -2103,6 +2111,8 @@ fn main() -> ExitCode {
         Some(Command::Vault { command }) => vault::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Pair { command }) => pair::main(command),
+        #[cfg(target_os = "linux")]
+        Some(Command::Witness { command }) => witness::main(command),
         Some(Command::Ca { command }) => run_ca(command),
     }
 }
