@@ -223,8 +223,8 @@ struct Shared {
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
     connect_timeout: Duration,
-    /// How long a native session survives the loss of the core.
-    native_grace: Duration,
+    /// How long a session survives the loss of the core.
+    grace: Duration,
     clipboard_max_size: u32,
 }
 
@@ -323,7 +323,7 @@ pub(crate) fn start(
         gateway,
         sessions,
         connect_timeout: Duration::from_secs(rdp.connect_timeout_secs),
-        native_grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
+        grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
         clipboard_max_size: bounds.clipboard_max_size,
     };
     tracing::info!(
@@ -446,6 +446,11 @@ impl SessionRecording {
 }
 
 impl WebRdp {
+    /// How long a desktop waits for its browser.
+    pub(crate) fn grace(&self) -> Duration {
+        self.0.grace
+    }
+
     /// The KDCs of every configured realm, pinned now by the scope control
     /// (a KDC refused by the scope is left out, logged).
     async fn realms(&self, gateway: &Gateway) -> Vec<Kdcs> {
@@ -563,9 +568,9 @@ impl WebRdp {
         };
         // The recording first (ADR-0023): without it, nothing reaches the
         // target nor the browser.
-        // Without grace: the stream of the browser goes through the same
-        // connection, and does not survive its loss.
-        let opened = open_recording(gateway, session_id, &params, Duration::ZERO).await;
+        // With the grace of the browser stream: both survive the loss of
+        // the connection (ADR-0041, sections 8 and 9).
+        let opened = open_recording(gateway, session_id, &params, self.0.grace).await;
         let (mut recorder, observer) = match opened {
             Ok(opened) => opened,
             Err(e) => {
@@ -862,7 +867,7 @@ impl WebRdp {
             managed.finish(EndReason::Error);
             return NativeEnded::refused(session_id, &RdpError::Unreachable("core".into()));
         };
-        let opened = open_recording(gateway, session_id, &params, self.0.native_grace).await;
+        let opened = open_recording(gateway, session_id, &params, self.0.grace).await;
         let (mut recorder, observer) = match opened {
             Ok(opened) => opened,
             Err(e) => {

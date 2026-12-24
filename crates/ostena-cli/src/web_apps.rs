@@ -15,6 +15,12 @@
 //!   origin, TLS profile of the web applications (TLS 1.3, TLS 1.2 only for
 //!   an application that admits it, logged at every session).
 //!
+//! A lifeline **lost**, not finished, is waited for during the grace
+//! (`agent.sessions.desktop_grace_secs`, ADR-0041, section 9): the engine,
+//! its cookies and its journal stay, and the core that is active then
+//! attaches another one. The requests in progress fail with their streams;
+//! none is played again.
+//!
 //! The cookies of the application stay in the jar of the session on the
 //! agent; the browser never sees them.
 //!
@@ -49,6 +55,7 @@ use ostena_session::{Claim, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::control::WebTargetParams;
 use ostena_tunnel::gateway::{Gateway, Session};
+use ostena_tunnel::held::{Attachments, DETACHED};
 use ostena_tunnel::{Channel, TunnelError, Uuid, recording};
 use ostena_webproxy::journal::{self, End};
 use ostena_webproxy::{
@@ -164,6 +171,7 @@ impl JournalPump {
     async fn start(
         gateway: &OnceLock<Gateway>,
         session: Uuid,
+        grace: Duration,
     ) -> Result<(Arc<StreamJournal>, Self), Ended> {
         let Some(gateway) = gateway.get() else {
             return Err(ended("pas de lien avec le core"));
@@ -181,13 +189,17 @@ impl JournalPump {
         let journal = Arc::new(journal);
         let (to_pump, pieces) = mpsc::channel(recording::QUEUE);
         tokio::spawn(forward(lines, journal.queued.clone(), to_pump));
-        // Without grace: the browser streams go through the same tunnel
-        // connection, and do not survive its loss either.
-        let pump = tokio::spawn(recording::run(
-            pieces,
-            stream,
-            recording::Options::default(),
-        ));
+        // With the grace of the lifeline; its own buffer is enough for the
+        // requests in progress: no new one comes while the core is away.
+        let options = recording::Options {
+            resume: (!grace.is_zero()).then(|| recording::Resume {
+                link: Arc::clone(gateway.link()),
+                session,
+                grace,
+            }),
+            ..recording::Options::default()
+        };
+        let pump = tokio::spawn(recording::run(pieces, stream, options));
         Ok((journal, Self(pump)))
     }
 
@@ -313,6 +325,53 @@ pub(crate) struct WebApps {
     /// take a while, and the browser does not wait for it.
     opening: Arc<watch::Sender<HashSet<Uuid>>>,
     holds: Arc<Mutex<LoginHolds>>,
+    /// How long a session waits for its lifeline once lost.
+    grace: Duration,
+}
+
+/// Follows the lifeline of `session` until it ends: `true` if it was
+/// finished by the core, `false` if none came back within `grace`.
+async fn lifeline(
+    session: Uuid,
+    channel: &mut Channel,
+    attached: &mut Attachments,
+    grace: Duration,
+) -> bool {
+    let mut buf = [0u8; 64];
+    loop {
+        // The core writes nothing on it: its end is the end of the session.
+        let next = tokio::select! {
+            read = channel.recv.read(&mut buf) => match read {
+                Ok(Some(_)) => continue,
+                Ok(None) => return true,
+                Err(_) => None,
+            },
+            // Before the loss was seen here.
+            next = attached.next() => Some(next),
+        };
+        let next = if let Some(next) = next {
+            next
+        } else {
+            tracing::warn!(
+                event = "agent.browser_detached",
+                session = %session,
+                grace_secs = grace.as_secs(),
+                "ligne de vie de l'application web perdue, session gardée"
+            );
+            let Ok(next) = tokio::time::timeout(grace, attached.next()).await else {
+                tracing::warn!(
+                    event = "agent.browser_lost",
+                    session = %session,
+                    "application web non reprise dans la grâce"
+                );
+                return false;
+            };
+            next
+        };
+        let mut lost = std::mem::replace(channel, next);
+        let _ = lost.send.reset(DETACHED);
+        tracing::info!(event = "agent.browser_resumed", session = %session);
+    }
 }
 
 /// A session being opened, until dropped.
@@ -518,6 +577,7 @@ impl WebApps {
             registered: Arc::new(watch::Sender::new(())),
             opening: Arc::default(),
             holds: Arc::default(),
+            grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
         }))
     }
 
@@ -620,18 +680,22 @@ impl WebApps {
     }
 
     /// Runs the web session `session` as long as its lifeline `channel`.
-    pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
+    pub(crate) async fn run(&self, session: Session, mut channel: Channel) -> Ended {
         let session_id = session.session_id;
+        let Some(mut attached) = self.gateway.get().map(|g| g.holds().register(session_id)) else {
+            return ended("pas de lien avec le core");
+        };
         let opening = Opening::new(session_id, &self.opening);
         let (params, spec) = match self.prepare(&session).await {
             Ok(prepared) => prepared,
             Err(e) => return e,
         };
         // The journal stream first: no request is served unrecorded.
-        let (journal, mut pump) = match JournalPump::start(&self.gateway, session_id).await {
-            Ok(started) => started,
-            Err(e) => return e,
-        };
+        let (journal, mut pump) =
+            match JournalPump::start(&self.gateway, session_id, self.grace).await {
+                Ok(started) => started,
+                Err(e) => return e,
+            };
         let engine = match WebSession::new(
             spec,
             Arc::new(GatewayPinning(self.gateway.clone())),
@@ -688,18 +752,14 @@ impl WebApps {
             origins = params.origins.len(),
             "application web ouverte"
         );
-        let Channel {
-            mut send, mut recv, ..
-        } = channel;
-        let mut buf = [0u8; 64];
         let mut pumped = None;
+        let mut abandoned = false;
         let reason = tokio::select! {
             reason = managed.ended() => reason,
-            () = async {
-                // The core writes nothing on the lifeline: its end is the end
-                // of the session.
-                while let Ok(Some(_)) = recv.read(&mut buf).await {}
-            } => EndReason::Closed,
+            closed = lifeline(session_id, &mut channel, &mut attached, self.grace) => {
+                abandoned = !closed;
+                EndReason::Closed
+            }
             () = journal.failure() => EndReason::Error,
             result = &mut pump.0 => {
                 pumped = Some(result);
@@ -712,10 +772,14 @@ impl WebApps {
         // bodies drop), within a bound.
         let _ = tokio::time::timeout(DRAIN, drained.recv()).await;
         journal.close(journal_end(reason));
-        let _ = send.finish();
+        let _ = channel.send.finish();
         managed.finish(reason);
         pump.finish(pumped, session_id).await;
-        ended(end_text(reason))
+        ended(if abandoned {
+            "navigateur non revenu dans la grâce"
+        } else {
+            end_text(reason)
+        })
     }
 
     /// Registers an open session, for the request streams already waiting
@@ -887,6 +951,7 @@ mod tests {
             opening: Arc::default(),
             vault: None,
             holds: Arc::default(),
+            grace: Duration::ZERO,
         };
         let started = tokio::time::Instant::now();
         assert!(apps.registered(id).await.is_none(), "unknown session");
