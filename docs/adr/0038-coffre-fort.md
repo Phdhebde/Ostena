@@ -79,7 +79,7 @@ Règles communes, reprises de l'enrôlement de l'ADR-0008 : jeton consommé avan
 - *Jetons* : en mémoire du coffre seulement (64 au plus), perdus quand il est refermé ou arrêté. Dépensé avant l'émission, donc perdu aussi si l'émission échoue. Un nouveau jeton pour le même agent annule le précédent. Le jeton nomme l'agent et son groupe : il ne sert à aucun autre.
 - *Registre* : une ligne par pair, étiquetée sous la clé maîtresse. Une ligne modifiée, clé d'enveloppe comprise, n'est plus acceptée. La révocation efface l'étiquette ; elle marche coffre scellé.
 - *Clé d'enveloppe* : reçue dans la demande de l'agent, sous le jeton que l'administrateur du coffre a fait pour lui. Aucun message du core n'en porte.
-- *Empreinte des clés de grant* : SHA-256 d'un domaine, de la version du jeu et des clés triées avec leur date de retrait. Après la validation, un jeu de version supérieure est admis seul et journalisé ; une version égale ou inférieure est refusée (`VLT-E021`).
+- *Empreinte des clés de grant* : SHA-256 d'un domaine, de la version du jeu et des clés triées avec leur date de retrait ; un jeu qui porte des clés hybrides a son propre domaine et les ajoute, un jeu sans clé hybride garde son empreinte. Après la validation, un jeu de version supérieure est admis seul et journalisé ; une version égale ou inférieure est refusée (`VLT-E021`).
 - *Renouvellement* : aux deux tiers de la durée, avec une nouvelle clé qui signe la demande. L'ancien certificat reste valable jusqu'au premier emploi du nouveau, puis il est refusé : une réponse perdue n'enferme personne dehors, et une clé volée ne survit pas au renouvellement.
 - *Fichiers* : l'identité du core est dans `core.vault.state_dir/identity.pem`, celle de l'agent dans `vault-identity.pem` à côté du journal des grants, en 0600. Ce ne sont pas des credentials systemd : le service les réécrit à chaque renouvellement. La base du core n'en garde rien.
 - *Révocations du core* : le core annonce ses agents révoqués, une fois par démarrage puis à chaque nouvelle révocation, dans la minute. Le coffre ne les applique que d'un core validé, et qu'à des agents.
@@ -104,7 +104,7 @@ TCP, TLS 1.3 au profil figé du tunnel (`SecP256r1MLKEM768`, AES-256-GCM, certif
 
 **Fiche d'un secret**, écrite par l'administrateur du coffre : ressources (UUID du core) et compte, type, groupes de passerelles autorisés, et **destinations** : adresse ou nom, port, et preuve d'identité de la cible (clé hôte SSH, empreinte de certificat, ou nom sous PKI).
 
-**Demande de l'agent** : le grant signé (184 octets), l'identifiant de la session de connexion, le compte, un nonce, le tout signé par sa clé. L'agent la présente après avoir vérifié et consommé le grant chez lui et reçu les paramètres de session, comme aujourd'hui.
+**Demande de l'agent** : le grant signé (184 octets, ou 3 501 en double signature : seule admise dès que le core a une clé hybride, [ADR-0004](0004-format-des-grants.md)), l'identifiant de la session de connexion, le compte, un nonce, le tout signé par sa clé. L'agent la présente après avoir vérifié et consommé le grant chez lui et reçu les paramètres de session, comme aujourd'hui.
 
 Le coffre contrôle, dans cet ordre :
 

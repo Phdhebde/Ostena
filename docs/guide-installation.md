@@ -138,7 +138,9 @@ cd /root/ostena-cles
 for key in server issuing grant ssh-user-ca ssh-host-ca; do
   ostena ca key new --key-out "$key.key" --public-out "$key.pub" > /dev/null
 done
-ostena ca key new --hybrid --key-out audit.key --public-out audit.pub > /dev/null
+for key in audit grant-hybrid; do
+  ostena ca key new --hybrid --key-out "$key.key" --public-out "$key.pub" > /dev/null
+done
 for key in ssh-command-mac totp recording; do
   ostena ca key new-mac --out "$key.key" > /dev/null
 done
@@ -225,11 +227,19 @@ Chaque clé est chiffrée par `systemd-creds`, liée au TPM 2.0 quand il existe 
 ```bash
 . /root/ostena-installation.env
 cd /root/ostena-cles
-for key in server issuing grant audit ssh-user-ca ssh-host-ca ssh-command-mac totp recording; do
+for key in server issuing grant grant-hybrid audit ssh-user-ca ssh-host-ca ssh-command-mac totp recording; do
   systemd-creds encrypt --name="$key.key" "$key.key" "/etc/ostena/credentials/$key.key.cred"
 done
 chmod 600 /etc/ostena/credentials/*.cred
 shred -u ./*.key
+# La clé des grants en double signature, dans un fichier à part : l'unité du
+# paquet reste valable pour une installation qui ne l'a pas encore.
+install -d /etc/systemd/system/ostena-core.service.d
+cat > /etc/systemd/system/ostena-core.service.d/grant-hybrid.conf <<'CONF'
+[Service]
+LoadCredentialEncrypted=grant-hybrid.key:/etc/ostena/credentials/grant-hybrid.key.cred
+CONF
+systemctl daemon-reload
 ls /etc/ostena/credentials
 ```
 

@@ -97,7 +97,7 @@ L'encadré « Attention » du § 2.2.3 rappelle qu'ECDSA n'est pas fortement ré
 
 ### Risque accepté : authentification classique
 
-Les têtes de la chaîne d'audit du core sont en double signature depuis le jalon M5 ([ADR-0044](0044-signatures-durables-hybrides.md)), si leur clé est hybride. Les certificats du tunnel et les grants restent signés en ECDSA P-256, sans composante post-quantique. C'est un écart à la recommandation `RecoSécuLongTerme` et à l'encadré du § 2.2 sur l'authentification post-quantique des produits à longue durée de vie. **Ce n'est pas un écart à une règle.**
+Les têtes de la chaîne d'audit du core sont en double signature depuis le jalon M5 ([ADR-0044](0044-signatures-durables-hybrides.md)), si leur clé est hybride. Les grants le sont aussi, avec `core.grant_hybrid_key`, sauf ceux qui passent par le champ mot de passe d'un client natif ([ADR-0004](0004-format-des-grants.md), format v3). Les certificats du tunnel et ces grants-là restent signés en ECDSA P-256, sans composante post-quantique. C'est un écart à la recommandation `RecoSécuLongTerme` et à l'encadré du § 2.2 sur l'authentification post-quantique des produits à longue durée de vie. **Ce n'est pas un écart à une règle.**
 
 - **Portée limitée** : une authentification ne s'attaque pas rétroactivement (« store now, decrypt later »), contrairement à la confidentialité. Celle du tunnel est déjà protégée par l'échange de clés hybride ML-KEM-768. Un grant vit 60 s.
 - **Piste de migration** : hybridation par concaténation, explicitement conforme au § 2.2.3 : signer avec ML-DSA (FIPS 204), puis avec ECDSA le couple (message, signature ML-DSA). La signature hybride n'est valide que si les deux le sont.
@@ -108,6 +108,8 @@ Les têtes de la chaîne d'audit du core sont en double signature depuis le jalo
 - **À réexaminer** à chaque version de `aws-lc-rs` et de rustls, et au plus tard avant toute exploitation au-delà de 2030.
 
 ### Question de conception ouverte : grants post-quantiques et RDP natif
+
+> **2026-12-24** : tranché pour toutes les portes sauf celle-ci. Le grant v2 reste celui des clients natifs RDP et VNC ; le core, qui le compare à son registre, et le coffre, qui n'admet que la v3, bornent ce qu'un grant forgé peut obtenir (ADR-0004).
 
 Un grant hybride ECDSA + ML-DSA-65 porterait une signature d'environ 3,3 Kio. Le champ mot de passe de `TS_INFO_PACKET` ([MS-RDPBCGR] 2.2.1.11.1.1), qui transporte aujourd'hui le grant pour l'accès RDP natif, est limité à **512 octets** terminateur compris : le grant y occupe déjà 450 octets.
 

@@ -201,7 +201,7 @@ Aucun en-tête `Server`. Les journaux du core n'écrivent jamais `Cookie`, `Set-
    - liaison : la session de connexion web et le compte (ADR-0004).
 
    Le grant est enregistré par son jti et renvoyé au portail.
-2. Le portail ouvre `wss://<origine>/api/v1/gateway` avec deux sous-protocoles : `ostena-frame.v1` et `ostena-grant.<grant en base64url>` (246 caractères, valides dans un jeton de sous-protocole). **Le grant ne passe jamais dans l'URL** (ADR-0006).
+2. Le portail ouvre `wss://<origine>/api/v1/gateway` avec deux sous-protocoles : `ostena-frame.v1` et `ostena-grant.<grant en base64url>` (246 caractères, ou 4 668 en double signature, valides dans un jeton de sous-protocole). **Le grant ne passe jamais dans l'URL** (ADR-0006).
 3. Avant d'accepter la poignée de main, le core vérifie, dans cet ordre :
    - `Origin` exactement égale à `core.web.origin` ;
    - le cookie de session : valide, et de la même source ;

@@ -192,7 +192,7 @@ PostgreSQL chiffre avec OpenSSL. La règle du projet interdit OpenSSL dans son p
 | Clé | Si elle différait |
 |---|---|
 | CA émettrice | agents enrôlés par l'un inconnus de l'autre |
-| Grants (`grant_signing_key`) | chaque bascule activerait une autre clé et changerait le jeu poussé |
+| Grants (`grant_signing_key`, `grant_hybrid_key`) | chaque bascule activerait une autre clé et changerait le jeu poussé |
 | Têtes d'audit | l'auditeur aurait deux clés à suivre ; la chaîne le permet, sans rien y gagner |
 | CA SSH (utilisateurs, hôtes), CA des écouteurs RDP | certificats refusés après la bascule |
 | Clé maîtresse des enregistrements et précédentes | enregistrements illisibles |

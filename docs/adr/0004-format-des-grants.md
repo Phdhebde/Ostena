@@ -6,6 +6,7 @@
 - **Révision** : 2026-11-25, format v2 (184 octets) : liaison signée à la session de connexion et au compte cible (jalon M1, PR 5a) ; la v1 est refusée
 - **Révision** : 2026-11-26, bit 9 des droits : redirection X11 SSH (jalon M2, PR 4a), sans nouvelle version
 - **Révision** : 2026-12-07, bit 10 des droits : écriture dans une application web (jalon M3, PR 7a, ADR-0030), sans nouvelle version
+- **Révision** : 2026-12-24, format v3 (3 501 octets), en double signature ECDSA P-256 et ML-DSA-65, partout où le grant ne passe pas par un champ de mot de passe (jalon M5, [ADR-0044](0044-signatures-durables-hybrides.md)) ; la v2 reste celle des clients natifs
 - **Révision** : 2026-12-23, octets 6 et 7, réservés jusque-là : taille maximale d'un fichier transféré (jalon M3), sans nouvelle version
 
 ## Contexte
@@ -98,6 +99,37 @@ Pour un protocole sans session de connexion (à venir), la liaison est calculée
   Un message n'a ainsi qu'une signature acceptée par clé. L'anti-rejeu repose de toute façon sur le jti et pas sur les octets de la signature. Chaque refus a son test, dont un vecteur RFC 6979 high-S accepté par la vérification ECDSA de base et refusé par la nôtre.
 - **Pourquoi pas Ed25519** (premier projet de cet ADR) : EdDSA n'est cité ni par le guide ANSSI-PG-083 v3.00 ni par le guide de sélection ANSSI-PA-079 (voir ADR-0009). P-256 permettra aussi de garder la clé de signature du core dans un HSM. Rien n'était déployé : la valeur 1 est simplement refusée, sans période de transition.
 
+### Format v3, en double signature (2026-12-24)
+
+Un ordinateur quantique capable de calculer la clé P-256 du core signerait des grants pour n'importe quel utilisateur et n'importe quelle cible. Un grant hybride ne tient pas dans le champ mot de passe RDP (« Forme texte »). Le core signe donc en v3 partout où ce champ n'intervient pas, et garde la v2 pour lui.
+
+| | v2 | v3 |
+|---|---|---|
+| Corps signé | 120 octets | les mêmes champs, version = 3, algorithme = 3 |
+| kid | clé P-256 | 8 premiers octets du SHA-256 de la clé hybride encodée |
+| Signature | ECDSA P-256, 64 octets | `ostena_crypto::hybrid::signature`, 3 381 octets : ML-DSA-65, puis ECDSA P-256 ; **les deux doivent être valides** ; contexte `ostena/grant/v3` |
+| Taille | 184 octets, 246 caractères | 3 501 octets, 4 668 caractères |
+| Portes | RDP natif (porte directe, fichier `.rdp`, RD Gateway), VNC natif | SSH natif, sessions du portail (terminal, bureaux, applications web), coffre |
+
+**La clé.** `core.grant_hybrid_key`, facultative, à côté de `core.grant_signing_key`, qui reste obligatoire : les deux formats coexistent. `ostena ca key new --hybrid` la crée. Sans elle, le core signe tout en v2 et avertit à chaque démarrage (`grant.signing_classical`). Activation et retrait sont scellés dans l'audit (`grant.key_activated`, `grant.key_withdrawn`). Contrairement aux têtes d'audit, le retour est permis : un grant vit 60 s, il n'y a pas de passé à protéger.
+
+**Le vérificateur n'admet pas de repli.** Dès que son jeu de clés contient une clé hybride en service, il refuse un grant v2 (`GRT-E015`), sauf à deux endroits :
+
+- l'agent, pour un grant tapé ou collé dans un client natif : la v2 seule y tient ;
+- le core, quand un agent lui présente un grant : il en retrouve le jti dans son registre et compare tout ce que le grant dit (sujet, ressource, droits, durée, taille des fichiers, liaison) à ce qu'il a émis. Un grant v2 forgé ne passe pas : il n'est pas au registre.
+
+**Ce qui reste ouvert.** Qui casserait P-256 pourrait présenter un grant v2 forgé à la porte d'un client natif. L'agent l'accepterait, puis demanderait les paramètres au core, qui le refuserait (`ACC-E008`, grant inconnu) : aucune session ne s'ouvre. Il faut donc aussi casser le tunnel, dont l'échange de clés est hybride mais l'authentification ECDSA (ADR-0009).
+
+**Les grants de clients natifs et le coffre.** Le coffre ne se fie pas au core : il ne doit admettre aucun v2. Quand une session ouverte avec un grant v2 demande un secret du coffre, le core signe en v3 un grant de même contenu et de même jti (`vault_grant` dans `session_params`), que l'agent présente au coffre à la place. L'usage unique est inchangé, puisqu'il porte sur le jti.
+
+**Mise à jour sans coupure.** Un agent dit dans `hello` les messages qu'il connaît. Un agent antérieur ne reçoit ni la clé hybride ni de grant v3 ; pour le portail, c'est la version de l'agent choisi à l'émission qui décide, et cet agent garde la session tant qu'il est connecté. Le coffre, lui, exige la v3 dès qu'il a reçu la clé hybride : un agent antérieur n'en obtient plus rien. D'où l'ordre : coffre, agents, core, **puis** la clé.
+
+**Ordres d'affichage.** L'ordre d'afficher un mot de passe ([ADR-0038](0038-coffre-fort.md), section 13) est signé par la même clé hybride, contexte `ostena/checkout/v1`, sous la même règle.
+
+**Coût**, mesuré sur un cœur du conteneur de développement (3 000 essais, binaire optimisé) : signature 0,22 ms au p50 et 0,85 ms au p99 (v2 : 0,02 et 0,07 ms), vérification 0,15 et 0,20 ms (v2 : 0,07 et 0,11 ms). Payé une fois à l'ouverture, sans effet sur la latence d'une session.
+
+**Taille en transit.** Le grant v3 passe dans l'en-tête `Sec-WebSocket-Protocol` (environ 4,7 Kio), jamais dans l'URL. Un proxy inverse placé devant le portail doit admettre une ligne d'en-tête de 8 Kio.
+
 ### Forme texte
 
 **base64url sans remplissage** (RFC 4648 §5), soit **246 caractères**, avec un décodage strict (alphabet, longueur et bits de fin canoniques : 184 octets laissent 4 bits inutilisés dans le dernier caractère, qui doivent être nuls).
@@ -114,7 +146,7 @@ Vérifié dans [MS-RDPBCGR] 2.2.1.11.1.1 (TS_INFO_PACKET) : le champ *Password* 
 6. Fenêtre de validité : pas encore valide si `iat > now + tolérance` (`E007`), expiré si `now ≥ exp` (`E008`).
 7. Consommation du jti : déjà utilisé, ou émis avant la dernière réparation (`E010`). Si l'anti-rejeu est indisponible, le grant est refusé (`E014`).
 
-Politique par défaut côté vérificateur : tolérance d'horloge de 5 s, durée de vie maximale de 300 s, session maximale de 12 h. Durée de vie émise par défaut : **60 s**. Les codes `GRT-E001` à `GRT-E014` sont stables. Les événements émis sont `grant.accepted` (jti, kid, sujet, ressource, protocole, droits) et `grant.rejected` (code et message).
+Politique par défaut côté vérificateur : tolérance d'horloge de 5 s, durée de vie maximale de 300 s, session maximale de 12 h. Durée de vie émise par défaut : **60 s**. `GRT-E015` : grant v2 alors que la double signature est exigée. Les codes `GRT-E001` à `GRT-E015` sont stables. Les événements émis sont `grant.accepted` (jti, kid, sujet, ressource, protocole, droits) et `grant.rejected` (code et message).
 
 ### Jeu de clés, rotation, révocation
 

@@ -102,7 +102,9 @@ cmd_init() {
   for key in grant ssh-user-ca ssh-host-ca; do
     ostena_tool ca key new --key-out "/etc/ostena/keys/$key.key" --public-out "$key.pub" > /dev/null
   done
-  ostena_tool ca key new --hybrid --key-out /etc/ostena/keys/audit.key --public-out audit.pub > /dev/null
+  for key in audit grant-hybrid; do
+    ostena_tool ca key new --hybrid --key-out "/etc/ostena/keys/$key.key" --public-out "$key.pub" > /dev/null
+  done
   ostena_tool ca key new-mac --out /etc/ostena/keys/ssh-command-mac.key > /dev/null
   ostena_tool ca key new-mac --out /etc/ostena/keys/totp.key > /dev/null
   ostena_tool ca key new-mac --out /etc/ostena/keys/recording.key > /dev/null
@@ -149,6 +151,7 @@ tls_private_key = { file = "/etc/ostena/keys/server.key" }
 issuing_certificate = "/etc/ostena/keys/issuing.pem"
 issuing_private_key = { file = "/etc/ostena/keys/issuing.key" }
 grant_signing_key = { file = "/etc/ostena/keys/grant.key" }
+grant_hybrid_key = { file = "/etc/ostena/keys/grant-hybrid.key" }
 
 [core.audit]
 signing_key = { file = "/etc/ostena/keys/audit.key" }
