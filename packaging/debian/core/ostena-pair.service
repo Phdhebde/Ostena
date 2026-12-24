@@ -30,6 +30,9 @@ LoadCredentialEncrypted=pair.key:/etc/ostena/credentials/pair.key.cred
 # relay writes in it, and it checks who connects.
 RuntimeDirectory=ostena-pair
 RuntimeDirectoryMode=0711
+# What the other node told: that it goes on alone (pair.state_dir).
+StateDirectory=ostena-pair
+StateDirectoryMode=0700
 
 AmbientCapabilities=
 CapabilityBoundingSet=

@@ -2,6 +2,10 @@
 # credentials (systemd-creds encrypt), one per key of core.toml; another
 # key (SIEM, RDP listener, .rdp publisher) is added by a drop-in:
 #   systemctl edit ostena-core   ->   LoadCredentialEncrypted=<name>:<file>
+#
+# In a pair (ADR-0041), enabled on both nodes: ready at once, it serves
+# nothing until its PostgreSQL is the primary, and runs itself again, passive,
+# when it is not any more.
 [Unit]
 Description=Ostena core
 Documentation=https://github.com/Phdhebde/Ostena
