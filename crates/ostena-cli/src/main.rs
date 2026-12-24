@@ -34,6 +34,8 @@ mod pair;
 mod rd_gateway;
 mod rdp_secret;
 mod release;
+#[cfg(target_os = "linux")]
+mod scim;
 mod sessions;
 mod setup;
 #[cfg(feature = "ssh")]
@@ -282,6 +284,12 @@ enum CoreCommand {
     Agent {
         #[command(subcommand)]
         command: CoreAgentCommand,
+    },
+    /// The SCIM clients of the identity providers (`[core.scim]`): create,
+    /// list, new token, revoke, admit a departure in number.
+    Scim {
+        #[command(subcommand)]
+        command: scim::ScimCommand,
     },
     /// The audit chain: export, last head, online verification, break
     /// acknowledgement.
@@ -2140,6 +2148,7 @@ fn run_core(command: CoreCommand) -> ExitCode {
         CoreCommand::Db {
             command: CoreDbCommand::Init { config, superuser },
         } => core::db_init(&config, &superuser),
+        CoreCommand::Scim { command } => scim::run(command),
         CoreCommand::Agent { command } => match command {
             CoreAgentCommand::Token {
                 config,
@@ -2476,6 +2485,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         | CoreCommand::Db { .. }
         | CoreCommand::Pair { .. }
         | CoreCommand::Agent { .. }
+        | CoreCommand::Scim { .. }
         | CoreCommand::Audit { .. }
         | CoreCommand::PortalManifest => ExitCode::FAILURE,
     }
