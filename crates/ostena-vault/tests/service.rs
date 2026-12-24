@@ -225,6 +225,8 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("audit_record", &["INSERT", "SELECT"]),
     ("audit_signing_key", &["INSERT", "SELECT"]),
     ("audit_signing_key.kid", &["UPDATE"]),
+    // For one change, that a trigger enforces (ADR-0044).
+    ("audit_signing_key.public", &["UPDATE"]),
     ("audit_signing_key.sealed", &["UPDATE"]),
     ("authority", &["INSERT", "SELECT"]),
     ("authority.kid", &["UPDATE"]),
@@ -315,7 +317,6 @@ fn the_service_role_holds_these_privileges_only() {
             "DELETE FROM audit_record",
             "UPDATE audit_head SET record_seq = 1",
             "TRUNCATE audit_head",
-            "UPDATE audit_signing_key SET public = public",
             "CREATE TABLE x ()",
         ] {
             assert!(
@@ -323,6 +324,26 @@ fn the_service_role_holds_these_privileges_only() {
                 "{forbidden}"
             );
         }
+        // The public half of the key of the journal: from P-256 to hybrid,
+        // once, and nothing else.
+        db.execute(
+            "INSERT INTO master_key (kid, state) VALUES ('\\x0102030405060708', 'active');
+             INSERT INTO audit_signing_key (public, kid, sealed)
+             VALUES (decode(repeat('04', 65), 'hex'), '\\x0102030405060708', '\\x00')",
+        )
+        .await;
+        let replace = async |byte: &str, len: i32| {
+            sqlx::query("UPDATE audit_signing_key SET public = decode(repeat($1, $2), 'hex')")
+                .bind(byte)
+                .bind(len)
+                .execute(&pool)
+                .await
+                .is_ok()
+        };
+        assert!(!replace("05", 65).await);
+        assert!(replace("06", 2025).await);
+        assert!(!replace("07", 2025).await);
+        assert!(!replace("04", 65).await);
         pool.close().await;
         db.drop_database().await;
     });

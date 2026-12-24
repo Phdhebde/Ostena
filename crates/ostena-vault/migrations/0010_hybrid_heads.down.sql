@@ -9,6 +9,8 @@ BEGIN
 END
 $$;
 REVOKE UPDATE (public) ON audit_signing_key FROM ostena_vault_app;
+DROP TRIGGER audit_signing_key_upgrade_only ON audit_signing_key;
+DROP FUNCTION audit_signing_key_upgrade_only();
 ALTER TABLE audit_signing_key DROP CONSTRAINT audit_signing_key_public_check;
 ALTER TABLE audit_signing_key
     ADD CONSTRAINT audit_signing_key_public_check CHECK (octet_length(public) = 65);

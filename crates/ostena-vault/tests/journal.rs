@@ -486,9 +486,11 @@ async fn db_admin(db: &TestDb, sql: &str) {
     db.execute(&format!(
         "ALTER TABLE audit_record DISABLE TRIGGER USER;
          ALTER TABLE audit_head DISABLE TRIGGER USER;
+         ALTER TABLE audit_signing_key DISABLE TRIGGER USER;
          {sql};
          ALTER TABLE audit_record ENABLE TRIGGER USER;
-         ALTER TABLE audit_head ENABLE TRIGGER USER;"
+         ALTER TABLE audit_head ENABLE TRIGGER USER;
+         ALTER TABLE audit_signing_key ENABLE TRIGGER USER;"
     ))
     .await;
 }
@@ -588,7 +590,8 @@ fn an_erased_journal_is_not_a_new_one() {
         let second = vault(&db).await;
         refused(give(&second, UNSEAL, &shares[..3]).await, "VLT-E009");
         // Another public half is not accepted either.
-        db.execute(
+        db_admin(
+            &db,
             "INSERT INTO audit_signing_key SELECT * FROM kept;
              UPDATE audit_signing_key SET public = set_byte(public, 40, get_byte(public, 40) # 1)",
         )
