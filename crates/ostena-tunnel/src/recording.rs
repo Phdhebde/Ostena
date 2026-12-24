@@ -218,8 +218,10 @@ pub struct Growth {
     pub most: usize,
 }
 
-/// Memory shared by the sessions of an agent, taken only while their
-/// connection is lost: the agent has a bound, whatever their number.
+/// Memory shared by the sessions of an agent: the recordings take from it
+/// only while their connection is lost, the browser sessions when a browser
+/// is far behind ([`crate::held`]). The agent has a bound, whatever their
+/// number.
 #[derive(Debug)]
 pub struct Reserve(AtomicUsize);
 
@@ -236,7 +238,7 @@ impl Reserve {
         self.0.load(Ordering::SeqCst)
     }
 
-    fn take(&self, bytes: usize) -> bool {
+    pub(crate) fn take(&self, bytes: usize) -> bool {
         self.0
             .try_update(Ordering::SeqCst, Ordering::SeqCst, |left| {
                 left.checked_sub(bytes)
@@ -244,7 +246,7 @@ impl Reserve {
             .is_ok()
     }
 
-    fn give(&self, bytes: usize) {
+    pub(crate) fn give(&self, bytes: usize) {
         self.0.fetch_add(bytes, Ordering::SeqCst);
     }
 }

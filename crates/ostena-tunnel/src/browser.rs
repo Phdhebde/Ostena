@@ -6,6 +6,10 @@
 //!
 //! - core → agent: `[version = 1][grant length, u16 big endian][grant]`,
 //!   the grant in text form (ADR-0004) as the browser presented it;
+//!   version 2 is the same for a browser that can resume its session
+//!   (ADR-0041), and version 3 attaches this stream to a session already
+//!   open: `[version = 3][16, u16][session]`, once the core has checked the
+//!   browser again;
 //! - agent → core: `[status][text length, u8][text]`: status 0 and the
 //!   session identifier the core gave (`opened`), or status 1 and the code
 //!   of the refusal (`refused`, the stream then ends);
@@ -38,6 +42,19 @@ use crate::tunnel::Channel;
 /// Version of the opening message.
 pub const VERSION: u8 = 1;
 
+/// The same, for a session the browser can resume ([`crate::held`]).
+pub const VERSION_RESUMABLE: u8 = 2;
+
+/// Attaches the stream to an open session.
+pub const VERSION_ATTACH: u8 = 3;
+
+/// The version of the control messages from which an agent knows
+/// [`VERSION_RESUMABLE`] and [`VERSION_ATTACH`].
+pub const RESUMABLE_SINCE: u16 = 4;
+
+/// Code of an attachment the agent refuses: the session is over.
+pub const NOT_HELD: &str = "GTW-E009";
+
 /// Longest grant accepted on a browser stream (the text form is 246 bytes).
 pub const MAX_GRANT: usize = 512;
 
@@ -50,58 +67,133 @@ const OPENED: u8 = 0;
 /// Status byte of a refusal.
 const REFUSED: u8 = 1;
 
-/// The opening message for `grant`.
-///
-/// # Errors
-///
-/// [`TunnelError::Protocol`] for an empty grant or one over [`MAX_GRANT`].
-pub fn encode_open(grant: &str) -> Result<Vec<u8>, TunnelError> {
-    let len = u16::try_from(grant.len())
-        .ok()
-        .filter(|&l| l > 0 && usize::from(l) <= MAX_GRANT)
-        .ok_or_else(|| TunnelError::Protocol("grant de taille invalide".into()))?;
-    let mut out = Vec::with_capacity(3 + grant.len());
-    out.push(VERSION);
-    out.extend_from_slice(&len.to_be_bytes());
-    out.extend_from_slice(grant.as_bytes());
-    Ok(out)
+/// What the core asks on a browser stream.
+#[derive(Clone, PartialEq, Eq)]
+pub enum Opening {
+    /// Opens the session of a grant.
+    Grant {
+        /// The grant, in text form.
+        grant: String,
+        /// The browser can resume the session.
+        resumable: bool,
+    },
+    /// Attaches the stream to a session already open.
+    Attach {
+        /// The session.
+        session: Uuid,
+    },
 }
 
-/// Decodes a complete opening message.
+impl std::fmt::Debug for Opening {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Grant { resumable, .. } => f
+                .debug_struct("Grant")
+                .field("resumable", resumable)
+                .finish_non_exhaustive(),
+            Self::Attach { session } => f.debug_struct("Attach").field("session", session).finish(),
+        }
+    }
+}
+
+impl Opening {
+    /// The opening message.
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError::Protocol`] for an empty grant or one over
+    /// [`MAX_GRANT`].
+    pub fn encode(&self) -> Result<Vec<u8>, TunnelError> {
+        let id;
+        let (version, body) = match self {
+            Self::Grant { grant, resumable } => (
+                if *resumable {
+                    VERSION_RESUMABLE
+                } else {
+                    VERSION
+                },
+                grant.as_bytes(),
+            ),
+            Self::Attach { session } => {
+                id = session.to_bytes();
+                (VERSION_ATTACH, &id[..])
+            }
+        };
+        let len = u16::try_from(body.len())
+            .ok()
+            .filter(|&l| l > 0 && usize::from(l) <= MAX_GRANT)
+            .ok_or_else(|| TunnelError::Protocol("grant de taille invalide".into()))?;
+        let mut out = Vec::with_capacity(3 + body.len());
+        out.push(version);
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(body);
+        Ok(out)
+    }
+
+    /// Decodes a complete opening message.
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError::Version`] for another version,
+    /// [`TunnelError::Protocol`] for a bad length or a grant that is not
+    /// ASCII.
+    pub fn decode(bytes: &[u8]) -> Result<Self, TunnelError> {
+        let (&version, rest) = bytes
+            .split_first()
+            .ok_or_else(|| TunnelError::Protocol("ouverture vide".into()))?;
+        if !(VERSION..=VERSION_ATTACH).contains(&version) {
+            return Err(TunnelError::Version(u16::from(version)));
+        }
+        let (len, body) = rest
+            .split_first_chunk::<2>()
+            .ok_or_else(|| TunnelError::Protocol("ouverture tronquée".into()))?;
+        let len = usize::from(u16::from_be_bytes(*len));
+        if len == 0 || len > MAX_GRANT || body.len() != len {
+            return Err(TunnelError::Protocol("ouverture de taille invalide".into()));
+        }
+        if version == VERSION_ATTACH {
+            return <[u8; 16]>::try_from(body)
+                .map(|id| Self::Attach {
+                    session: Uuid::from_bytes(id),
+                })
+                .map_err(|_| TunnelError::Protocol("session de taille invalide".into()));
+        }
+        if !body.is_ascii() {
+            return Err(TunnelError::Protocol("grant non ASCII".into()));
+        }
+        Ok(Self::Grant {
+            grant: String::from_utf8(body.to_vec())
+                .map_err(|_| TunnelError::Protocol("grant non ASCII".into()))?,
+            resumable: version == VERSION_RESUMABLE,
+        })
+    }
+}
+
+/// The opening message for `grant`, not resumable.
 ///
 /// # Errors
 ///
-/// [`TunnelError::Version`] for another version, [`TunnelError::Protocol`]
-/// for a bad length or a grant that is not ASCII.
-pub fn decode_open(bytes: &[u8]) -> Result<String, TunnelError> {
-    let (&version, rest) = bytes
-        .split_first()
-        .ok_or_else(|| TunnelError::Protocol("ouverture vide".into()))?;
-    if version != VERSION {
-        return Err(TunnelError::Version(u16::from(version)));
+/// As [`Opening::encode`].
+pub fn encode_open(grant: &str) -> Result<Vec<u8>, TunnelError> {
+    Opening::Grant {
+        grant: grant.to_owned(),
+        resumable: false,
     }
-    let (len, grant) = rest
-        .split_first_chunk::<2>()
-        .ok_or_else(|| TunnelError::Protocol("ouverture tronquée".into()))?;
-    let len = usize::from(u16::from_be_bytes(*len));
-    if len == 0 || len > MAX_GRANT || grant.len() != len || !grant.is_ascii() {
-        return Err(TunnelError::Protocol("grant de taille invalide".into()));
-    }
-    String::from_utf8(grant.to_vec()).map_err(|_| TunnelError::Protocol("grant non ASCII".into()))
+    .encode()
 }
 
 /// Reads the opening message within [`OPEN_TIMEOUT`].
 ///
 /// # Errors
 ///
-/// As [`decode_open`], or [`TunnelError::Protocol`] for a stream that ends
-/// or a message that does not come in time.
-pub async fn read_open(recv: &mut ChannelRecv) -> Result<String, TunnelError> {
+/// As [`Opening::decode`], or [`TunnelError::Protocol`] for a stream that
+/// ends or a message that does not come in time.
+pub async fn read_open(recv: &mut ChannelRecv) -> Result<Opening, TunnelError> {
     let read = async {
         let mut head = [0u8; 3];
         recv.read_exact(&mut head).await?;
         let len = usize::from(u16::from_be_bytes([head[1], head[2]]));
-        if head[0] != VERSION || len == 0 || len > MAX_GRANT {
+        if !(VERSION..=VERSION_ATTACH).contains(&head[0]) || len == 0 || len > MAX_GRANT {
             return Ok(head.to_vec());
         }
         let mut message = vec![0u8; 3 + len];
@@ -110,7 +202,7 @@ pub async fn read_open(recv: &mut ChannelRecv) -> Result<String, TunnelError> {
         Ok::<_, crate::StreamError>(message)
     };
     match tokio::time::timeout(OPEN_TIMEOUT, read).await {
-        Ok(Ok(message)) => decode_open(&message),
+        Ok(Ok(message)) => Opening::decode(&message),
         Ok(Err(e)) => Err(TunnelError::Protocol(format!("ouverture : {e}"))),
         Err(_) => Err(TunnelError::Protocol("ouverture non reçue à temps".into())),
     }
@@ -227,6 +319,12 @@ pub trait BrowserDriver: Send + Sync + 'static {
     /// Whether this agent serves `protocol` in the browser.
     fn serves(&self, protocol: Protocol) -> bool;
 
+    /// How long a session of `protocol` waits for its browser when the
+    /// stream is lost; zero (the default): not at all.
+    fn grace(&self, _protocol: Protocol) -> Duration {
+        Duration::ZERO
+    }
+
     /// Runs `session` over the browser stream until it ends.
     fn run(&self, session: Session, channel: Channel) -> impl Future<Output = Ended> + Send;
 }
@@ -262,8 +360,9 @@ pub async fn serve<S: ReplayStore, D: BrowserDriver>(
     now: u64,
 ) {
     let mut channel = channel;
-    let grant = match read_open(&mut channel.recv).await {
-        Ok(grant) => grant,
+    let (grant, resumable) = match read_open(&mut channel.recv).await {
+        Ok(Opening::Grant { grant, resumable }) => (grant, resumable),
+        Ok(Opening::Attach { session }) => return attach(gateway, session, channel).await,
         Err(e) => {
             tracing::warn!(event = "agent.browser_refused", code = e.code(), "{e}");
             let _ = channel.recv.stop(crate::tunnel::CLOSE_ERROR);
@@ -299,7 +398,22 @@ pub async fn serve<S: ReplayStore, D: BrowserDriver>(
         return;
     }
     tracing::info!(event = "agent.browser_opened", session = %session_id);
-    let ended = driver.run(session, channel).await;
+    let grace = driver.grace(session.grant.claims.protocol);
+    let ended = if resumable && !grace.is_zero() {
+        let mut held = gateway.holds().hold(session_id, channel, grace);
+        match held.take() {
+            Some(channel) => {
+                let mut ended = driver.run(session, channel).await;
+                if held.expired() {
+                    "navigateur non revenu dans la grâce".clone_into(&mut ended.reason);
+                }
+                ended
+            }
+            None => return,
+        }
+    } else {
+        driver.run(session, channel).await
+    };
     tracing::info!(
         event = "agent.browser_closed",
         session = %session_id,
@@ -319,6 +433,28 @@ pub async fn serve<S: ReplayStore, D: BrowserDriver>(
         .await;
 }
 
+/// Hands the stream to the session it resumes. The core, which this agent
+/// trusts for the sessions it opens, has checked the browser again.
+async fn attach(gateway: &Gateway, session: Uuid, mut channel: Channel) {
+    let _ = channel.send.set_priority(StreamClass::Display.priority());
+    let held = gateway.holds().holds(session);
+    let answer = if held {
+        Answer::Opened { session }
+    } else {
+        tracing::warn!(event = "agent.browser_refused", session = %session, code = NOT_HELD);
+        Answer::Refused {
+            code: NOT_HELD.to_owned(),
+        }
+    };
+    let written = channel.send.write_all(&answer.encode()).await.is_ok();
+    if held && written {
+        // Over meanwhile: the stream dropped ends the browser session.
+        gateway.holds().attach(session, channel).await;
+    } else {
+        let _ = channel.send.finish();
+    }
+}
+
 async fn refuse(send: &mut ChannelSend, error: &SessionError) {
     let code = error.code();
     tracing::warn!(event = "agent.browser_refused", code = %code, "{error}");
@@ -336,20 +472,43 @@ mod tests {
         let grant = "A".repeat(246);
         let open = encode_open(&grant).unwrap();
         assert_eq!(open.len(), 249);
-        assert_eq!(decode_open(&open).unwrap(), grant);
+        assert_eq!(
+            Opening::decode(&open).unwrap(),
+            Opening::Grant {
+                grant: grant.clone(),
+                resumable: false
+            }
+        );
         assert!(encode_open("").is_err());
         assert!(encode_open(&"A".repeat(MAX_GRANT + 1)).is_err());
         let mut other = open.clone();
-        other[0] = 2;
-        assert!(matches!(decode_open(&other), Err(TunnelError::Version(_))));
-        assert!(decode_open(&open[..open.len() - 1]).is_err());
+        other[0] = 4;
+        assert!(matches!(
+            Opening::decode(&other),
+            Err(TunnelError::Version(_))
+        ));
+        other[0] = VERSION_ATTACH;
+        assert!(Opening::decode(&other).is_err());
+        assert!(Opening::decode(&open[..open.len() - 1]).is_err());
         let mut longer = open.clone();
         longer.push(b'A');
-        assert!(decode_open(&longer).is_err());
+        assert!(Opening::decode(&longer).is_err());
         let mut binary = open;
         binary[10] = 0xff;
-        assert!(decode_open(&binary).is_err());
-        assert!(decode_open(&[]).is_err());
+        assert!(Opening::decode(&binary).is_err());
+        assert!(Opening::decode(&[]).is_err());
+        for opening in [
+            Opening::Grant {
+                grant,
+                resumable: true,
+            },
+            Opening::Attach {
+                session: Uuid::from_bytes([9; 16]),
+            },
+        ] {
+            let encoded = opening.encode().unwrap();
+            assert_eq!(Opening::decode(&encoded).unwrap(), opening);
+        }
     }
 
     #[test]
@@ -380,7 +539,7 @@ mod tests {
     proptest! {
         #[test]
         fn decoders_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..600)) {
-            let _ = decode_open(&bytes);
+            let _ = Opening::decode(&bytes);
             let _ = Answer::decode(&bytes);
         }
     }

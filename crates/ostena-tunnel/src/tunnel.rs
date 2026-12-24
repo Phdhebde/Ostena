@@ -23,7 +23,9 @@ use crate::error::TunnelError;
 use crate::ids::Uuid;
 use crate::limits::Limits;
 use crate::mux::{self, Side};
-use crate::transport::{ChannelRecv, ChannelSend, Conn, Transport, TransportMode};
+use crate::transport::{
+    ChannelRecv, ChannelSend, Conn, LocalRecv, LocalSend, Transport, TransportMode,
+};
 
 /// Application protocol of the tunnel (ALPN).
 pub const ALPN: &[u8] = b"ostena-tunnel/1";
@@ -43,10 +45,21 @@ pub struct Channel {
     pub send: ChannelSend,
     /// From the peer.
     pub recv: ChannelRecv,
-    _open: OpenChannel,
+    /// Absent from the memory channel of a held session: the one of the
+    /// tunnel counts.
+    _open: Option<OpenChannel>,
 }
 
 impl Channel {
+    /// Two ends in memory ([`crate::held`]).
+    pub(crate) fn local(send: LocalSend, recv: LocalRecv) -> Self {
+        Self {
+            send: ChannelSend::Local(send),
+            recv: ChannelRecv::Local(recv),
+            _open: None,
+        }
+    }
+
     /// Refuses the channel: both directions are reset with an error.
     pub fn refuse(mut self) {
         let _ = self.recv.stop(CLOSE_ERROR);
@@ -284,7 +297,7 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
         Ok(Channel {
             send,
             recv,
-            _open: OpenChannel::new(&self.shared),
+            _open: Some(OpenChannel::new(&self.shared)),
         })
     }
 
@@ -323,7 +336,7 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
             Channel {
                 send,
                 recv,
-                _open: OpenChannel::new(&self.shared),
+                _open: Some(OpenChannel::new(&self.shared)),
             },
         ))
     }

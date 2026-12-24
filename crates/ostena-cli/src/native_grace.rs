@@ -1,5 +1,5 @@
-//! The grace of the native desktop sessions, RDP and VNC (ADR-0041,
-//! section 8): their recording resumed on the new connection, on this core
+//! The grace of the desktop sessions, RDP and VNC, native or in the portal
+//! (ADR-0041, section 8): their recording resumed on the new connection, on this core
 //! or on the other one, as the transcript of an SSH session.
 //!
 //! While the core is away the recording waits on the agent, in memory only:
@@ -20,8 +20,7 @@ static RESERVE: LazyLock<Arc<recording::Reserve>> =
     LazyLock::new(|| Arc::new(recording::Reserve::new(DESKTOP_RESERVE)));
 
 /// The pump of the recording of `session`, which survives a lost connection
-/// for `grace`; zero: not at all (the desktops of the portal, whose stream
-/// goes through the same connection).
+/// for `grace`; zero: not at all.
 pub(crate) fn pump(gateway: &Gateway, session: Uuid, grace: Duration) -> recording::Options {
     if grace.is_zero() {
         return recording::Options::default();

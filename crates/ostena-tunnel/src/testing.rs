@@ -1057,6 +1057,23 @@ impl TestCore {
         &self,
         grant: &str,
     ) -> Result<(crate::browser::Answer, Channel), TunnelError> {
+        self.open_browser_with(&crate::browser::Opening::Grant {
+            grant: grant.to_owned(),
+            resumable: false,
+        })
+        .await
+    }
+
+    /// The same, with any opening: a session that can be resumed, or its
+    /// resumption.
+    ///
+    /// # Errors
+    ///
+    /// No open tunnel, or the stream fails.
+    pub async fn open_browser_with(
+        &self,
+        opening: &crate::browser::Opening,
+    ) -> Result<(crate::browser::Answer, Channel), TunnelError> {
         let tunnel = self.open_tunnel()?;
         let session = Uuid::random().map_err(|e| TunnelError::Config(e.to_string()))?;
         let mut channel = tunnel
@@ -1064,7 +1081,7 @@ impl TestCore {
             .await?;
         channel
             .send
-            .write_all(&crate::browser::encode_open(grant)?)
+            .write_all(&opening.encode()?)
             .await
             .map_err(|e| TunnelError::ConnectionLost(e.to_string()))?;
         let answer = crate::browser::read_answer(&mut channel.recv).await?;

@@ -2482,6 +2482,7 @@ dependencies = [
  "base64 0.23.1",
  "ostena-common",
  "ostena-crypto",
+ "ostena-frame",
  "ostena-grant",
  "ostena-platform",
  "ostena-scope",

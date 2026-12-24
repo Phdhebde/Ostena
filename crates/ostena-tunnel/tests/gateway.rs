@@ -6,6 +6,7 @@
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
+    clippy::panic,
     reason = "test helpers outside #[test] functions"
 )]
 
@@ -755,4 +756,463 @@ fn notice_is_applied_and_followed() {
         processed(&core, &gateway, 3).await;
         assert_eq!(notice.borrow_and_update().as_deref(), Some("Autre"));
     });
+}
+
+/// A browser session held across the streams (ADR-0041, section 9).
+mod held {
+    use super::*;
+    use ostena_frame::payload::{KeyInput, KeyKind, Opaque, TerminalSize};
+    use ostena_frame::resume::{read_resume, resume_frame};
+    use ostena_frame::{
+        Decoded, Direction, Flags, Outgoing, Payload, Receiver, Sender, decode_stream,
+    };
+    use ostena_tunnel::browser::{Answer, BrowserDriver, Ended, Opening};
+    use ostena_tunnel::gateway::Session;
+    use ostena_tunnel::{Channel, ChannelRecv, held};
+    use tokio::sync::mpsc;
+
+    /// What the driver saw, and what it is told to show.
+    #[derive(Clone)]
+    struct Terminal {
+        inputs: mpsc::UnboundedSender<String>,
+        show: Arc<tokio::sync::Mutex<mpsc::UnboundedReceiver<Vec<u8>>>>,
+        shown: Arc<std::sync::atomic::AtomicUsize>,
+        grace: Duration,
+    }
+
+    struct Reader {
+        recv: ChannelRecv,
+        direction: Direction,
+        pending: Vec<u8>,
+    }
+
+    impl Reader {
+        /// The next frame, or `None` at the end.
+        async fn next(&mut self) -> Option<Vec<u8>> {
+            loop {
+                if let Ok(Decoded::Frame(_, used)) = decode_stream(&self.pending, self.direction) {
+                    let rest = self.pending.split_off(used);
+                    return Some(std::mem::replace(&mut self.pending, rest));
+                }
+                let mut buf = [0u8; 4096];
+                let n = self.recv.read(&mut buf).await.ok()??;
+                self.pending.extend_from_slice(&buf[..n]);
+            }
+        }
+    }
+
+    fn encode(sender: &mut Sender, payload: &Payload<'_>, direction: Direction) -> Vec<u8> {
+        let mut out = Vec::new();
+        let frame = Outgoing::new(payload, direction, 0, Flags::NONE).unwrap();
+        sender.encode(&frame, &mut out).unwrap();
+        out
+    }
+
+    impl BrowserDriver for Terminal {
+        fn serves(&self, protocol: Protocol) -> bool {
+            protocol == Protocol::Ssh
+        }
+
+        fn grace(&self, _: Protocol) -> Duration {
+            self.grace
+        }
+
+        async fn run(&self, _: Session, channel: Channel) -> Ended {
+            let Channel { mut send, recv, .. } = channel;
+            let mut reader = Reader {
+                recv,
+                direction: Direction::ToGateway,
+                pending: Vec::new(),
+            };
+            let mut sender = Sender::new(Direction::ToBrowser);
+            // The driver checks its own strict sequence, as the real ones.
+            let mut receiver = Receiver::new();
+            let mut show = self.show.lock().await;
+            let hello = reader.next().await.unwrap();
+            let frame = ostena_frame::decode_message(&hello, Direction::ToGateway).unwrap();
+            receiver.accept(&frame).unwrap();
+            let ack = Payload::HelloAck {
+                version: 3,
+                capabilities: 0,
+            };
+            let ack = encode(&mut sender, &ack, Direction::ToBrowser);
+            send.write_all(&ack).await.unwrap();
+            sender.set_version(3);
+            receiver.set_version(3);
+            loop {
+                tokio::select! {
+                    frame = reader.next() => {
+                        let Some(bytes) = frame else { break };
+                        let frame =
+                            ostena_frame::decode_message(&bytes, Direction::ToGateway).unwrap();
+                        receiver.accept(&frame).unwrap();
+                        let seen = match frame.payload {
+                            Payload::Key(k) => format!("{}{}", if k.pressed { '+' } else { '-' }, k.code),
+                            Payload::TerminalInput(d) => {
+                                String::from_utf8(d.as_bytes().to_vec()).unwrap()
+                            }
+                            other => format!("{other:?}"),
+                        };
+                        self.inputs.send(seen).unwrap();
+                    }
+                    Some(text) = show.recv() => {
+                        let frame = encode(
+                            &mut sender,
+                            &Payload::TerminalOutput(Opaque::new(&text)),
+                            Direction::ToBrowser,
+                        );
+                        if send.write_all(&frame).await.is_err() {
+                            break;
+                        }
+                        self.shown.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+            }
+            Ended {
+                reason: "fin du flux navigateur".into(),
+                bytes_to_target: 0,
+                bytes_from_target: 0,
+                redirected_to: None,
+            }
+        }
+    }
+
+    /// The other end, as the browser keeps it.
+    struct Browser {
+        sender: Sender,
+        receiver: Receiver,
+        /// Frames sent, by number.
+        sent: Vec<Vec<u8>>,
+        text: Vec<u8>,
+        acked: Option<u64>,
+        session: Uuid,
+        /// `None` once cut: a stream kept would hold the address of a
+        /// stopped core.
+        stream: Option<(ostena_tunnel::ChannelSend, Reader)>,
+    }
+
+    fn stream(channel: Channel) -> (ostena_tunnel::ChannelSend, Reader) {
+        let Channel { send, recv, .. } = channel;
+        let reader = Reader {
+            recv,
+            direction: Direction::ToBrowser,
+            pending: Vec::new(),
+        };
+        (send, reader)
+    }
+
+    impl Browser {
+        async fn open(core: &TestCore) -> Self {
+            let grant = core
+                .issue_grant(group(), Protocol::Ssh, "10.20.0.5", 22)
+                .unwrap();
+            let opening = Opening::Grant {
+                grant,
+                resumable: true,
+            };
+            let (answer, channel) = core.open_browser_with(&opening).await.unwrap();
+            let Answer::Opened { session } = answer else {
+                panic!("{answer:?}");
+            };
+            let mut browser = Self {
+                sender: Sender::new(Direction::ToGateway),
+                receiver: Receiver::new(),
+                sent: Vec::new(),
+                text: Vec::new(),
+                acked: None,
+                session,
+                stream: Some(stream(channel)),
+            };
+            browser
+                .send(&Payload::Hello {
+                    versions: 0b111,
+                    capabilities: 0,
+                })
+                .await;
+            browser.read().await;
+            assert_eq!(browser.receiver.version(), Some(3));
+            browser.sender.set_version(3);
+            // At once, and before anything else: the session can be resumed.
+            browser.read().await;
+            assert_eq!(browser.acked, Some(0));
+            browser
+        }
+
+        async fn send(&mut self, payload: &Payload<'_>) {
+            let frame = encode(&mut self.sender, payload, Direction::ToGateway);
+            self.sent.push(frame.clone());
+            // Lost with the stream, if it is: sent again.
+            if let Some((send, _)) = &mut self.stream {
+                let _ = send.write_all(&frame).await;
+            }
+        }
+
+        fn cut(&mut self) {
+            let (mut send, _) = self.stream.take().unwrap();
+            let _ = send.reset(held::DETACHED);
+        }
+
+        async fn key(&mut self, code: u32, pressed: bool) {
+            self.send(&Payload::Key(KeyInput {
+                code,
+                kind: KeyKind::Scancode,
+                pressed,
+                modifiers: 0,
+            }))
+            .await;
+        }
+
+        async fn read(&mut self) {
+            let bytes = tokio::time::timeout(
+                Duration::from_secs(20),
+                self.stream.as_mut().unwrap().1.next(),
+            )
+            .await
+            .unwrap()
+            .unwrap();
+            let frame = ostena_frame::decode_message(&bytes, Direction::ToBrowser).unwrap();
+            self.receiver.accept(&frame).unwrap();
+            match frame.payload {
+                Payload::TerminalOutput(d) => self.text.extend_from_slice(d.as_bytes()),
+                Payload::Ack { sequence } => self.acked = Some(sequence),
+                _ => {}
+            }
+        }
+
+        async fn read_until(&mut self, len: usize) {
+            while self.text.len() < len {
+                self.read().await;
+            }
+        }
+
+        async fn attach(&mut self, core: &TestCore) -> Answer {
+            let session = self.session;
+            let (answer, channel) = core
+                .open_browser_with(&Opening::Attach { session })
+                .await
+                .unwrap();
+            self.stream = Some(stream(channel));
+            answer
+        }
+
+        /// The `Resume` of both ends, then what the agent missed.
+        async fn resume(&mut self) {
+            let highest = self.receiver.next_sequence() - 1;
+            let frame = resume_frame(Direction::ToGateway, 3, highest).unwrap();
+            let (send, reader) = self.stream.as_mut().unwrap();
+            send.write_all(&frame).await.unwrap();
+            let first = reader.next().await.unwrap();
+            let (version, highest) = read_resume(&first, Direction::ToBrowser).unwrap();
+            assert_eq!(version, 3);
+            for frame in &self.sent[usize::try_from(highest).unwrap() + 1..] {
+                send.write_all(frame).await.unwrap();
+            }
+        }
+    }
+
+    struct Setup {
+        core: TestCore,
+        gateway: Arc<Gateway>,
+        inputs: mpsc::UnboundedReceiver<String>,
+        show: mpsc::UnboundedSender<Vec<u8>>,
+        shown: Arc<std::sync::atomic::AtomicUsize>,
+        _dir: Dir,
+    }
+
+    async fn setup(name: &str, grace: Duration) -> Setup {
+        let core = TestCore::start(Limits::default(), Behaviour::default()).unwrap();
+        let dir = dir(name);
+        let gateway = Arc::new(agent(&core, &dir, "a", "a.version", allow(&["10.0.0.0/8"])).await);
+        push_all(&core, &gateway, allow(&["10.0.0.0/8"])).await;
+        let (seen, inputs) = mpsc::unbounded_channel();
+        let (show, texts) = mpsc::unbounded_channel();
+        let shown = Arc::default();
+        let driver = Terminal {
+            inputs: seen,
+            show: Arc::new(tokio::sync::Mutex::new(texts)),
+            shown: Arc::clone(&shown),
+            grace,
+        };
+        serve_browsers(&gateway, driver, Arc::new(MemoryReplayStore::new()));
+        Setup {
+            core,
+            gateway,
+            inputs,
+            show,
+            shown,
+            _dir: dir,
+        }
+    }
+
+    impl Setup {
+        async fn input(&mut self) -> String {
+            tokio::time::timeout(Duration::from_secs(20), self.inputs.recv())
+                .await
+                .unwrap()
+                .unwrap()
+        }
+
+        async fn closed(&self, session: Uuid) -> Option<String> {
+            until(&self.gateway, |_| !self.core.sessions_closed().is_empty()).await;
+            self.core
+                .sessions_closed()
+                .into_iter()
+                .find(|(s, _)| *s == session.to_string())
+                .map(|(_, reason)| reason)
+        }
+    }
+
+    #[test]
+    fn a_session_goes_on_over_another_stream() {
+        run(async {
+            let mut s = setup("held", Duration::from_secs(30)).await;
+            let mut b = Browser::open(&s.core).await;
+            b.key(1, true).await;
+            assert_eq!(s.input().await, "+1");
+            s.show.send(b"avant ".to_vec()).unwrap();
+            b.read_until(6).await;
+            // Cut in the middle: the key is still down.
+            b.cut();
+            assert_eq!(s.input().await, "-1", "released by the agent");
+            s.show.send(b"pendant ".to_vec()).unwrap();
+            // Typed while cut: kept by the browser.
+            b.send(&Payload::TerminalInput(Opaque::new(b"abc"))).await;
+            b.key(1, false).await;
+            assert!(matches!(b.attach(&s.core).await, Answer::Opened { .. }));
+            b.resume().await;
+            assert_eq!(s.input().await, "abc");
+            assert_eq!(s.input().await, "-1");
+            s.show.send(b"apres".to_vec()).unwrap();
+            b.read_until(19).await;
+            assert_eq!(b.text, b"avant pendant apres");
+            // Again, before the agent sees the loss: the new stream wins.
+            b.send(&Payload::TerminalSize(TerminalSize { cols: 90, rows: 30 }))
+                .await;
+            assert!(s.input().await.contains("90"));
+            b.attach(&s.core).await;
+            b.resume().await;
+            b.send(&Payload::TerminalInput(Opaque::new(b"fin"))).await;
+            assert_eq!(s.input().await, "fin", "nothing twice");
+            assert_eq!(s.core.sessions_closed().len(), 0);
+            // The user leaves: the session ends, and cannot be resumed.
+            b.stream.as_mut().unwrap().0.finish().unwrap();
+            let reason = s.closed(b.session).await;
+            assert_eq!(reason.as_deref(), Some("fin du flux navigateur"));
+            assert_eq!(
+                b.attach(&s.core).await,
+                Answer::Refused {
+                    code: "GTW-E009".into()
+                }
+            );
+            assert!(s.gateway.holds().is_empty());
+        });
+    }
+
+    #[test]
+    fn a_session_survives_the_loss_of_the_core() {
+        run(async {
+            let mut s = setup("held-core", Duration::from_secs(60)).await;
+            let mut b = Browser::open(&s.core).await;
+            s.show.send(b"avant ".to_vec()).unwrap();
+            b.read_until(6).await;
+            b.cut();
+            s.core.stop();
+            b.send(&Payload::TerminalInput(Opaque::new(b"pendant")))
+                .await;
+            s.show.send(b"pendant ".to_vec()).unwrap();
+            s.core.restart().await.unwrap();
+            let gateway = s.gateway.clone();
+            for _ in 0..200 {
+                if s.core.tunnels() > 0
+                    && matches!(gateway.link().status().state, LinkState::Connected { .. })
+                {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+            assert!(matches!(b.attach(&s.core).await, Answer::Opened { .. }));
+            b.resume().await;
+            assert_eq!(s.input().await, "pendant");
+            b.read_until(14).await;
+            assert_eq!(b.text, b"avant pendant ");
+        });
+    }
+
+    #[test]
+    fn without_a_browser_the_session_ends_with_the_grace() {
+        run(async {
+            let s = setup("held-grace", Duration::from_secs(1)).await;
+            let mut b = Browser::open(&s.core).await;
+            b.cut();
+            let reason = s.closed(b.session).await;
+            assert_eq!(
+                reason.as_deref(),
+                Some("navigateur non revenu dans la grâce")
+            );
+            assert!(matches!(b.attach(&s.core).await, Answer::Refused { .. }));
+        });
+    }
+
+    /// Nobody reads: the driver waits once the window is full, and the
+    /// browser gets every byte in the end.
+    #[test]
+    fn the_memory_of_a_lost_browser_is_bounded() {
+        run(async {
+            const CHUNK: usize = 8 * 1024;
+            let s = setup("held-bound", Duration::from_secs(30)).await;
+            let mut b = Browser::open(&s.core).await;
+            b.cut();
+            let chunks = 2 * held::MOST / CHUNK;
+            for i in 0..chunks {
+                s.show
+                    .send(vec![u8::try_from(i % 251).unwrap(); CHUNK])
+                    .unwrap();
+            }
+            let shown = || s.shown.load(std::sync::atomic::Ordering::SeqCst);
+            let mut last = 0;
+            loop {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                if shown() == last && last > 0 {
+                    break;
+                }
+                last = shown();
+            }
+            assert!(last * CHUNK <= held::MOST + 8 * CHUNK, "{last}");
+            assert!(last * CHUNK >= held::MOST - 8 * CHUNK, "{last}");
+            b.attach(&s.core).await;
+            b.resume().await;
+            // Read, but never acknowledged: no more than the window.
+            b.read_until(held::MOST - 8 * CHUNK).await;
+            while b.text.len() < chunks * CHUNK {
+                let sequence = b.receiver.next_sequence() - 1;
+                b.send(&Payload::Ack { sequence }).await;
+                b.read().await;
+            }
+            assert_eq!(shown(), chunks);
+            for (i, chunk) in b.text.chunks(CHUNK).enumerate() {
+                assert!(chunk.iter().all(|&x| usize::from(x) == i % 251));
+            }
+        });
+    }
+
+    /// The numbers of the browser do not match: the session ends rather
+    /// than go on with a gap.
+    #[test]
+    fn a_resume_out_of_step_ends_the_session() {
+        run(async {
+            let s = setup("held-step", Duration::from_secs(30)).await;
+            let mut b = Browser::open(&s.core).await;
+            b.cut();
+            b.attach(&s.core).await;
+            let frame = resume_frame(Direction::ToGateway, 3, 1_000).unwrap();
+            b.stream
+                .as_mut()
+                .unwrap()
+                .0
+                .write_all(&frame)
+                .await
+                .unwrap();
+            assert!(s.closed(b.session).await.is_some());
+        });
+    }
 }
