@@ -382,6 +382,12 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreApprovalCommand,
     },
+    /// Emergency accesses and their reviews (ADR-0039): they are opened,
+    /// ended and reviewed in the portal only.
+    Emergency {
+        #[command(subcommand)]
+        command: CoreEmergencyCommand,
+    },
     /// Login sessions (`ostena login`).
     Login {
         #[command(subcommand)]
@@ -950,6 +956,31 @@ struct RuleCreate {
     /// the rule does not apply, and a session ends with it (ADR-0031).
     #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
     schedule: Option<String>,
+    /// Let whoever the rule covers in at once, out of its window and
+    /// without approver, for at most this long, in minutes, 5 to 240
+    /// (ADR-0039): off by default. Each use alerts the SIEM and is
+    /// reviewed. Needs `[core.approval.emergency]`.
+    #[arg(
+        long,
+        value_name = "MINUTES",
+        conflicts_with_all = ["deny", "deny_function"],
+        value_parser = clap::value_parser!(u32).range(5..=240)
+    )]
+    emergency_mins: Option<u32>,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreEmergencyCommand {
+    /// List the emergency accesses, those not reviewed first (100 at most).
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Only those whose review is still to be made.
+        #[arg(long)]
+        unreviewed: bool,
+    },
 }
 
 #[cfg(target_os = "linux")]
@@ -2351,6 +2382,7 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             allow: &rule.allow,
             max_file_mib: rule.max_file_mib,
             schedule: rule.schedule.as_deref(),
+            emergency_mins: rule.emergency_mins,
         }),
         CoreRuleCommand::List { config } => inv::rule_list(&config),
         CoreRuleCommand::Revoke { config, rule } => inv::rule_revoke(&config, &rule),
@@ -2597,6 +2629,9 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         CoreCommand::AccessRequest {
             command: CoreAccessRequestCommand::List { config, pending },
         } => core_inventory::access_request_list(&config, pending),
+        CoreCommand::Emergency {
+            command: CoreEmergencyCommand::List { config, unreviewed },
+        } => core_inventory::emergency_list(&config, unreviewed),
         CoreCommand::Login {
             command:
                 CoreLoginCommand::Revoke {
@@ -2785,5 +2820,37 @@ mod tests {
         );
         assert!(add(&[]).is_err());
         assert!(add(&["--host-key", "k.pub", "--vnc-name", "kvm.example"]).is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_emergency_access_is_bounded_and_never_of_a_refusal() {
+        use clap::Parser;
+        let rule = |extra: &[&str]| {
+            let mut args = vec![
+                "ostena",
+                "core",
+                "rule",
+                "create",
+                "--user",
+                "alice",
+                "--account",
+                "root@srv",
+            ];
+            args.extend_from_slice(extra);
+            Cli::try_parse_from(args)
+        };
+        for (extra, admitted) in [
+            (&["--days", "30", "--emergency-mins", "5"][..], true),
+            (&["--days", "30", "--emergency-mins", "240"], true),
+            (&["--days", "30", "--emergency-mins", "4"], false),
+            (&["--days", "30", "--emergency-mins", "241"], false),
+            (&["--deny", "--emergency-mins", "30"], false),
+        ] {
+            assert_eq!(rule(extra).is_ok(), admitted, "{extra:?}");
+        }
+        assert!(
+            Cli::try_parse_from(["ostena", "core", "emergency", "list", "--unreviewed"]).is_ok()
+        );
     }
 }

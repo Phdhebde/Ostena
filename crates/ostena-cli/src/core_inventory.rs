@@ -571,6 +571,7 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) allow: &'a [String],
     pub(crate) max_file_mib: Option<NonZeroU16>,
     pub(crate) schedule: Option<&'a str>,
+    pub(crate) emergency_mins: Option<u32>,
 }
 
 /// The rule asked by `args`, checked as far as the command line can.
@@ -610,6 +611,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
             functions: Functions::parse(args.allow).map_err(|e| format!("--allow : {e}"))?,
             max_session_secs: args.max_session_mins.saturating_mul(60),
             max_file_mib: args.max_file_mib,
+            emergency_secs: args.emergency_mins.map(|m| m.saturating_mul(60)),
         }
     };
     let valid_until = match args.days {
@@ -634,7 +636,14 @@ pub(crate) fn rule_create(args: &RuleArgs<'_>) -> ExitCode {
         Ok(rule) => rule,
         Err(e) => return fail(&e),
     };
-    done(admin(args.config, async move |pool| {
+    let emergency = args.emergency_mins.is_some();
+    done(admin_core(args.config, async move |pool, config| {
+        // Nothing would open: said now rather than on the day it is needed.
+        if emergency && config.approval.emergency.is_none() {
+            return Err(ostena_core::CoreError::Invalid(
+                "--emergency-mins : aucun accès d'urgence sans [core.approval.emergency]".into(),
+            ));
+        }
         inventory::create_rule(&pool, &rule)
             .await
             .map(|id| id.to_string())
@@ -647,12 +656,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -664,7 +673,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                     r.valid_until.map_or_else(|| "-".into(), |u| u.to_string()),
                     r.schedule.as_deref().unwrap_or("-"),
                     if r.revoked { "oui" } else { "non" },
-                    file_limit(r.max_file_mib)
+                    file_limit(r.max_file_mib),
+                    match (r.emergency_secs, r.of_emergency) {
+                        (Some(secs), _) => secs.to_string(),
+                        (None, true) => "ouverte en urgence".to_owned(),
+                        (None, false) => "-".to_owned(),
+                    }
                 );
             }
             out
@@ -780,6 +794,58 @@ pub(crate) fn access_request_list(path: &Path, pending: bool) -> ExitCode {
                 r.approvals_required,
                 or_dash(r.approvals.iter().map(|a| a.approver.as_str()).collect()),
                 r.ticket.as_deref().unwrap_or("-"),
+            );
+        }
+        Ok(out)
+    }))
+}
+
+/// `ostena core emergency list`.
+pub(crate) fn emergency_list(path: &Path, unreviewed: bool) -> ExitCode {
+    use ostena_common::api::emergency::{EmergencyState, Verdict};
+    use ostena_common::logging::utc_text;
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let accesses =
+            ostena_core::emergency::list(&pool, ostena_core::emergency::Whose::Everybody, now())
+                .await?;
+        let mut out = String::from(
+            "accès d'urgence\tétat\tutilisateur\tcompte\tprotocole\touvert\tfin\tsessions\t\
+             motif\tticket\tréponse du système de tickets\trevue avant\trevu par\tconclusion\t\
+             note de revue",
+        );
+        for a in accesses {
+            if unreviewed && a.state == EmergencyState::Reviewed {
+                continue;
+            }
+            let state = match a.state {
+                EmergencyState::Active => "ouvert",
+                EmergencyState::ToReview if a.overdue => "revue en retard",
+                EmergencyState::ToReview => "à revoir",
+                EmergencyState::Reviewed => "revu",
+            };
+            let review = a.review.as_ref();
+            let _ = write!(
+                out,
+                "\n{}\t{state}\t{}\t{}@{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                a.id,
+                a.user,
+                a.account,
+                a.resource,
+                a.protocol.as_str(),
+                utc_text(a.opened_at),
+                utc_text(a.until),
+                a.sessions,
+                a.reason.replace(['\n', '\t'], " "),
+                a.ticket.as_deref().unwrap_or("-"),
+                a.ticket_check.as_str(),
+                utc_text(a.review_due_at),
+                review.map_or("-", |r| r.by.as_str()),
+                review.map_or("-", |r| match r.verdict {
+                    Verdict::Justified => "justifié",
+                    Verdict::NotJustified => "non justifié",
+                }),
+                review.map_or_else(|| "-".to_owned(), |r| r.note.replace(['\n', '\t'], " ")),
             );
         }
         Ok(out)

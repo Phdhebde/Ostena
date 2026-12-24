@@ -1307,6 +1307,7 @@ fn answer_at(question: AccessQuestion) -> AccessAt {
                     id: "q-1".into(),
                     approvers: vec!["adurand".into()],
                 }),
+                emergency: None,
             },
         )]
         .into(),

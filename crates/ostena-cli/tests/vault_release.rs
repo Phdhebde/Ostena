@@ -267,6 +267,7 @@ async fn inventory_of(pool: &PgPool, host: &str, pin: &str) -> (Uuid, Uuid) {
             functions: Functions::NONE,
             max_session_secs: 600,
             max_file_mib: None,
+            emergency_secs: None,
         },
         valid_until: Some(ostena_grant::unix_now() + 86_400),
         schedule: None,

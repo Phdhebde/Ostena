@@ -260,6 +260,9 @@ fn rule(out: &mut String, id: &str, r: &RuleAt) {
             list(&q.approvers)
         );
     }
+    if let Some(id) = &r.emergency {
+        let _ = write!(out, "\taccès d'urgence {id}, sans approbateur");
+    }
     out.push('\n');
 }
 
