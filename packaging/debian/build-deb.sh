@@ -67,6 +67,11 @@ build() {
 
 install -d -m 0755 "$work/ostena/usr/bin"
 install -m 0755 "$bin" "$work/ostena/usr/bin/ostena"
+# What `ostena update` compares with a bundle (ADR-0017): the serial is the
+# time of the commit, which only grows.
+install -d -m 0755 "$work/ostena/usr/share/ostena"
+printf 'version: %s\nserial: %s\n' "$version" "$SOURCE_DATE_EPOCH" >"$work/ostena/usr/share/ostena/release"
+chmod 0644 "$work/ostena/usr/share/ostena/release"
 build ostena "$here/ostena"
 
 install -d -m 0755 "$work/ostena-agent/usr"

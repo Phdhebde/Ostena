@@ -73,6 +73,7 @@ ok() { echo "ok: $*"; echo "- $*" >>"$work/proofs.md"; }
 # a container sees those of its host.
 [ "$(wc -l </proc/swaps)" -le 1 ] || fail "swap on this machine: swapoff -a first"
 
+export SIGN_KEYS=$work/keys
 echo "=== A node in service, installed by its own guide"
 AIO_KEEP=$work/aio bash "$here/all-in-one.sh" "$BUNDLE" >"$work/install.log" 2>&1 \
     || { tail -n 80 "$work/install.log"; fail "installation of the node"; }
@@ -161,7 +162,7 @@ awk -v dir="$work/steps" '
     inside { print > f; next }
     pending && NF { print "vault marker not followed by a bash block: " $0 > "/dev/stderr"; exit 1 }
 ' "$GUIDE"
-[ "$(find "$work/steps" -name '*.block' | wc -l)" -eq 21 ] || fail "21 blocks expected in $GUIDE"
+[ "$(find "$work/steps" -name '*.block' | wc -l)" -eq 22 ] || fail "22 blocks expected in $GUIDE"
 
 field() { sed -n "s/^$2//p" "$work/out/$1" | tail -n 1; }
 authority() { field ouverture "empreinte de l'autorité : "; }
@@ -170,6 +171,7 @@ former_agent=$(agents)
 token() { grep -o 'ostena-vault-pair-v1\.[^ ]*' "$work/out/$1"; }
 input_for() {
     case "$1" in
+    cle) cat "$SIGN_KEYS/fingerprint" ;;
     ouverture) sed -n 's/^part [2-4] : //p' "$work/out/init" ;;
     appairage)
         echo "$VAULT_IP:7443"
@@ -244,6 +246,9 @@ echo "=== Steps 1 to 12 (limit $LIMIT s), the session open"
 start=$(now)
 docker cp -q "$BUNDLE" "$VAULT:/root/"
 docker cp -q "$BUNDLE.sha256" "$VAULT:/root/"
+for file in "${BUNDLE%.tar}".{update,manifest,manifest.sig} "$SIGN_KEYS/publication.pub"; do
+    docker cp -q "$file" "$VAULT:/root/"
+done
 last_step=
 for step in $(find "$work/steps" -type f | sort); do
     if [ "${step##*.}" = block ] && read -r _ id <"$step" && [ "$id" = ancienne-passerelle ]; then
