@@ -27,6 +27,7 @@
 - **Révisé** : 2026-12-23 — `CFG-V028` et `CFG-P037`, section `[vault]` du coffre-fort ; `CFG-V013` et `CFG-P014` s'y appliquent aussi (ADR-0038, PR 7a)
 - **Révisé** : 2026-12-23 — `CFG-V029` et `CFG-P039`, section `[pair]` du relais entre deux nœuds core (ADR-0041, PR 12a) ; `CFG-P038` reste réservé par l'ADR-0038
 - **Révisé** : 2026-12-24 — `CFG-V030`, section `[core.scim]` (ADR-0040, section 9)
+- **Révisé** : 2026-12-24 — `CFG-P040`, sections `[core.approval.emergency]` et `[core.approval.ticket_webhook]`, dont les bornes relèvent de `CFG-V012` (ADR-0039, sections 11 et 12)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `vault.listen`, `[core.vault]` et `[agent.vault]` (ADR-0038, PR 8)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.limits]` et `agent.vault.via` (ADR-0038, PR 9a)
 - **Révisé** : 2026-12-24 — bornes de `[core.rights_review]` sous `CFG-V012` (ADR-0040, section 10)
@@ -127,6 +128,7 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P037` | production | `[vault]` avec `[core]` ou `[agent]` dans le même fichier : le coffre vit sur une machine à part (ADR-0038). Un coffre et un autre rôle installés sur la même machine avec deux fichiers ne sont pas encore détectés (PR 20) |
 | `CFG-V029` | cohérence | section `[pair]` (ADR-0041) : sans `[core]`, `node` ou `peer_node` hors de 1 à 40 minuscules, chiffres et tirets, ou identiques, `listen` de port nul ou déjà pris par un écouteur du core, `peer_address` hors de la forme `hôte:port`, `peer_fingerprints` hors d'une ou deux empreintes SHA-256 distinctes, `max_connections` hors de 2 à 16, `connect_timeout_secs` hors de 1 à 30, `state_dir` relatif, `socket_dir` à la racine, égal à celui de PostgreSQL ou trop long pour un socket, `postgresql_account` invalide, `private_key` égale à une clé du core, ou `core.database.tcp` présent |
 | `CFG-P039` | production | `pair.private_key` lue dans un fichier : un credential systemd chiffré est exigé (ADR-0041) |
+| `CFG-P040` | production | `[core.approval.emergency]` sans collecteur syslog TLS dans `[[audit.outputs]]` (personne ne serait alerté), ou sans `[core.ssh]` (ni enregistrement, ni empreinte des motifs) (ADR-0039) |
 | `CFG-V030` | cohérence | section `[core.scim]` (ADR-0040) : `listen` déjà pris par un autre écouteur du core, `url` qui n'est pas une origine `https://`, aucune source OIDC ni SAML, `requests_per_minute` hors de 60 à 6 000, `max_users` hors de 1 à 100 000, `departures_percent` hors de 1 à 50, `departures_floor` hors de 1 à 100 |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
