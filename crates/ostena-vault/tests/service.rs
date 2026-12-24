@@ -136,6 +136,24 @@ fn the_service_starts_sealed_after_each_restart() {
         assert_eq!(list.value[0]["sheet"]["account"], "a");
         let checked = second.call(Request::SecretCheck {}, "").await.unwrap();
         assert_eq!(checked.value["versions"], 1);
+
+        // The journal, read through the socket.
+        let status = second.call(Request::JournalStatus {}, "").await.unwrap();
+        assert_eq!(status.value["covered_seq"], status.value["last_seq"]);
+        let export = Request::JournalExport { from_head: None };
+        let start = second.call(export, "").await.unwrap().value;
+        let page = Request::JournalPage {
+            after: serde_json::from_value(start["after"].clone()).unwrap(),
+            through: serde_json::from_value(start["through"].clone()).unwrap(),
+        };
+        let page = second.call(page, "").await.unwrap();
+        assert!(page.value.as_array().unwrap().len() > 10);
+        let none = Request::JournalExport {
+            from_head: Some(9999),
+        };
+        let e = second.call(none, "").await.err().unwrap();
+        assert!(e.to_string().starts_with("[VLT-E021]"), "{e}");
+
         let sealed = second.call(Request::Seal {}, "").await.unwrap();
         assert_eq!(sealed.value["was_open"], true);
         second.stop().await;
@@ -143,15 +161,27 @@ fn the_service_starts_sealed_after_each_restart() {
     });
 }
 
-/// The production mode is refused before anything else is read.
+/// The production mode is no longer refused for want of a journal
+/// (`VLT-E024`, retired): only for what is wrong here, the test account
+/// that plays both roles, a server over TCP, or an active swap.
 #[test]
-fn production_is_refused_until_the_journal_exists() {
+fn production_is_judged_on_its_merits() {
     block_on(async {
-        let config = VaultConfig::default();
-        refused(
-            service::run(&config, Mode::Production, || {}, async {}).await,
-            "VLT-E024",
+        let Some(db) = TestDb::create("production_on_its_merits").await else {
+            return;
+        };
+        let config = VaultConfig {
+            control_socket: socket("production"),
+            database: db.config.clone(),
+        };
+        let e = service::run(&config, Mode::Production, || {}, async {})
+            .await
+            .unwrap_err();
+        assert!(
+            ["VLT-E014", "VLT-E016", "VLT-E026"].contains(&e.code()),
+            "{e}"
         );
+        db.drop_database().await;
     });
 }
 
@@ -159,6 +189,11 @@ fn production_is_refused_until_the_journal_exists() {
 /// forgotten by a migration, fails.
 const EXPECTED: &[(&str, &[&str])] = &[
     ("_sqlx_migrations", &["SELECT"]),
+    ("audit_head", &["INSERT", "SELECT"]),
+    ("audit_record", &["INSERT", "SELECT"]),
+    ("audit_signing_key", &["INSERT", "SELECT"]),
+    ("audit_signing_key.kid", &["UPDATE"]),
+    ("audit_signing_key.sealed", &["UPDATE"]),
     ("master_key", &["DELETE", "INSERT", "SELECT"]),
     ("master_key.state", &["UPDATE"]),
     ("sealed_master_key", &["INSERT", "SELECT"]),
@@ -224,6 +259,10 @@ fn the_service_role_holds_these_privileges_only() {
             "DELETE FROM secret_version",
             "UPDATE secret_version SET version = 9",
             "DROP TABLE secret",
+            "DELETE FROM audit_record",
+            "UPDATE audit_head SET record_seq = 1",
+            "TRUNCATE audit_head",
+            "UPDATE audit_signing_key SET public = public",
             "CREATE TABLE x ()",
         ] {
             assert!(

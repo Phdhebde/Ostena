@@ -2,7 +2,8 @@
 
 - **Statut** : Proposé
   - PR 1 du [plan M4](../plan-m4.md) : ce document, sans code. Les PR 7 à 11, 19 et 20 le mettent en œuvre (section 17).
-  - PR 7a : descellement, clés maîtresses, format au repos, base, fiches et `ostena vault …`. Précisions apportées par la mise en œuvre : sections 7, 8, 15 et 17. **Le coffre refuse le mode production** (`VLT-E024`) jusqu'à la PR 7b, qui apporte son journal scellé.
+  - PR 7a : descellement, clés maîtresses, format au repos, base, fiches et `ostena vault …`. Précisions apportées par la mise en œuvre : sections 7, 8, 15 et 17.
+  - PR 7b : journal scellé du coffre (section 9), qui lève le refus du mode production (`VLT-E024`, retiré).
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -152,6 +153,32 @@ La donnée associée interdit de déplacer un chiffré vers une autre fiche ou d
 - **Rapprochement** : `ostena audit reconcile <export du core> <export du coffre>`, hors ligne, exige que chaque libération corresponde à un grant et à une session du core, et signale les libérations sans session, les sessions sans libération et les destinations différentes. C'est ce que voit un auditeur quand un des deux côtés ment.
 - L'export vers un SIEM par le coffre est reporté : en M4, export par fichier et têtes relevées par la procédure de l'audit.
 
+**Mise en œuvre (PR 7b).** Tables `audit_record`, `audit_head` et `audit_signing_key` de la base du coffre, en ajout seul pour le service (droits et déclencheurs, comme au core). `ostena-audit::store` porte ce que le core et le coffre partagent : relecture du bout de la chaîne et contrôle d'un segment avant signature. Les requêtes SQL restent dans chaque crate. `secret.released` et `ostena audit reconcile` viennent avec la PR 9.
+
+*Clé de signature.* Une clé P-256, tirée au **premier descellement**, jamais remplacée. Sa moitié publique est en clair dans la base ; sa moitié privée est chiffrée sous la clé maîtresse, avec une liaison (type `0xff`) qu'aucune fiche ne peut porter, et ré-enveloppée dans la transaction de chaque rotation. Un fichier ou un credential à côté du service l'aurait rendue disponible coffre scellé, donc aussi à qui vole le disque : écarté.
+
+*Coffre ouvert* : chaque enregistrement est couvert par une tête signée **dans la même transaction** ; une tête de battement est signée au moins chaque heure. *Coffre scellé* : la clé n'est pas en mémoire. Démarrage, parts données ou refusées, export et arrêt sont **enchaînés mais pas signés** ; la première tête après l'ouverture les couvre, après contrôle du segment. `vault.sealed` et `vault.stopped` d'un coffre ouvert partent sous une dernière tête : les clés maîtresses sont effacées d'abord, et une base muette ne retarde pas la fermeture de plus de 5 s.
+
+*Classes.* Un acte **accordant** est écrit dans la transaction de son enregistrement : pas d'écriture, pas d'acte (`VLT-E028`). Un acte **protecteur** est fait quand même ; l'échec va au journal du service (`vault.journal_failed`, niveau erreur).
+
+| Classe | Événements |
+|---|---|
+| Accordant | `vault.started` (sans lui, le service ne démarre pas), `vault.initialised`, `vault.unsealed` avec `audit.signing_started`, `vault.rekey_started`, `vault.rekey_confirmed`, `vault.master_rotated`, `vault.master_destroyed`, `vault.sheet_created`, `vault.version_added`, `vault.checked` (le résultat n'est pas rendu sans enregistrement), `audit.exported`, `audit.break_acknowledged` |
+| Protecteur | `vault.share_given`, `vault.share_refused`, `vault.entry_erased`, `vault.rekey_cancelled`, `vault.sheet_disabled`, `vault.sealed`, `vault.stopped` |
+
+L'acteur est `uid:<n>`, donné par le noyau, ou `vault` pour ce que le service fait seul. Une fiche est désignée par son identifiant, son compte, sa version et le SHA-256 de la fiche enregistrée (ressources, groupes, destinations) ; **jamais un secret, une part, ni l'empreinte de l'un d'eux**. Restent au seul journal du service : les demandes refusées pour leur forme ou l'état du coffre, les appelants refusés, et `ostena vault migrate` (la version du schéma est dans `vault.started`).
+
+*Un seul écrivain.* Le service, seul sur sa base, se souvient du bout qu'il a écrit. Une base qui finit ailleurs, ou un segment incohérent, donne `VLT-E029` : plus aucun acte accordant, descellement compris, jusqu'à `ostena vault audit acknowledge-break --seq N`. La rupture reste visible pour tout vérificateur. Des tables vidées ne passent pas pour une installation neuve : le service refuse de démarrer si des têtes ou la clé de signature existent sans enregistrement.
+
+*Lecture.* `ostena vault audit export`, `head` et `public-key` passent par le socket local. L'export consigne `audit.exported` **avant** de lire, et le contient. `ostena audit verify` le vérifie comme un export du core : code 0 si le coffre est ouvert, 2 (`AUD-W001`) s'il est scellé, parce que la fin n'est pas encore signée. Le silence d'un coffre fermé n'est pas `AUD-W003` ; `AUD-W004` reste signalé, car une chaîne tronquée jusqu'à une fermeture aurait la même forme.
+
+*Limites.*
+
+- Ce qui est écrit coffre scellé peut être retiré par l'administrateur de la base pendant un arrêt du service, sans trace, tant qu'aucune tête ne le couvre.
+- Une chaîne tronquée **avec** ses têtes, ou une base entière restaurée, ne se voit qu'avec une tête gardée ailleurs (`AUD-E013`).
+- Qui obtient la clé maîtresse et la base a la clé de signature : seules les têtes déjà relevées le contredisent. La changer demanderait un nouveau coffre.
+- Ni horodatage RFC 3161, ni époques ou purge : la chaîne du coffre ne fait que grandir.
+
 ### 10. Types de secrets et coexistence
 
 | Type | Usage | Forme libérée |
@@ -239,10 +266,12 @@ Rotation obligatoire ensuite, au plus tard 1 h après l'affichage ; un compte sa
 | `VLT-E021` | demande hors bornes ou impossible dans cet état |
 | `VLT-E022` | fiche inconnue |
 | `VLT-E023` | compte déjà couvert par une autre fiche |
-| `VLT-E024` | mode production refusé sans journal scellé (jusqu'à la PR 7b) |
+| `VLT-E024` | retiré (mode production refusé sans journal scellé, PR 7a seulement) ; jamais réemployé |
 | `VLT-E025` | canal de commande local |
 | `VLT-E026` | machine ou environnement inadapté (espace d'échange actif, second service sur la même base) |
 | `VLT-E027` | échec cryptographique |
+| `VLT-E028` | acte refusé : son enregistrement au journal du coffre a échoué |
+| `VLT-E029` | journal du coffre rompu : la base ne contient plus ce que le coffre y a écrit |
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
 
@@ -272,7 +301,7 @@ S'y ajoutent les tests de propriétés de la machine à états, la fuzz du proto
 | 19 | section 13 |
 | 20 | paquet, bundle, guide, ajout à un nœud en service ; `CFG-P037` |
 
-La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fiches du type `password` et CLI) et 7b (section 9 : journal, et levée du refus du mode production). Jusqu'à 7b, chaque acte d'administration n'est écrit que dans le journal du service (`vault.…`, avec l'uid de l'appelant), ce qui ne prouve rien face à l'administrateur de la machine. La PR 9 aussi : RDP et VNC d'abord, web ensuite.
+La PR 7 est scindée : 7a (sections 2, 7 et 8 : descellement, format, base, fiches du type `password` et CLI) et 7b (section 9 : journal, et levée du refus du mode production). La PR 9 aussi : RDP et VNC d'abord, web ensuite.
 
 ## Conséquences
 

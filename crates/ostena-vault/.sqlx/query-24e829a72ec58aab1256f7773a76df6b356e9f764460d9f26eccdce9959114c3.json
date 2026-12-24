@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT seq AS \"seq!\", head AS \"head!\", body AS \"body!\" FROM (\n                   (SELECT seq, 0::bigint AS head, body FROM audit_record\n                     WHERE (seq, 0) > ($1::bigint, $2::bigint) AND seq <= $3\n                     ORDER BY seq LIMIT $5)\n                   UNION ALL\n                   (SELECT record_seq, head_no, body FROM audit_head\n                     WHERE (record_seq, head_no) > ($1, $2) AND head_no <= $4\n                     ORDER BY record_seq, head_no LIMIT $5)\n               ) AS chain ORDER BY seq, head LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seq!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "head!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "body!",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "24e829a72ec58aab1256f7773a76df6b356e9f764460d9f26eccdce9959114c3"
+}

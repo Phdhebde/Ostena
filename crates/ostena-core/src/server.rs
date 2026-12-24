@@ -1854,9 +1854,9 @@ async fn close_session(tunnel: &CoreTunnel, agent: Uuid, message: AgentMessage, 
     )
     .await
     {
-        Ok(event) => {
-            if let Some(event) = event {
-                shared.recorder.emit(event);
+        Ok(appended) => {
+            if let Some(appended) = appended {
+                shared.recorder.critical(&[appended]);
             }
             send(tunnel, agent, &CoreMessage::ReportAck { report_id }).await;
         }

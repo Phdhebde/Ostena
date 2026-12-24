@@ -385,12 +385,16 @@ jobs:
           sudo tee "$dir/vault.toml" > /dev/null <<EOF
           mode = "production"
 
+          [vault]
+          control_socket = "$dir/vault-run/control.sock"
+
           [vault.database]
           name = "ostena_ci_vault"
           user = "ostena_ci_vault"
           migration_user = "ostena_ci_vault_admin"
           EOF
           sudo chmod 0644 "$dir/vault.toml"
+          sudo install -d -m 0700 -o ostena_ci_vault "$dir/vault-run"
           vault() {
             local account="$1"; shift
             sudo -u "$account" -- "$dir/ostena" vault "$@" --config "$dir/vault.toml"
@@ -402,12 +406,30 @@ jobs:
             echo "the service account of the vault migrated" >&2
             exit 1
           fi
-          # No production without its sealed journal (VLT-E024).
-          if vault ostena_ci_vault run > "$RUNNER_TEMP/vault.log" 2>&1; then
-            echo "the vault ran in production without a journal" >&2
+          # In production: opened by three shares, its journal exported and
+          # verified. No swap on a machine that holds keys (VLT-E026).
+          sudo swapoff -a
+          vault ostena_ci_vault run > "$RUNNER_TEMP/vault.log" 2>&1 &
+          service=$!
+          for _ in $(seq 100); do
+            if vault root status > /dev/null 2>&1; then break; fi
+            sleep 0.2
+          done
+          vault root init | sed -n 's/^part [0-9]* : //p' > "$RUNNER_TEMP/shares"
+          for i in 1 2 3; do
+            sed -n "${i}p" "$RUNNER_TEMP/shares" | vault root unseal --stdin
+          done
+          vault root audit public-key | sudo tee "$dir/vault.pub" > /dev/null
+          vault root audit export --out "$dir/vault.export"
+          sudo "$dir/ostena" audit verify --key "$dir/vault.pub" \
+            --head "$(vault root audit head)" "$dir/vault.export"
+          sudo pkill -TERM -u ostena_ci_vault -x ostena
+          wait "$service"
+          if grep -qF -f "$RUNNER_TEMP/shares" "$RUNNER_TEMP/vault.log"; then
+            echo "a share in the log of the vault" >&2
             exit 1
           fi
-          grep -q VLT-E024 "$RUNNER_TEMP/vault.log"
+          rm "$RUNNER_TEMP/shares"
       - name: The offline query cache matches the migrations
         working-directory: crates/ostena-core
         run: |

@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT FROM audit_head)\n                       OR EXISTS (SELECT FROM audit_signing_key) AS \"traces!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "traces!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "2a05c57a6508e6368f4a049c06ad6ad2a8f593d0dfa7aa87320197e422e62146"
+}

@@ -15,6 +15,8 @@ testing = []
 
 [dependencies]
 ostena-common.workspace = true
+# The journal: format of the chain, signed heads, export (ADR-0012).
+ostena-audit.workspace = true
 ostena-crypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true
