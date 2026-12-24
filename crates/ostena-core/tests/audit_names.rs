@@ -353,7 +353,7 @@ fn the_schema_goes_back_and_forth() {
         };
         let alice = f.user(LOGIN, DISPLAY).await;
         f.user(BOB, "Bob Martin").await;
-        assert_eq!(schema::revert(&f.owner, 44).await.unwrap(), [45]);
+        assert_eq!(schema::revert(&f.owner, 44).await.unwrap(), [46, 45]);
         // As a former version erases.
         inventory::disable_user(&f.pool, LOGIN).await.unwrap();
         sqlx::query(

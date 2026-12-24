@@ -220,6 +220,10 @@ impl BrowserDriver for Pinger {
         protocol == Protocol::Ssh
     }
 
+    fn grace(&self, _: Protocol) -> Duration {
+        Duration::from_secs(60)
+    }
+
     async fn run(&self, _: Session, mut channel: Channel) -> Ended {
         let mut pending: Vec<u8> = Vec::new();
         let mut buf = vec![0u8; 16 * 1024];
@@ -766,5 +770,480 @@ fn browser_gateway_end_to_end() {
         running.stop().await;
         pool.close().await;
         db.drop_database().await;
+    });
+}
+
+/// The core, an agent whose driver answers, alice and bob.
+struct Bench {
+    db: TestDb,
+    pool: sqlx::PgPool,
+    dir: Dir,
+    keys: Keys,
+    port: u16,
+    totp: Vec<(&'static str, ostena_crypto::totp::TotpSecret)>,
+    rights: Vec<Uuid>,
+    running: Option<RunningCore>,
+    gateway: Option<Arc<Gateway>>,
+}
+
+/// A page of the portal that shows a session, and can resume it.
+struct Page {
+    cookie: String,
+    ticket: String,
+    /// Frames sent and received, the numbers of its sequences.
+    ws: Ws,
+    received: u64,
+}
+
+fn ticket() -> String {
+    use base64::Engine as _;
+    let raw: [u8; 32] = ostena_crypto::rand::array().unwrap();
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
+}
+
+impl Bench {
+    async fn start(name: &str) -> Option<Self> {
+        let db = TestDb::create(name).await?;
+        db.migrate().await;
+        let pool = db.pool().await;
+        let dir = Dir(std::env::temp_dir().join(format!("ostena-{name}-{}", std::process::id())));
+        let _ = std::fs::remove_dir_all(&dir.0);
+        std::fs::create_dir_all(&dir.0).unwrap();
+        let pki = TestPki::new("Ostena gateway").unwrap();
+        let group = Uuid::parse(GROUP).unwrap();
+        let agent_id = Uuid::random().unwrap();
+        let (agent_key, agent_pkcs8) = SigningKey::generate().unwrap();
+        let agent_cert = pki
+            .issuing
+            .issue_agent(
+                &agent_key.verifying_key(),
+                GROUP,
+                &agent_id.to_string(),
+                valid(),
+            )
+            .unwrap();
+        let bytes: [u8; 32] = ostena_crypto::rand::array().unwrap();
+        let totp_key =
+            Arc::new(TotpKey::from_bytes(&SecretBytes::from(bytes.to_vec()), &[]).unwrap());
+        let keys = keys(pki, totp_key.clone(), &dir.0.join("transcripts"));
+        let store = PgStore::new(pool.clone(), Arc::new(AgentCache::default()));
+        ostena_core::audit::ensure_genesis(&pool).await.unwrap();
+        store
+            .register(tls::fingerprint(&agent_cert), group, agent_id)
+            .await
+            .unwrap();
+        inventory::create_group(&pool, Some(group), "lab", &["bastion.lab".into()])
+            .await
+            .unwrap();
+        inventory::set_group_policy(&pool, "lab", &allow_lab())
+            .await
+            .unwrap();
+        let target = SigningKey::generate().unwrap().0.verifying_key();
+        inventory::add_resource(&pool, "srv-lab01", "10.20.0.5", 22, "lab", &target)
+            .await
+            .unwrap();
+        inventory::add_account(&pool, "srv-lab01", "root")
+            .await
+            .unwrap();
+        let mut totps = Vec::new();
+        for user in ["alice", "bob"] {
+            inventory::add_user(&pool, user, user).await.unwrap();
+            credential::set_password(&pool, user, SecretString::from(PASSWORD.to_owned()))
+                .await
+                .unwrap();
+            let totp = credential::enroll_totp(&pool, &totp_key, user, TotpAlgorithm::Sha1)
+                .await
+                .unwrap();
+            credential::confirm_totp(&pool, &totp_key, user, &totp.code(step_at(now())))
+                .await
+                .unwrap();
+            totps.push((user, totp));
+        }
+        let mut bench = Self {
+            db,
+            pool,
+            dir,
+            keys,
+            port: free_port(),
+            totp: totps,
+            rights: Vec::new(),
+            running: None,
+            gateway: None,
+        };
+        bench.allow("alice").await;
+        bench.allow("bob").await;
+        bench.core().await;
+        // SECRET-EXPOSURE: test only, the key file `agent enroll` would write.
+        #[expect(clippy::disallowed_methods)]
+        let key_pem = pem_private_key(&agent_pkcs8).expose_secret().to_vec();
+        let gateway = agent(
+            &bench.dir.0,
+            bench.port,
+            &bench.keys,
+            &pem_certificate(&agent_cert),
+            &key_pem,
+        );
+        let deadline = Instant::now() + WAIT;
+        while gateway.state().versions().policy.is_none()
+            || gateway.state().versions().keyset.is_none()
+        {
+            assert!(Instant::now() < deadline, "poussées du core non reçues");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let mut incoming = gateway.link().take_incoming().unwrap();
+        let journal = Arc::new(MemoryReplayStore::new());
+        let served = gateway.clone();
+        tokio::spawn(async move {
+            while let Some((_, _, channel)) = incoming.recv().await {
+                let (gateway, journal) = (served.clone(), journal.clone());
+                tokio::spawn(async move {
+                    browser::serve(&gateway, channel, &*journal, &Pinger, now()).await;
+                });
+            }
+        });
+        bench.gateway = Some(gateway);
+        Some(bench)
+    }
+
+    /// Gives `user` the access, and waits for a running core to know it.
+    async fn allow(&mut self, user: &str) {
+        let right = inventory::grant_right(
+            &self.pool,
+            user,
+            "srv-lab01",
+            "root",
+            now() + 86_400,
+            1800,
+            Functions::NONE,
+            None,
+        )
+        .await
+        .unwrap();
+        self.rights.push(right);
+    }
+
+    /// Starts a core on the database, in place of the one that ran.
+    async fn core(&mut self) {
+        if let Some(running) = self.running.take() {
+            running.stop().await;
+        }
+        let deadline = Instant::now() + WAIT;
+        let running = loop {
+            // The streams of the former one hold its address a moment.
+            match RunningCore::start(
+                &config(self.port),
+                PgStore::new(self.pool.clone(), Arc::new(AgentCache::default())),
+                &self.keys,
+                &StartInfo::default(),
+            )
+            .await
+            {
+                Ok(running) => break running,
+                Err(e) => assert!(Instant::now() < deadline, "{e}"),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        self.running = Some(running);
+    }
+
+    fn web(&self) -> SocketAddr {
+        self.running.as_ref().unwrap().web_addr().unwrap()
+    }
+
+    async fn send(
+        &self,
+        method: &str,
+        path: &str,
+        cookie: Option<&str>,
+        body: &str,
+    ) -> web_stub::Reply {
+        let config = browser_client_config(Offer::X25519MlKem768, &self.keys.root).unwrap();
+        Connection::open(self.web(), "127.0.0.1".parse().unwrap(), config)
+            .await
+            .unwrap()
+            .send(request(method, path, cookie, body))
+            .await
+    }
+
+    async fn login(&self, user: &str) -> String {
+        sqlx::query("UPDATE user_credential SET totp_last_step = 0")
+            .execute(&self.pool)
+            .await
+            .unwrap();
+        let totp = &self.totp.iter().find(|(u, _)| *u == user).unwrap().1;
+        // SECRET-EXPOSURE: test builds the request body.
+        #[expect(clippy::disallowed_methods)]
+        let code = totp.code(step_at(now())).expose_secret().to_owned();
+        let body = format!(r#"{{"username":"{user}","password":"{PASSWORD}","totp":"{code}"}}"#);
+        let reply = self.send("POST", "/api/v1/session", None, &body).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        reply.cookie().unwrap()
+    }
+
+    async fn ws(&self, cookie: &str, protocols: &str) -> Upgrade {
+        let protocols = format!("ostena-frame.v1, {protocols}");
+        open_ws(self.web(), cookie, &protocols, ORIGIN, &self.keys.root).await
+    }
+
+    async fn open(&self, cookie: &str) -> Page {
+        let body = r#"{"resource":"srv-lab01","account":"root","protocol":"ssh"}"#;
+        let deadline = Instant::now() + WAIT;
+        let reply = loop {
+            let reply = self
+                .send("POST", "/api/v1/access", Some(cookie), body)
+                .await;
+            // A right just given is not in the policy yet.
+            if reply.status == StatusCode::OK || Instant::now() > deadline {
+                break reply;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let grant = AccessGrant::parse(&reply.body).unwrap().grant;
+        let ticket = ticket();
+        let protocols = format!("ostena-grant.{grant}, ostena-ticket.{ticket}");
+        let Upgrade::Open(ws) = self.ws(cookie, &protocols).await else {
+            panic!("WebSocket refusée");
+        };
+        let mut page = Page {
+            cookie: cookie.to_owned(),
+            ticket,
+            ws,
+            received: 0,
+        };
+        let hello = Payload::Hello {
+            versions: 1,
+            capabilities: 0,
+        };
+        page.ws.frame(&hello, 0).await;
+        assert!(matches!(page.next().await, Received::Other(_)), "HelloAck");
+        assert_eq!(page.next().await, Received::Ack(0), "reprise annoncée");
+        page.ping(1).await;
+        page
+    }
+
+    /// The answer to a resumption with `ticket`: a WebSocket that goes on,
+    /// or its close code and reason.
+    async fn resume(&self, cookie: &str, ticket: &str, next: &str) -> Result<Ws, (u16, String)> {
+        let protocols = format!("ostena-resume.{ticket}, ostena-ticket.{next}");
+        let Upgrade::Open(mut ws) = self.ws(cookie, &protocols).await else {
+            panic!("la page ne verrait pas ce refus");
+        };
+        let (opcode, payload) = ws.recv().await;
+        if opcode == Opcode::Close as u8 {
+            let reason = String::from_utf8(payload[2..].to_vec()).unwrap();
+            return Err((close_code(&payload), reason));
+        }
+        // The first frame of the agent, given back for the page to read.
+        let mut frame = vec![0x80 | opcode, u8::try_from(payload.len()).unwrap()];
+        frame.extend_from_slice(&payload);
+        frame.extend_from_slice(&ws.buf);
+        ws.buf = frame;
+        Ok(ws)
+    }
+
+    /// Resumes `page`, trying again while it is told to.
+    async fn go_on(&self, page: &mut Page) {
+        let deadline = Instant::now() + WAIT;
+        let next = ticket();
+        let mut ws = loop {
+            match self.resume(&page.cookie, &page.ticket, &next).await {
+                Ok(ws) => break ws,
+                Err((4005, _)) => assert!(Instant::now() < deadline, "reprise trop longue"),
+                Err(e) => panic!("{e:?}"),
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let frame =
+            ostena_frame::resume::resume_frame(Direction::ToGateway, 1, page.received - 1).unwrap();
+        ws.send(Opcode::Binary, &frame).await;
+        let (_, first) = ws.recv().await;
+        let (_, highest) = ostena_frame::resume::read_resume(&first, Direction::ToBrowser).unwrap();
+        // Nothing of the page was in flight.
+        assert_eq!(highest, page.ws.sequence - 1);
+        ws.sequence = page.ws.sequence;
+        page.ws = ws;
+        page.ticket = next;
+    }
+
+    async fn count(&self, event: &str) -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM audit_record WHERE event = $1")
+            .bind(event)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap()
+    }
+
+    async fn end(mut self) {
+        self.running.take().unwrap().stop().await;
+        self.pool.close().await;
+        self.db.drop_database().await;
+    }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum Received {
+    Ack(u64),
+    Pong(u64),
+    Other(u8),
+}
+
+impl Page {
+    /// The next frame, whose number must follow.
+    async fn next(&mut self) -> Received {
+        let (opcode, frame) = self.ws.recv().await;
+        assert_eq!(opcode, Opcode::Binary as u8, "{frame:?}");
+        let frame = ostena_frame::decode_message(&frame, Direction::ToBrowser).unwrap();
+        assert_eq!(frame.header.sequence, self.received);
+        self.received += 1;
+        match frame.payload {
+            Payload::Ack { sequence } => Received::Ack(sequence),
+            Payload::Pong { token } => Received::Pong(token),
+            _ => Received::Other(frame.header.frame_type as u8),
+        }
+    }
+
+    async fn ping(&mut self, token: u64) {
+        self.ws.frame(&Payload::Ping { token }, 1).await;
+        while self.next().await != Received::Pong(token) {}
+    }
+
+    /// The connection ends without a close of the WebSocket.
+    async fn cut(&mut self) {
+        self.ws.io.shutdown().await.unwrap();
+    }
+}
+
+/// ADR-0041, section 9: the page that opened a session, and no other,
+/// resumes it, once for each ticket, on this core or on the one that takes
+/// its place, as long as the policy allows it.
+#[test]
+fn a_session_is_resumed_by_its_page_only() {
+    block_on(async {
+        let Some(mut b) = Bench::start("a_session_is_resumed_by_its_page_only").await else {
+            return;
+        };
+        let alice = b.login("alice").await;
+        let elsewhere = b.login("alice").await;
+        let bob = b.login("bob").await;
+        let mut page = b.open(&alice).await;
+        let first = page.ticket.clone();
+        page.cut().await;
+
+        // Another person, another browser of the same person, nobody.
+        let refused = |code: &str| Err((4004, code.to_owned()));
+        for (cookie, code) in [
+            (bob.as_str(), "GTW-E008"),
+            (&elsewhere, "GTW-E008"),
+            ("AAAA", "WEB-E001"),
+        ] {
+            let answer = b.resume(cookie, &first, &ticket()).await;
+            assert_eq!(answer.map(|_| ()), refused(code));
+        }
+        // The page itself with a ticket nobody gave.
+        let answer = b.resume(&alice, &ticket(), &ticket()).await;
+        assert_eq!(answer.map(|_| ()), refused("GTW-E008"));
+        // Another site, and tickets malformed or missing.
+        let protocols = format!("ostena-frame.v1, ostena-resume.{first}, ostena-ticket.{first}");
+        let evil = open_ws(
+            b.web(),
+            &alice,
+            &protocols,
+            "https://evil.test",
+            &b.keys.root,
+        )
+        .await;
+        assert!(matches!(evil, Upgrade::Refused(StatusCode::FORBIDDEN, c) if c == "WEB-E002"));
+        for protocols in [
+            format!("ostena-resume.{first}"),
+            format!("ostena-resume.{first}, ostena-ticket.AAAA"),
+            format!("ostena-resume.{first}, ostena-ticket.{first}, ostena-grant.AAAA"),
+        ] {
+            let answer = b.ws(&alice, &protocols).await;
+            assert!(matches!(
+                answer,
+                Upgrade::Refused(StatusCode::BAD_REQUEST, _)
+            ));
+        }
+
+        // Its page: the session goes on where it was.
+        b.go_on(&mut page).await;
+        page.ping(2).await;
+        // Its ticket is used up, and the session does not suffer from it.
+        let answer = b.resume(&alice, &first, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), refused("GTW-E008"));
+        page.ping(3).await;
+        assert_eq!(b.count("gateway.resumed").await, 1);
+
+        // Another core on the same database, while the page is open.
+        b.core().await;
+        page.cut().await;
+        b.go_on(&mut page).await;
+        page.ping(4).await;
+        assert_eq!(b.count("gateway.resumed").await, 2);
+        assert_eq!(b.count("access.session_opened").await, 1);
+        let open: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&b.pool)
+                .await
+                .unwrap();
+        assert_eq!(open, 1);
+
+        // The value of a ticket is nowhere in the database.
+        let kept: Vec<u8> = sqlx::query_scalar("SELECT ticket_sha256 FROM gateway_ticket")
+            .fetch_one(&b.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            Some(kept.as_slice()),
+            ostena_core::web::resume::ticket_digest(&page.ticket)
+                .as_ref()
+                .map(|d| &d[..])
+        );
+
+        // The policy refuses the access meanwhile: not resumed.
+        page.cut().await;
+        inventory::revoke_right(&b.pool, b.rights[0]).await.unwrap();
+        let deadline = Instant::now() + WAIT;
+        while b.count("access.session_deadline_changed").await == 0 {
+            assert!(Instant::now() < deadline, "politique non appliquée");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let answer = b.resume(&alice, &page.ticket, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), refused("POL-E001"));
+
+        b.allow("alice").await;
+
+        // A page left on purpose ends its session: nothing to resume.
+        let mut page = b.open(&alice).await;
+        page.ws.send(Opcode::Close, &1000u16.to_be_bytes()).await;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let closed: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM access_session s JOIN gateway_ticket t ON t.session_id = s.id
+                 WHERE t.ticket_sha256 = $1 AND s.closed_at IS NOT NULL",
+            )
+            .bind(&ostena_core::web::resume::ticket_digest(&page.ticket).unwrap()[..])
+            .fetch_one(&b.pool)
+            .await
+            .unwrap();
+            if closed == 1 {
+                break;
+            }
+            assert!(Instant::now() < deadline, "session non terminée");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let answer = b.resume(&alice, &page.ticket, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), refused("GTW-E009"));
+
+        // The logout, while the connection is lost.
+        let mut page = b.open(&alice).await;
+        page.cut().await;
+        let reply = b.send("DELETE", "/api/v1/session", Some(&alice), "").await;
+        assert!(reply.status.is_success(), "{}", reply.code());
+        let answer = b.resume(&alice, &page.ticket, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), refused("WEB-E001"));
+        assert_eq!(b.count("gateway.resumed").await, 2);
+        b.end().await;
     });
 }

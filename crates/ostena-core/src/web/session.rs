@@ -745,19 +745,91 @@ pub trait WebBackend: Send + Sync + 'static {
     /// (`GTW-E003`).
     /// `web_app`: the grant of a web application, presented by the core
     /// itself (ADR-0030); a grant of another protocol is refused there, and
-    /// a web grant is refused on the WebSocket.
+    /// a web grant is refused on the WebSocket. `ticket`: the digest of the
+    /// ticket of the page, with which it can resume the session.
     fn open_gateway(
         &self,
         session: &SessionRecord,
         grant: &str,
         peer: SocketAddr,
         web_app: bool,
+        ticket: Option<[u8; 32]>,
     ) -> impl Future<Output = Result<GatewayStream, WebError>> + Send {
-        let _ = (session, grant, peer, web_app);
+        let _ = (session, grant, peer, web_app, ticket);
         std::future::ready(Err(WebError::refused(
             hyper::StatusCode::SERVICE_UNAVAILABLE,
             crate::access::NO_AGENT,
             crate::access::label(crate::access::NO_AGENT),
+        )))
+    }
+
+    /// Resumes the session `ticket` is tied to, for `session` from `peer`
+    /// (ADR-0041, section 9): the ticket is used up and `next` takes its
+    /// place, the access is decided again, then the agent takes the new
+    /// stream.
+    fn resume_gateway(
+        &self,
+        session: &SessionRecord,
+        ticket: [u8; 32],
+        next: [u8; 32],
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<GatewayStream, super::resume::Refused>> + Send {
+        let _ = (session, ticket, next, peer);
+        std::future::ready(Err(super::resume::Refused::later(
+            super::resume::NOT_NOW,
+            "passerelle indisponible",
+        )))
+    }
+
+    /// Keeps what another core needs to go on relaying `app`.
+    fn keep_app(&self, app: &super::apps::AppSession) -> impl Future<Output = ()> + Send {
+        let _ = app;
+        std::future::ready(())
+    }
+
+    /// Keeps the digest of the cookie of host `index` of `app`.
+    fn keep_app_cookie(
+        &self,
+        app: &super::apps::AppSession,
+        index: usize,
+        cookie: [u8; 32],
+    ) -> impl Future<Output = ()> + Send {
+        let _ = (app, index, cookie);
+        std::future::ready(())
+    }
+
+    /// Forgets the application of `session`, over for good.
+    fn forget_app(&self, session: Uuid) -> impl Future<Output = ()> + Send {
+        let _ = session;
+        std::future::ready(())
+    }
+
+    /// The application of `label` whose host `index` has `cookie`.
+    fn find_app(
+        &self,
+        label: &str,
+        index: usize,
+        cookie: [u8; 32],
+    ) -> impl Future<Output = Result<super::resume::FoundApp, super::resume::Refused>> + Send {
+        let _ = (label, index, cookie);
+        std::future::ready(Err(super::resume::Refused::later(
+            super::resume::NOT_NOW,
+            "passerelle indisponible",
+        )))
+    }
+
+    /// Resumes the application of `app_session` for `session`, as
+    /// [`WebBackend::resume_gateway`].
+    fn resume_app(
+        &self,
+        session: &SessionRecord,
+        app_session: Uuid,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<GatewayStream, super::resume::Refused>> + Send {
+        let _ = (session, app_session, peer);
+        std::future::ready(Err(super::resume::Refused::later(
+            super::resume::NOT_NOW,
+            "passerelle indisponible",
         )))
     }
 

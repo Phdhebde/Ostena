@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT host, cookie_sha256 FROM web_app_cookie WHERE session_id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "host",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "web_app_cookie",
+            "name": "host"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "cookie_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "web_app_cookie",
+            "name": "cookie_sha256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9255122b8d411364ff73f2a22347c597173e697ce70985501e4deea340e45c82"
+}

@@ -126,6 +126,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("federated_flow", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("federated_replay", &["DELETE", "INSERT", "SELECT"]),
     ("gateway_group", &["INSERT", "SELECT", "UPDATE"]),
+    ("gateway_ticket", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key_set", &["INSERT", "SELECT", "UPDATE"]),
     ("login_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
@@ -169,6 +170,10 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("user_group", &["INSERT", "SELECT"]),
     ("user_group_member", &["DELETE", "INSERT", "SELECT"]),
     ("user_role", &["DELETE", "INSERT", "SELECT"]),
+    // Portal sessions that go on over another core (ADR-0041, section 9):
+    // digests only.
+    ("web_app_cookie", &["INSERT", "SELECT", "UPDATE"]),
+    ("web_app_session", &["DELETE", "INSERT", "SELECT"]),
     ("web_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     (
         "webauthn_credential",

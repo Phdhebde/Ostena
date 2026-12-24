@@ -240,6 +240,10 @@ event_kinds! {
     /// A grant presented by its browser session opened the WebSocket of the
     /// gateway (ADR-0020): granting, with the marking of the grant.
     GatewayOpened => "gateway.opened",
+    /// A session of the portal goes on over another connection, on this
+    /// core or on the other one of the pair, once decided again (ADR-0041,
+    /// section 9). Granting.
+    GatewayResumed => "gateway.resumed",
     /// A WebSocket of the gateway refused after its session was
     /// authenticated (grant, agent).
     GatewayRefused => "gateway.refused",
@@ -1530,7 +1534,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 211);
+        assert_eq!(names.len(), 212);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

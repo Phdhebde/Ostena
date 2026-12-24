@@ -467,13 +467,13 @@
       "get": {
         "operationId": "openGateway",
         "summary": "Ouvre la WebSocket de la passerelle navigateur pour un grant obtenu par POST /api/v1/access.",
-        "description": "Poignée de main WebSocket (RFC 6455) avec deux sous-protocoles : ostena-frame.v1 et ostena-grant.<grant> ; le grant ne passe jamais dans l'URL. Le core vérifie dans l'ordre : Origin, cookie de session, poignée de main et ostena-frame.v1, puis la signature ECDSA du grant et sa ligne (canal web, cette session de connexion, non expiré, jamais présenté), qu'il marque présentée de façon atomique (gateway.opened, accordant). L'agent ouvre alors la session ; la réponse 101 ne sélectionne que ostena-frame.v1. Chaque message WebSocket est une trame ostena-frame (binaire, 32 Kio au plus). Fermetures : 1000 (fin), 1002 (trame refusée, GTW-E005), 1003 (texte), 1008 (session révoquée), 1009 (trop grand), 4003 (navigateur trop lent, GTW-E004).",
+        "description": "Poignée de main WebSocket (RFC 6455) avec deux sous-protocoles : ostena-frame.v1 et ostena-grant.<grant> ; le grant ne passe jamais dans l'URL. Le core vérifie dans l'ordre : Origin, cookie de session, poignée de main et ostena-frame.v1, puis la signature ECDSA du grant et sa ligne (canal web, cette session de connexion, non expiré, jamais présenté), qu'il marque présentée de façon atomique (gateway.opened, accordant). L'agent ouvre alors la session ; la réponse 101 ne sélectionne que ostena-frame.v1. Chaque message WebSocket est une trame ostena-frame (binaire, 32 Kio au plus). Un troisième sous-protocole, ostena-ticket.<ticket>, annonce un ticket de reprise tiré par la page (256 bits en base64url). WebSocket perdue, la page reprend sa session avec ostena-frame.v1, ostena-resume.<ticket> et ostena-ticket.<suivant>, sans grant : usage unique, même session de connexion, droits décidés de nouveau (gateway.resumed, accordant) ; un refus arrive après le 101, dans la fermeture. Fermetures : 1000 (fin), 1002 (trame refusée, GTW-E005), 1003 (texte), 1008 (session révoquée), 1009 (trop grand), 4001 (la page quitte la liaison, pas la session), 4003 (navigateur trop lent, GTW-E004), 4004 (reprise refusée : GTW-E008, GTW-E009 ou un code POL), 4005 (reprise à réessayer : GTW-E003, GTW-E010).",
         "parameters": [
           {
             "name": "Sec-WebSocket-Protocol",
             "in": "header",
             "required": true,
-            "description": "ostena-frame.v1, ostena-grant.<grant>",
+            "description": "ostena-frame.v1, ostena-grant.<grant>, ostena-ticket.<ticket> ; ou, pour une reprise, ostena-frame.v1, ostena-resume.<ticket>, ostena-ticket.<suivant>",
             "schema": {
               "type": "string"
             }
