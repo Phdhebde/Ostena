@@ -68,7 +68,7 @@ Celles de M3, avec ce que M3 a appris :
 |----|-----|-----|---------|-----|-----------|------|
 | 7a | `vault-core` | L12 | Crate `ostena-vault` et rôle du binaire : base PostgreSQL propre, initialisation et descellement, clés maîtresses et leur rotation, fiches de secrets chiffrées avant écriture, commandes `ostena vault`. Production refusée jusqu'à la PR 7b. Descellement par TPM pas encore là. | 0038 | 1, 2 | en revue |
 | 7b | `vault-journal` | L12 | Journal scellé propre au coffre (chaîne, clé de signature sous la clé maîtresse, actes accordants et protecteurs), exporté par `ostena vault audit export` et vérifié hors ligne par `ostena audit verify` ; refus du mode production levé. | 0038 | 7a | en revue |
-| 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | à faire |
+| 8 | `vault-pairing` | L12 | Appairage par jeton à usage unique et empreinte, certificats du coffre et des agents, révocation. | 0038 | 7b | en revue |
 | 9 | `vault-release` | L12 | Libération pour une session (RDP, VNC, applications web) sur présentation du grant ; effacement après l'authentification ; les quatre refus du critère 1 ; rapprochement des deux journaux. | 0038 | 8 | à faire |
 | 10 | `vault-ssh-certificates` | L12 | Certificats SSH de 5 minutes émis par le coffre pour la session, à la place de la clé permanente de l'agent. | 0038 | 8 | à faire |
 | 11 | `vault-rotation` | L12 | Rotation planifiée et après session : comptes Active Directory (LDAPS), comptes Linux (SSH) ; reprise après une rotation interrompue, sans jamais perdre le dernier mot de passe valide. | 0038 | 9 | à faire |
