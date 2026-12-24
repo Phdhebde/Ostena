@@ -10,6 +10,12 @@
 //!  (standby)                                                                 (primary)
 //! ```
 //!
+//! With a witness (a third machine, `[pair.witness]`), three relays: each
+//! also listens on the loopback for the two other PostgreSQL, under the
+//! same address everywhere ([`ostena_common::config::pair::loopback`]).
+//! What a machine may ask depends on which one it is: the witness never
+//! reaches the replication.
+//!
 //! - [`header`] — the bytes the relays exchange on their own: one to
 //!   choose a destination in a fixed list, one to answer;
 //! - [`relay`] — the service: both directions, bounded in connections,
@@ -31,6 +37,8 @@ pub mod header;
 pub mod keys;
 #[cfg(target_os = "linux")]
 mod link;
+#[cfg(target_os = "linux")]
+mod loopback;
 #[cfg(target_os = "linux")]
 pub mod mark;
 #[cfg(target_os = "linux")]

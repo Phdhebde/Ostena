@@ -44,6 +44,22 @@ pub struct RelayStatus {
     /// number of that passage ([`crate::mark`]).
     #[serde(default)]
     pub left_behind: Option<u64>,
+    /// The link to the witness, if the pair has one.
+    #[serde(default)]
+    pub witness: Option<WitnessLink>,
+}
+
+/// What the witness answers now.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WitnessLink {
+    /// Name of its machine.
+    pub node: String,
+    /// What it answers.
+    pub link: LinkState,
+    /// Why, unless it is ready.
+    pub detail: Option<String>,
+    /// End of validity of its certificate, Unix seconds, when it answers.
+    pub certificate_not_after: Option<u64>,
 }
 
 /// Asks the relay of this node, whose sockets are in `socket_dir`.

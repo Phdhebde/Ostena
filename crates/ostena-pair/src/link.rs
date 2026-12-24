@@ -148,6 +148,9 @@ impl Peer {
                             "PostgreSQL de l'autre nœud n'accepte pas de connexion"
                         }
                         Destination::LeftBehind => "l'autre nœud ne peut pas l'écrire",
+                        Destination::Witness | Destination::Health => {
+                            "PostgreSQL de cette machine n'accepte pas de connexion"
+                        }
                     },
                 )),
                 Some(Answer::Busy) => Err(LinkError::new(
