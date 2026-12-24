@@ -18,43 +18,37 @@
     reason = "test helpers outside #[test] functions"
 )]
 
+#[path = "vault_site/ssh.rs"]
+mod ssh_site;
 mod vault_site;
 
 use std::cell::Cell;
 use std::io::Write as _;
-use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
-use std::time::{Duration, Instant};
+use std::path::Path;
+use std::process::Command;
+use std::time::Duration;
 
-use base64::Engine as _;
-use base64::engine::general_purpose::STANDARD;
 use ostena_core::db::Pool;
-use ostena_core::functions::Functions;
-use ostena_core::inventory::{self, NewRule, RuleEffect, RuleSubject, RuleTarget};
+use ostena_core::inventory;
 use ostena_core::login;
 use ostena_core::testing::block_on;
-use ostena_crypto::p256::{SigningKey, VerifyingKey};
-use ostena_crypto::pki::pkcs8_from_pem;
 use ostena_crypto::pki::testing::TestPki;
 use ostena_crypto::tls::testing::{Offer, browser_client_config};
 use ostena_frame::payload::{Opaque, TerminalSize};
 use ostena_frame::{Decoded, Direction, Flags, Outgoing, Payload, Sender, decode_stream};
-use ostena_ssh::cert::{self, Kind, Template};
 use ostena_ssh::keys;
 use ostena_tunnel::Uuid;
 use ostena_ws::Opcode;
+use ssh_site::{BASTION, Targets, Workstation, inventory_of, log_in, ready};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::pki_types::ServerName;
 use vault_site::{
     Extra, GROUP, Namespace, Process, Site, WAIT, enrol_with_the_core, latency, open_the_vault,
-    portal_logins, reconciled, reconciled_as, start_agent, tcp_port, unseal, word_after,
-    write_private,
+    portal_logins, reconciled, reconciled_as, tcp_port, unseal, word_after,
 };
 
-/// The name of the agents, in the host certificate.
-const BASTION: &str = "bastion.lab";
 /// Accesses asked for by each browser session.
 const PER_COOKIE: usize = 10;
 /// Sessions measured, for each client on each path.
@@ -62,180 +56,6 @@ const MEASURED: usize = 100;
 /// Between two of them: the core lets an agent ask for ten a second.
 const PACE: Duration = Duration::from_millis(110);
 const CERTIFIED: &str = "vault_link.certificate_received";
-
-// ------------------------------------------------------------ the targets
-
-fn key_file(path: &Path) -> VerifyingKey {
-    let generated = keys::generate("test").unwrap();
-    // SECRET-EXPOSURE: throwaway key of the test.
-    #[expect(clippy::disallowed_methods)]
-    write_private(path, generated.private.expose_secret());
-    let (key, _) = keys::decode(&generated.private).unwrap();
-    key.verifying_key()
-}
-
-/// Two servers with the same trust, each with its own host key: the good
-/// target at `.2` and the machine of an attacker at `.3`.
-struct Targets {
-    dir: PathBuf,
-    good: VerifyingKey,
-    evil: VerifyingKey,
-}
-
-impl Targets {
-    fn new(dir: PathBuf) -> Self {
-        std::fs::create_dir(&dir).unwrap();
-        let good = key_file(&dir.join("0.key"));
-        let evil = key_file(&dir.join("1.key"));
-        Self { dir, good, evil }
-    }
-
-    /// Starts them, once `ca.pub` and `authorized` are there.
-    fn start(&self, sshd: &Path, namespace: &mut Namespace) {
-        let at = self.dir.display();
-        for rank in 0..2 {
-            let config = self.dir.join(format!("{rank}.conf"));
-            let text = format!(
-                "Port 22\nListenAddress {}.{}\nHostKey {at}/{rank}.key\nPidFile none\nUsePAM no\n\
-                 StrictModes no\nLogLevel VERBOSE\nPermitRootLogin prohibit-password\n\
-                 PasswordAuthentication no\nKbdInteractiveAuthentication no\n\
-                 TrustedUserCAKeys {at}/ca.pub\nAuthorizedKeysFile {at}/authorized\n",
-                namespace.net,
-                rank + 2
-            );
-            std::fs::write(&config, text).unwrap();
-            let log = std::fs::File::create(self.dir.join(format!("{rank}.log"))).unwrap();
-            let child = namespace
-                .command(sshd)
-                .args(["-D", "-e", "-f"])
-                .arg(&config)
-                .stdout(Stdio::null())
-                .stderr(log)
-                .spawn()
-                .unwrap();
-            namespace.processes.push(child);
-            let start = Instant::now();
-            while !self.log(rank).contains("Server listening") {
-                assert!(start.elapsed() < WAIT, "{}", self.log(rank));
-                std::thread::sleep(Duration::from_millis(20));
-            }
-        }
-    }
-
-    fn log(&self, rank: usize) -> String {
-        std::fs::read_to_string(self.dir.join(format!("{rank}.log"))).unwrap()
-    }
-
-    /// `(key id, serial)` of every login of the good target, which must all
-    /// be with a certificate.
-    fn certificates(&self) -> Vec<(String, String)> {
-        let log = self.log(0);
-        let accepted = log.lines().filter(|l| l.contains("Accepted publickey"));
-        accepted
-            .map(|line| {
-                let (_, rest) = line.split_once("ECDSA-CERT").expect(line);
-                let id = word_after(rest, " ID ");
-                let serial = word_after(rest, "(serial ");
-                (id, serial.trim_end_matches(')').to_owned())
-            })
-            .collect()
-    }
-}
-
-// ------------------------------------------------------ the native client
-
-/// What `ostena login` leaves on the workstation.
-struct Workstation {
-    dir: PathBuf,
-    /// The certificate, as the login session names it.
-    certificate: [u8; 32],
-    port: u16,
-}
-
-impl Workstation {
-    fn new(site: &Site, user: Uuid, login: Uuid, port: u16) -> Self {
-        let dir = site.dir.join("workstation");
-        std::fs::create_dir(&dir).unwrap();
-        let authority = |name: &str| {
-            let pem = std::fs::read(site.dir.join("core/credentials").join(name)).unwrap();
-            SigningKey::from_pkcs8(&pkcs8_from_pem(&pem.into()).unwrap()).unwrap()
-        };
-        let now = ostena_grant::unix_now();
-        let blob = cert::issue(
-            &Template {
-                kind: Kind::User,
-                public: key_file(&dir.join("user")),
-                serial: 1,
-                key_id: login.to_string(),
-                principals: vec![user.to_string()],
-                valid_after: now - 60,
-                valid_before: now + 3600,
-                critical_options: vec![],
-                extensions: vec![],
-            },
-            &authority("user_ca.key"),
-        )
-        .unwrap();
-        let line = format!("{} {} user\n", cert::CERT_TYPE, STANDARD.encode(&blob));
-        std::fs::write(dir.join("user-cert.pub"), line).unwrap();
-        let certificate = ostena_crypto::sha256::digest(&blob);
-        let hosts = keys::public_line(&authority("host_ca.key").verifying_key(), "hosts");
-        std::fs::write(dir.join("known"), format!("@cert-authority * {hosts}\n")).unwrap();
-        Self {
-            dir,
-            certificate,
-            port,
-        }
-    }
-
-    fn ssh(&self, command: &str) -> Output {
-        let at = |name: &str| self.dir.join(name).display().to_string();
-        Command::new("ssh")
-            .args([
-                "-F",
-                "none",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "IdentitiesOnly=yes",
-            ])
-            .args([
-                "-o",
-                "StrictHostKeyChecking=yes",
-                "-o",
-                "IdentityAgent=none",
-            ])
-            .args(["-o", &format!("UserKnownHostsFile={}", at("known"))])
-            .args([
-                "-o",
-                "GlobalKnownHostsFile=/dev/null",
-                "-o",
-                "ConnectTimeout=10",
-            ])
-            .args(["-o", &format!("HostKeyAlias={BASTION}")])
-            .args(["-o", &format!("CertificateFile={}", at("user-cert.pub"))])
-            .args(["-i", &at("user"), "-p", &self.port.to_string()])
-            .args(["-l", "root@srv01", "127.0.0.1", command])
-            .stdin(Stdio::null())
-            .output()
-            .unwrap()
-    }
-
-    #[track_caller]
-    fn session(&self) {
-        let out = self.ssh("echo native-$((40+2))");
-        assert_eq!(out.stdout, b"native-42\n", "{out:?}");
-    }
-
-    /// Refused, and the user is told `code`.
-    #[track_caller]
-    fn refused(&self, code: &str) {
-        let out = self.ssh("true");
-        assert!(!out.status.success());
-        let said = String::from_utf8_lossy(&out.stderr);
-        assert!(said.contains(code), "{code}: {said}");
-    }
-}
 
 // ------------------------------------------------------------ the browser
 
@@ -395,33 +215,6 @@ impl Terminal {
 
 // ------------------------------------------------------------- the site
 
-/// The group, the target, its account and the right of alice on it.
-async fn inventory_of(pool: &Pool, host: &str, key: &VerifyingKey) -> (Uuid, Uuid) {
-    let resource = inventory::add_resource(pool, "srv01", host, 22, "lab", key)
-        .await
-        .unwrap();
-    inventory::add_account(pool, "srv01", "root").await.unwrap();
-    let user = inventory::add_user(pool, "alice", "Alice").await.unwrap();
-    let rule = NewRule {
-        subject: RuleSubject::User("alice"),
-        target: RuleTarget::Account {
-            resource: "srv01",
-            account: "root",
-        },
-        protocols: vec![ostena_policy::Protocol::Ssh],
-        effect: RuleEffect::Allow {
-            functions: Functions::NONE,
-            max_session_secs: 600,
-            max_file_mib: None,
-            emergency_secs: None,
-        },
-        valid_until: Some(ostena_grant::unix_now() + 86_400),
-        schedule: None,
-    };
-    inventory::create_rule(pool, &rule).await.unwrap();
-    (resource, user)
-}
-
 /// The browser sessions of alice on the portal, as its login leaves them.
 async fn browser_of(pool: &Pool, user: Uuid, pki: TestPki, port: u16) -> Browser {
     let cookies = portal_logins(pool, user, (2 * MEASURED + 4) / PER_COOKIE + 1).await;
@@ -431,17 +224,6 @@ async fn browser_of(pool: &Pool, user: Uuid, pki: TestPki, port: u16) -> Browser
         cookies,
         asked: Cell::new(0),
     }
-}
-
-fn ready(site: &Site) -> Process {
-    start_agent(
-        site,
-        &[
-            "agent.policy_applied",
-            "agent.keyset_applied",
-            "agent.ssh_identity_ready",
-        ],
-    )
 }
 
 #[test]
@@ -484,7 +266,9 @@ fn ssh_sessions_open_with_a_certificate_of_the_vault_and_nothing_else() {
         authority.starts_with("ecdsa-sha2-nistp256 AAAA"),
         "{authority}"
     );
-    std::fs::write(targets.dir.join("ca.pub"), &authority).unwrap();
+    for rank in 0..2 {
+        targets.trust(rank, &authority);
+    }
     let status = site.vault_status().unwrap();
     let known = status["authority"].as_str().unwrap();
     let known = format!("authority_fingerprint = \"{known}\"\n");
@@ -559,14 +343,7 @@ fn ssh_sessions_open_with_a_certificate_of_the_vault_and_nothing_else() {
 
     let opened_login = login::new_session_id().unwrap();
     let native = Workstation::new(&site, user, opened_login, native);
-    runtime.block_on(async {
-        let mut tx = pool.begin().await.unwrap();
-        let until = ostena_grant::unix_now() + 7200;
-        login::open_session(&mut tx, opened_login, user, native.certificate, until)
-            .await
-            .unwrap();
-        tx.commit().await.unwrap();
-    });
+    runtime.block_on(log_in(&pool, opened_login, user, &native));
     let pki = extra.pki.unwrap();
     let browser = runtime.block_on(browser_of(&pool, user, pki, web));
     // Grants older than the opening of the vault, clocks aside, are refused.

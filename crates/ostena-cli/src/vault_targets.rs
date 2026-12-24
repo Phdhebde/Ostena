@@ -24,6 +24,7 @@ use ostena_scope::{
 use ostena_vault::VaultError;
 use ostena_vault::rotation::{Access, Job, Means, Step, TargetError, Targets};
 use ostena_vault::sheet::{Destination, Identity};
+use ostena_vault::ssh::replacement::Probe;
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -289,6 +290,10 @@ impl Targets for VaultTargets {
             }
         })
     }
+
+    fn admits<'a>(&'a self, probe: &'a Probe) -> Step<'a, bool> {
+        Box::pin(linux::admits(self, probe))
+    }
 }
 
 #[cfg(feature = "ssh")]
@@ -302,8 +307,8 @@ mod linux {
     use ostena_ssh::target_password::Machine;
 
     use super::{
-        Access, Destination, Identity, PinnedTarget, SecretBytes, SecretString, Step, TargetError,
-        VaultTargets, Zeroizing, target,
+        Access, Destination, Identity, PinnedTarget, Probe, SecretBytes, SecretString, Step,
+        TargetError, VaultTargets, Zeroizing, target,
     };
 
     fn ssh(e: &SshError) -> TargetError {
@@ -398,6 +403,22 @@ mod linux {
         }))
     }
 
+    /// A login with the certificate of `probe`, closed at once.
+    pub(super) async fn admits(targets: &VaultTargets, probe: &Probe) -> Result<bool, TargetError> {
+        let server = &probe.access.server;
+        let pinned = targets.pin(server).await?;
+        let credential =
+            SessionCredential::new(&probe.key, &probe.certificate).map_err(|e| ssh(&e))?;
+        match machine(targets, server, &pinned)?
+            .open(&probe.access.account, credential)
+            .await
+        {
+            Ok(_session) => Ok(true),
+            Err(SshError::TargetAuth) => Ok(false),
+            Err(e) => Err(ssh(&e)),
+        }
+    }
+
     pub(super) async fn verify(
         targets: &VaultTargets,
         server: &Destination,
@@ -417,8 +438,12 @@ mod linux {
     //! A binary without SSH (measures of footprint only).
 
     use super::{
-        Access, Destination, SecretBytes, SecretString, TargetError, VaultTargets, target,
+        Access, Destination, Probe, SecretBytes, SecretString, TargetError, VaultTargets, target,
     };
+
+    pub(super) async fn admits(_: &VaultTargets, _: &Probe) -> Result<bool, TargetError> {
+        Err(target("binaire sans SSH"))
+    }
 
     pub(super) async fn open<'a>(
         _: &'a VaultTargets,

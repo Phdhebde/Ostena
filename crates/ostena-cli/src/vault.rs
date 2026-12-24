@@ -35,6 +35,7 @@ use crate::core::{fail, init_admin_logging, runtime};
 use crate::vault_checkout::CheckoutCommand;
 use crate::vault_peer::PeerCommand;
 use crate::vault_rotation::RotationCommand;
+use crate::vault_ssh_ca::SshCaCommand;
 use crate::vault_targets::VaultTargets;
 
 /// Default configuration file: never the one of the core.
@@ -136,7 +137,14 @@ pub(crate) enum VaultCommand {
     /// Print the authority of the SSH certificates, one line for the file
     /// that `TrustedUserCAKeys` names on the targets. The vault must be
     /// open: a sealed one could not tell it from a key put in its database.
-    SshCa(ConfigArg),
+    /// Two lines while it is being replaced, by the commands below.
+    #[command(args_conflicts_with_subcommands = true)]
+    SshCa {
+        #[command(subcommand)]
+        command: Option<SshCaCommand>,
+        #[command(flatten)]
+        config: ConfigArg,
+    },
     /// The core and the agents allowed to talk to the vault.
     Peer {
         #[command(subcommand)]
@@ -349,7 +357,10 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
         VaultCommand::Secret { command } => secret(command),
         VaultCommand::Rotation { command } => crate::vault_rotation::run(command),
         VaultCommand::Checkout { command } => crate::vault_checkout::run(command),
-        VaultCommand::SshCa(config) => ssh_ca(&config),
+        VaultCommand::SshCa { command, config } => match command {
+            None => ssh_ca(&config),
+            Some(command) => crate::vault_ssh_ca::run(command),
+        },
         VaultCommand::Peer { command } => crate::vault_peer::run(command),
         VaultCommand::Audit { command } => audit(command),
     };
@@ -739,7 +750,7 @@ fn secret(command: SecretCommand) -> Result<(), String> {
     }
 }
 
-/// `ostena vault ssh-ca`: one line, ready for the file of the targets.
+/// `ostena vault ssh-ca`: ready for the file of the targets.
 fn ssh_ca(config: &ConfigArg) -> Result<(), String> {
     let line: String = decode(send(config, &Request::SshAuthority {})?)?;
     say(&line)

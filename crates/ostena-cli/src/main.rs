@@ -66,6 +66,8 @@ mod vault_peer;
 #[cfg(target_os = "linux")]
 mod vault_rotation;
 #[cfg(target_os = "linux")]
+mod vault_ssh_ca;
+#[cfg(target_os = "linux")]
 mod vault_targets;
 #[cfg(feature = "vnc")]
 mod vnc_recording;
