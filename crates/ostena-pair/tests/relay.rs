@@ -21,6 +21,7 @@ use ostena_crypto::pki::{pem_certificate, pem_private_key};
 use ostena_crypto::tls::pair::{PeerPins, connector_config, server_name};
 use ostena_crypto::tls::{Identity, fingerprint};
 use ostena_pair::mark;
+use ostena_pair::recordings;
 use ostena_pair::relay::{self, Limits, Settings};
 use ostena_pair::status::{self, LinkState};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
@@ -351,6 +352,74 @@ async fn from_socket_to_socket_in_both_directions() {
     assert!(is_closed(&mut standby).await);
 }
 
+/// The cores of the two nodes are joined, once the passive one waits; only
+/// the account of the core uses the socket.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_two_cores_are_joined_for_the_recordings() {
+    let site = Site::new();
+    let core = format!("core_account = \"{}\"", account());
+    let start = async |own: usize, extra: &str| {
+        site.start_with(own, &site.pin(1 - own), extra, Limits::default())
+            .await
+    };
+    let (_a, b) = (start(0, &core).await, start(1, &core).await);
+    let connect = async |node: usize, role: u8| {
+        let socket = site.nodes[node].dir.join("run").join(recordings::SOCKET);
+        let mut stream = UnixStream::connect(socket).await.unwrap();
+        stream.write_u8(role).await.unwrap();
+        stream
+    };
+    // Nobody waits on b: closed, and said on the wire.
+    assert!(is_closed(&mut connect(0, recordings::SEND).await).await);
+    let mut wire = site.raw().await;
+    wire.write_all(&[0x03]).await.unwrap();
+    wire.flush().await.unwrap();
+    let refused = within(wire.read_u8()).await.unwrap();
+    assert_ne!(refused, 0);
+
+    for _ in 0..2 {
+        let mut passive = connect(1, recordings::RECEIVE).await;
+        // Until it is parked, the active core finds nobody.
+        let mut active = loop {
+            let mut active = connect(0, recordings::SEND).await;
+            let _ = active.write_all(b"from a").await;
+            let mut bytes = [0u8; 6];
+            let read =
+                tokio::time::timeout(Duration::from_millis(300), passive.read_exact(&mut bytes))
+                    .await;
+            if read.is_ok_and(|r| r.is_ok()) {
+                assert_eq!(&bytes, b"from a");
+                break active;
+            }
+        };
+        passive.write_all(b"from b").await.unwrap();
+        let mut bytes = [0u8; 6];
+        within(active.read_exact(&mut bytes)).await.unwrap();
+        assert_eq!(&bytes, b"from b");
+        // One end gone, the other one sees it.
+        drop(passive);
+        assert!(is_closed(&mut active).await);
+    }
+    // An unknown role.
+    assert!(is_closed(&mut connect(0, 7).await).await);
+    drop(b);
+}
+
+/// Without the account of the core on the machine, the relay serves the
+/// replication and refuses the recordings.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn no_other_account_reaches_the_recordings() {
+    let site = Site::new();
+    let extra = "core_account = \"daemon\"";
+    let _a = site
+        .start_with(0, &site.pin(1), extra, Limits::default())
+        .await;
+    let socket = site.nodes[0].dir.join("run").join(recordings::SOCKET);
+    let mut stream = UnixStream::connect(socket).await.unwrap();
+    let _ = stream.write_u8(recordings::RECEIVE).await;
+    assert!(is_closed(&mut stream).await);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_status_tells_why_the_other_node_does_not_answer() {
     let site = Site::new();
@@ -412,7 +481,7 @@ async fn a_header_outside_the_list_is_answered_and_closed() {
     let site = Site::new();
     let primary = site.postgresql(0);
     let _a = site.start(0).await;
-    for byte in [0x00, 0x02, 0x03, 0x05, 0x06, b'\n', 0xff] {
+    for byte in [0x00, 0x02, 0x05, 0x06, b'\n', 0xff] {
         let mut stream = site.raw().await;
         stream.write_all(&[byte]).await.unwrap();
         stream.flush().await.unwrap();

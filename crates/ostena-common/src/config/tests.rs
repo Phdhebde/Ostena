@@ -3905,11 +3905,12 @@ fn the_pair_section_is_safe_by_default() {
     assert_eq!(pair.socket_dir, PathBuf::from("/run/ostena-pair"));
     assert_eq!(pair.state_dir, PathBuf::from("/var/lib/ostena-pair"));
     assert_eq!(pair.postgresql_account, "postgres");
+    assert_eq!(pair.core_account, "ostena_core");
     assert_eq!((pair.max_connections, pair.connect_timeout_secs), (8, 5));
     let pin = pair::parse_fingerprint(&pair.peer_fingerprints[0]).unwrap();
     assert_eq!((pin[1], pin[31]), (0x11, 0xff));
     assert_eq!(pair.witness, None);
-    // The copy of the recordings is not silently accepted.
+    // Not an option: with a pair, they are copied.
     let error = Config::from_toml_str(&format!("{CORE}{PAIR}recordings = true")).unwrap_err();
     assert_eq!(error.codes(), vec![Code::Parse]);
 }
@@ -3943,6 +3944,7 @@ fn v029_pair_rules() {
         "socket_dir = \"/var/run/postgresql\"",
         long.as_str(),
         "postgresql_account = \"\"",
+        "core_account = \"\"",
         "max_connections = 1",
         "max_connections = 17",
         "connect_timeout_secs = 31",

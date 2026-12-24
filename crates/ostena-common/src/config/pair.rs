@@ -7,8 +7,8 @@
 //! the failover; `[witness]`, alone in its configuration, is that machine.
 //! No failover tool is named here: `ostena witness` knows it.
 //!
-//! The copy of the recordings is added with the functions that read it:
-//! until then its fields are unknown, refused.
+//! `pair.core_account` is the account of the core, whose recordings the
+//! relay carries.
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -62,6 +62,10 @@ pub struct PairConfig {
     /// replication socket, and the only server the relay talks to.
     #[serde(default = "default_postgresql_account")]
     pub postgresql_account: String,
+    /// System account of the core: the only one that may use the socket of
+    /// the recordings.
+    #[serde(default = "default_core_account")]
+    pub core_account: String,
     /// Connections relayed at once in each direction, 2 to 16.
     #[serde(default = "default_max_connections")]
     pub max_connections: u32,
@@ -194,6 +198,10 @@ fn default_state_dir() -> PathBuf {
 
 fn default_postgresql_account() -> String {
     "postgres".into()
+}
+
+fn default_core_account() -> String {
+    "ostena_core".into()
 }
 
 fn default_max_connections() -> u32 {
@@ -375,6 +383,13 @@ pub(crate) fn consistency(pair: &PairConfig, core: Option<&CoreConfig>, out: &mu
         &pair.private_key,
         &mut refuse,
     );
+    if pair.core_account.is_empty()
+        || pair
+            .core_account
+            .contains(|c: char| c == ':' || c.is_control())
+    {
+        refuse("pair.core_account : nom de compte système attendu.".into());
+    }
     if pair.socket_dir == Path::new("/") {
         refuse("pair.socket_dir : un dossier réservé au relais est attendu.".into());
     }

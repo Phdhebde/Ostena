@@ -20,6 +20,8 @@
 //!   choose a destination in a fixed list, one to answer;
 //! - [`relay`] — the service: both directions, bounded in connections,
 //!   memory and time;
+//! - [`recordings`] — the messages by which the active core copies its
+//!   recordings to the passive one;
 //! - [`status`] — its local status socket, for `ostena core pair status`;
 //! - [`mark`] — « this node goes on alone », left on the other one, so that
 //!   it is not promoted later without what it lacks;
@@ -27,8 +29,8 @@
 //!   hybrid envelope, never through the relay.
 //!
 //! No SQL here: what concerns the state of PostgreSQL is in `ostena-core`.
-//! Linux only, like the core: empty elsewhere, but for [`header`] and
-//! [`keys`].
+//! Linux only, like the core: empty elsewhere, but for [`header`],
+//! [`keys`] and [`recordings`].
 
 #![forbid(unsafe_code)]
 
@@ -41,6 +43,7 @@ mod link;
 mod loopback;
 #[cfg(target_os = "linux")]
 pub mod mark;
+pub mod recordings;
 #[cfg(target_os = "linux")]
 pub mod relay;
 #[cfg(target_os = "linux")]
