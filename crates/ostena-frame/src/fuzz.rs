@@ -8,9 +8,32 @@ use crate::header::{Direction, Flags};
 use crate::reassembly::Reassembler;
 use crate::session::Receiver;
 
+/// The first frame of a resumed connection, and the numbers it brings, on a
+/// window that sent three frames: never more than what was kept is sent.
+fn resumed(data: &[u8]) {
+    for direction in [Direction::ToGateway, Direction::ToBrowser] {
+        let Ok((_, highest)) = crate::resume::read_resume(data, direction) else {
+            continue;
+        };
+        let mut window = crate::resume::Window::default();
+        for _ in 0..3 {
+            window.push(data.to_vec());
+        }
+        let _ = window.pop();
+        let _ = window.acknowledge(highest);
+        let _ = window.resume(highest);
+        let mut left = window.unsent();
+        while let Some(frame) = window.pop() {
+            left -= frame.len();
+        }
+        assert!(left == 0 && window.unsent() == 0, "window out of step");
+    }
+}
+
 /// Every decoder on arbitrary input, both directions. Must never panic, and a
 /// decoded frame must re-encode to the same bytes.
 pub fn decode(data: &[u8]) {
+    resumed(data);
     for direction in [Direction::ToGateway, Direction::ToBrowser] {
         if let Ok(frame) = decode_message(data, direction) {
             let mut out = Vec::new();

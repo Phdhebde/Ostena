@@ -11,7 +11,9 @@
 //! - [`session`] — version negotiation and receive-side state;
 //! - [`scheduler`] — priority scheduling (inputs before display) and
 //!   sequence numbering, without a runtime;
-//! - [`reassembly`] — bounded reassembly of fragmented messages.
+//! - [`reassembly`] — bounded reassembly of fragmented messages;
+//! - [`resume`] — what is kept and sent again when a session goes on over
+//!   another connection.
 //!
 //! No frame carries a secret: authentication happens in the WebSocket
 //! handshake, before the first frame.
@@ -28,6 +30,7 @@ mod error;
 pub mod header;
 pub mod payload;
 pub mod reassembly;
+pub mod resume;
 pub mod scheduler;
 pub mod session;
 
