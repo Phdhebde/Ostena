@@ -4,6 +4,7 @@
   - PR R5a (jalon M3, lot RGPD, écart E3) : format, `ostena_crypto::recording`, tests de propriétés, cible de fuzz `recording_open`, banc et mesure de mémoire.
   - PR R5b : clé maîtresse dans la configuration (`CFG-P035`), migration 23, écriture chiffrée par le core, sceau sur le chiffré, effacement cryptographique à la purge, rejeu déchiffré dans le portail. Les enregistrements VNC passent par le même écrivain depuis la PR 6d2 de l'ADR-0029.
   - PR 7b1 (ADR-0030) : le journal des applications web (contenu 3) passe par cet écrivain, sceau sur le chiffré (migration 27).
+  - Amendement du 2026-12-24 (jalon M4, PR 13b, ADR-0041) : une clé par fichier quand un enregistrement en a plusieurs ; l'état de reprise d'un asciicast, chiffré en AES-256-GCM sous une clé dérivée de la clé maîtresse et de la clé enveloppée du fichier, s'efface avec elle.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0009 (choix cryptographiques), ADR-0011 (clés du core), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP), ADR-0033 (conservation et purge)
 

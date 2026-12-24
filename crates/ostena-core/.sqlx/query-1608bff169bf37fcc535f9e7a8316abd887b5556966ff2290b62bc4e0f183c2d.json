@@ -1,0 +1,124 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT session_id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  command_hmac, command_len, command_kid, format, wrapped_key, key_kid,\n                  segment, grace_secs\n           FROM session_transcript WHERE state = 'recording'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "agent!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "command_hmac",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "command_hmac"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "command_len",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "command_len"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "command_kid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "command_kid"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "wrapped_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "wrapped_key"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "key_kid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "key_kid"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "segment",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "grace_secs",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "grace_secs"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      true,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "1608bff169bf37fcc535f9e7a8316abd887b5556966ff2290b62bc4e0f183c2d"
+}

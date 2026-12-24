@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO transcript_segment\n                (session_id, segment, sealed_at, sha256, size, wrapped_key, key_kid, copied_to)\n         SELECT session_id, segment, $3, $4, $5, wrapped_key, key_kid, $6\n         FROM session_transcript\n         WHERE session_id = $1::text::uuid AND state = 'recording' AND segment = $2\n         FOR UPDATE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Int8",
+        "Bytea",
+        "Int8",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4886e225f5443d368e1181722f46352b5b75a176079efe2ae1fe8f93f1ce10f5"
+}

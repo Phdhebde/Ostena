@@ -9,6 +9,7 @@
   - Amendement du 2026-12-23 (jalon M4, PR 3, ADR-0039) : approbations et ticket d'une demande (§ 4, 5 et 7), migration 34.
   - Amendement du 2026-12-23 (jalon M4, PR 4, ADR-0040) : historique des droits (§ 4 et 7), migration 35.
   - Amendement du 2026-12-24 (jalon M4, PR 17, ADR-0040, section 10) : campagnes de revue et derniers usages (§ 4 et 7), migration 39.
+  - Amendement du 2026-12-24 (jalon M4, PR 13b, ADR-0041) : la purge porte sur tous les fichiers d'un enregistrement repris, et sur leurs états (§ 4), migration 44.
 - **Date** : 2026-12-07
 - **Complète** : ADR-0011 (rôles séparés de la base), ADR-0012 (chaîne d'audit, stockage en ajout seul), ADR-0016 (transcripts), ADR-0023 (enregistrements RDP)
 

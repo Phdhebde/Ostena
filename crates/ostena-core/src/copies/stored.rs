@@ -7,19 +7,18 @@
 //! thus read again, cut after its last whole chunk, and continued. No other
 //! comparison of the two nodes is needed.
 
-use std::fs::{File, OpenOptions};
-use std::io::{self, BufReader, Read, Write as _};
+use std::fs::File;
+use std::io::{self, Write as _};
 use std::path::Path;
 
-use ostena_crypto::recording::{CHUNK, CHUNK_OVERHEAD, Content, DataKey, HEADER_LEN, Opener};
+use ostena_crypto::recording::{Content, DataKey, Opener};
 use ostena_crypto::sha256::Hasher;
-use ostena_pair::recordings::Seal;
-use ostena_platform::worm::{self, Protection};
+use ostena_pair::recordings::{FileId, Seal};
+use ostena_tunnel::Uuid;
 
-use crate::transcripts::{create, is_immutable, seal_rights};
-
-/// Bytes of a chunk word, before the encrypted bytes and their tag.
-const WORD: usize = 4;
+use crate::transcripts::files::{authentic, reopen};
+use crate::transcripts::state::{SealedState, StateFile};
+use crate::transcripts::{Format, Transcripts, create, is_immutable, seal_rights};
 
 /// Why bytes are not kept.
 #[derive(Debug, thiserror::Error)]
@@ -42,6 +41,8 @@ pub(super) struct Stored {
     hasher: Hasher,
     /// The clear text of the last piece, for nobody.
     plain: Vec<u8>,
+    /// What another core needs to go on after the last byte.
+    states: Option<StateFile>,
     failed: bool,
 }
 
@@ -50,95 +51,56 @@ pub(super) enum Opened {
     /// Whole already, as sealed.
     Whole,
     /// To continue from its end.
-    Partial(Stored),
-}
-
-/// Clears the protection of the file at `path`, whose rights change.
-fn release(path: &Path) -> io::Result<()> {
-    let file = File::open(path)?;
-    match worm::protection(&file) {
-        Ok(Protection::None) => {}
-        Ok(_) => worm::protect(&file, Protection::None)?,
-        Err(e) if e.kind() == io::ErrorKind::Unsupported => {}
-        Err(e) => return Err(e),
-    }
-    Ok(())
-}
-
-#[cfg(unix)]
-fn rights(path: &Path, mode: u32) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt as _;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
-}
-
-/// Opens again, for appending, a file that was never sealed, cut to `len`
-/// bytes if it is longer.
-pub(super) fn reopen(path: &Path, worm: bool, len: u64) -> io::Result<File> {
-    release(path)?;
-    rights(path, 0o600)?;
-    if std::fs::metadata(path)?.len() > len {
-        let file = OpenOptions::new().write(true).open(path)?;
-        file.set_len(len)?;
-        file.sync_all()?;
-    }
-    let file = OpenOptions::new().append(true).open(path)?;
-    rights(path, 0o400)?;
-    if worm {
-        worm::protect(&file, Protection::AppendOnly)?;
-    }
-    Ok(file)
-}
-
-/// Reads up to `limit` bytes of `path` while its chunks are whole and
-/// authentic; returns how many are.
-fn authentic(path: &Path, limit: u64, opener: &mut Opener, hasher: &mut Hasher) -> io::Result<u64> {
-    let mut from = BufReader::new(File::open(path)?).take(limit);
-    let mut piece = vec![0u8; CHUNK + CHUNK_OVERHEAD];
-    let mut plain = Vec::with_capacity(CHUNK);
-    // Whether `piece` was filled: its end is the end of the file.
-    let mut fill = |piece: &mut [u8]| match from.read_exact(piece) {
-        Ok(()) => Ok(true),
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Ok(false),
-        Err(e) => Err(e),
-    };
-    if !fill(&mut piece[..HEADER_LEN])? {
-        return Ok(0);
-    }
-    if opener.feed(&piece[..HEADER_LEN], &mut plain).is_err() {
-        return Ok(0);
-    }
-    hasher.update(&piece[..HEADER_LEN]);
-    let mut len = HEADER_LEN as u64;
-    while fill(&mut piece[..WORD])? {
-        let word = u32::from_be_bytes([piece[0], piece[1], piece[2], piece[3]]);
-        // Without the bit of the final chunk.
-        let end = (word & 0x7fff_ffff) as usize + CHUNK_OVERHEAD;
-        if end > piece.len() || !fill(&mut piece[WORD..end])? {
-            break;
-        }
-        plain.clear();
-        if opener.feed(&piece[..end], &mut plain).is_err() {
-            break;
-        }
-        hasher.update(&piece[..end]);
-        len += end as u64;
-    }
-    Ok(len)
+    Partial(Box<Stored>),
 }
 
 impl Stored {
+    /// [`Self::open`] for a file of `transcripts`, under its wrapped key,
+    /// with where its states are kept while it is not sealed.
+    pub(super) fn open_recording(
+        transcripts: &Transcripts,
+        path: &Path,
+        (id, format): (FileId, Format),
+        key: (&[u8], &str),
+        seal: Option<&Seal>,
+        again: bool,
+    ) -> Result<Opened, StoreError> {
+        let session = Uuid::from_bytes(id.session);
+        let unread = |_| StoreError::Refused("clé de l'enregistrement illisible");
+        let opened = Self::open(
+            path,
+            transcripts.worm(),
+            (id.session, format.content()),
+            (seal, again),
+            || transcripts.data_key(session, format, key).map_err(unread),
+        )?;
+        Ok(match opened {
+            Opened::Partial(mut stored) if seal.is_none() && format == Format::Asciicast => {
+                let key = transcripts
+                    .state_key(session, id.segment, key)
+                    .map_err(unread)?;
+                let at = transcripts.state_path(session, id.segment);
+                stored.states = Some(StateFile::open(&at, key)?);
+                Opened::Partial(stored)
+            }
+            opened => opened,
+        })
+    }
+
     /// Opens the file of a recording, created if it is absent. With `seal`,
     /// it is that of a sealed one: what is already whole stays, what is
-    /// longer is cut. `key` gives the data key, twice at most.
+    /// longer is cut. Without, a file already immutable is refused, unless
+    /// it is opened `again`: the stop of a core came before the database
+    /// knew its seal. `key` gives the data key, twice at most.
     pub(super) fn open(
         path: &Path,
         worm: bool,
         (recording, content): ([u8; 16], Content),
-        seal: Option<&Seal>,
+        (seal, again): (Option<&Seal>, bool),
         key: impl Fn() -> Result<DataKey, StoreError>,
     ) -> Result<Opened, StoreError> {
         let new = |file| -> Result<Opened, StoreError> {
-            Ok(Opened::Partial(Self {
+            Ok(Opened::Partial(Box::new(Self {
                 file,
                 opener: match seal {
                     Some(_) => None,
@@ -146,8 +108,9 @@ impl Stored {
                 },
                 hasher: Hasher::new(),
                 plain: Vec::new(),
+                states: None,
                 failed: false,
-            }))
+            })))
         };
         let size = match std::fs::metadata(path) {
             Ok(meta) => meta.len(),
@@ -160,6 +123,7 @@ impl Stored {
                 // length.
                 Some(seal) if seal.size == size => return Ok(Opened::Whole),
                 Some(_) => {}
+                None if again => {}
                 None => {
                     return Err(StoreError::Refused(
                         "enregistrement déjà scellé sur ce nœud",
@@ -170,20 +134,34 @@ impl Stored {
         let limit = seal.map_or(u64::MAX, |s| s.size);
         let mut opener = Opener::new(key()?, recording, content);
         let mut hasher = Hasher::new();
-        let len = authentic(path, limit, &mut opener, &mut hasher)?;
+        let len = authentic(path, limit, &mut opener, &mut hasher, |_| Ok(()))?;
         // An opener that met a chunk it refuses goes no further.
         if len < size.min(limit) {
             opener = Opener::new(key()?, recording, content);
             hasher = Hasher::new();
-            authentic(path, len, &mut opener, &mut hasher)?;
+            authentic(path, len, &mut opener, &mut hasher, |_| Ok(()))?;
         }
-        Ok(Opened::Partial(Self {
+        Ok(Opened::Partial(Box::new(Self {
             file: reopen(path, worm, len)?,
             opener: seal.is_none().then_some(opener),
             hasher,
             plain: Vec::new(),
+            states: None,
             failed: false,
-        }))
+        })))
+    }
+
+    /// Keeps the state of the recording after the bytes written so far.
+    pub(super) fn keep(&mut self, state: &SealedState) -> Result<(), StoreError> {
+        let len = self.len();
+        let Some(states) = &mut self.states else {
+            return Err(StoreError::Refused("état d'un enregistrement sans état"));
+        };
+        if states.put_sealed(state, len)? {
+            Ok(())
+        } else {
+            Err(StoreError::Refused("état non authentique ou dépassé"))
+        }
     }
 
     /// Bytes written.
@@ -222,12 +200,6 @@ impl Stored {
     }
 }
 
-/// Removes a file that is not what it should be, protected or not.
-pub(super) fn discard(path: &Path) -> io::Result<()> {
-    release(path)?;
-    std::fs::remove_file(path)
-}
-
 #[cfg(test)]
 mod tests {
     use ostena_common::secret::SecretBytes;
@@ -235,6 +207,7 @@ mod tests {
     use proptest::prelude::*;
 
     use super::*;
+    use crate::transcripts::files::discard;
 
     const ID: [u8; 16] = [3; 16];
 
@@ -275,8 +248,8 @@ mod tests {
     }
 
     fn open(path: &Path, seal: Option<&Seal>) -> Stored {
-        match Stored::open(path, false, (ID, Content::Matroska), seal, key).unwrap() {
-            Opened::Partial(stored) => stored,
+        match Stored::open(path, false, (ID, Content::Matroska), (seal, false), key).unwrap() {
+            Opened::Partial(stored) => *stored,
             Opened::Whole => panic!("whole"),
         }
     }

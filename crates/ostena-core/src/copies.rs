@@ -7,6 +7,9 @@
 //!   gets its acknowledgement once both nodes have them. Nothing more is
 //!   kept in memory, whatever the delay: the file is the queue. A link that
 //!   comes back goes on from what the other node has.
+//! - **Taken over** ([`Copies::complete`], [`Copies::copy_closed`]): what
+//!   the core that goes on with a recording keeps of it is that of both
+//!   nodes, before the agent forgets anything.
 //! - **Declared alone** (`ostena core pair solo`, or the witness), the
 //!   acknowledgement is that of this node again.
 //! - **Catch-up**: each time the link comes back, the sealed recordings that
@@ -47,6 +50,7 @@ pub use receiver::Receiver;
 use stored::{Opened, StoreError, Stored};
 
 use crate::error::CoreError;
+use crate::transcripts::state::SealedState;
 use crate::transcripts::{Format, Progress, Transcripts};
 
 /// Requests in progress at once, of [`MAX_BYTES`] at most: what bounds the
@@ -212,7 +216,7 @@ impl Source {
 /// Reads up to [`MAX_BYTES`] bytes of `file` before `end`.
 async fn piece(file: &Arc<File>, offset: u64, end: u64) -> Result<Vec<u8>, Trouble> {
     let file = file.clone();
-    let len = usize::try_from(end - offset).map_or(MAX_BYTES, |n| n.min(MAX_BYTES));
+    let len = usize::try_from(end.saturating_sub(offset)).map_or(MAX_BYTES, |n| n.min(MAX_BYTES));
     let read = tokio::task::spawn_blocking(move || {
         let mut bytes = vec![0; len];
         file.read_exact_at(&mut bytes, offset).map(|()| bytes)
@@ -222,22 +226,28 @@ async fn piece(file: &Arc<File>, offset: u64, end: u64) -> Result<Vec<u8>, Troub
     read.map_err(|e| Trouble::Local(e.to_string()))
 }
 
-/// Sends the bytes of `file` from `held` to `end`.
+/// Sends the bytes of `file` from `held` to `end`, the last ones with the
+/// state of the recording there.
 async fn send(
     link: &Link,
     id: FileId,
     file: &Arc<File>,
     held: &mut u64,
-    end: u64,
+    (end, state): (u64, Option<&SealedState>),
 ) -> Result<(), Trouble> {
-    while *held < end {
+    let mut state = state.map(|s| Box::new(*s));
+    while *held < end || state.is_some() {
+        let bytes = piece(file, *held, end).await?;
+        let last = *held + bytes.len() as u64 >= end;
+        let sent = bytes.len() as u64;
         let request = Request::Data {
             file: id,
             offset: *held,
-            bytes: piece(file, *held, end).await?,
+            bytes,
+            state: if last { state.take() } else { None },
         };
         let now = link.held(&request, ANSWER).await?;
-        if now <= *held || now > end {
+        if now != *held + sent {
             return Err(unexpected());
         }
         *held = now;
@@ -525,7 +535,14 @@ impl Copies {
         let mut held = link.held(&source.open(None)?, LONG_ANSWER).await?;
         loop {
             let now = *local.borrow_and_update();
-            send(link, source.id, &file, &mut held, now.len).await?;
+            send(
+                link,
+                source.id,
+                &file,
+                &mut held,
+                (now.len, now.state.as_ref()),
+            )
+            .await?;
             advance(acked, now);
             if local.changed().await.is_ok() {
                 continue;
@@ -538,7 +555,7 @@ impl Copies {
                     Err(_) => return Ok(false),
                 },
             };
-            send(link, source.id, &file, &mut held, expected.size).await?;
+            send(link, source.id, &file, &mut held, (expected.size, None)).await?;
             link.done(
                 &Request::Seal {
                     file: source.id,
@@ -550,6 +567,62 @@ impl Copies {
             advance(acked, *local.borrow());
             return Ok(true);
         }
+    }
+
+    /// Runs `work` over the links to the other node, one after the other,
+    /// until it is done: the storage of the other node; `None` once this one
+    /// is declared alone.
+    async fn on_links(&self, source: &Source, work: &Work<'_>) -> Option<[u8; 16]> {
+        let mut alone = self.alone.clone();
+        let mut last: Option<Arc<Link>> = None;
+        let working = async {
+            loop {
+                let link = self.next_link(last.as_ref()).await;
+                match work.run(&link, source).await {
+                    Ok(()) => return Some(link.store),
+                    Err(Trouble::Down) => last = Some(link),
+                    Err(trouble) => {
+                        tracing::error!(
+                            event = "pair.recording_not_copied",
+                            access_session = %Uuid::from_bytes(source.id.session),
+                            segment = source.id.segment,
+                            "enregistrement à poursuivre non copié, nouvel essai : {trouble}"
+                        );
+                        last = None;
+                        tokio::time::sleep(REFUSED_PAUSE).await;
+                    }
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = alone.wait_for(|alone| *alone) => None,
+            done = working => done,
+        }
+    }
+
+    /// Before this node goes on with a recording: takes from the other one
+    /// what it has beyond, which a crash of this one may have lost.
+    pub(crate) async fn complete(
+        &self,
+        transcripts: &Arc<Transcripts>,
+        source: &Source,
+        format: Format,
+    ) {
+        let work = Work::Complete(transcripts, format);
+        self.on_links(source, &work).await;
+    }
+
+    /// Copies a file closed by a takeover, before the database says so: the
+    /// storage that has it, `None` if this node is declared alone.
+    pub(crate) async fn copy_closed(
+        &self,
+        source: &Source,
+        (size, sha256): (u64, [u8; 32]),
+        state: Option<SealedState>,
+    ) -> Option<[u8; 16]> {
+        let work = Work::Close(Seal { size, sha256 }, state);
+        self.on_links(source, &work).await
     }
 
     /// A recording is sealed in the database without its copy.
@@ -636,34 +709,46 @@ impl Copies {
         )
         .execute(pool)
         .await?;
-        let (mut after, mut from) = (
+        let (mut after, mut from, mut rank) = (
             i64::MIN,
             String::from("00000000-0000-0000-0000-000000000000"),
+            0,
         );
         let (mut copied, mut whole) = (0u64, true);
         loop {
             let rows = sqlx::query!(
-                r#"SELECT session_id::text AS "session!", format, sha256 AS "sha256!",
-                          size AS "size!", sealed_at AS "sealed_at!",
-                          wrapped_key AS "wrapped_key!", key_kid AS "key_kid!"
-                   FROM session_transcript
-                   WHERE state <> 'recording' AND purged_at IS NULL AND sha256 IS NOT NULL
-                     AND wrapped_key IS NOT NULL AND copied_to IS DISTINCT FROM $1
-                     AND (sealed_at, session_id) > ($2, $3::text::uuid)
-                   ORDER BY sealed_at, session_id LIMIT $4"#,
+                r#"SELECT session_id::text AS "session!", segment AS "segment!",
+                          format AS "format!", sha256 AS "sha256!", size AS "size!",
+                          sealed_at AS "sealed_at!", wrapped_key AS "wrapped_key!",
+                          key_kid AS "key_kid!"
+                   FROM (SELECT session_id, segment, format, sha256, size, sealed_at,
+                                wrapped_key, key_kid, copied_to
+                         FROM session_transcript
+                         WHERE state <> 'recording' AND purged_at IS NULL
+                         UNION ALL
+                         SELECT s.session_id, s.segment, t.format, s.sha256, s.size, s.sealed_at,
+                                s.wrapped_key, s.key_kid, s.copied_to
+                         FROM transcript_segment s JOIN session_transcript t USING (session_id)
+                         WHERE t.purged_at IS NULL) f
+                   WHERE sha256 IS NOT NULL AND wrapped_key IS NOT NULL
+                     AND copied_to IS DISTINCT FROM $1
+                     AND (sealed_at, session_id, segment) > ($2, $3::text::uuid, $4)
+                   ORDER BY sealed_at, session_id, segment LIMIT $5"#,
                 &link.store[..],
                 after,
                 from,
+                rank,
                 BATCH,
             )
             .fetch_all(pool)
             .await?;
             let Some(end) = rows.last() else { break };
-            (after, from) = (end.sealed_at, end.session.clone());
+            (after, from, rank) = (end.sealed_at, end.session.clone(), end.segment);
             for row in rows {
                 let session = crate::store::uuid(&row.session)?;
-                let (Some(format), Ok(sha256), Ok(size)) = (
+                let (Some(format), Ok(segment), Ok(sha256), Ok(size)) = (
                     Format::parse(&row.format),
+                    u16::try_from(row.segment),
                     <[u8; 32]>::try_from(row.sha256.as_slice()),
                     u64::try_from(row.size),
                 ) else {
@@ -672,8 +757,8 @@ impl Copies {
                     )));
                 };
                 let source = Source {
-                    id: file_id(session, 1, format),
-                    path: transcripts.segment_path(session, 1, format),
+                    id: file_id(session, segment, format),
+                    path: transcripts.segment_path(session, segment, format),
                     wrapped: row.wrapped_key,
                     kid: row.key_kid,
                 };
@@ -684,14 +769,7 @@ impl Copies {
                 {
                     Ok(()) => {
                         copied += 1;
-                        sqlx::query!(
-                            "UPDATE session_transcript SET copied_to = $2
-                             WHERE session_id = $1::text::uuid AND purged_at IS NULL",
-                            session.to_string(),
-                            &link.store[..],
-                        )
-                        .execute(pool)
-                        .await?;
+                        mark_copied(pool, session, segment, link.store).await?;
                     }
                     Err(Trouble::Down) => return Ok(true),
                     Err(trouble) => {
@@ -699,6 +777,7 @@ impl Copies {
                         tracing::error!(
                             event = "pair.recording_not_copied",
                             access_session = %session,
+                            segment,
                             "enregistrement scellé non copié : {trouble}"
                         );
                     }
@@ -739,21 +818,147 @@ impl Copies {
             );
         }
         let file = Arc::new(File::open(&source.path).map_err(|e| Trouble::Local(e.to_string()))?);
-        // Once more if what the other node had was not this recording.
-        for attempt in 0..2 {
-            let mut held = link.held(&source.open(Some(seal))?, LONG_ANSWER).await?;
-            send(link, source.id, &file, &mut held, seal.size).await?;
-            let request = Request::Seal {
-                file: source.id,
-                seal,
-            };
-            match link.done(&request, LONG_ANSWER).await {
-                Err(Trouble::Refused(Failure::Altered, _)) if attempt == 0 => {}
-                other => return other,
+        copy_whole(link, source, &file, seal, (Some(seal), None)).await
+    }
+}
+
+/// Notes the storage that has a sealed file.
+async fn mark_copied(
+    pool: &PgPool,
+    session: Uuid,
+    segment: u16,
+    store: [u8; 16],
+) -> Result<(), CoreError> {
+    sqlx::query!(
+        "WITH closed AS (
+             UPDATE transcript_segment SET copied_to = $2
+             WHERE session_id = $1::text::uuid AND segment = $3
+         )
+         UPDATE session_transcript SET copied_to = $2
+         WHERE session_id = $1::text::uuid AND segment = $3
+           AND state <> 'recording' AND purged_at IS NULL",
+        session.to_string(),
+        &store[..],
+        i32::from(segment),
+    )
+    .execute(pool)
+    .await?;
+    Ok(())
+}
+
+/// What a takeover asks of the other node.
+enum Work<'a> {
+    Complete(&'a Arc<Transcripts>, Format),
+    Close(Seal, Option<SealedState>),
+}
+
+impl Work<'_> {
+    async fn run(&self, link: &Link, source: &Source) -> Result<(), Trouble> {
+        match self {
+            Self::Complete(transcripts, format) => {
+                complete(link, transcripts, source, *format).await
+            }
+            Self::Close(seal, state) => {
+                let file =
+                    Arc::new(File::open(&source.path).map_err(|e| Trouble::Local(e.to_string()))?);
+                copy_whole(link, source, &file, *seal, (None, state.as_ref())).await
             }
         }
-        Ok(())
     }
+}
+
+/// Copies a whole file and has it sealed, once more if what the other node
+/// had was not this one. `known`: its seal is in the database.
+async fn copy_whole(
+    link: &Link,
+    source: &Source,
+    file: &Arc<File>,
+    seal: Seal,
+    (known, state): (Option<Seal>, Option<&SealedState>),
+) -> Result<(), Trouble> {
+    for attempt in 0..2 {
+        let mut held = link.held(&source.open(known)?, LONG_ANSWER).await?;
+        // Longer there: refused with its seal, then copied from its start.
+        if held <= seal.size {
+            send(link, source.id, file, &mut held, (seal.size, state)).await?;
+        }
+        let request = Request::Seal {
+            file: source.id,
+            seal,
+        };
+        match link.done(&request, LONG_ANSWER).await {
+            Err(Trouble::Refused(Failure::Altered, _)) if attempt == 0 => {}
+            other => return other,
+        }
+    }
+    Ok(())
+}
+
+/// The bytes that the other node answers; none if it does not have them.
+async fn taken(link: &Link, request: Request) -> Result<Vec<u8>, Trouble> {
+    match link.ask(&request, ANSWER).await {
+        Ok(Response::Bytes { bytes }) => Ok(bytes),
+        Ok(_) => Err(unexpected()),
+        Err(Trouble::Refused(..)) => Ok(Vec::new()),
+        Err(trouble) => Err(trouble),
+    }
+}
+
+/// Appends to the file of a recording not sealed what the other node has
+/// beyond, and takes its state if it is further.
+async fn complete(
+    link: &Link,
+    transcripts: &Arc<Transcripts>,
+    source: &Source,
+    format: Format,
+) -> Result<(), Trouble> {
+    let trouble = |e: StoreError| Trouble::Local(e.to_string());
+    let len = std::fs::metadata(&source.path).map_or(0, |m| m.len());
+    let read = |offset| Request::Read {
+        file: source.id,
+        offset,
+    };
+    let states = taken(link, Request::State { file: source.id }).await?;
+    let mut bytes = taken(link, read(len)).await?;
+    if bytes.is_empty() && states.is_empty() {
+        return Ok(());
+    }
+    let (t, s) = (transcripts.clone(), source.clone());
+    let opened = tokio::task::spawn_blocking(move || {
+        Stored::open_recording(
+            &t,
+            &s.path,
+            (s.id, format),
+            (&s.wrapped, &s.kid),
+            None,
+            true,
+        )
+    })
+    .await
+    .map_err(|e| Trouble::Local(e.to_string()))?
+    .map_err(trouble)?;
+    let Opened::Partial(mut stored) = opened else {
+        return Ok(());
+    };
+    // Cut after its last authentic chunk, it may be shorter than it was.
+    if stored.len() != len {
+        bytes = taken(link, read(stored.len())).await?;
+    }
+    while !bytes.is_empty() {
+        let appended = tokio::task::spawn_blocking(move || {
+            stored.append(stored.len(), &bytes).map(|_| stored)
+        });
+        stored = appended
+            .await
+            .map_err(|e| Trouble::Local(e.to_string()))?
+            .map_err(trouble)?;
+        bytes = taken(link, read(stored.len())).await?;
+    }
+    // The last one stays, whatever their order.
+    for state in states.as_chunks::<{ recordings::STATE }>().0 {
+        let _ = stored.keep(state);
+    }
+    Ok(())
 }
 
 /// Fetches from the other node a sealed file that this one lacks, checked
@@ -783,12 +988,8 @@ async fn fetch(
     let worm = transcripts.worm();
     let (t, s) = (transcripts.clone(), source.clone());
     let opening = move || {
-        let key = || {
-            t.data_key(Uuid::from_bytes(s.id.session), format, (&s.wrapped, &s.kid))
-                .map_err(|_| StoreError::Refused("clé de l'enregistrement illisible"))
-        };
-        let recording = (s.id.session, format.content());
-        Stored::open(&s.path, worm, recording, Some(&seal), key)
+        let key = (&s.wrapped[..], &s.kid[..]);
+        Stored::open_recording(&t, &s.path, (s.id, format), key, Some(&seal), false)
     };
     let opened = tokio::task::spawn_blocking(opening)
         .await

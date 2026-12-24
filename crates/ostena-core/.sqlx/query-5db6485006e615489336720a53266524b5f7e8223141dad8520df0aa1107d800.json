@@ -1,0 +1,107 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format AS \"format!\", t.state AS \"state!\",\n                  t.started_at AS \"started_at!\",\n                  t.sealed_at, t.sha256, t.size, t.end_reason, t.code,\n                  t.wrapped_key IS NOT NULL OR t.key_destroyed_at IS NOT NULL AS \"encrypted!\",\n                  t.key_kid, t.key_destroyed_at, t.purged_at\n           FROM (SELECT session_id, segment, format, state, started_at, sealed_at, sha256, size,\n                        end_reason, code, wrapped_key, key_kid, key_destroyed_at, purged_at\n                 FROM session_transcript\n                 UNION ALL\n                 SELECT c.session_id, c.segment, f.format, 'incomplete', f.started_at, c.sealed_at,\n                        c.sha256, c.size, NULL, 'REC-E007', c.wrapped_key, c.key_kid,\n                        c.key_destroyed_at, f.purged_at\n                 FROM transcript_segment c JOIN session_transcript f USING (session_id)) t\n           JOIN access_session s ON s.id = t.session_id\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           WHERE l.user_id = $1::text::uuid ORDER BY t.started_at, t.session_id, t.segment",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "format!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "state!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "started_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "sealed_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "sha256",
+        "type_info": "Bytea",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "end_reason",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "code",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "encrypted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "key_kid",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "key_destroyed_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "purged_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "5db6485006e615489336720a53266524b5f7e8223141dad8520df0aa1107d800"
+}

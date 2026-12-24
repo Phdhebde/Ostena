@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT segment, sha256, size, wrapped_key IS NOT NULL AS \"keyed!\"\n           FROM transcript_segment WHERE session_id = $1::text::uuid ORDER BY segment",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "segment",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "transcript_segment",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "keyed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "65d1df55e804b8d86ceed25d0eb60f5a09e418d8920d33458231389122e8015b"
+}

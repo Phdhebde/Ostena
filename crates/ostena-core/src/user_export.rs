@@ -45,6 +45,7 @@ use serde::Serialize;
 use sqlx::{PgConnection, PgPool};
 
 use crate::audit::PAGE;
+use crate::audit_names::Texts;
 use crate::error::CoreError;
 use crate::store::{i64_of, unix_now, uuid};
 
@@ -627,16 +628,21 @@ async fn write_events(
         if page.is_empty() {
             break;
         }
+        let mut records = Vec::new();
         for row in page {
             after = row.seq;
             let record = Record::decode(&row.body).map_err(|e| {
                 CoreError::AuditChain(format!("enregistrement n° {} illisible : {e}", row.seq))
             })?;
             chain_id.get_or_insert(record.chain_id);
-            if !concerns(&record, user, ids) {
-                continue;
+            if concerns(&record, user, ids) {
+                records.push(record);
             }
-            let json = ocsf(&record, version);
+        }
+        // The person reads names, not references (ADR-0036).
+        let texts = Texts::of(conn, &records).await?;
+        for record in records {
+            let json = ocsf(&texts.resolve(&record), version);
             let wrote = if events > 0 {
                 out.write_all(b",")
             } else {
@@ -1089,15 +1095,23 @@ async fn sessions(
     .collect();
 
     let recordings: Vec<RecordingItem> = sqlx::query!(
-        r#"SELECT t.session_id::text AS "session!", t.format, t.state, t.started_at,
+        r#"SELECT t.session_id::text AS "session!", t.format AS "format!", t.state AS "state!",
+                  t.started_at AS "started_at!",
                   t.sealed_at, t.sha256, t.size, t.end_reason, t.code,
                   t.wrapped_key IS NOT NULL OR t.key_destroyed_at IS NOT NULL AS "encrypted!",
                   t.key_kid, t.key_destroyed_at, t.purged_at
-           FROM session_transcript t
+           FROM (SELECT session_id, segment, format, state, started_at, sealed_at, sha256, size,
+                        end_reason, code, wrapped_key, key_kid, key_destroyed_at, purged_at
+                 FROM session_transcript
+                 UNION ALL
+                 SELECT c.session_id, c.segment, f.format, 'incomplete', f.started_at, c.sealed_at,
+                        c.sha256, c.size, NULL, 'REC-E007', c.wrapped_key, c.key_kid,
+                        c.key_destroyed_at, f.purged_at
+                 FROM transcript_segment c JOIN session_transcript f USING (session_id)) t
            JOIN access_session s ON s.id = t.session_id
            JOIN access_grant g ON g.jti = s.jti
            JOIN login_session l ON l.id = g.login_session_id
-           WHERE l.user_id = $1::text::uuid ORDER BY t.started_at, t.session_id"#,
+           WHERE l.user_id = $1::text::uuid ORDER BY t.started_at, t.session_id, t.segment"#,
         id,
     )
     .fetch_all(&mut *conn)

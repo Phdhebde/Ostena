@@ -69,6 +69,8 @@ Répertoire `core.ssh.transcripts_dir` (par exemple `/var/lib/ostena/transcripts
 | VNC | Matroska H.264, profil VNC ([ADR-0029](../adr/0029-acces-vnc.md), § 10) | l'image de l'écran, 5 images par seconde au plus | clavier, souris |
 | Applications web | journal `web-jsonl-v1` ([format](../formats/web-jsonl-v1.md)) | par requête : instant, origine, méthode, **chemin** (sans requête ni fragment), statut, volumes, durée, code de refus | corps, valeurs d'en-tête, cookies, contenu du formulaire de connexion |
 
+Un enregistrement repris par un autre core a un fichier par reprise, sous les mêmes règles. Pendant la session, un fichier d'état chiffré (`<session>.state`, 168 octets) l'accompagne sur les deux nœuds : positions, et 3 octets au plus de la sortie du terminal ; il est supprimé une fois l'enregistrement scellé.
+
 L'écran enregistré peut montrer des données personnelles de **tiers** (clients, usagers, salariés) affichées par les systèmes administrés, et des secrets affichés. C'est la donnée la plus sensible du dispositif : voir le [modèle d'AIPD](modele-aipd.md).
 
 ## 4. Chaîne d'audit (base du core, puis exports)

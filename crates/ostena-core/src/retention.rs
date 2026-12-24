@@ -58,7 +58,7 @@ use crate::audit::{self, Appended, Clock, Recorder, Tx};
 use crate::erasure;
 use crate::error::CoreError;
 use crate::store::{i64_of, notify_audit, truncate, uuid};
-use crate::transcripts::{Format, Transcripts};
+use crate::transcripts::{Format, Transcripts, sealed_format};
 
 /// Interval between two passes; the first one comes one interval after the
 /// start.
@@ -130,7 +130,61 @@ impl std::fmt::Debug for Retention {
 struct Doomed {
     session: Uuid,
     format: Format,
-    digest: Option<([u8; 32], u64)>,
+    /// Its files: their ranks go from 1 to this one.
+    segments: u16,
+}
+
+/// The seal of a file of a recording, from its row.
+struct SealedFile {
+    segment: u16,
+    sha256: [u8; 32],
+    size: u64,
+    /// Its key is destroyed with it (ADR-0035).
+    keyed: bool,
+}
+
+/// `None` for a file that was never created.
+fn sealed_file(
+    session: Uuid,
+    segment: i32,
+    digest: (Option<Vec<u8>>, Option<i64>),
+    keyed: bool,
+) -> Result<Option<SealedFile>, CoreError> {
+    let (Some(sha256), Some(size)) = digest else {
+        return Ok(None);
+    };
+    Ok(Some(SealedFile {
+        segment: rank(session, segment)?,
+        sha256: <[u8; 32]>::try_from(sha256)
+            .map_err(|_| CoreError::Database(format!("empreinte invalide ({session})")))?,
+        size: u64::try_from(size).unwrap_or(0),
+        keyed,
+    }))
+}
+
+fn rank(session: Uuid, segment: i32) -> Result<u16, CoreError> {
+    u16::try_from(segment).map_err(|_| CoreError::Database(format!("segment invalide ({session})")))
+}
+
+/// The files of `session` closed by a takeover, by rank.
+async fn closed_files(tx: &mut Tx<'_>, session: Uuid) -> Result<Vec<SealedFile>, CoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT segment, sha256, size, wrapped_key IS NOT NULL AS "keyed!"
+           FROM transcript_segment WHERE session_id = $1::text::uuid ORDER BY segment"#,
+        session.to_string(),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let mut files = Vec::with_capacity(rows.len());
+    for row in rows {
+        files.extend(sealed_file(
+            session,
+            row.segment,
+            (row.sha256, row.size),
+            row.keyed,
+        )?);
+    }
+    Ok(files)
 }
 
 impl Retention {
@@ -247,7 +301,7 @@ impl Retention {
         purged: &mut Purged,
     ) -> Result<usize, CoreError> {
         let rows = sqlx::query!(
-            r#"SELECT session_id::text AS "session!", format FROM session_transcript
+            r#"SELECT session_id::text AS "session!", format, segment FROM session_transcript
                WHERE purged_at IS NOT NULL AND removed_at IS NULL
                ORDER BY purged_at LIMIT $1"#,
             i64_of(BATCH as u64),
@@ -256,10 +310,11 @@ impl Retention {
         .await?;
         let mut doomed = Vec::with_capacity(rows.len());
         for row in rows {
+            let session = uuid(&row.session)?;
             doomed.push(Doomed {
-                session: uuid(&row.session)?,
+                session,
                 format: format_of(&row.format)?,
-                digest: None,
+                segments: rank(session, row.segment)?,
             });
         }
         self.remove_files(transcripts, &doomed, purged).await?;
@@ -279,7 +334,7 @@ impl Retention {
         let mut tx = self.pool.begin().await?;
         lock(&mut tx).await?;
         let rows = sqlx::query!(
-            r#"SELECT t.session_id::text AS "session!", t.format, t.sha256, t.size,
+            r#"SELECT t.session_id::text AS "session!", t.format, t.segment, t.sha256, t.size,
                       t.wrapped_key IS NOT NULL AS "keyed!"
                FROM session_transcript t
                WHERE t.purged_at IS NULL AND t.state <> 'recording' AND t.sealed_at < $1
@@ -300,26 +355,35 @@ impl Retention {
         .await?;
         let mut doomed = Vec::with_capacity(rows.len());
         let mut events = Vec::new();
-        for row in &rows {
+        let count = rows.len();
+        for row in rows {
             let session = uuid(&row.session)?;
             let format = format_of(&row.format)?;
-            let digest = match (&row.sha256, row.size) {
-                (Some(sha256), Some(size)) => Some((
-                    <[u8; 32]>::try_from(sha256.as_slice()).map_err(|_| {
-                        CoreError::Database(format!("empreinte invalide ({session})"))
-                    })?,
-                    u64::try_from(size).unwrap_or(0),
-                )),
-                _ => None,
+            let segments = rank(session, row.segment)?;
+            let mut files = if segments > 1 {
+                closed_files(&mut tx, session).await?
+            } else {
+                Vec::new()
             };
+            files.extend(sealed_file(
+                session,
+                row.segment,
+                (row.sha256, row.size),
+                row.keyed,
+            )?);
             // Without a file (incomplete, never created), nothing to seal:
             // the row is done at once.
-            let removed = digest.is_none().then(|| i64_of(now));
-            // Crypto-erasure (ADR-0035): the wrapped key goes in the
+            let removed = files.is_empty().then(|| i64_of(now));
+            // Crypto-erasure (ADR-0035): the wrapped keys go in the
             // transaction of the seal of the purge; from its commit, no copy
-            // of the file can be decrypted.
+            // of the files can be decrypted.
             sqlx::query!(
-                "UPDATE session_transcript SET purged_at = $2::bigint, removed_at = $3,
+                "WITH closed AS (
+                     UPDATE transcript_segment
+                        SET key_destroyed_at = $2::bigint, wrapped_key = NULL
+                      WHERE session_id = $1::text::uuid AND wrapped_key IS NOT NULL
+                 )
+                 UPDATE session_transcript SET purged_at = $2::bigint, removed_at = $3,
                         key_destroyed_at = CASE WHEN wrapped_key IS NULL THEN NULL ELSE $2::bigint END,
                         wrapped_key = NULL
                  WHERE session_id = $1::text::uuid",
@@ -329,28 +393,23 @@ impl Retention {
             )
             .execute(&mut *tx)
             .await?;
-            if let Some((sha256, size)) = digest {
-                let mut event = core_event(EventKind::RecordingPurged)
-                    .uuid(field::ACCESS_SESSION, session.to_bytes())
-                    .bytes(field::SHA256, sha256)
-                    .u64(field::SIZE, size)
-                    .u64(field::PURGED_BEFORE, limit)
-                    .u64(
-                        field::RETENTION_DAYS,
-                        u64::from(self.periods.recordings_days),
-                    );
-                // Absent for asciicast, as in `transcript.sealed`.
-                if format != Format::Asciicast {
-                    event = event.text(field::FORMAT, format.name());
-                }
-                if row.keyed {
-                    event = event.bool(field::CRYPTO_ERASED, true);
-                }
-                events.push(event);
+            for file in &files {
+                events.push(self.purged_event(session, format, file, segments, limit));
+                tracing::info!(
+                    event = "recording.purged",
+                    access_session = %session,
+                    segment = file.segment,
+                    format = format.name(),
+                    size = file.size,
+                    sha256 = %hex(&file.sha256),
+                    "enregistrement purgé à échéance"
+                );
+            }
+            if !files.is_empty() {
                 doomed.push(Doomed {
                     session,
                     format,
-                    digest,
+                    segments,
                 });
             }
         }
@@ -359,21 +418,40 @@ impl Retention {
             .await
             .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         self.recorder.critical(&appended);
-        purged.recordings += rows.len() as u64;
-        for d in &doomed {
-            if let Some((sha256, size)) = d.digest {
-                tracing::info!(
-                    event = "recording.purged",
-                    access_session = %d.session,
-                    format = d.format.name(),
-                    size,
-                    sha256 = %hex(&sha256),
-                    "enregistrement purgé à échéance"
-                );
-            }
-        }
+        purged.recordings += count as u64;
         self.remove_files(transcripts, &doomed, purged).await?;
-        Ok(rows.len())
+        Ok(count)
+    }
+
+    /// The `recording.purged` record of a file.
+    fn purged_event(
+        &self,
+        session: Uuid,
+        format: Format,
+        file: &SealedFile,
+        segments: u16,
+        limit: u64,
+    ) -> Event {
+        let mut event = core_event(EventKind::RecordingPurged)
+            .uuid(field::ACCESS_SESSION, session.to_bytes())
+            .bytes(field::SHA256, file.sha256)
+            .u64(field::SIZE, file.size)
+            .u64(field::PURGED_BEFORE, limit)
+            .u64(
+                field::RETENTION_DAYS,
+                u64::from(self.periods.recordings_days),
+            );
+        // As in `transcript.sealed`.
+        if let Some(format) = sealed_format(format, segments == 1) {
+            event = event.text(field::FORMAT, format);
+        }
+        if segments > 1 {
+            event = event.u64(field::SEGMENT, file.segment.into());
+        }
+        if file.keyed {
+            event = event.bool(field::CRYPTO_ERASED, true);
+        }
+        event
     }
 
     /// Removes the files of `doomed`, already sealed as purged, and marks
@@ -385,7 +463,7 @@ impl Retention {
         purged: &mut Purged,
     ) -> Result<(), CoreError> {
         for d in doomed {
-            let removed = transcripts.remove(d.session, d.format);
+            let removed = transcripts.remove(d.session, d.format, d.segments);
             // With a pair, on both nodes: otherwise asked again at the next
             // pass (ADR-0041).
             if removed.is_ok()

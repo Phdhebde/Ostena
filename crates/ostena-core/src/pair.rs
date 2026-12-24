@@ -246,9 +246,13 @@ pub async fn database(pool: &PgPool) -> Result<Database, CoreError> {
 
 /// The sealed recordings to copy to the storage last joined
 /// ([`crate::copies`]).
-const RECORDINGS_BEHIND: &str = "SELECT count(*) FROM session_transcript \
-     WHERE state <> 'recording' AND purged_at IS NULL AND sha256 IS NOT NULL \
-       AND wrapped_key IS NOT NULL \
+const RECORDINGS_BEHIND: &str = "SELECT count(*) FROM ( \
+         SELECT sha256, wrapped_key, copied_to FROM session_transcript \
+         WHERE state <> 'recording' AND purged_at IS NULL \
+         UNION ALL \
+         SELECT s.sha256, s.wrapped_key, s.copied_to FROM transcript_segment s \
+         JOIN session_transcript t USING (session_id) WHERE t.purged_at IS NULL) f \
+     WHERE sha256 IS NOT NULL AND wrapped_key IS NOT NULL \
        AND copied_to IS DISTINCT FROM (SELECT store FROM recording_peer)";
 
 /// The row of `pair_mode`: (generation, solo). `None` too without the

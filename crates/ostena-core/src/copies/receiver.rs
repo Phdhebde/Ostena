@@ -8,8 +8,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use ostena_common::config::{DatabaseConfig, Mode};
+use ostena_crypto::recording::WRAPPED_LEN;
 use ostena_pair::recordings::{
-    self, Failure, FileId, MAX_BYTES, Request, Response, VERSION, read_frame,
+    self, Failure, FileId, MAX_BYTES, Request, Response, STATE, VERSION, read_frame,
 };
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -19,10 +20,11 @@ use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 use tokio::sync::{OnceCell, Semaphore, mpsc, watch};
 use tokio::task::{JoinHandle, JoinSet};
 
-use super::stored::{Opened, StoreError, Stored, discard};
+use super::stored::{Opened, StoreError, Stored};
 use super::{IN_FLIGHT, QUIET, RETRY, format_of};
 use crate::error::CoreError;
-use crate::transcripts::{Format, Transcripts};
+use crate::transcripts::files::discard;
+use crate::transcripts::{Format, Transcripts, is_immutable};
 
 /// Files open at once: more recordings than an active core has sessions.
 const MAX_OPEN: usize = 4096;
@@ -30,6 +32,8 @@ const MAX_OPEN: usize = 4096;
 /// active one committed.
 const LOOKS: u32 = 10;
 const LOOK_AGAIN: Duration = Duration::from_millis(200);
+/// Between two removals of the states of the recordings that are sealed.
+const SWEEP: Duration = Duration::from_secs(3600);
 
 /// A question to the replica, answered by yes or no.
 type Asked<'q> = sqlx::query::QueryScalar<'q, sqlx::Postgres, bool, sqlx::postgres::PgArguments>;
@@ -49,6 +53,7 @@ struct Shelf {
 pub struct Receiver {
     stop: watch::Sender<bool>,
     task: JoinHandle<()>,
+    sweeping: JoinHandle<()>,
 }
 
 impl Receiver {
@@ -77,10 +82,12 @@ impl Receiver {
             pool: OnceCell::new(),
         });
         let (stop, stopped) = watch::channel(false);
+        let sweeping = tokio::spawn(sweep(shelf.clone()));
         let socket = socket_dir.join(recordings::SOCKET);
         Ok(Self {
             stop,
             task: tokio::spawn(receive(socket, shelf, stopped)),
+            sweeping,
         })
     }
 
@@ -88,7 +95,23 @@ impl Receiver {
     /// then become active.
     pub async fn stop(self) {
         let _ = self.stop.send(true);
+        self.sweeping.abort();
+        let _ = self.sweeping.await;
         let _ = self.task.await;
+    }
+}
+
+/// Removes the states that no core needs any more, now and then.
+async fn sweep(shelf: Arc<Shelf>) {
+    loop {
+        tokio::time::sleep(SWEEP).await;
+        let swept = async {
+            let pool = shelf.replica().await?;
+            shelf.transcripts.sweep_states(pool).await
+        };
+        if let Err(e) = swept.await {
+            tracing::warn!(event = "pair.states_not_swept", code = e.code(), "{e}");
+        }
     }
 }
 
@@ -261,70 +284,27 @@ impl Shelf {
                 kid,
                 wrapped,
                 seal,
-            } => {
-                if let Some(seal) = &seal
-                    && let Some(format) = format_of(file.content)
-                {
-                    let session = Uuid::from_bytes(file.session);
-                    match self.is_sealed(session, format, seal).await {
-                        Ok(true) => {}
-                        Ok(false) => {
-                            return failed(Failure::NotYet, "sceau absent de la base de ce nœud");
-                        }
-                        Err(e) => return failed(Failure::Storage, &e),
-                    }
-                }
-                let files = files.clone();
-                blocking(move || {
-                    let Some(format) = format_of(file.content) else {
-                        return failed(Failure::Refused, "contenu inconnu");
-                    };
-                    // Forgotten first: it is read again from the disk.
-                    lock(&files).remove(&file);
-                    if lock(&files).len() >= MAX_OPEN {
-                        return failed(Failure::Refused, "trop d'enregistrements ouverts");
-                    }
-                    let kid = String::from_utf8_lossy(&kid);
-                    let session = Uuid::from_bytes(file.session);
-                    let key = || {
-                        this.transcripts
-                            .data_key(session, format, (&wrapped[..], &kid))
-                    };
-                    // Said as such: the keys of the two nodes differ.
-                    if let Err(e) = key() {
-                        return failed(Failure::Key, &e);
-                    }
-                    let opened = Stored::open(
-                        &this.transcripts.segment_path(session, file.segment, format),
-                        this.transcripts.worm(),
-                        (file.session, format.content()),
-                        seal.as_ref(),
-                        || key().map_err(|_| StoreError::Refused("clé")),
-                    );
-                    match (opened, seal) {
-                        (Ok(Opened::Whole), Some(seal)) => Response::Held { len: seal.size },
-                        (Ok(Opened::Partial(stored)), _) => {
-                            let len = stored.len();
-                            lock(&files).insert(file, Arc::new(Mutex::new(stored)));
-                            Response::Held { len }
-                        }
-                        (Ok(Opened::Whole), None) => failed(Failure::Refused, "déjà scellé"),
-                        (Err(e), _) => e.into(),
-                    }
-                })
-                .await
-            }
+            } => self.open(files, file, (wrapped, kid), seal).await,
             Request::Data {
                 file,
                 offset,
                 bytes,
+                state,
             } => {
                 let Some(stored) = lock(files).get(&file).cloned() else {
                     return failed(Failure::Refused, "fichier non ouvert");
                 };
-                blocking(move || match lock(&stored).append(offset, &bytes) {
-                    Ok(len) => Response::Held { len },
-                    Err(e) => e.into(),
+                blocking(move || {
+                    let mut stored = lock(&stored);
+                    // The bytes first: a state never goes beyond them.
+                    let kept = stored.append(offset, &bytes).and_then(|len| {
+                        state.map_or(Ok(()), |state| stored.keep(&state))?;
+                        Ok(len)
+                    });
+                    match kept {
+                        Ok(len) => Response::Held { len },
+                        Err(e) => e.into(),
+                    }
                 })
                 .await
             }
@@ -333,6 +313,13 @@ impl Shelf {
                 blocking(move || this.seal(file, stored.as_deref(), &seal)).await
             }
             Request::Remove { session, content } => self.remove(session, content).await,
+            Request::State { file } => {
+                blocking(move || match this.states(file) {
+                    Ok(bytes) => Response::Bytes { bytes },
+                    Err(e) => failed(Failure::Storage, &e),
+                })
+                .await
+            }
             Request::Read { file, offset } => {
                 blocking(move || match this.read(file, offset) {
                     Ok(bytes) => Response::Bytes { bytes },
@@ -341,6 +328,70 @@ impl Shelf {
                 .await
             }
         }
+    }
+
+    /// Opens a file for what follows, from what this node has of it.
+    async fn open(
+        self: &Arc<Self>,
+        files: &Arc<Files>,
+        file: FileId,
+        (wrapped, kid): (Box<[u8; WRAPPED_LEN]>, [u8; 16]),
+        seal: Option<recordings::Seal>,
+    ) -> Response {
+        let Some(format) = format_of(file.content) else {
+            return failed(Failure::Refused, "contenu inconnu");
+        };
+        let session = Uuid::from_bytes(file.session);
+        let path = self.transcripts.segment_path(session, file.segment, format);
+        // Sealed here, for a core that stopped before its database
+        // knew: another one goes on with it.
+        let again = seal.is_none() && is_immutable(&path);
+        let known = match &seal {
+            Some(seal) => self.is_sealed(file, format, seal).await,
+            None if again => self.is_recorded(file, format).await,
+            None => Ok(true),
+        };
+        match known {
+            Ok(true) => {}
+            Ok(false) if again => return failed(Failure::Refused, "déjà scellé"),
+            Ok(false) => {
+                return failed(Failure::NotYet, "sceau absent de la base de ce nœud");
+            }
+            Err(e) => return failed(Failure::Storage, &e),
+        }
+        let (this, files) = (self.clone(), files.clone());
+        blocking(move || {
+            // Forgotten first: it is read again from the disk.
+            lock(&files).remove(&file);
+            if lock(&files).len() >= MAX_OPEN {
+                return failed(Failure::Refused, "trop d'enregistrements ouverts");
+            }
+            let kid = String::from_utf8_lossy(&kid);
+            let key = (&wrapped[..], &kid[..]);
+            // Said as such: the keys of the two nodes differ.
+            if let Err(e) = this.transcripts.data_key(session, format, key) {
+                return failed(Failure::Key, &e);
+            }
+            let opened = Stored::open_recording(
+                &this.transcripts,
+                &path,
+                (file, format),
+                key,
+                seal.as_ref(),
+                again,
+            );
+            match (opened, seal) {
+                (Ok(Opened::Whole), Some(seal)) => Response::Held { len: seal.size },
+                (Ok(Opened::Partial(stored)), _) => {
+                    let len = stored.len();
+                    lock(&files).insert(file, Arc::new(Mutex::new(*stored)));
+                    Response::Held { len }
+                }
+                (Ok(Opened::Whole), None) => failed(Failure::Refused, "déjà scellé"),
+                (Err(e), _) => e.into(),
+            }
+        })
+        .await
     }
 
     fn seal(
@@ -357,8 +408,8 @@ impl Shelf {
                 .segment_path(Uuid::from_bytes(file.session), file.segment, format);
         let Some(stored) = stored else {
             // Whole when it was opened.
-            let whole = crate::transcripts::is_immutable(&path)
-                && std::fs::metadata(&path).is_ok_and(|m| m.len() == seal.size);
+            let whole =
+                is_immutable(&path) && std::fs::metadata(&path).is_ok_and(|m| m.len() == seal.size);
             return if whole {
                 Response::Done
             } else {
@@ -398,6 +449,22 @@ impl Shelf {
         Ok(bytes)
     }
 
+    /// The states of a file, as they are: only the active node, which gives
+    /// its key, knows the last.
+    fn states(&self, file: FileId) -> io::Result<Vec<u8>> {
+        use std::io::Read as _;
+        let path = self
+            .transcripts
+            .state_path(Uuid::from_bytes(file.session), file.segment);
+        let mut bytes = Vec::new();
+        match std::fs::File::open(path) {
+            Ok(file) => file.take(2 * STATE as u64).read_to_end(&mut bytes)?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => 0,
+            Err(e) => return Err(e),
+        };
+        Ok(bytes)
+    }
+
     /// Removes a purged recording, if the replica of this node says that it
     /// is: a request alone removes nothing.
     async fn remove(self: &Arc<Self>, session: [u8; 16], content: u8) -> Response {
@@ -412,19 +479,37 @@ impl Shelf {
             }
             Err(e) => return failed(Failure::Storage, &e),
         }
+        let segments = match self.segments(session).await {
+            Ok(segments) => segments,
+            Err(e) => return failed(Failure::Storage, &e),
+        };
         let this = self.clone();
-        blocking(move || match this.transcripts.remove(session, format) {
-            Ok(()) => {
-                tracing::info!(
-                    event = "pair.recording_removed",
-                    access_session = %session,
-                    "enregistrement purgé retiré de ce nœud"
-                );
-                Response::Done
-            }
-            Err(e) => failed(Failure::Storage, &e),
-        })
+        blocking(
+            move || match this.transcripts.remove(session, format, segments) {
+                Ok(()) => {
+                    tracing::info!(
+                        event = "pair.recording_removed",
+                        access_session = %session,
+                        "enregistrement purgé retiré de ce nœud"
+                    );
+                    Response::Done
+                }
+                Err(e) => failed(Failure::Storage, &e),
+            },
+        )
         .await
+    }
+
+    /// The files of a recording.
+    async fn segments(&self, session: Uuid) -> Result<u16, CoreError> {
+        let segments: i32 = sqlx::query_scalar(
+            "SELECT segment FROM session_transcript WHERE session_id = $1::text::uuid",
+        )
+        .bind(session.to_string())
+        .fetch_one(self.replica().await?)
+        .await?;
+        u16::try_from(segments)
+            .map_err(|_| CoreError::Database(format!("segment invalide ({session})")))
     }
 
     async fn is_purged(&self, session: Uuid, format: Format) -> Result<bool, CoreError> {
@@ -439,36 +524,56 @@ impl Shelf {
         .await
     }
 
-    /// Whether the recording was sealed so: without it, the relays could
-    /// replace the copy of a sealed recording.
+    /// Whether a file was sealed so: without it, the relays could replace
+    /// the copy of a sealed recording.
     async fn is_sealed(
         &self,
-        session: Uuid,
+        file: FileId,
         format: Format,
         seal: &recordings::Seal,
     ) -> Result<bool, CoreError> {
         let size = i64::try_from(seal.size).unwrap_or(i64::MAX);
         self.replica_says(|| {
             sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM session_transcript WHERE session_id = $1::text::uuid \
-                 AND format = $2 AND state <> 'recording' AND purged_at IS NULL \
-                 AND sha256 = $3 AND size = $4)",
+                "SELECT EXISTS (SELECT 1 FROM session_transcript t \
+                 LEFT JOIN transcript_segment s ON s.session_id = t.session_id AND s.segment = $5 \
+                 WHERE t.session_id = $1::text::uuid AND t.format = $2 AND t.purged_at IS NULL \
+                 AND ((s.sha256 = $3 AND s.size = $4) OR (t.segment = $5 \
+                      AND t.state <> 'recording' AND t.sha256 = $3 AND t.size = $4)))",
             )
-            .bind(session.to_string())
+            .bind(Uuid::from_bytes(file.session).to_string())
             .bind(format.name())
             .bind(seal.sha256.to_vec())
             .bind(size)
+            .bind(i32::from(file.segment))
         })
         .await
     }
 
+    /// Whether a file is still the one that is recorded.
+    async fn is_recorded(&self, file: FileId, format: Format) -> Result<bool, CoreError> {
+        let recorded: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM session_transcript WHERE session_id = $1::text::uuid \
+             AND format = $2 AND state = 'recording' AND segment = $3)",
+        )
+        .bind(Uuid::from_bytes(file.session).to_string())
+        .bind(format.name())
+        .bind(i32::from(file.segment))
+        .fetch_one(self.replica().await?)
+        .await?;
+        Ok(recorded)
+    }
+
+    async fn replica(&self) -> Result<&PgPool, CoreError> {
+        let (config, mode) = &self.database;
+        self.pool
+            .get_or_try_init(|| crate::db::connect(config, *mode, crate::db::Role::App))
+            .await
+    }
+
     /// Asks the replica of this node, which may be a moment late.
     async fn replica_says<'q>(&self, query: impl Fn() -> Asked<'q>) -> Result<bool, CoreError> {
-        let (config, mode) = &self.database;
-        let pool = self
-            .pool
-            .get_or_try_init(|| crate::db::connect(config, *mode, crate::db::Role::App))
-            .await?;
+        let pool = self.replica().await?;
         for look in 0..LOOKS {
             if look > 0 {
                 tokio::time::sleep(LOOK_AGAIN).await;

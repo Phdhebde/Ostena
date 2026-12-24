@@ -26,7 +26,6 @@ use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
-use ostena_crypto::recording::MasterKey;
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
 use ostena_tunnel::control::{AgentMessage, CoreMessage, PROTOCOL_VERSION};
@@ -52,7 +51,7 @@ use crate::scim::store::Provisioner;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{CHANNEL, Notice, PgStore, agent_event, truncate};
 use crate::timestamping::Timestamper;
-use crate::transcripts::{self, RecordingKeys, Transcripts};
+use crate::transcripts::{self, RecordingKey, RecordingKeys, Transcripts};
 use crate::web::gateway::Relays;
 use crate::web::pg::{Agents, PgWebBackend, WebAccess};
 use crate::web::{WebListener, WebSettings};
@@ -309,7 +308,7 @@ fn load_recording_keys(
                 "{field} : même clé que {other} (une clé, un usage)"
             )));
         }
-        let key = MasterKey::new(&bytes).map_err(|e| {
+        let key = RecordingKey::new(&bytes).map_err(|e| {
             CoreError::Keys(format!(
                 "{field} : {e} (32 octets aléatoires attendus : ostena ca key new-mac)"
             ))
@@ -1268,7 +1267,7 @@ impl RunningCore {
         // A broken segment refuses the start (CORE-E011).
         signer.sign_now().await?;
         write_granting(&store, start_events(&signer, info)).await?;
-        recover_transcripts(keys, &store, &recorder).await?;
+        let recovered = recover_transcripts(keys, &store, &recorder).await?;
         let (grants, policies) = load_authorities(&store, keys, &recorder).await?;
         let startup = |e: TunnelError| CoreError::Startup(e.to_string());
         let limits = Limits::default();
@@ -1320,7 +1319,9 @@ impl RunningCore {
         let stamping = exports.timestamper.clone();
         let exporting = exports.spawn(shared.store.pool(), &recorder);
         let writer = tokio::spawn(audit::run_writer(shared.store.pool().clone(), recorder));
-        let copying = copy_recordings(keys, info, &shared.store, &lease)?;
+        let mut copying = copy_recordings(keys, info, &shared.store, &lease)?;
+        // Once their copy is set up, before the first agent.
+        copying.extend(recovered.into_iter().flat_map(|r| r.spawn(unix_now)));
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
         tasks.extend(copying);
         tasks.extend([retention(&shared, config), reviews(&shared, config)]);
@@ -1645,32 +1646,35 @@ fn copy_recordings(
     Ok(Vec::new())
 }
 
-/// Refuses SSH without its transcripts (ADR-0016), then seals as
-/// incomplete the transcripts left unsealed by the previous stop.
+/// Refuses SSH without its transcripts (ADR-0016), then finds those left
+/// unsealed by the previous stop, of this core or of the one of the other
+/// node.
 async fn recover_transcripts(
     keys: &Keys,
     store: &PgStore,
-    recorder: &Recorder,
-) -> Result<(), CoreError> {
+    recorder: &Arc<Recorder>,
+) -> Result<Option<transcripts::Recovered>, CoreError> {
     if keys.ssh.is_some() && keys.transcripts.is_none() {
         return Err(CoreError::Startup(format!(
             "[{}] [core.ssh] sans répertoire de transcripts ni clé d'empreinte des commandes",
             transcripts::REFUSED
         )));
     }
-    if let Some(transcripts) = &keys.transcripts {
-        let recovered =
-            transcripts::recover(store.pool(), recorder, transcripts, unix_now()).await?;
-        if recovered > 0 {
-            tracing::warn!(
-                event = "transcript.recovered",
-                count = recovered,
-                code = transcripts::INCOMPLETE,
-                "transcripts interrompus par l'arrêt précédent, scellés incomplets"
-            );
-        }
+    let Some(transcripts) = &keys.transcripts else {
+        return Ok(None);
+    };
+    let recovered = transcripts::recover(store.pool(), recorder, transcripts, unix_now()).await?;
+    if recovered.sealed > 0 || recovered.waiting() > 0 {
+        tracing::warn!(
+            event = "transcript.recovered",
+            sealed = recovered.sealed,
+            waiting = recovered.waiting(),
+            code = transcripts::INCOMPLETE,
+            "transcripts interrompus par l'arrêt précédent : scellés incomplets, ou reprise par \
+             leur agent attendue"
+        );
     }
-    Ok(())
+    Ok(Some(recovered))
 }
 
 /// Counts a refused session stream of `agent`: `true` if it is within the

@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE session_transcript SET state = $2, sealed_at = $3, sha256 = $4, size = $5,\n                events = $6, invalid_utf8 = $7, output_bytes = $8, end_reason = $9, code = $10,\n                command_hmac = $11, command_len = $12, command_kid = $13, copied_to = $14\n         WHERE session_id = $1::text::uuid AND state = 'recording' AND segment = $15",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Bytea",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Bytea",
+        "Int4",
+        "Text",
+        "Bytea",
+        "Int4"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac8491d32aa36e63359455a04adad746da58e182a78d574f3ba614e201744787"
+}
