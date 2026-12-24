@@ -14,6 +14,7 @@
 //!   rest, in chunks, under wrapped keys of one recording each;
 //! - [`hybrid`] — hybrid post-quantum envelope (P-256, ML-KEM-768) and
 //!   signature (ECDSA P-256, ML-DSA-65) of the vault;
+//! - [`backup`] — backups encrypted to an offline recovery key (ADR-0043);
 //! - [`vault`] — the keys and secrets of the vault at rest (ADR-0038);
 //! - [`tls`] and [`pki`] — the tunnel TLS configurations and certificates;
 //! - [`sealed`] — sealing of the offline root key, secret sharing;
@@ -37,6 +38,7 @@
 
 pub mod aead;
 pub mod assertion;
+pub mod backup;
 pub mod hkdf;
 pub mod hmac;
 pub mod hybrid;

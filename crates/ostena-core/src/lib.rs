@@ -10,6 +10,7 @@ pub mod api;
 pub mod approval;
 pub mod audit;
 pub mod authn;
+pub mod backup;
 pub mod cache;
 pub mod credential;
 pub mod db;

@@ -234,7 +234,7 @@ async fn read_head(conn: &mut PgConnection) -> Result<Option<Head>, VaultError> 
         .transpose()
 }
 
-async fn insert(
+pub(crate) async fn insert(
     conn: &mut PgConnection,
     tip: &mut ChainTip,
     event: Event,

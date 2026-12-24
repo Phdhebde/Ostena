@@ -35,7 +35,7 @@ use crate::vault_rotation::RotationCommand;
 use crate::vault_targets::VaultTargets;
 
 /// Default configuration file: never the one of the core.
-const CONFIG: &str = "/etc/ostena/vault.toml";
+pub(crate) const CONFIG: &str = "/etc/ostena/vault.toml";
 
 /// The configuration of the vault.
 #[derive(Debug, Args)]
@@ -71,6 +71,11 @@ pub(crate) enum VaultCommand {
         check: bool,
         #[command(flatten)]
         config: ConfigArg,
+    },
+    /// Encrypted backups of the database (ADR-0043).
+    Backup {
+        #[command(subcommand)]
+        command: crate::backup_db::DbBackupCommand,
     },
     /// Create the keys and print the shares, once. The vault stays sealed.
     Init {
@@ -296,6 +301,9 @@ pub(crate) fn destination(text: &str) -> Result<Destination, String> {
 pub(crate) fn main(command: VaultCommand) -> ExitCode {
     let done = match command {
         VaultCommand::Run(c) => return run(&c.config),
+        VaultCommand::Backup { command } => {
+            return crate::backup_db::main(ostena_crypto::backup::Origin::Vault, command);
+        }
         VaultCommand::Db {
             command: DbCommand::Init { superuser, config },
         } => db_init(&config.config, &superuser),
@@ -340,7 +348,7 @@ pub(crate) fn main(command: VaultCommand) -> ExitCode {
 
 /// The mode and the `[vault]` section of `path`, checked; the weakenings
 /// are logged.
-fn load(path: &Path) -> Result<(Mode, VaultConfig), String> {
+pub(crate) fn load(path: &Path) -> Result<(Mode, VaultConfig), String> {
     let loaded = config::load_with(path, ostena_platform::permission_checker())
         .map_err(|e| e.to_string())?;
     loaded.log_weakenings();
