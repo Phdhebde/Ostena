@@ -31,6 +31,7 @@
 - **Révisé** : 2026-12-24 — `CFG-P040`, sections `[core.approval.emergency]` et `[core.approval.ticket_webhook]`, dont les bornes relèvent de `CFG-V012` (ADR-0039, sections 11 et 12)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `vault.listen`, `[core.vault]` et `[agent.vault]` (ADR-0038, PR 8)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.limits]` et `agent.vault.via` (ADR-0038, PR 9a)
+- **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.rotation]` et `[vault.scope]` ; `CFG-P021` s'applique aussi à `vault.rotation.directory_tls_min_version` (ADR-0038, PR 11)
 - **Révisé** : 2026-12-24 — bornes de `[core.rights_review]` sous `CFG-V012` (ADR-0040, section 10)
 
 ## Contexte
