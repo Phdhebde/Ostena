@@ -4,7 +4,7 @@
   - PR 4 du [plan M4](../plan-m4.md) (lot L11) : table `access_history`, `ostena audit access-at`, `access_history.read`, migration 35.
   - PR 16 : SCIM 2.0 entrant, section 9
   - PR 17 : revue des droits et droits dormants, section 10, migration 39
-  - À venir, qui s'appuie sur elle : PR 23 (pseudonymes). Rien n'en existe aujourd'hui ; la section 8 dit ce qu'elle trouve.
+  - PR 23 (pseudonymes, [ADR-0036](0036-pseudonymes-de-la-chaine-d-audit.md)), 2026-12-24 : s'appuie sur elle ; la section 8 dit ce qu'elle trouve.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0022 (PDP et rôles), ADR-0012 (chaîne d'audit), ADR-0033 (conservation et effacement), ADR-0039 (approbations)
 
