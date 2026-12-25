@@ -12,6 +12,7 @@
 pub mod bridge;
 pub mod cdp;
 pub mod control;
+pub mod files;
 pub mod keys;
 pub mod link;
 pub mod recording;

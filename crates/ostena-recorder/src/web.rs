@@ -10,7 +10,7 @@
 //!   duplicate key);
 //! - the fields of the format are all there with their type, `v` is
 //!   [`FORMAT`], `session` is the session of the stream, `kind` is one of
-//!   the four kinds, and a refusal (`denied`) carries its `code`;
+//!   its kinds, and a refusal (`denied`) carries its `code`;
 //! - fields it does not know are accepted, as the format asks of a reader,
 //!   if they are strings or unsigned integers.
 //!
@@ -59,6 +59,8 @@ pub enum Kind {
     WsClose,
     /// A request of the login form, sent by the bastion itself.
     Login,
+    /// A file that went through the page of the portal (isolated browser).
+    File,
     /// The end of the journal, last line.
     End,
 }
@@ -71,6 +73,7 @@ impl Kind {
             "ws_open" => Some(Self::WsOpen),
             "ws_close" => Some(Self::WsClose),
             "login" => Some(Self::Login),
+            "file" => Some(Self::File),
             "end" => Some(Self::End),
             _ => None,
         }

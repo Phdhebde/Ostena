@@ -15,6 +15,7 @@ use hyper::Method;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
 
+use super::files;
 use crate::error::{Code, Denial};
 use crate::headers::is_safe;
 use crate::journal::{Journal, Kind, WebEvent, now_ms};
@@ -38,6 +39,10 @@ pub struct Rules {
     pub read_only: bool,
     /// Allowed path prefixes; none: every path.
     pub paths: Vec<String>,
+    /// A request may carry a file.
+    pub upload: bool,
+    /// A response may be a file.
+    pub download: bool,
 }
 
 /// Follows the requests of a session.
@@ -58,6 +63,31 @@ impl std::fmt::Debug for Control {
 
 /// What the browser is told, a command of its protocol.
 pub type Decision = (&'static str, Value);
+
+/// A response that is a file, stopped in the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Taken {
+    /// The stopped request.
+    pub request: Value,
+    /// The frame that would have displayed it: its tab, for a page.
+    pub frame: String,
+    /// Its name, valid.
+    pub name: String,
+    /// Its size, or [`ostena_frame::payload::UNKNOWN_SIZE`].
+    pub size: u64,
+}
+
+/// What to do with a stopped request.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Outcome {
+    /// Tell the browser this.
+    Go(Decision),
+    /// Tell the browser this, and the person that they may not: a page of
+    /// this frame was a file.
+    Denied(Decision, String),
+    /// Take the file, then stop the request.
+    File(Taken),
+}
 
 fn text<'a>(value: &'a Value, name: &str) -> &'a str {
     value[name].as_str().unwrap_or_default()
@@ -111,8 +141,21 @@ impl Control {
         )
     }
 
+    /// Whether the session may ask `url` again, to save what it names.
+    pub fn may_fetch(&self, url: &str) -> bool {
+        let Ok(UrlRef::Https { host, port, rest }) = classify(url) else {
+            return false;
+        };
+        let path = rest.split(['?', '#']).next().unwrap_or_default();
+        let path = if path.is_empty() { "/" } else { path };
+        let known = self.rules.origins.iter().any(|o| o.matches(&host, port));
+        self.refuse_request(known, "GET", path, &Value::Null)
+            .is_ok()
+    }
+
     /// Decides on a `Fetch.requestPaused`.
-    pub fn decide(&mut self, params: &Value) -> Decision {
+    pub fn decide(&mut self, params: &Value) -> Outcome {
+        let go = |method, params| Outcome::Go((method, params));
         let id = params["requestId"].clone();
         let request = &params["request"];
         let url = text(request, "url");
@@ -121,7 +164,7 @@ impl Control {
             .iter()
             .any(|scheme| url.starts_with(scheme))
         {
-            return ("Fetch.continueRequest", json!({ "requestId": id }));
+            return go("Fetch.continueRequest", json!({ "requestId": id }));
         }
         let status = params["responseStatusCode"].as_u64();
         let error = params["responseErrorReason"].as_str();
@@ -163,37 +206,66 @@ impl Control {
             duration_ms: 0,
             code: None,
             scope_code: None,
+            sha256: None,
         };
         let key = params["networkId"].as_str().unwrap_or_default();
         if status.is_none() && error.is_none() {
             let refused = self.refuse_request(origin.is_some(), method, &event.path, request);
             if let Err(denial) = refused {
-                return self.refuse(event, &denial, &id);
+                return Outcome::Go(self.refuse(event, &denial, &id));
             }
             if !key.is_empty() && self.left.len() < MAX_FOLLOWED {
                 self.left.insert(key.to_owned(), Instant::now());
             }
-            return ("Fetch.continueRequest", json!({ "requestId": id }));
+            return go("Fetch.continueRequest", json!({ "requestId": id }));
         }
         event.duration_ms = self.left.remove(key).map_or(0, |left| {
             u64::try_from(left.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
+        self.answered(event, params)
+    }
+
+    /// Decides on the response to a request.
+    fn answered(&self, mut event: WebEvent, params: &Value) -> Outcome {
+        let go = |method, params| Outcome::Go((method, params));
+        let id = params["requestId"].clone();
+        let status = params["responseStatusCode"].as_u64();
         let Some(status) = status.and_then(|s| u16::try_from(s).ok()) else {
             // The network failed: the browser tells the page.
             event.kind = Kind::Denied;
             event.status = Code::Connect.status().as_u16();
             event.code = Some(Code::Connect.as_str());
             self.journal.record(&event);
-            return ("Fetch.continueRequest", json!({ "requestId": id }));
+            return go("Fetch.continueRequest", json!({ "requestId": id }));
         };
-        if is_download(&headers(&params["responseHeaders"])) {
+        let headers = headers(&params["responseHeaders"]);
+        let page = text(params, "resourceType") == "Document";
+        let attached = is_download(&headers);
+        if (attached || page && !files::is_displayed(&headers)) && !self.rules.download {
             let denial = Denial::new(Code::DownloadDenied, "fichier à enregistrer");
-            return self.refuse(event, &denial, &id);
+            let decision = self.refuse(event, &denial, &id);
+            return if page {
+                // As if nothing was clicked: the page before stays.
+                let stop = json!({ "requestId": id, "errorReason": "Aborted" });
+                Outcome::Denied((decision.0, stop), text(params, "frameId").to_owned())
+            } else {
+                Outcome::Go(decision)
+            };
         }
         event.status = status;
         self.journal.record(&event);
+        // What a script fetches stays in its page, which offers to save it
+        // in its own way.
+        if page && (200..300).contains(&status) && (attached || !files::is_displayed(&headers)) {
+            return Outcome::File(Taken {
+                request: id,
+                frame: text(params, "frameId").to_owned(),
+                name: files::response_name(&headers, &event.path),
+                size: files::response_size(&headers),
+            });
+        }
         if !self.rules.read_only {
-            return ("Fetch.continueRequest", json!({ "requestId": id }));
+            return go("Fetch.continueRequest", json!({ "requestId": id }));
         }
         // A WebSocket does not stop here. The bridge takes it away from the
         // pages: nothing may run where it cannot.
@@ -205,7 +277,7 @@ impl Control {
             "name": "Content-Security-Policy",
             "value": READ_ONLY_POLICY,
         }));
-        (
+        go(
             "Fetch.continueResponse",
             json!({ "requestId": id, "responseCode": status, "responseHeaders": headers }),
         )
@@ -228,7 +300,7 @@ impl Control {
         if self.rules.read_only && !safe {
             return Err(Denial::new(Code::ReadOnly, "lecture seule"));
         }
-        if is_upload(&headers(&request["headers"])) {
+        if !self.rules.upload && is_upload(&headers(&request["headers"])) {
             return Err(Denial::new(Code::UploadDenied, "envoi de fichier"));
         }
         Ok(())
@@ -258,6 +330,8 @@ mod tests {
             origins: vec![AppOrigin::parse("https://app.lan.example").unwrap()],
             read_only,
             paths: paths.iter().map(|p| (*p).to_owned()).collect(),
+            upload: false,
+            download: false,
         };
         (Control::new(rules, journal.clone()), journal)
     }
@@ -278,15 +352,22 @@ mod tests {
         })
     }
 
+    fn told(control: &mut Control, params: &Value) -> Decision {
+        match control.decide(params) {
+            Outcome::Go(decision) | Outcome::Denied(decision, _) => decision,
+            Outcome::File(taken) => panic!("{taken:?}"),
+        }
+    }
+
     #[test]
     fn a_request_is_journaled_once_with_its_status() {
         let (mut control, journal) = control(false, &[]);
         let mut request = asked("POST", "https://app.lan.example/a/b?token=1#x");
-        assert_eq!(control.decide(&request).0, "Fetch.continueRequest");
+        assert_eq!(told(&mut control, &request).0, "Fetch.continueRequest");
         assert_eq!(journal.lines(), Vec::<String>::new());
         request["responseStatusCode"] = 201.into();
         request["responseHeaders"] = json!([]);
-        assert_eq!(control.decide(&request).0, "Fetch.continueRequest");
+        assert_eq!(told(&mut control, &request).0, "Fetch.continueRequest");
         let lines = lines(&journal);
         assert_eq!(lines.len(), 1);
         assert_eq!(lines[0]["path"], "/a/b", "never the query");
@@ -346,7 +427,7 @@ mod tests {
         ] {
             let (mut control, journal) = control(read_only, paths);
             assert_eq!(
-                control.decide(&asked(method, url)).0,
+                told(&mut control, &asked(method, url)).0,
                 "Fetch.failRequest",
                 "{url}"
             );
@@ -355,15 +436,64 @@ mod tests {
         let (mut control, journal) = control(false, &[]);
         let mut upload = asked("POST", "https://app.lan.example/");
         upload["request"]["headers"] = json!({ "Content-Type": "multipart/form-data; boundary=x" });
-        assert_eq!(control.decide(&upload).0, "Fetch.failRequest");
+        assert_eq!(told(&mut control, &upload).0, "Fetch.failRequest");
         let mut download = asked("GET", "https://app.lan.example/f");
         download["responseStatusCode"] = 200.into();
         download["responseHeaders"] =
             json!([{ "name": "content-disposition", "value": "attachment; filename=f" }]);
-        assert_eq!(control.decide(&download).0, "Fetch.failRequest");
+        assert_eq!(told(&mut control, &download).0, "Fetch.failRequest");
         let lines = lines(&journal);
         assert_eq!(lines[0]["code"], "WPX-E013");
         assert_eq!(lines[1]["code"], "WPX-E014");
+    }
+
+    #[test]
+    fn a_page_that_is_a_file_is_taken_with_the_right() {
+        let (mut control, journal) = control(false, &[]);
+        let mut response = asked("GET", "https://app.lan.example/d/a%20b.pdf");
+        response["frameId"] = "F".into();
+        response["resourceType"] = "Document".into();
+        response["responseStatusCode"] = 200.into();
+        response["responseHeaders"] = json!([
+            { "name": "Content-Type", "value": "application/pdf" },
+            { "name": "Content-Length", "value": "12" },
+        ]);
+        let refused = control.decide(&response);
+        assert!(matches!(refused, Outcome::Denied(_, frame) if frame == "F"));
+        control.rules.download = true;
+        let taken = Taken {
+            request: "r1".into(),
+            frame: "F".into(),
+            name: "a b.pdf".into(),
+            size: 12,
+        };
+        assert_eq!(control.decide(&response), Outcome::File(taken));
+        // The answer of a script, and an error, are the business of the page.
+        response["resourceType"] = "XHR".into();
+        assert_eq!(told(&mut control, &response).0, "Fetch.continueRequest");
+        response["resourceType"] = "Document".into();
+        response["responseStatusCode"] = 404.into();
+        assert_eq!(told(&mut control, &response).0, "Fetch.continueRequest");
+        let codes: Vec<_> = lines(&journal)
+            .iter()
+            .map(|l| l["status"].clone())
+            .collect();
+        assert_eq!(codes, [403, 200, 200, 404]);
+
+        control.rules.upload = true;
+        let mut upload = asked("POST", "https://app.lan.example/");
+        upload["request"]["headers"] = json!({ "Content-Type": "multipart/form-data; boundary=x" });
+        assert_eq!(told(&mut control, &upload).0, "Fetch.continueRequest");
+
+        assert!(control.may_fetch("https://app.lan.example/f?x=1"));
+        control.rules.paths = vec!["/ui".into()];
+        for url in [
+            "https://app.lan.example/f",
+            "https://other.example/ui",
+            "blob:https://app.lan.example/ui",
+        ] {
+            assert!(!control.may_fetch(url), "{url}");
+        }
     }
 
     #[test]
@@ -372,11 +502,11 @@ mod tests {
         let mut response = asked("GET", "https://app.lan.example/");
         response["responseStatusCode"] = 200.into();
         response["responseHeaders"] = json!([{ "name": "A", "value": "b" }]);
-        let (method, params) = control.decide(&response);
+        let (method, params) = told(&mut control, &response);
         assert_eq!(method, "Fetch.continueResponse");
         assert_eq!(params["responseHeaders"][0]["name"], "A");
         assert_eq!(params["responseHeaders"][1]["value"], READ_ONLY_POLICY);
         let inside = asked("GET", "data:text/plain,x");
-        assert_eq!(control.decide(&inside).0, "Fetch.continueRequest");
+        assert_eq!(told(&mut control, &inside).0, "Fetch.continueRequest");
     }
 }

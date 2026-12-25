@@ -24,6 +24,9 @@ pub enum Kind {
     WsClose,
     /// A request of the login form, sent by the bastion itself (PR 7b2).
     Login,
+    /// A file that went through the page of the portal, in an isolated
+    /// browser (ADR-0013): `method` says which way, `path` its name.
+    File,
 }
 
 impl Kind {
@@ -35,6 +38,7 @@ impl Kind {
             Self::WsOpen => "ws_open",
             Self::WsClose => "ws_close",
             Self::Login => "login",
+            Self::File => "file",
         }
     }
 }
@@ -66,6 +70,8 @@ pub struct WebEvent {
     pub code: Option<&'static str>,
     /// `SCP-E…` when the scope control refused.
     pub scope_code: Option<&'static str>,
+    /// SHA-256 of a [`Kind::File`].
+    pub sha256: Option<[u8; 32]>,
 }
 
 impl WebEvent {
@@ -92,6 +98,13 @@ impl WebEvent {
         }
         if let Some(code) = self.scope_code {
             let _ = write!(s, ",\"scope_code\":{}", json_str(code));
+        }
+        if let Some(sha256) = self.sha256 {
+            s.push_str(",\"sha256\":\"");
+            for byte in sha256 {
+                let _ = write!(s, "{byte:02x}");
+            }
+            s.push('"');
         }
         s.push('}');
         s
@@ -233,6 +246,7 @@ mod tests {
             duration_ms: 3,
             code: Some("WPX-E005"),
             scope_code: Some("SCP-E007"),
+            sha256: None,
         }
     }
 

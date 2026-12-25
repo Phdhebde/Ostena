@@ -20,7 +20,8 @@
 //!   refused.
 //!
 //! Events: `web.isolated_opened`, `web.isolated_closed`,
-//! `web.isolated_refused`, `web.connect_denied`.
+//! `web.isolated_refused`, `web.connect_denied`, `web.file`,
+//! `web.clipboard_transfer`, `web.clipboard_refused`.
 
 use std::collections::HashSet;
 use std::os::unix::fs::{DirBuilderExt as _, MetadataExt as _, PermissionsExt as _};
@@ -32,14 +33,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ostena_common::api::portal::WebAuth;
 use ostena_common::config::AgentIsolatedConfig;
-use ostena_grant::Rights;
+use ostena_grant::{Claims, Rights};
 use ostena_session::{Claim, EndReason, MAX_MESSAGES};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::control::WebTargetParams;
 use ostena_tunnel::gateway::Session;
 use ostena_tunnel::{Channel, Uuid};
 use ostena_webproxy::egress::{Egress, Refused};
-use ostena_webproxy::isolated::bridge::{Bridge, Cause, Session as Page};
+use ostena_webproxy::isolated::bridge::{Bridge, Cause, Functions, Session as Page};
 use ostena_webproxy::isolated::control::Rules;
 use ostena_webproxy::isolated::link::{self, Answer, Open};
 use ostena_webproxy::isolated::recording::{Feed, Recording};
@@ -284,6 +285,7 @@ impl Denied {
             duration_ms: 0,
             code: Some(refused.denial.code.as_str()),
             scope_code: refused.denial.scope_code,
+            sha256: None,
         });
     }
 }
@@ -350,6 +352,18 @@ fn end_of(cause: Cause) -> (&'static str, EndReason) {
             EndReason::Error,
         ),
         Cause::Ended(reason) => (end_text(reason), reason),
+    }
+}
+
+/// The clipboard and the files that the grant allows.
+fn functions_of(claims: &Claims) -> Functions {
+    let has = |right| claims.rights.contains(right);
+    Functions {
+        clipboard_to_target: has(Rights::CLIPBOARD_TO_TARGET),
+        clipboard_from_target: has(Rights::CLIPBOARD_FROM_TARGET),
+        upload: has(Rights::FILE_UPLOAD),
+        download: has(Rights::FILE_DOWNLOAD),
+        max_file_bytes: claims.max_file_bytes(),
     }
 }
 
@@ -461,7 +475,8 @@ impl WebApps {
         let started = Instant::now();
         let (local, copies) = ostena_tunnel::pipe::duplex(channel, PIPE);
         let (reader, writer) = tokio::io::split(local);
-        let mut bridge = Bridge::new(reader, writer);
+        let mut bridge =
+            Bridge::new(reader, writer).with_functions(functions_of(&session.grant.claims));
         if let Err(e) = bridge.negotiate().await {
             tracing::warn!(event = "web.isolated_refused", session = %session_id, "{e}");
             return ended(e.to_string());
@@ -605,6 +620,8 @@ impl WebApps {
                 origins,
                 read_only: !claims.rights.contains(Rights::WEB_WRITE),
                 paths: params.paths.clone(),
+                upload: claims.rights.contains(Rights::FILE_UPLOAD),
+                download: claims.rights.contains(Rights::FILE_DOWNLOAD),
             },
             size: SIZE,
         };

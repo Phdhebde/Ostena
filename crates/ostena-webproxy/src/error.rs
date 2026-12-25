@@ -47,6 +47,8 @@ pub enum Code {
     /// `WPX-E018`: file above the limit of the right, or whose size cannot
     /// be measured under such a limit.
     FileTooLarge,
+    /// `WPX-E019`: file whose transfer did not end, in an isolated browser.
+    FileCut,
 }
 
 impl Code {
@@ -71,6 +73,7 @@ impl Code {
             Self::LoginPage => "WPX-E016",
             Self::LoginSuspended => "WPX-E017",
             Self::FileTooLarge => "WPX-E018",
+            Self::FileCut => "WPX-E019",
         }
     }
 
@@ -91,7 +94,8 @@ impl Code {
             | Self::Upstream
             | Self::Login
             | Self::LoginPage
-            | Self::LoginSuspended => StatusCode::BAD_GATEWAY,
+            | Self::LoginSuspended
+            | Self::FileCut => StatusCode::BAD_GATEWAY,
             Self::InvalidSpec => StatusCode::INTERNAL_SERVER_ERROR,
             Self::BadRequest => StatusCode::BAD_REQUEST,
             Self::FileTooLarge => StatusCode::PAYLOAD_TOO_LARGE,
