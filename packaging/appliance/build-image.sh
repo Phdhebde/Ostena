@@ -35,8 +35,9 @@ mmdebstrap --variant=essential --include=ostena-appliance --format=tar \
     --customize-hook='rm -rf "$1"/var/lib/systemd/random-seed "$1"/var/lib/systemd/credential.secret "$1"/var/log/* "$1"/var/cache/debconf/*-old "$1"/var/cache/ldconfig' \
     --customize-hook='mkdir -p "$1/efi" "$1/mnt/ostena"' \
     "" "$work/system.tar" "deb [trusted=yes] copy:$repository ./" >&2
+# mksquashfs takes its dates from SOURCE_DATE_EPOCH, and refuses an option for them.
 mksquashfs - "$work/system.squashfs" -tar -comp zstd -Xcompression-level 15 -reproducible \
-    -mkfs-time "$SOURCE_DATE_EPOCH" -no-progress -quiet <"$work/system.tar" >&2
+    -no-progress -quiet <"$work/system.tar" >&2
 rm "$work/system.tar"
 
 mib() { echo $((($(stat -c %s "$1") + 1048575) / 1048576)); }
