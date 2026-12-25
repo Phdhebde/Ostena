@@ -117,7 +117,6 @@ Les codes sont à la section 9. L'application reçoit l'erreur normalisée de so
 - **Sans PKCE** (exception par application), un `nonce` est exigé : il lie le code à sa demande.
 - **Bornes** : une demande attend 10 minutes, 4 096 attendent au plus ; 600 requêtes par minute et par adresse pour les routes des serveurs.
 - **Écouteur séparé** : quand `listen` est réglé, les routes des serveurs disparaissent de l'écouteur du portail (404).
-- **Reste à faire (ligne 12c)** : l'assertion portée par l'agent, pour combiner la fédération au mode 1 ou au mode 3 (section 5). D'ici là, une ressource ainsi déclarée ne s'ouvre qu'en accès direct.
 
 | Code | Sens |
 |---|---|
@@ -129,6 +128,7 @@ Les codes sont à la section 9. L'application reçoit l'erreur normalisée de so
 | `FED-E006` | jeton d'accès inconnu ou expiré |
 | `FED-E007` | application admise en RSA, sans clé RSA configurée |
 | `FED-E008` | trop de demandes en attente |
+| `FED-E009` | application ouverte par l'agent : entrée directe refusée (section 11) |
 
 ### 10. Mise en œuvre de SAML 2.0 (ligne 12b)
 
@@ -141,6 +141,19 @@ Les codes sont à la section 9. L'application reçoit l'erreur normalisée de so
 - **Métadonnées** : une adresse pour ECDSA, une pour RSA. Un seul document avec les deux clés laisserait une application prendre la mauvaise. L'`entityID` d'Ostena est le même dans les deux.
 - **Une dépendance directe de plus** pour `ostena-authn` : `miniz_oxide`, déjà dans l'arbre par `ostena-rfb`.
 
+### 11. L'assertion portée par l'agent (ligne 12c)
+
+- **Une application, un chemin.** Une application web de l'inventaire, sans compte rejoué, est déclarée avec `--through-agent`. Elle ne s'ouvre plus que par l'agent : une demande arrivée par un navigateur est refusée (`FED-E009`), sinon l'accès direct contournerait l'enregistrement.
+- **Pas de second grant.** La session est déjà ouverte par un grant, avec son compte. Le core vérifie qu'elle est ouverte, sur cet agent, ni coupée ni échue, et que la demande vient de l'application de cette session et d'aucune autre. Il écrit `federation.asserted` avec le `jti` de ce grant.
+- **Tunnel** : `assertion_request` porte les paramètres reçus, `assertion_answer` l'adresse de retour et, en SAML, le formulaire. Version 9 des messages ([ADR-0008](0008-tunnel-agent-core-et-enrolement.md)), 32 Kio au plus, un débit borné par agent. L'agent n'analyse rien du protocole.
+- **L'agent ne porte la réponse qu'à une origine de la session** : le contrôle de périmètre s'applique comme à toute requête.
+- **Mode 1** : l'agent suit la redirection HTTP vers Ostena, présente la réponse et rend au navigateur ce que l'application répond ensuite. Le code ou l'assertion n'atteint jamais le poste. Une demande postée par une page ou faite par un script n'est pas suivie : elle irait du navigateur de la personne au portail, qui la refuse.
+- **Mode 3** : la demande est arrêtée dans le navigateur isolé, quelle que soit sa forme. L'assertion y passe, mais ne quitte pas le bastion.
+- **Nouvelle authentification exigée** : refusée. L'agent n'a pas la personne devant lui, et répondre avec l'ancienne authentification mentirait à l'application.
+- **Fin** : la session suit le sort de toute session d'application web. L'application OpenID Connect qui a une adresse de déconnexion est prévenue aussi.
+- **Échec** : `WPX-E020`, avec la raison donnée par le core. La session reste ouverte.
+- **Limite** : retirer la déclaration ne ferme pas les sessions déjà ouvertes par l'agent.
+
 ## Solutions écartées
 
 - **Un fournisseur d'identité du marché à côté d'Ostena** : une machine virtuelle Java ou un second service, une seconde base d'utilisateurs, et une assertion qui ne dépend plus d'un grant.
@@ -152,7 +165,7 @@ Les codes sont à la section 9. L'application reçoit l'erreur normalisée de so
 - Le core gagne des routes publiques. Leurs analyseurs (demande d'autorisation, jetons, `private_key_jwt`, `AuthnRequest`) ont leurs propriétés et leurs cibles de fuzz.
 - Pas de dépendance nouvelle dans l'arbre : JOSE, XML et canonicalisation existent dans `ostena-authn`, dont l'émission ne sert aujourd'hui qu'aux tests.
 - Tests : applications de test maison en OIDC et en SAML, puis au moins une application libre du marché au laboratoire. Une compatibilité non jouée est écrite « non jouée ».
-- **Limites connues** : pas d'enregistrement ni de coupure garantie en accès direct ; en SAML, pas de déconnexion unique, pas d'assertion chiffrée, pas de réponse non demandée.
+- **Limites connues** : aucun essai avec une application du marché ; pas d'enregistrement ni de coupure garantie en accès direct ; en SAML, pas de déconnexion unique, pas d'assertion chiffrée, pas de réponse non demandée.
 
 ## Références
 

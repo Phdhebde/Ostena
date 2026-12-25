@@ -154,6 +154,7 @@ Le moteur émet un événement par requête relayée ou refusée, **sans aucun c
 | `WPX-E017` | connexion automatique suspendue après un refus récent du compte : mot de passe non envoyé (amendement du 2026-12-23, `502`) |
 | `WPX-E018` | fichier au-delà de la taille maximale du droit, ou dont la taille ne peut pas être mesurée sous une limite (`413` ; le corps dit pourquoi) |
 | `WPX-E019` | fichier du navigateur isolé coupé avant sa fin (ADR-0013, ligne 13c) |
+| `WPX-E020` | application qui fait confiance à Ostena : preuve d'identité refusée ou non portée ([ADR-0047](0047-ostena-fournisseur-d-identite.md), section 11, `502`) |
 
 ### 9. Découpage
 
