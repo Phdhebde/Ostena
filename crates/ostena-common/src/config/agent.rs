@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use super::identity::DirectoryTlsVersion;
 use super::scope::{InfrastructureRole, PolicySpec};
 use super::validation::{Code, Violation, parse_host_port};
 use crate::secret::SecretBytes;
@@ -329,6 +330,42 @@ pub struct AgentRdpConfig {
     /// configured, never discovered (ADR-0019 section 2).
     #[serde(default)]
     pub kerberos: Vec<RdpKerberosRealm>,
+    /// Where the passwords of Windows LAPS are read (ADR-0049); absent: the
+    /// accounts the core declares there are refused.
+    #[serde(default)]
+    pub laps: Option<AgentLapsConfig>,
+}
+
+/// Default time of a reading of LAPS, in seconds.
+pub const DEFAULT_LAPS_TIMEOUT_SECS: u64 = 5;
+
+const fn default_laps_timeout() -> u64 {
+    DEFAULT_LAPS_TIMEOUT_SECS
+}
+
+/// `[agent.rdp.laps]`: the directory that keeps the passwords of Windows
+/// LAPS (ADR-0049, section 1), over LDAPS only.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentLapsConfig {
+    /// The domain controllers, `name:port` (port 636 usually), in order of
+    /// preference; their certificate proves the name, and the scope control
+    /// pins each one at every reading.
+    pub servers: Vec<String>,
+    /// Base DN of the computers.
+    pub base_dn: String,
+    /// The account that reads, `user@domain` or a DN; its password is
+    /// deposited like the one of a resource account (`ostena agent
+    /// rdp-secret`), and it never opens a session.
+    pub bind: String,
+    /// The authorities that certify the domain controllers, PEM.
+    pub ca_bundle: PathBuf,
+    /// Lowest TLS version towards them: `"1.3"` or `"1.2"` (`CFG-P021`).
+    #[serde(default)]
+    pub tls_min_version: DirectoryTlsVersion,
+    /// Longest time of a reading, 1 to 30 s.
+    #[serde(default = "default_laps_timeout")]
+    pub timeout_secs: u64,
 }
 
 /// How the secrets of the resource accounts are protected at rest.
@@ -1107,6 +1144,46 @@ fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
     }
 }
 
+/// Rules of `[agent.rdp.laps]` (`CFG-V022`, `CFG-V008`). `ntlm`: NTLM is
+/// admitted, the only mechanism a local account has.
+pub(crate) fn laps_consistency(laps: &AgentLapsConfig, ntlm: bool, out: &mut Vec<Violation>) {
+    path_rule(out, "agent.rdp.laps.ca_bundle", &laps.ca_bundle);
+    let mut bad = |text: String| {
+        out.push(Violation::new(
+            Code::AgentRdp,
+            format!("agent.rdp.laps.{text}"),
+        ));
+    };
+    if laps.servers.is_empty() || laps.servers.len() > 8 {
+        bad("servers : 1 à 8 contrôleurs de domaine attendus (nom:port).".into());
+    }
+    for (i, server) in laps.servers.iter().enumerate() {
+        if parse_host_port(server).is_none() {
+            bad(format!("servers[{i}] = « {server} » : attendu nom:port."));
+        }
+    }
+    for (field, value) in [("base_dn", &laps.base_dn), ("bind", &laps.bind)] {
+        if value.is_empty() || value.len() > 256 || value.chars().any(char::is_control) {
+            bad(format!(
+                "{field} : 1 à 256 octets attendus, sans caractère de contrôle."
+            ));
+        }
+    }
+    if !(1..=30).contains(&laps.timeout_secs) {
+        bad(format!(
+            "timeout_secs = {} : attendu de 1 à 30.",
+            laps.timeout_secs
+        ));
+    }
+    if !ntlm {
+        bad(
+            "servers : un compte local ne s'authentifie qu'en NTLM ; déclarez \
+             [rdp] ntlm_fallback = true (Restricted Admin seulement, ADR-0009)."
+                .into(),
+        );
+    }
+}
+
 /// Rules of `[agent.rdp_native]` (`CFG-V024`).
 fn rdp_native_consistency(
     agent: &AgentConfig,
@@ -1334,6 +1411,18 @@ fn rd_gateway_consistency(
 /// listener (`CFG-P030`), accepted deviations of 2026-12-07 (ADR-0009,
 /// ADR-0028).
 pub(crate) fn tolerated(agent: &AgentConfig, out: &mut Vec<Violation>) {
+    if agent
+        .rdp
+        .as_ref()
+        .and_then(|r| r.laps.as_ref())
+        .is_some_and(|l| l.tls_min_version == DirectoryTlsVersion::Tls12)
+    {
+        out.push(Violation::new(
+            Code::DirectoryTls12,
+            "agent.rdp.laps.tls_min_version = « 1.2 » : TLS 1.2 admis vers les contrôleurs de \
+             domaine (ECDHE, AES-256-GCM, extended master secret), écart accepté (ADR-0009).",
+        ));
+    }
     if let Some(native) = &agent.rdp_native {
         out.push(Violation::new(
             Code::RdpNativeDirect,
