@@ -366,11 +366,105 @@ fn the_binding_hands_over_the_clipboard() {
     client.receive(&ack).unwrap();
     assert_eq!(client.functions(), 3);
     client.clipboard_text("dir").unwrap();
+    assert!(client.is_pasting());
     assert!(client.next_frame().unwrap().is_some());
+    assert!(!client.is_pasting());
     let frames = copied(&mut gateway, "copié".as_bytes());
     assert_eq!(client.receive(&frames[0]).unwrap(), clipboard_text_type());
     assert_eq!(client.take_clipboard().as_deref(), Some("copié"));
     assert_eq!(client.take_clipboard(), None);
+}
+
+#[test]
+fn files_go_both_ways() {
+    let mut client = Client::new();
+    client.hello().unwrap();
+    assert!(client.answer_files(1, 0).is_err(), "not negotiated");
+    let mut gateway = Gateway::new();
+    gateway.take(&client.next_frame().unwrap().unwrap());
+    let ack = gateway.send(&Payload::HelloAck {
+        version: 4,
+        capabilities: 0,
+    });
+    gateway.sender.set_version(4);
+    client.receive(&ack).unwrap();
+
+    let mut told = |payload: &Payload<'_>| {
+        let kind = client.receive(&gateway.send(payload))?;
+        let data = client.take_data();
+        Ok::<_, String>((kind, client.last_transfer(), client.last_code(), data))
+    };
+    let asked = Payload::FileRequest {
+        request: 5,
+        multiple: true,
+    };
+    assert_eq!(told(&asked), Ok((file_request_type(), 5, 1, vec![])));
+    let offer = |transfer, size| Payload::FileOffer {
+        transfer,
+        size,
+        name: FileName::new("é.txt").unwrap(),
+    };
+    let chunk = |transfer, offset, data| Payload::FileChunk {
+        transfer,
+        offset,
+        data: Opaque::new(data),
+    };
+    let name = "é.txt".as_bytes().to_vec();
+    assert_eq!(told(&offer(6, 3)), Ok((file_offer_type(), 6, 0, name)));
+    for (offset, data) in [(0, b"ab".as_slice()), (2, b"c")] {
+        let arrived = told(&chunk(6, offset, data));
+        assert_eq!(arrived, Ok((file_chunk_type(), 6, 0, data.to_vec())));
+    }
+    let digest = [7; 32];
+    let end = Payload::FileEnd {
+        transfer: 6,
+        digest,
+    };
+    assert_eq!(told(&end), Ok((file_end_type(), 6, 0, vec![7; 32])));
+    let cancel = Payload::FileCancel {
+        transfer: 6,
+        reason: 2,
+    };
+    assert_eq!(told(&cancel), Ok((file_cancel_type(), 6, 2, vec![])));
+    // A second end, or bytes that leave a hole.
+    assert_eq!(told(&end), Err("FRM-E008".into()));
+    told(&offer(7, UNKNOWN_SIZE)).unwrap();
+    assert_eq!(told(&chunk(7, 1, b"x")), Err("FRM-E008".into()));
+    client.receive(&gateway.send(&offer(8, 3))).unwrap();
+    assert_eq!(client.last_length(), Some(3.0));
+    client
+        .receive(&gateway.send(&offer(9, UNKNOWN_SIZE)))
+        .unwrap();
+    assert_eq!(client.last_length(), None);
+
+    client.answer_files(5, 1).unwrap();
+    let bytes: Vec<u8> = (0..40_000_u32).map(|i| i.to_le_bytes()[0]).collect();
+    assert!(client.offer_file(1, 40_000, "a/b").is_err());
+    client.offer_file(1, 40_000, "b.bin").unwrap();
+    client.file_bytes(1, 0, &bytes).unwrap();
+    assert!(client.end_file(1, &[0; 31]).is_err());
+    client.end_file(1, &digest).unwrap();
+    client.cancel_file(2, 1).unwrap();
+    assert!(client.is_sending_files() && !client.is_pasting());
+    let (mut sent, mut types) = (Vec::<u8>::new(), Vec::new());
+    while let Some(message) = client.next_frame().unwrap() {
+        let frame = decode_message(&message, Direction::ToGateway).unwrap();
+        types.push(frame.header.frame_type);
+        if let Payload::FileChunk { offset, data, .. } = frame.payload {
+            assert_eq!(offset, sent.len() as u64);
+            sent.extend(data.as_bytes());
+        }
+    }
+    assert!(sent == bytes && !client.is_sending_files());
+    types.dedup();
+    let order = [
+        FrameType::FileAnswer,
+        FrameType::FileOffer,
+        FrameType::FileChunk,
+        FrameType::FileEnd,
+        FrameType::FileCancel,
+    ];
+    assert_eq!(types, order);
 }
 
 proptest! {

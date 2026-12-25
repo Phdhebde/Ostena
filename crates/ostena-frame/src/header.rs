@@ -199,6 +199,11 @@ frame_types! {
     FileEnd = 0x42, since 1, BOTH, File, 36, false;
     /// Transfer cancelled.
     FileCancel = 0x43, since 1, BOTH, File, 6, false;
+    /// The target waits for files of the user (v4, isolated browser): number
+    /// of the request, whether it takes several.
+    FileRequest = 0x44, since 4, TO_BROWSER, File, 5, false;
+    /// What the user answers (v4): how many files follow, 0 to refuse.
+    FileAnswer = 0x45, since 4, TO_GATEWAY, File, 6, false;
     /// Number of live observers and recording state.
     ObserverPresence = 0x50, since 1, TO_BROWSER, Audit, 4, false;
     /// Message of a supervisor to the user (v4): one line of UTF-8 text.

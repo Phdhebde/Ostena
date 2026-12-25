@@ -1823,7 +1823,7 @@ fn an_isolated_application_is_shown_by_the_page() {
                 },
                 protocols: vec![ostena_policy::Protocol::Web],
                 effect: RuleEffect::Allow {
-                    functions: Functions::parse(&["write"]).unwrap(),
+                    functions: Functions::parse(&["write", "download", "clipboard"]).unwrap(),
                     max_session_secs: 1800,
                     max_file_mib: None,
                     emergency_secs: None,

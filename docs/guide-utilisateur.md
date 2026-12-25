@@ -79,7 +79,14 @@ Le copier-coller suit les habitudes du navigateur. Les transferts de fichiers, r
 
 Dans les deux cas, l'écran est enregistré, ni le clavier ni la souris.
 
-Certaines applications web s'ouvrent aussi dans cette page, dans un **navigateur isolé** : vous les utilisez comme un bureau distant. L'écran et les requêtes sont enregistrés, ni vos frappes ni la souris ; vous pouvez revoir la session dans l'historique. Copier, coller et télécharger n'y sont pas possibles.
+Certaines applications web s'ouvrent aussi dans cette page, dans un **navigateur isolé** : vous les utilisez comme un bureau distant. L'écran et les requêtes sont enregistrés, ni vos frappes ni la souris ; vous pouvez revoir la session dans l'historique. Selon votre droit :
+
+- **copier et coller** du texte, avec les raccourcis habituels ;
+- **donner un fichier** : quand l'application en demande un, le portail ouvre une fenêtre où vous le choisissez ;
+- **récupérer un fichier** : il est enregistré par votre navigateur, dans vos téléchargements ;
+- **imprimer** : vous recevez un PDF, à ouvrir et imprimer sur votre poste.
+
+Le nom et l'empreinte de chaque fichier sont enregistrés. Rien de la session ne reste dans ce navigateur : vous vous reconnectez à l'application à chaque fois.
 
 **Disposition du clavier (RDP)** : le portail annonce au serveur la disposition de votre clavier, pour que chaque touche donne son caractère. Il la reconnaît par le navigateur (Chrome, Edge) ou, à défaut, par sa langue. Si les caractères affichés ne sont pas ceux de vos touches, choisissez la vôtre dans votre compte, **Clavier des bureaux Windows**, puis ouvrez le bureau à nouveau. **Celle du serveur** n'annonce rien. Le choix reste dans ce navigateur.
 
@@ -114,7 +121,7 @@ Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se
 - **Je veux aller sur** une destination fermée, ou **autre destination…** : vous donnez alors la **Machine**, le **Compte** et le **Type d'accès** ;
 - le **début** : **dès l'accord**, **ce soir à 22 h**, **demain à 8 h** ou **une autre date…**, au plus 7 jours à l'avance ;
 - **pendant** : de 15 minutes à 12 heures ;
-- **J'ai aussi besoin de** : ce que vous ferez de plus dans la session, selon le type d'accès. En SSH : transférer des fichiers, rediriger des ports, l'agent de clés ou l'affichage. Sur un bureau RDP : coller vers la machine, copier depuis la machine, échanger des fichiers par les lecteurs de votre poste (avec un client RDP natif seulement). Sur un bureau VNC : le presse-papiers. Dans une application web : déposer ou récupérer des fichiers, modifier. Rien n'est coché d'avance : ne demandez que le nécessaire ;
+- **J'ai aussi besoin de** : ce que vous ferez de plus dans la session, selon le type d'accès. En SSH : transférer des fichiers, rediriger des ports, l'agent de clés ou l'affichage. Sur un bureau RDP : coller vers la machine, copier depuis la machine, échanger des fichiers par les lecteurs de votre poste (avec un client RDP natif seulement). Sur un bureau VNC : le presse-papiers. Dans une application web : déposer ou récupérer des fichiers, modifier, et copier ou coller quand elle s'ouvre dans un navigateur isolé. Rien n'est coché d'avance : ne demandez que le nécessaire ;
 - **pour** : la raison, de 10 à 500 caractères, obligatoire. La personne qui décide la lit, et elle est conservée ;
 - **Numéro de ticket**, si votre organisation en utilise : le numéro du changement ou de l'incident, au format indiqué sous le champ. Certaines destinations l'exigent (`APR-E013`). N'y mettez rien d'autre.
 

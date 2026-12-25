@@ -143,6 +143,10 @@
   }
 
   function describe(r: JournalRequest): string {
+    if (r.kind === "file") {
+      const sent = r.method === "UPLOAD";
+      return t(sent ? "replay.sent" : "replay.received", { name: r.path, count: sent ? r.bytesIn : r.bytesOut });
+    }
     const code = r.code === null ? "" : ` (${r.code})`;
     return `${r.method} ${r.origin}${r.path} ${r.status}${code}`;
   }

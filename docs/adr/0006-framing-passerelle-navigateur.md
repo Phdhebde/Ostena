@@ -5,6 +5,7 @@
 - **Révision** : 2026-11-30, PR 12 (SSH web) et PR 13 (RDP navigateur) : version 2, trois types pour le terminal et deux pour le graphique (« Types v2 »)
 - **Révision** : 2026-11-30, PR 17 (canaux RDP) : type v2 `0x32` pour le presse-papiers texte, et fonctions de la session dans le HelloAck v2 (« Types v2 (presse-papiers texte) »)
 - **Révision** : 2026-12-24 — version 4, un type pour le message d'un superviseur (« Types v4 »)
+- **Révision** : 2026-12-25 — version 4 encore, deux types pour les fichiers que demande une application en navigateur isolé, et les types de fichiers servis pour la première fois (« Types v4 (fichiers) »)
 - **Révision** : 2026-12-22 — version 3, un type pour la disposition du clavier d'une session RDP (« Types v3 »)
 
 ## Contexte
@@ -130,6 +131,20 @@ La version 4 ajoute un type : un `0x51` dans une trame v1 à v3 est refusé (`FR
 
 - **Compatibilité** : l'agent n'envoie rien à un navigateur resté en v3 ; dans un terminal, il écrit alors le message dans le flux affiché (ADR-0045, section 3).
 - **Fermeture** : la raison 9 de la trame Close dit qu'un superviseur a coupé la session. Elle ne demande pas la version 4 : un portail plus ancien affiche une fin de session sans autre précision.
+
+### Types v4 (fichiers)
+
+Le navigateur isolé (ADR-0013) est le premier à servir les fichiers. Il emploie les types `0x40` à `0x43` de la version 1, et deux autres, ajoutés à la version 4 avant sa première publication :
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x44` | Fichier : demande de l'application (numéro, plusieurs fichiers ou un seul) | passerelle → navigateur | 5 o | fichiers |
+| `0x45` | Fichier : réponse de la personne (numéro, nombre de fichiers qui suivent, 0 pour refuser) | navigateur → passerelle | 6 o | fichiers |
+
+- **Envoi** : réponse, puis chaque fichier l'un après l'autre : annonce, morceaux dans l'ordre, fin. Un envoi que rien n'a demandé est refusé.
+- **Taille inconnue** : l'annonce d'un téléchargement dont la source ne dit pas la taille porte `2^64 - 1`. La fin fait foi.
+- **Empreinte** : SHA-256 du fichier entier, vérifiée par celui qui reçoit.
+- **Annulation** : dans les deux sens ; celui qui la reçoit jette ce qu'il a déjà.
 
 ### Fragmentation
 

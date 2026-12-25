@@ -1078,6 +1078,7 @@ mod tests {
             duration_ms: 1,
             code: None,
             scope_code: None,
+            sha256: None,
         }
     }
 

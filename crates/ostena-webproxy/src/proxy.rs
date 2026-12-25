@@ -601,6 +601,7 @@ fn event(
         duration_ms: u64::try_from(trace.started.elapsed().as_millis()).unwrap_or(u64::MAX),
         code: denial.map(|d| d.code.as_str()),
         scope_code: denial.and_then(|d| d.scope_code),
+        sha256: None,
     }
 }
 

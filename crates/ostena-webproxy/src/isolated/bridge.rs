@@ -12,9 +12,8 @@
 //! - **Questions of a page** (`alert`, `confirm`): shown as a message of
 //!   the portal, answered by Enter or Escape.
 //! - **Requests**: [`Control`] decides on each of them.
-//!
-//! What needs a file or the clipboard of the person is not served yet, and
-//! refused.
+//! - **Clipboard and files**: as the functions of the right ([`Functions`])
+//!   allow, by the frames of the portal and nothing else ([`transfer`]).
 
 use std::collections::HashMap;
 use std::io;
@@ -26,20 +25,25 @@ use ostena_frame::payload::{
     Codec, KeyKind, NoticeText, Opaque, Payload, PointerInput, Rect, Size, close_reason,
 };
 use ostena_frame::{
-    Decoded, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender, SessionFunctions, decode_stream,
-    negotiate,
+    Decoded, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender, decode_stream, negotiate,
 };
 use ostena_session::{EndReason, Gate, Word};
 use serde_json::{Value, json};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::sync::{Mutex, mpsc};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 use super::cdp::{Commands, Events, Message, image};
-use super::control::{Control, Rules};
+use super::control::{Control, Outcome, Rules};
+use super::files::{self, Told};
 use super::keys::{Action, Keyboard, Shortcut};
 use super::link::{Cause as BrowserCause, ENDED, Ended};
 use super::recording::Recording;
 use crate::journal::Journal;
+
+mod transfer;
+
+pub use transfer::Functions;
+use transfer::{Deposit, FromPortal, Job, Transfers};
 
 /// Delay for the `Hello` of the portal.
 const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
@@ -55,6 +59,10 @@ const SIDE: (u16, u16) = (200, 4096);
 const MAX_TABS: usize = 8;
 /// Quality of the images.
 const QUALITY: u8 = 80;
+/// How long after an input of the person a page may copy or print.
+const ACTED: Duration = Duration::from_secs(10);
+/// How long the browser may take to answer.
+const ANSWER_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Makes the lists of choices part of the page: a browser without window
 /// draws them outside the image otherwise. The caret does not blink: a page
@@ -149,7 +157,10 @@ struct Out<W> {
 impl<W: AsyncWrite + Unpin> Out<W> {
     async fn write(&mut self, payload: &Payload<'_>) -> io::Result<()> {
         self.buf.clear();
-        if matches!(payload, Payload::DisplayUpdate { .. }) {
+        if matches!(
+            payload,
+            Payload::DisplayUpdate { .. } | Payload::ClipboardText(_)
+        ) {
             for fragment in &Outgoing::fragments(payload, Direction::ToBrowser, 0, MAX_FRAGMENT)
                 .map_err(wrong)?
             {
@@ -192,6 +203,7 @@ pub struct Bridge<R, W> {
     words: Option<mpsc::Receiver<Word>>,
     gate: Gate,
     recording: Option<Arc<Recording>>,
+    functions: Functions,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -205,16 +217,30 @@ impl<R, W> std::fmt::Debug for Bridge<R, W> {
 struct Tab {
     target: String,
     session: String,
+    /// It displayed a page: one opened for a file only never does.
+    used: bool,
 }
 
 /// What waits for an answer of the browser.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 enum Waiting {
     /// The history of the tab, to move by this many pages.
     History(i64),
     /// The scripts of a tab are in place: it may open the first page. A
     /// page opened before would run without them.
     Scripts,
+    /// The result goes to the one who asked ([`Shared::call`]).
+    Call(oneshot::Sender<Value>),
+}
+
+/// A field of a page that waits for files.
+#[derive(Debug)]
+struct Chooser {
+    /// Number of the request to the portal.
+    request: u32,
+    /// The page of the field, and the field.
+    session: Option<String>,
+    node: Value,
 }
 
 /// What the two directions share.
@@ -227,6 +253,19 @@ struct State {
     waiting: HashMap<u64, Waiting>,
     /// Size of the window.
     size: (u16, u16),
+    /// The last key or click of the person.
+    acted: Option<tokio::time::Instant>,
+    chooser: Option<Chooser>,
+    /// Number of the last request of files.
+    requests: u32,
+}
+
+impl State {
+    /// Whether the person just did something: a page copies or prints
+    /// because of it.
+    fn acted(&self) -> bool {
+        self.acted.is_some_and(|at| at.elapsed() < ACTED)
+    }
 }
 
 struct Shared<W, C> {
@@ -234,13 +273,22 @@ struct Shared<W, C> {
     recording: Option<Arc<Recording>>,
     commands: Mutex<Commands<C>>,
     state: SyncMutex<State>,
+    functions: Functions,
+    gate: Gate,
+    journal: Arc<dyn Journal>,
+    /// Name of the session in the journal.
+    session: String,
+    /// The files to bring to the portal, one after the other.
+    jobs: mpsc::Sender<Job>,
 }
 
-impl<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin> Shared<W, C> {
+impl<W, C> Shared<W, C> {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
+}
 
+impl<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin> Shared<W, C> {
     /// Waits while the core does not take what is recorded.
     async fn room(&self) {
         if let Some(recording) = &self.recording {
@@ -254,6 +302,22 @@ impl<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin> Shared<W, C> {
             .await
             .send(session, method, params)
             .await
+    }
+
+    /// Sends one command and waits for its result, null for an error. Not
+    /// from the loop that reads the answers.
+    async fn call(&self, session: Option<&str>, method: &str, params: Value) -> io::Result<Value> {
+        let (answer, answered) = oneshot::channel();
+        {
+            let mut commands = self.commands.lock().await;
+            let id = commands.send(session, method, params).await?;
+            self.state().waiting.insert(id, Waiting::Call(answer));
+        }
+        Ok(tokio::time::timeout(ANSWER_TIMEOUT, answered)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or(Value::Null))
     }
 
     /// The tab displayed.
@@ -310,7 +374,16 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             words: None,
             gate: Gate::OPEN,
             recording: None,
+            functions: Functions::default(),
         }
+    }
+
+    /// The same bridge, with the clipboard and the files of the right: to
+    /// give before [`Bridge::negotiate`], which announces them.
+    #[must_use]
+    pub fn with_functions(mut self, functions: Functions) -> Self {
+        self.functions = functions;
+        self
     }
 
     /// The same bridge, whose images go to `recording`: nothing is shown,
@@ -374,7 +447,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
         self.out
             .write(&Payload::HelloAck {
                 version,
-                capabilities: SessionFunctions::NONE.bits(),
+                capabilities: self.functions.announced().bits(),
             })
             .await?;
         self.out.sender.set_version(version);
@@ -406,6 +479,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
         journal: Arc<dyn Journal>,
         activity: impl Fn() + Send + Sync,
     ) -> BridgeEnd {
+        let (jobs, asked) = mpsc::channel(transfer::MAX_JOBS);
         let shared = Shared {
             out: Mutex::new(self.out),
             recording: self.recording,
@@ -418,7 +492,15 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
                     session.size.0.clamp(SIDE.0, SIDE.1),
                     session.size.1.clamp(SIDE.0, SIDE.1),
                 ),
+                acted: None,
+                chooser: None,
+                requests: 0,
             }),
+            functions: self.functions,
+            gate: self.gate.clone(),
+            journal: Arc::clone(&journal),
+            session: session.rules.session.clone(),
+            jobs,
         };
         let mut portal = Portal {
             reader: self.reader,
@@ -429,6 +511,8 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             buttons: 0,
             pressed: None,
             inputs: 0,
+            pasted: Vec::new(),
+            deposit: Deposit::default(),
         };
         let read_only = session.rules.read_only;
         let mut browser = Browser {
@@ -443,6 +527,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             cause = portal.run(&shared, &activity) => cause,
             cause = browser.run(&shared) => cause,
             cause = tell(&shared.out, self.words) => cause,
+            cause = Transfers::new(asked).run(&shared) => cause,
             never = catch_up(shared.recording.as_deref()) => match never {},
         };
         let mut out = shared.out.into_inner();
@@ -514,6 +599,9 @@ struct Portal<R> {
     /// The last press: when, where, which button, and its count.
     pressed: Option<(tokio::time::Instant, u16, u16, u8, u8)>,
     inputs: u64,
+    /// The text of the clipboard of the person, until it is whole.
+    pasted: Vec<u8>,
+    deposit: Deposit,
 }
 
 /// A frame of the portal, without its buffer.
@@ -522,6 +610,7 @@ enum Input {
     Pointer(PointerInput),
     Resize(Size),
     Ping(u64),
+    Transfer(FromPortal),
     Close,
     Ignored,
 }
@@ -552,8 +641,14 @@ impl<R: AsyncRead + Unpin> Portal<R> {
                     return Cause::PortalLost;
                 }
             };
-            if matches!(input, Input::Key { .. } | Input::Pointer(_)) {
+            if matches!(
+                input,
+                Input::Key { .. } | Input::Pointer(_) | Input::Transfer(_)
+            ) {
                 shared.room().await;
+            }
+            if self.gate.is_open() && matches!(input, Input::Key { .. } | Input::Pointer(_)) {
+                shared.state().acted = Some(tokio::time::Instant::now());
             }
             let done = match input {
                 Input::Close => return Cause::PersonClosed,
@@ -566,6 +661,14 @@ impl<R: AsyncRead + Unpin> Portal<R> {
                     Ok(())
                 }
                 Input::Resize(size) => resize(shared, size).await,
+                Input::Transfer(FromPortal::Text { data, last }) => {
+                    activity();
+                    transfer::paste(shared, &mut self.pasted, data, last).await
+                }
+                Input::Transfer(from) => {
+                    activity();
+                    self.deposit.take(shared, from).await
+                }
                 // Dropped, never kept for later; what was held is let go.
                 Input::Key { pressed: true, .. } if !self.gate.is_open() => Ok(()),
                 Input::Key { keysym, pressed } => {
@@ -604,7 +707,8 @@ impl<R: AsyncRead + Unpin> Portal<R> {
                         Payload::ResizeRequest(size) => Input::Resize(size),
                         Payload::Ping { token } => Input::Ping(token),
                         Payload::Close { .. } => Input::Close,
-                        _ => Input::Ignored,
+                        payload => FromPortal::of(payload, frame.header.flags.more())
+                            .map_or(Input::Ignored, Input::Transfer),
                     };
                     self.buf.drain(..used);
                     return Ok(Some(input));
@@ -753,6 +857,7 @@ async fn shortcut<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin>(
                 .await?;
             shared.state().waiting.insert(id, Waiting::History(step));
         }
+        Shortcut::Print => print(shared, tab.session.clone()).await?,
         Shortcut::CloseTab => {
             if shared.state().tabs.len() > 1 {
                 let close = json!({ "targetId": tab.target });
@@ -761,6 +866,14 @@ async fn shortcut<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin>(
         }
     }
     Ok(())
+}
+
+/// Prints a page: a PDF, brought as a file.
+async fn print<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin>(
+    shared: &Shared<W, C>,
+    session: String,
+) -> io::Result<()> {
+    transfer::ask(shared, Job::Print { session }).await
 }
 
 /// From the browser to the portal.
@@ -798,7 +911,13 @@ impl<E: AsyncRead + Unpin> Browser<E> {
     ) -> Cause {
         let (method, params) = Control::enable();
         let attach = json!({ "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true });
-        for (method, params) in [(method, params), ("Target.setAutoAttach", attach)] {
+        // Nothing is ever saved beside the browser.
+        let deny = json!({ "behavior": "deny" });
+        for (method, params) in [
+            (method, params),
+            ("Browser.setDownloadBehavior", deny),
+            ("Target.setAutoAttach", attach),
+        ] {
             if shared.command(None, method, params).await.is_err() {
                 return Cause::BrowserStopped;
             }
@@ -828,7 +947,7 @@ impl<E: AsyncRead + Unpin> Browser<E> {
                     self.event(shared, &method, session.as_deref(), &params)
                         .await
                 }
-                Ok(Some(Message::Answer { id, result })) => self.answer(shared, id, &result).await,
+                Ok(Some(Message::Answer { id, result })) => self.answer(shared, id, result).await,
                 Ok(None) => return Cause::BrowserStopped,
                 Err(e) => Err(e.into()),
             };
@@ -854,8 +973,37 @@ impl<E: AsyncRead + Unpin> Browser<E> {
     ) -> Result<bool, Stop> {
         match method {
             "Fetch.requestPaused" => {
-                let (method, params) = self.control.decide(params);
+                let (method, params) = match self.control.decide(params) {
+                    Outcome::Go(decision) => decision,
+                    Outcome::Denied(decision, frame) => {
+                        let mut out = shared.out.lock().await;
+                        out.say(transfer::NO_DOWNLOAD)
+                            .await
+                            .map_err(|_| Stop::Portal)?;
+                        drop(out);
+                        shared.command(session, decision.0, decision.1).await?;
+                        transfer::close_unused(shared, &frame).await?;
+                        return Ok(true);
+                    }
+                    Outcome::File(taken) => {
+                        let session = session.map(ToOwned::to_owned);
+                        transfer::ask(shared, Job::Response { session, taken }).await?;
+                        return Ok(true);
+                    }
+                };
                 shared.command(session, method, params).await?;
+            }
+            "Page.frameNavigated" => {
+                let frame = &params["frame"];
+                if frame["url"] != "about:blank"
+                    && let Some(tab) = shared
+                        .state()
+                        .tabs
+                        .iter_mut()
+                        .find(|tab| tab.target == text(&frame["id"]))
+                {
+                    tab.used = true;
+                }
             }
             "Page.screencastFrame" => self.image(shared, session, params).await?,
             "Target.attachedToTarget" => self.attached(shared, params).await?,
@@ -908,9 +1056,65 @@ impl<E: AsyncRead + Unpin> Browser<E> {
             "Inspector.targetCrashed" => {
                 return Err(Stop::Browser("la page a planté".into()));
             }
-            _ => {}
+            _ => self.passes(shared, method, session, params).await?,
         }
         Ok(true)
+    }
+
+    /// What the pages do with files and with the clipboard.
+    async fn passes<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin>(
+        &mut self,
+        shared: &Shared<W, C>,
+        method: &str,
+        session: Option<&str>,
+        params: &Value,
+    ) -> Result<(), Stop> {
+        match method {
+            "Page.downloadWillBegin" => {
+                let job = Job::Made {
+                    session: session.map(ToOwned::to_owned),
+                    frame: text(&params["frameId"]).to_owned(),
+                    url: text(&params["url"]).to_owned(),
+                    name: files::clean_name(text(&params["suggestedFilename"]), "fichier"),
+                    allowed: self.control.may_fetch(text(&params["url"])),
+                };
+                transfer::ask(shared, job).await?;
+            }
+            "Page.fileChooserOpened" => {
+                let request = {
+                    let mut state = shared.state();
+                    state.requests = state.requests.wrapping_add(1);
+                    state.requests
+                };
+                transfer::choose(
+                    shared,
+                    Chooser {
+                        request,
+                        session: session.map(ToOwned::to_owned),
+                        node: params["backendNodeId"].clone(),
+                    },
+                    params["mode"] == "selectMultiple",
+                )
+                .await
+                .map_err(|_| Stop::Portal)?;
+            }
+            "Runtime.bindingCalled" if params["name"] == files::TELL => {
+                let acted = shared.state().acted();
+                match files::told(text(&params["payload"])).filter(|_| acted) {
+                    Some(Told::Copied(text)) => transfer::copy(shared, text)
+                        .await
+                        .map_err(|_| Stop::Portal)?,
+                    Some(Told::Print) => {
+                        if let Some(session) = session {
+                            print(shared, session.to_owned()).await?;
+                        }
+                    }
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     async fn attached<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin>(
@@ -922,11 +1126,21 @@ impl<E: AsyncRead + Unpin> Browser<E> {
         let tab = Tab {
             target: text(&info["targetId"]).to_owned(),
             session: text(&params["sessionId"]).to_owned(),
+            used: false,
         };
         let session = Some(tab.session.as_str());
         if info["type"] != "page" {
-            // Workers and the like: they run, their requests are stopped
-            // like the others.
+            // A frame of another site copies, prints and takes files as its
+            // page. Workers and the like: they run, their requests are
+            // stopped like the others.
+            if info["type"] == "iframe" {
+                shared.command(session, "Page.enable", json!({})).await?;
+                self.hook(shared, session).await?;
+                let script = json!({ "source": files::HOOKS });
+                shared
+                    .command(session, "Page.addScriptToEvaluateOnNewDocument", script)
+                    .await?;
+            }
             shared
                 .command(session, "Runtime.runIfWaitingForDebugger", json!({}))
                 .await?;
@@ -957,7 +1171,8 @@ impl<E: AsyncRead + Unpin> Browser<E> {
             None => {}
         }
         shared.command(session, "Page.enable", json!({})).await?;
-        for source in [PAGE_STYLE, NO_SOCKET] {
+        self.hook(shared, session).await?;
+        for source in [PAGE_STYLE, files::HOOKS, NO_SOCKET] {
             if source == NO_SOCKET && !self.read_only {
                 continue;
             }
@@ -973,6 +1188,33 @@ impl<E: AsyncRead + Unpin> Browser<E> {
         shared
             .command(session, "Runtime.runIfWaitingForDebugger", json!({}))
             .await?;
+        Ok(())
+    }
+
+    /// What tells the bridge of the copies, the prints and the choices of
+    /// files of a page.
+    async fn hook<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin>(
+        &self,
+        shared: &Shared<W, C>,
+        session: Option<&str>,
+    ) -> io::Result<()> {
+        for (method, params) in [
+            ("Runtime.enable", json!({})),
+            ("Runtime.addBinding", json!({ "name": files::TELL })),
+            (
+                "Page.setInterceptFileChooserDialog",
+                json!({ "enabled": true }),
+            ),
+            (
+                "Target.setAutoAttach",
+                json!({
+                    "autoAttach": true, "waitForDebuggerOnStart": true, "flatten": true,
+                    "filter": [{ "type": "iframe" }],
+                }),
+            ),
+        ] {
+            shared.command(session, method, params).await?;
+        }
         Ok(())
     }
 
@@ -1028,7 +1270,7 @@ impl<E: AsyncRead + Unpin> Browser<E> {
         &mut self,
         shared: &Shared<W, C>,
         id: u64,
-        result: &Value,
+        mut result: Value,
     ) -> Result<bool, Stop> {
         let (waiting, more) = {
             let mut state = shared.state();
@@ -1064,6 +1306,8 @@ impl<E: AsyncRead + Unpin> Browser<E> {
                     shared.to_page("Page.navigateToHistoryEntry", to).await?;
                 }
             }
+            // Nobody waits any more after a delay.
+            Some(Waiting::Call(asked)) => drop(asked.send(result.take())),
             None => {}
         }
         Ok(true)

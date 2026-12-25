@@ -2,12 +2,14 @@
 // tile opens it in the page of the portal, as a desktop. What the person
 // types and clicks reaches the application (tests/portal/console.py, whose
 // requests are read here); the page of the portal receives images only.
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Locator } from "@playwright/test";
 import { axe, clean, cutAndBack, cuttable, enter, home, login, origin, quit, sessionStatus, tile, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_ISOLATED_RESOURCE ?? "";
+const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const asked = () => readFileSync(process.env.OSTENA_E2E_CONSOLE_LOG ?? "", "utf8").split("\n");
 
 test.beforeEach(async ({ context, page }) => {
@@ -63,6 +65,40 @@ test("catalogue : une application s'ouvre dans le navigateur isolé", async ({ b
   await page.keyboard.type(word);
   await expect.poll(() => said(`typed/${word}`)).toBeGreaterThan(0);
 
+  // Files, each way: the field of the application opens a choice here.
+  const bytes = Buffer.alloc(300_000, "fichier ");
+  await click(100, 240);
+  const choice = page.getByRole("dialog", { name: /demande un fichier$/ });
+  await expect(choice).toBeVisible();
+  await axe(page, [".desktop-screen"]);
+  const chooser = page.waitForEvent("filechooser");
+  await choice.getByRole("button", { name: "Choisir dans mon poste" }).click();
+  await (await chooser).setFiles({ name: "releve.bin", mimeType: "application/octet-stream", buffer: bytes });
+  await expect(choice).toBeHidden();
+  await expect.poll(() => said(`file/releve.bin/${sha256(bytes)}`)).toBeGreaterThan(0);
+  const saved = page.waitForEvent("download");
+  await click(100, 300);
+  const report = await saved;
+  expect(report.suggestedFilename()).toBe("rapport.txt");
+  expect(readFileSync(await report.path(), "utf8")).toBe("le rapport");
+
+  // The clipboard, each way: what was just copied is what is pasted. Only
+  // Chromium lets a test read and write it.
+  if (info.project.name === "chromium") {
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    await click(100, 360);
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe("copié là-bas");
+    for (const text of ["un", "deux"]) {
+      await click(100, 30);
+      await page.evaluate((what) => navigator.clipboard.writeText(what), text);
+      await page.keyboard.press("Control+a");
+      await page.keyboard.press("Control+v");
+      await expect.poll(() => said(`typed/${text}`)).toBeGreaterThan(0);
+    }
+    await page.keyboard.press("Control+a");
+    await page.keyboard.type(word);
+  }
+
   // The connection lost, then found again: the application is as it was.
   await cutAndBack(page, ".desktop-screen");
   expect(await blue()).toBe(true);
@@ -116,6 +152,8 @@ test("catalogue : une application s'ouvre dans le navigateur isolé", async ({ b
   await expect(page.getByText("Fin de l'enregistrement.")).toBeVisible({ timeout: 30_000 });
   await page.getByText(/requête\(s\) jusqu'ici/).click();
   await expect(page.locator(".transcript-markers")).toContainText(`/open/typed/${word}2`);
+  await expect(page.locator(".transcript-markers")).toContainText("Fichier récupéré : rapport.txt (10 octet(s))");
+  await expect(page.locator(".transcript-markers")).toContainText("Fichier envoyé : releve.bin (300000 octet(s))");
   await axe(page, [".replay-screen"]);
   await page.getByRole("button", { name: "Revenir à la liste" }).click();
 

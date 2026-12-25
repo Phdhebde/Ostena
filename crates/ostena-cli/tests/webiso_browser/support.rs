@@ -12,6 +12,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::{AllowRuleSpec, FloorExceptionSpec, PolicySpec};
+use ostena_crypto::sha256;
 use ostena_crypto::tls::target::testing::{KeyKind, Versions, self_signed, server_config};
 use ostena_crypto::tls::webapp::spki_sha256;
 use ostena_frame::header::{Direction, Flags};
@@ -56,6 +57,52 @@ fetch('/say/popup');
 document.onkeydown = (e) => { fetch('/say/popup-' + e.key).then(() => window.close()); };
 </script>";
 
+/// A page that does with files and the clipboard what its keys say.
+pub(crate) const FILES: &str = r"<!doctype html><title>Compte rendu</title>
+<body style='margin:0;font:20px sans-serif'><p id=text>du texte copié</p>
+<input type=file id=one style='position:absolute;left:0;top:100px;width:300px;height:40px'>
+<input type=file id=many multiple style='position:absolute;left:0;top:200px;width:300px;height:40px'>
+<script>
+const say = (what) => fetch('/say/' + what);
+const save = (href, name) => {
+  const a = document.createElement('a');
+  a.href = href; a.download = name; document.body.append(a); a.click(); a.remove();
+};
+const hex = (bytes) => new Uint8Array(bytes).toHex();
+for (const field of [one, many]) field.onchange = async () => {
+  for (const file of field.files) {
+    const digest = hex(await crypto.subtle.digest('SHA-256', await file.arrayBuffer()));
+    await say(['got', field.id, file.name, file.size, file.type, digest].join(','));
+  }
+};
+document.onpaste = (e) => say('pasted-' + e.clipboardData.getData('text'));
+document.onkeydown = (e) => {
+  if (e.ctrlKey) return;
+  if (e.key === 'c') navigator.clipboard.writeText('écrit par la page');
+  if (e.key === 's') getSelection().selectAllChildren(text);
+  if (e.key === 'r') navigator.clipboard.readText().then(() => say('read'), () => say('read-refused'));
+  if (e.key === 'a') location.href = '/report';
+  if (e.key === 'w') window.open('/report');
+  if (e.key === 'l') save('/plain', 'note.txt');
+  if (e.key === 'b') {
+    const url = URL.createObjectURL(new Blob([new Uint8Array(700000).fill(7)]));
+    save(url, 'fait.bin'); URL.revokeObjectURL(url);
+  }
+  if (e.key === 'd') save('data:text/plain;base64,ZG9ubsOpZXM=', 'données.txt');
+  if (e.key === 'p') window.print();
+  if (e.key === 'k') keep();
+};
+const keep = async () => {
+  document.cookie = 'kept=yes; max-age=86400; secure';
+  localStorage.setItem('kept', 'yes');
+  await caches.open('kept');
+  location.reload();
+};
+caches.keys().then((names) =>
+  say(['found', document.cookie, localStorage.getItem('kept') ?? '', names].join(',')));
+say('ready');
+</script>";
+
 pub(crate) struct Fixed;
 
 impl Resolver for Fixed {
@@ -80,9 +127,10 @@ impl Asked {
         self.0.lock().unwrap().clone()
     }
 
-    pub(crate) async fn wait(&self, what: &str) {
+    /// Waits for `what` after the first `seen` lines.
+    pub(crate) async fn wait_after(&self, seen: usize, what: &str) {
         let since = Instant::now();
-        while !self.all().iter().any(|line| line == what) {
+        while !self.all()[seen..].iter().any(|line| line == what) {
             assert!(
                 since.elapsed() < Duration::from_secs(15),
                 "no « {what} » in {:?}",
@@ -135,6 +183,11 @@ pub(crate) async fn application_with(
                     let (extra, body) = match path.as_str() {
                         "/" => ("", PAGE),
                         "/popup" => ("", POPUP),
+                        "/files" => ("", FILES),
+                        "/report" => (
+                            "Content-Disposition: attachment; filename=\"rapport.txt\"\r\n",
+                            "le rapport",
+                        ),
                         "/file" => ("Content-Disposition: attachment\r\n", "secret"),
                         _ => ("", "ok"),
                     };
@@ -191,6 +244,57 @@ impl Drop for Service {
         let _ = self.process.kill();
         let _ = self.process.wait();
         let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+impl Service {
+    /// The programs that it started and that still run.
+    pub(crate) fn programs(&self) -> usize {
+        let own = self.process.id().to_string();
+        let entries = std::fs::read_dir("/proc").unwrap();
+        entries
+            .filter_map(|entry| std::fs::read_to_string(entry.ok()?.path().join("stat")).ok())
+            // After the name in brackets: the state, then the parent.
+            .filter(|stat| {
+                let after = stat.rsplit(')').next().unwrap_or_default();
+                after.split(' ').nth(2) == Some(own.as_str())
+            })
+            .count()
+    }
+
+    /// Waits until none of them runs.
+    pub(crate) async fn idle(&self) {
+        let since = Instant::now();
+        while self.programs() > 0 {
+            assert!(since.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    }
+
+    /// What is written on the machine, besides the other tests.
+    pub(crate) fn written(&self) -> Vec<PathBuf> {
+        let mut found = Vec::new();
+        for place in ["/tmp", "/var/tmp", "/dev/shm"] {
+            let uid = std::fs::metadata(self.dir.join("run")).unwrap().uid();
+            for entry in std::fs::read_dir(place).unwrap().flatten() {
+                let ours = entry.metadata().is_ok_and(|m| m.uid() == uid);
+                let name = entry.file_name();
+                if ours && !name.to_string_lossy().starts_with("ostena-") {
+                    found.push(entry.path());
+                }
+            }
+        }
+        let mut folders = vec![self.dir.clone()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap().flatten() {
+                if entry.file_type().unwrap().is_dir() {
+                    folders.push(entry.path());
+                }
+                found.push(entry.path());
+            }
+        }
+        found.sort();
+        found
     }
 }
 
@@ -263,6 +367,16 @@ pub(crate) struct Portal {
     pub(crate) images: u32,
     pub(crate) notices: Vec<String>,
     pub(crate) closed: Option<u16>,
+    pub(crate) functions: u32,
+    pub(crate) texts: Vec<String>,
+    /// Files that the page asks for: the request, and whether several.
+    pub(crate) wanted: Option<(u32, bool)>,
+    /// The file that arrives.
+    pub(crate) arriving: Option<(String, Vec<u8>)>,
+    /// The files received whole.
+    pub(crate) files: Vec<(String, Vec<u8>)>,
+    /// Reasons of the files stopped.
+    pub(crate) stopped: Vec<u16>,
 }
 
 impl Portal {
@@ -276,6 +390,12 @@ impl Portal {
             images: 0,
             notices: Vec::new(),
             closed: None,
+            functions: 0,
+            texts: Vec::new(),
+            wanted: None,
+            arriving: None,
+            files: Vec::new(),
+            stopped: Vec::new(),
         };
         portal
             .send(&Payload::Hello {
@@ -303,7 +423,14 @@ impl Portal {
                 let more = frame.header.flags.more();
                 let mut version = None;
                 match frame.payload {
-                    Payload::HelloAck { version: v, .. } => version = Some(v),
+                    Payload::HelloAck {
+                        version: v,
+                        capabilities,
+                        ..
+                    } => {
+                        version = Some(v);
+                        self.functions = capabilities;
+                    }
                     Payload::DisplaySize(size) => self.size = Some((size.width, size.height)),
                     Payload::DisplayUpdate { codec, .. } => {
                         assert_eq!(codec, Codec::Jpeg);
@@ -311,6 +438,32 @@ impl Portal {
                         self.images += u32::from(!more);
                     }
                     Payload::Notice(text) => self.notices.push(text.as_str().to_owned()),
+                    Payload::ClipboardText(text) => {
+                        assert!(!more);
+                        let text = String::from_utf8(text.as_bytes().to_vec()).unwrap();
+                        self.texts.push(text);
+                    }
+                    Payload::FileRequest { request, multiple } => {
+                        self.wanted = Some((request, multiple));
+                    }
+                    Payload::FileOffer { name, .. } => {
+                        assert!(self.arriving.is_none(), "one at a time");
+                        self.arriving = Some((name.as_str().to_owned(), Vec::new()));
+                    }
+                    Payload::FileChunk { offset, data, .. } => {
+                        let (_, bytes) = self.arriving.as_mut().unwrap();
+                        assert_eq!(offset, bytes.len() as u64);
+                        bytes.extend(data.as_bytes());
+                    }
+                    Payload::FileEnd { digest, .. } => {
+                        let file = self.arriving.take().unwrap();
+                        assert_eq!(digest, sha256::digest(&file.1));
+                        self.files.push(file);
+                    }
+                    Payload::FileCancel { reason, .. } => {
+                        self.arriving = None;
+                        self.stopped.push(reason);
+                    }
                     Payload::Close { reason } => self.closed = Some(reason),
                     _ => {}
                 }
@@ -329,8 +482,13 @@ impl Portal {
 
     /// Reads while `asked` waits for `what`: the images must flow.
     pub(crate) async fn until(&mut self, asked: &Asked, what: &str) {
+        self.until_after(asked, 0, what).await;
+    }
+
+    /// The same, after the first `seen` lines of `asked`.
+    pub(crate) async fn until_after(&mut self, asked: &Asked, seen: usize, what: &str) {
         tokio::select! {
-            () = asked.wait(what) => {}
+            () = asked.wait_after(seen, what) => {}
             () = async { while self.read().await {} } => panic!("closed before {what}"),
         }
     }
@@ -341,16 +499,38 @@ impl Portal {
         }
     }
 
+    /// Reads until `done`.
+    pub(crate) async fn reach(&mut self, what: &str, done: impl Fn(&Self) -> bool) {
+        let reading = async {
+            while !done(self) {
+                assert!(self.read().await, "closed before {what}");
+            }
+        };
+        let read = tokio::time::timeout(Duration::from_secs(15), reading).await;
+        assert!(read.is_ok(), "no {what}: {:?}", self.notices);
+    }
+
+    pub(crate) async fn press(&mut self, code: u32, pressed: bool) {
+        self.send(&Payload::Key(KeyInput {
+            code,
+            kind: Symbol::Keysym,
+            pressed,
+            modifiers: 0,
+        }))
+        .await;
+    }
+
     pub(crate) async fn key(&mut self, code: u32) {
         for pressed in [true, false] {
-            self.send(&Payload::Key(KeyInput {
-                code,
-                kind: Symbol::Keysym,
-                pressed,
-                modifiers: 0,
-            }))
-            .await;
+            self.press(code, pressed).await;
         }
+    }
+
+    /// A key with Ctrl held.
+    pub(crate) async fn control(&mut self, code: u32) {
+        self.press(0xffe3, true).await;
+        self.key(code).await;
+        self.press(0xffe3, false).await;
     }
 
     pub(crate) async fn pointer(&mut self, x: u16, y: u16, buttons: u8) {

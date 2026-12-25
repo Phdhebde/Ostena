@@ -266,6 +266,7 @@ mod tests {
             duration_ms: 3,
             code: None,
             scope_code: None,
+            sha256: None,
         }
     }
 

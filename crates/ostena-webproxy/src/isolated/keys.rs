@@ -124,6 +124,8 @@ pub enum Shortcut {
     Reload,
     /// Ctrl+W: only a tab that a page opened.
     CloseTab,
+    /// Ctrl+P: a PDF, as a file.
+    Print,
 }
 
 /// What to do with a key.
@@ -171,6 +173,7 @@ impl Keyboard {
             ("ArrowRight", ALT) => Some(Shortcut::Forward),
             ("F5", 0 | CONTROL) | ("r", CONTROL) => Some(Shortcut::Reload),
             ("w", CONTROL) => Some(Shortcut::CloseTab),
+            ("p", CONTROL) => Some(Shortcut::Print),
             _ => None,
         };
         if let Some(shortcut) = shortcut {

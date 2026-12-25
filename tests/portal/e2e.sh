@@ -586,7 +586,7 @@ EOF
     core account add --resource iso-e2e operateur > /dev/null
     for project in chromium firefox; do
       core rule create --user "e2e-$project-40" --account operateur@iso-e2e --protocol web \
-        --allow write --days 1 --max-session-mins 30 > /dev/null
+        --allow write --allow upload --allow download --allow clipboard --days 1 --max-session-mins 30 > /dev/null
     done
     web_env+=(OSTENA_E2E_ISOLATED_RESOURCE=iso-e2e "OSTENA_E2E_CONSOLE_LOG=$work/console.log")
   fi

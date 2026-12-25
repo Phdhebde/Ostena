@@ -43,7 +43,7 @@ pub fn connect(data: &[u8]) {
 /// Properties: a request that goes on is for an allowed origin and a method
 /// the session has; the size read in an image is never zero.
 pub fn browser(data: &[u8]) {
-    use crate::isolated::{cdp, control, keys};
+    use crate::isolated::{cdp, control, files, keys};
     static ORIGINS: OnceLock<Vec<AppOrigin>> = OnceLock::new();
     let origins = ORIGINS.get_or_init(|| {
         AppOrigin::parse("https://app.lan.example")
@@ -59,6 +59,8 @@ pub fn browser(data: &[u8]) {
         origins: origins.clone(),
         read_only,
         paths: Vec::new(),
+        upload: rights & 2 != 0,
+        download: rights & 4 != 0,
     };
     let journal = std::sync::Arc::new(crate::journal::MemoryJournal::default());
     let mut control = control::Control::new(rules, journal);
@@ -70,10 +72,28 @@ pub fn browser(data: &[u8]) {
         if let [a, b, c, d, pressed, ..] = line {
             let _ = keyboard.key(u32::from_be_bytes([*a, *b, *c, *d]), pressed & 1 != 0);
         }
-        let Ok(cdp::Message::Event { params, .. }) = cdp::parse(line) else {
-            continue;
+        if let Ok(text) = std::str::from_utf8(line) {
+            let _ = files::told(text);
+            let _ = files::data_url(text);
+        }
+        let params = match cdp::parse(line) {
+            Ok(cdp::Message::Event { params, .. }) => params,
+            Ok(cdp::Message::Answer { result, .. }) => {
+                let _ = files::piece(&result);
+                continue;
+            }
+            Err(_) => continue,
         };
-        let (command, _) = control.decide(&params);
+        let command = match control.decide(&params) {
+            control::Outcome::Go((command, _)) | control::Outcome::Denied((command, _), _) => {
+                command
+            }
+            control::Outcome::File(taken) => {
+                assert!(rights & 4 != 0);
+                assert!(ostena_frame::payload::FileName::new(&taken.name).is_ok());
+                continue;
+            }
+        };
         if command == "Fetch.failRequest" {
             continue;
         }

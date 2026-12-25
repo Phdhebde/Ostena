@@ -56,7 +56,15 @@ pub const fn functions_of(protocol: Protocol) -> &'static [&'static str] {
             "download",
         ],
         Protocol::Vnc => &["clipboard-to-target", "clipboard-from-target"],
-        Protocol::Web => &["upload", "download", "write"],
+        // The clipboard: that of an isolated browser (ADR-0013). An
+        // application behind the proxy has none that a right could stop.
+        Protocol::Web => &[
+            "upload",
+            "download",
+            "write",
+            "clipboard-to-target",
+            "clipboard-from-target",
+        ],
     }
 }
 
@@ -114,7 +122,9 @@ const fn function_rule(protocol: Protocol) -> &'static str {
              download, une fois chacune"
         }
         Protocol::Vnc => "clipboard-to-target, clipboard-from-target, une fois chacune",
-        Protocol::Web => "upload, download, write, une fois chacune",
+        Protocol::Web => {
+            "upload, download, write, clipboard-to-target, clipboard-from-target, une fois chacune"
+        }
     }
 }
 
@@ -680,6 +690,7 @@ mod tests {
             ("rdp", r#""drive-redirection","upload""#),
             ("vnc", r#""clipboard-to-target","clipboard-from-target""#),
             ("web", r#""upload","download","write""#),
+            ("web", r#""clipboard-to-target","clipboard-from-target""#),
         ] {
             assert!(parse(protocol, functions).is_ok(), "{protocol} {functions}");
         }
@@ -693,7 +704,7 @@ mod tests {
             ("rdp", r#""drive-redirection""#),
             ("rdp", r#""transfer""#),
             ("vnc", r#""drive-redirection","transfer""#),
-            ("web", r#""clipboard-to-target""#),
+            ("web", r#""clipboard""#),
             ("web", r#""write","write""#),
             // Both ways are named, and what no agent serves is refused.
             ("rdp", r#""clipboard""#),

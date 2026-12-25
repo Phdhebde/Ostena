@@ -50,7 +50,7 @@ impl Owned {
         } else {
             &self.data
         });
-        match self.kind % 29 {
+        match self.kind % 31 {
             0 => Payload::Hello {
                 versions: b.max(1),
                 capabilities: DecoderCapabilities::from_bits(u32::from(e) & 0b111)
@@ -162,6 +162,14 @@ impl Owned {
             }),
             26 => Payload::KeyboardLayout { layout: b },
             27 => Payload::Notice(NoticeText::new(&self.name).unwrap()),
+            28 => Payload::FileRequest {
+                request: b,
+                multiple: e % 2 == 1,
+            },
+            29 => Payload::FileAnswer {
+                request: b,
+                count: c,
+            },
             _ => Payload::TerminalSize(TerminalSize {
                 cols: c % 10_000 + 1,
                 rows: d % 10_000 + 1,

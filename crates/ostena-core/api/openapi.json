@@ -6420,7 +6420,7 @@
                 "write"
               ]
             },
-            "description": "Fonctions au-delà du terminal, des commandes, du bureau et de la lecture d'une application web ; aucune par défaut. Selon le protocole : ssh, transfer, port-forwarding, agent-forwarding, x11-forwarding ; rdp, clipboard-to-target, clipboard-from-target, et drive-redirection avec transfer, upload ou download (l'un ne va pas sans l'autre) ; vnc, clipboard-to-target, clipboard-from-target ; web, upload, download, write."
+            "description": "Fonctions au-delà du terminal, des commandes, du bureau et de la lecture d'une application web ; aucune par défaut. Selon le protocole : ssh, transfer, port-forwarding, agent-forwarding, x11-forwarding ; rdp, clipboard-to-target, clipboard-from-target, et drive-redirection avec transfer, upload ou download (l'un ne va pas sans l'autre) ; vnc, clipboard-to-target, clipboard-from-target ; web, upload, download, write, clipboard-to-target, clipboard-from-target (navigateur isolé seulement)."
           },
           "starts_at": {
             "type": "integer",

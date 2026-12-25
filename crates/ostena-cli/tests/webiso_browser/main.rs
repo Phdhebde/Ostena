@@ -15,17 +15,19 @@
 )]
 
 mod agent;
+mod files;
 #[path = "../vault_site/netns.rs"]
 mod netns;
 mod support;
 
 use std::os::unix::fs::PermissionsExt as _;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ostena_crypto::tls::target::testing::Versions;
 use ostena_frame::payload::{Payload, Size};
-use ostena_webproxy::isolated::bridge::{Bridge, BridgeEnd, Cause, Session};
+use ostena_webproxy::isolated::bridge::{Bridge, BridgeEnd, Cause, Functions, Session};
 use ostena_webproxy::isolated::control::Rules;
 use ostena_webproxy::isolated::link::{self, Answer, Open};
 use ostena_webproxy::{AppOrigin, MemoryJournal};
@@ -36,19 +38,44 @@ use crate::support::{
 };
 
 struct Opened {
-    service: Service,
+    site: Site,
     portal: Portal,
     asked: Asked,
     journal: Arc<MemoryJournal>,
     running: tokio::task::JoinHandle<BridgeEnd>,
 }
 
-/// Opens the application in a browser, as the agent does.
-async fn open(name: &str, read_only: bool) -> Option<Opened> {
-    open_with(name, read_only, Versions::Tls13, false).await
+/// What the session of a test may do, and where it starts.
+struct How {
+    read_only: bool,
+    versions: Versions,
+    tls12: bool,
+    functions: Functions,
+    path: &'static str,
 }
 
-async fn open_with(name: &str, read_only: bool, versions: Versions, tls12: bool) -> Option<Opened> {
+impl Default for How {
+    fn default() -> Self {
+        Self {
+            read_only: false,
+            versions: Versions::Tls13,
+            tls12: false,
+            functions: Functions::default(),
+            path: "/",
+        }
+    }
+}
+
+/// The service, the application and the way out to it.
+struct Site {
+    service: Service,
+    asked: Asked,
+    origin: String,
+    pin: String,
+    socket: PathBuf,
+}
+
+async fn site(name: &str, versions: Versions) -> Option<Site> {
     let service = service(name).await?;
     let asked = Asked::default();
     let (port, pin) = application_with(asked.clone(), APP_IP.into(), versions).await;
@@ -62,17 +89,39 @@ async fn open_with(name: &str, read_only: bool, versions: Versions, tls12: bool)
             tokio::spawn(async move { egress.serve(stream).await });
         }
     });
-    let mut agent = UnixStream::connect(service.dir.join("run").join(link::SOCKET))
+    Some(Site {
+        service,
+        asked,
+        origin: format!("https://{APP}:{port}"),
+        pin,
+        socket,
+    })
+}
+
+/// Opens the application in a browser, as the agent does.
+async fn open(name: &str, how: How) -> Option<Opened> {
+    Some(visit(site(name, how.versions).await?, how).await)
+}
+
+async fn visit(site: Site, how: How) -> Opened {
+    let How {
+        read_only,
+        tls12,
+        functions,
+        path,
+        ..
+    } = how;
+    let mut agent = UnixStream::connect(site.service.dir.join("run").join(link::SOCKET))
         .await
         .unwrap();
-    let origin = format!("https://{APP}:{port}");
+    let origin = site.origin.clone();
     let open = Open {
         version: link::VERSION,
         origins: vec![origin.clone()],
-        pins: vec![pin],
+        pins: vec![site.pin.clone()],
         authorities: Vec::new(),
         tls12,
-        egress: socket,
+        egress: site.socket.clone(),
         width: SIZE.0,
         height: SIZE.1,
     };
@@ -84,7 +133,7 @@ async fn open_with(name: &str, read_only: bool, versions: Versions, tls12: bool)
     let written = Arc::clone(&journal);
     let running = tokio::spawn(async move {
         let (reader, writer) = tokio::io::split(there);
-        let mut bridge = Bridge::new(reader, writer);
+        let mut bridge = Bridge::new(reader, writer).with_functions(functions);
         bridge.negotiate().await.unwrap();
         let session = Session {
             rules: Rules {
@@ -92,30 +141,32 @@ async fn open_with(name: &str, read_only: bool, versions: Versions, tls12: bool)
                 origins: vec![AppOrigin::parse(&origin).unwrap()],
                 read_only,
                 paths: Vec::new(),
+                upload: functions.upload,
+                download: functions.download,
             },
-            start: format!("{origin}/"),
+            start: format!("{origin}{path}"),
             size: SIZE,
         };
         bridge
             .run(agent.into_split(), session, written, || {})
             .await
     });
-    Some(Opened {
-        service,
+    Opened {
         portal: Portal::new(here).await,
-        asked,
+        asked: site.asked.clone(),
+        site,
         journal,
         running,
-    })
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_person_uses_an_application() {
-    let Some(opened) = open("use", false).await else {
+    let Some(opened) = open("use", How::default()).await else {
         return;
     };
     let Opened {
-        service,
+        site: Site { service, .. },
         mut portal,
         asked,
         journal,
@@ -225,7 +276,7 @@ async fn a_person_uses_an_application() {
 /// Nothing moves in the page: its image still takes each size asked for.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_quiet_page_follows_its_window() {
-    let Some(opened) = open("resize", false).await else {
+    let Some(opened) = open("resize", How::default()).await else {
         return;
     };
     let mut portal = opened.portal;
@@ -252,7 +303,15 @@ async fn a_quiet_page_follows_its_window() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn reading_changes_nothing() {
-    let Some(opened) = open("read", true).await else {
+    let Some(opened) = open(
+        "read",
+        How {
+            read_only: true,
+            ..How::default()
+        },
+    )
+    .await
+    else {
         return;
     };
     let mut portal = opened.portal;
@@ -266,7 +325,7 @@ async fn reading_changes_nothing() {
         "{asked:?}"
     );
     // The browser dies: the person is told.
-    drop(opened.service);
+    drop(opened.site);
     while portal.read().await {}
     assert!(portal.closed.is_some());
     assert_eq!(opened.running.await.unwrap().cause, Cause::BrowserStopped);
@@ -275,13 +334,28 @@ async fn reading_changes_nothing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn tls12_is_for_the_applications_declared_so() {
     // One session at a time: each has its service.
-    let Some(mut admitted) = open_with("tls12", false, Versions::Tls12, true).await else {
+    let Some(mut admitted) = open(
+        "tls12",
+        How {
+            versions: Versions::Tls12,
+            tls12: true,
+            ..How::default()
+        },
+    )
+    .await
+    else {
         return;
     };
     admitted.portal.until(&admitted.asked, "ready").await;
-    let mut refused = open_with("tls13", false, Versions::Tls12, false)
-        .await
-        .unwrap();
+    let mut refused = open(
+        "tls13",
+        How {
+            versions: Versions::Tls12,
+            ..How::default()
+        },
+    )
+    .await
+    .unwrap();
     // The page of the browser that says so is an image like another.
     refused.portal.image_after(0).await;
     let more = tokio::time::timeout(Duration::from_secs(2), async {
@@ -296,7 +370,7 @@ async fn tls12_is_for_the_applications_declared_so() {
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "measure, on demand"]
 async fn latency_of_a_key() {
-    let Some(opened) = open("latency", false).await else {
+    let Some(opened) = open("latency", How::default()).await else {
         return;
     };
     let mut portal = opened.portal;
