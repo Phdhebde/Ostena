@@ -117,6 +117,15 @@ pub fn parse_connect(request: &[u8]) -> Result<(Host, u16), Denial> {
     }
 }
 
+/// Where a request in clear wanted to go, `GET http://host/path`: refused,
+/// and named in the refusal.
+fn clear_destination(request: &[u8]) -> Option<(Host, u16)> {
+    let line = request.split(|b| *b == b'\r').next()?;
+    let (_, rest) = std::str::from_utf8(line).ok()?.split_once(" http://")?;
+    let (host, port) = parse_authority(rest.split(['/', '?', ' ']).next()?)?;
+    Some((host, port.unwrap_or(80)))
+}
+
 impl<P: Pinning> Egress<P> {
     /// The way out towards `origins` only, controlled by `scope`; an
     /// application must accept a connection within `connect_timeout`.
@@ -190,7 +199,8 @@ impl<P: Pinning> Egress<P> {
         let request = tokio::time::timeout(REQUEST_TIMEOUT, read_request(browser))
             .await
             .map_err(|_| Denial::new(Code::BadRequest, "requête CONNECT trop lente"))??;
-        let (host, port) = parse_connect(&request)?;
+        let (host, port) =
+            parse_connect(&request).inspect_err(|_| *destination = clear_destination(&request))?;
         *destination = Some((host.clone(), port));
         let allowed = self
             .destinations

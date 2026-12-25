@@ -241,15 +241,19 @@ impl Denied {
             return;
         };
         let host = host.to_string();
+        // An application declared at one of those names is not their own call.
+        let allowed = !matches!(refused.denial.code, Code::ForeignOrigin | Code::BadRequest);
         let own = |service: &str| {
             host.strip_suffix(service)
                 .is_some_and(|rest| rest.is_empty() || rest.ends_with('.'))
         };
-        if refused.denial.code == Code::ForeignOrigin && OWN_SERVICES.iter().any(|s| own(s)) {
+        if !allowed && OWN_SERVICES.iter().any(|s| own(s)) {
             tracing::debug!(event = "web.browser_own_call", session = %self.session, host);
             return;
         }
-        let origin = format!("https://{host}:{port}");
+        let clear = refused.denial.code == Code::BadRequest;
+        let scheme = if clear { "http" } else { "https" };
+        let origin = format!("{scheme}://{host}:{port}");
         {
             let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
             if seen.len() >= MAX_DENIED || !seen.insert(origin.clone()) {
@@ -269,7 +273,7 @@ impl Denied {
             session: self.session.clone(),
             kind: Kind::Denied,
             origin,
-            method: "CONNECT".into(),
+            method: if clear { "-" } else { "CONNECT" }.into(),
             path: String::new(),
             status: refused.denial.code.status().as_u16(),
             bytes_in: 0,

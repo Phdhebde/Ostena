@@ -194,7 +194,14 @@ async fn a_request_is_only_connect_and_bounded() {
     ] {
         let (line, _, end) = ask(&s.egress, request, b"").await;
         assert_eq!(line, "HTTP/1.1 400 Bad Request");
-        assert_eq!(end.unwrap_err().denial.code, Code::BadRequest);
+        let refused = end.unwrap_err();
+        assert_eq!(refused.denial.code, Code::BadRequest);
+        // A request in clear says where it wanted to go.
+        let asked = refused
+            .destination
+            .map(|(host, port)| (host.to_string(), port));
+        let clear = request.starts_with("GET").then(|| (APP.to_owned(), 80));
+        assert_eq!(asked, clear);
     }
 }
 
