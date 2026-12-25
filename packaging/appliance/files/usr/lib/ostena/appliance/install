@@ -232,8 +232,15 @@ enrol PK "$GLOBAL" "$work/own.esl"
 
 shred -u "$work/enroll.key"
 umount -R "$T"
-vgchange -qq -an ostena
-cryptsetup close ostena
+sync
+# Written and unmounted: a volume still open is closed by the restart.
+for _ in 1 2 3 4 5; do
+    if vgchange -qq -an ostena 2>/dev/null; then
+        cryptsetup close ostena
+        break
+    fi
+    sleep 1
+done
 printf '\033c'
 say "Installation terminée. Retirez le support, puis appuyez sur Entrée pour redémarrer."
 read -r _ || true

@@ -12,5 +12,8 @@ StandardOutput=tty
 StandardError=tty
 TTYPath=/dev/%I
 TTYReset=yes
+# What it mounts is seen by it alone: no service started meanwhile keeps the
+# new disk busy, and an installer that stops leaves nothing mounted.
+PrivateMounts=yes
 Restart=on-failure
 RestartSec=2
