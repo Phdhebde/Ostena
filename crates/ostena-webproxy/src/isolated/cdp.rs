@@ -179,7 +179,9 @@ pub fn jpeg_size(bytes: &[u8]) -> Option<(u16, u16)> {
                 let &[8, h1, h0, w1, w0, ..] = segment else {
                     return None;
                 };
-                return Some((u16::from_be_bytes([w1, w0]), u16::from_be_bytes([h1, h0])));
+                let size = (u16::from_be_bytes([w1, w0]), u16::from_be_bytes([h1, h0]));
+                // A height of 0 leaves it to a later segment: not used here.
+                return (size.0 > 0 && size.1 > 0).then_some(size);
             }
             // Tables, comments and application data come before.
             0xc4 | 0xdb | 0xdd | 0xe0..=0xef | 0xfe => rest = &rest[2 + length..],
@@ -215,6 +217,8 @@ mod tests {
         for cut in 0..jpeg(1, 1).len() - 4 {
             assert_eq!(jpeg_size(&jpeg(1, 1)[..cut]), None, "{cut}");
         }
+        assert_eq!(jpeg_size(&jpeg(0, 600)), None);
+        assert_eq!(jpeg_size(&jpeg(800, 0)), None);
         assert_eq!(jpeg_size(b"\x89PNG\r\n\x1a\n"), None);
     }
 
