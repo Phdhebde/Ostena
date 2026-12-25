@@ -24,6 +24,11 @@ fn replay_webproxy_url_corpus() {
 }
 
 #[test]
+fn replay_webproxy_connect_corpus() {
+    replay("webproxy_connect", ostena_webproxy::fuzz::connect);
+}
+
+#[test]
 fn replay_webproxy_headers_corpus() {
     replay("webproxy_headers", ostena_webproxy::fuzz::headers);
 }

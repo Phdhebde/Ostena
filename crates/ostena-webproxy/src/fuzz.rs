@@ -25,6 +25,18 @@ fn mapping() -> Option<&'static Mapping> {
         .as_ref()
 }
 
+/// The `CONNECT` request of an isolated browser: what is accepted names one
+/// destination, that reads the same when written again.
+pub fn connect(data: &[u8]) {
+    if let Ok((host, port)) = crate::egress::parse_connect(data) {
+        let again = format!("CONNECT {host}:{port} HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            crate::egress::parse_connect(again.as_bytes()),
+            Ok((host, port))
+        );
+    }
+}
+
 /// URL classification and translation, both ways, on arbitrary text.
 ///
 /// Properties: a translated URL to the browser is relative or names a

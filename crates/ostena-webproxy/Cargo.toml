@@ -35,6 +35,7 @@ proptest.workspace = true
 # The reader of the core checks the lines the engine writes.
 ostena-recorder.workspace = true
 serde_json.workspace = true
+tokio = { workspace = true, features = ["macros"] }
 
 [lints]
 workspace = true

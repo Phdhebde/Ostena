@@ -1,4 +1,5 @@
-//! Isolated proxy of the web applications, mode 1 (ADR-0030).
+//! Isolated proxy of the web applications, mode 1 (ADR-0030), and
+//! perimeter proxy of the isolated browser, mode 3 ([`egress`], ADR-0013).
 //!
 //! The agent hands each browser request of a web session to a
 //! [`WebSession`]. The engine:
@@ -36,6 +37,7 @@
 pub mod auth;
 mod body;
 pub mod cookie;
+pub mod egress;
 mod error;
 pub mod form;
 pub mod headers;
