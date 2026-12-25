@@ -39,10 +39,10 @@ pub use self::core::{
     is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentLapsConfig, AgentRdGatewayConfig, AgentRdpConfig, AgentSessionsConfig,
-    AgentSshConfig, AgentUpstreamGateway, AgentVncConfig, AgentVncNativeConfig, AgentWebConfig,
-    InfrastructureEndpoint, RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths,
-    TunnelTransport, UpstreamTargetBy,
+    AgentConfig, AgentIsolatedConfig, AgentLapsConfig, AgentRdGatewayConfig, AgentRdpConfig,
+    AgentSessionsConfig, AgentSshConfig, AgentUpstreamGateway, AgentVncConfig,
+    AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm, SecretStorage,
+    SessionBounds, SshPaths, TunnelTransport, UpstreamTargetBy,
 };
 pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
 pub use identity::{

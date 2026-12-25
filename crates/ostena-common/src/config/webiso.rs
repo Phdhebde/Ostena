@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use serde::Deserialize;
 
-use super::agent::path_rule;
+use super::agent::{AgentIsolatedConfig, path_rule};
 use super::validation::{Code, Violation};
 
 /// System account of the service, distinct from the one of the agent.
@@ -107,6 +107,25 @@ pub(super) fn consistency(webiso: &WebisoConfig, other: Option<&str>, out: &mut 
         if !(low..=high).contains(&value) {
             refuse(format!("webiso.{field} = {value} : de {low} à {high}."));
         }
+    }
+}
+
+/// `CFG-V031`, on the side of the agent (`[agent.web.isolated]`).
+pub(super) fn agent_consistency(isolated: &AgentIsolatedConfig, out: &mut Vec<Violation>) {
+    path_rule(out, "agent.web.isolated.service_dir", &isolated.service_dir);
+    path_rule(out, "agent.web.isolated.egress_dir", &isolated.egress_dir);
+    if !cfg!(target_os = "linux") {
+        out.push(Violation::new(
+            Code::Webiso,
+            "[agent.web.isolated] : le navigateur isolé n'existe que sur un agent Debian.",
+        ));
+    }
+    if isolated.service_dir == isolated.egress_dir {
+        out.push(Violation::new(
+            Code::Webiso,
+            "agent.web.isolated : service_dir appartient au service du navigateur, egress_dir à \
+             l'agent ; deux dossiers distincts.",
+        ));
     }
 }
 

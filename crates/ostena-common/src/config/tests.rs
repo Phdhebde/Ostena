@@ -4168,6 +4168,29 @@ fn the_search_is_on_unless_it_is_cut() {
 
 #[test]
 #[cfg(target_os = "linux")]
+fn v031_isolated_browser_of_the_agent() {
+    let with = |text: &str| {
+        parse(&format!(
+            "{AGENT}\n[agent.web]\n[agent.web.isolated]\n{text}"
+        ))
+    };
+    let config = with("");
+    assert_eq!(agent_codes(&config), Vec::<Code>::new());
+    let isolated = config.agent.unwrap().web.unwrap().isolated.unwrap();
+    assert_eq!(isolated.service_dir, Path::new("/run/ostena-webiso"));
+    assert_eq!(isolated.egress_dir, Path::new("/run/ostena-egress"));
+    assert_eq!(
+        agent_codes(&with("egress_dir = \"run\"\n")),
+        vec![Code::RelativePath]
+    );
+    assert_eq!(
+        agent_codes(&with("egress_dir = \"/run/ostena-webiso\"\n")),
+        vec![Code::Webiso]
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
 fn v031_and_p041_isolated_browser() {
     let config = parse("[webiso]\n");
     assert!(config.validate_for_production().is_ok());
