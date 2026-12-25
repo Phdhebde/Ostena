@@ -2957,25 +2957,33 @@ async fn repeat_deadlines(shared: Arc<Shared>) {
     }
 }
 
-/// Every [`crate::deadlines::REPEAT_INTERVAL`], ends the observations left
-/// by their page and tells the agents who still watches (ADR-0045).
+/// Every [`crate::observation::SWEEP`], ends the observations left by their
+/// page; every [`crate::deadlines::REPEAT_INTERVAL`], tells the agents again
+/// who still watches (ADR-0045).
 async fn follow_observations(shared: Arc<Shared>) {
+    let mut repeated = tokio::time::Instant::now();
     loop {
-        tokio::time::sleep(crate::deadlines::REPEAT_INTERVAL).await;
+        tokio::time::sleep(crate::observation::SWEEP).await;
         let over = shared.observations.expired();
-        let mut told = shared.observations.watched();
+        let mut told = if repeated.elapsed() >= crate::deadlines::REPEAT_INTERVAL {
+            repeated = tokio::time::Instant::now();
+            shared.observations.watched()
+        } else {
+            Vec::new()
+        };
         for over in over {
             shared.recorder.emit(over.event());
-            if over.left == 0 {
-                told.push((over.observation.agent, over.key.1, 0));
-            }
+            told.push((over.observation.agent, over.key.1));
         }
         if told.is_empty() {
             continue;
         }
         for (agent, _, tunnel) in connected(&shared) {
-            for (_, session, observers) in told.iter().filter(|(a, _, _)| *a == agent) {
-                let message = crate::observation::message(*session, *observers);
+            for (_, session) in told.iter().filter(|(a, _)| *a == agent) {
+                // Counted now: a supervisor who left meanwhile must not
+                // open a supervised session again.
+                let observers = shared.observations.observers(*session);
+                let message = crate::observation::message(*session, observers);
                 if tunnel.peer_messages() >= OBSERVATION_SINCE {
                     send(&tunnel, agent, &message).await;
                 }

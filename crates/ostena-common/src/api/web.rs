@@ -835,6 +835,10 @@ pub struct AccessGrant {
     /// only in RD Gateway mode; on the direct door, the grant is pasted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdp_file: Option<String>,
+    /// Nothing typed reaches the target while no supervisor watches the
+    /// session (ADR-0045, section 7). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supervised: bool,
 }
 
 impl AccessGrant {
@@ -1204,6 +1208,7 @@ mod tests {
             max_session_secs: 3600,
             launch: None,
             rdp_file: None,
+            supervised: false,
         };
         let body = serde_json::to_vec(&grant).unwrap();
         assert_eq!(AccessGrant::parse(&body).unwrap(), grant);

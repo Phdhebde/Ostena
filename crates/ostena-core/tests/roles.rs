@@ -58,6 +58,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("approval_requirement.ticket_required", &["UPDATE"]),
     ("app_user", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("audit_head", &["INSERT", "SELECT"]),
+    ("supervision_requirement", &["DELETE", "INSERT", "SELECT"]),
     // The review of the rights (ADR-0040): neither a list, nor a decision
     // made, nor the date of a use can be changed.
     ("dormant_right", &["DELETE", "INSERT", "SELECT"]),

@@ -20,6 +20,7 @@ use ostena_common::api::supervision::{
     LiveSession, LiveSessionList, MAX_LIVE_SESSIONS, shows_messages,
 };
 use ostena_common::api::web::Role;
+use ostena_grant::Rights;
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{CoreMessage, SUPERVISION_SINCE};
 use sqlx::PgPool;
@@ -27,6 +28,7 @@ use sqlx::PgPool;
 use crate::audit::{self, Appended};
 use crate::deadlines::OLDEST_SECS;
 use crate::error::CoreError;
+use crate::functions::stored_rights;
 use crate::store::{i64_of, uuid};
 
 /// `SUP-E001`: the agent of the session is not connected.
@@ -36,6 +38,9 @@ pub const NOT_SHOWN: &str = "SUP-E002";
 
 /// `SUP-E003`: nothing of the session is being recorded.
 pub const NOT_RECORDED: &str = "SUP-E003";
+/// `SUP-E004`: nobody is the supervisor of their own session, where one is
+/// required.
+pub const OWN_SESSION: &str = "SUP-E004";
 
 /// The label of a `SUP-E…` code.
 pub fn label(code: &str) -> &'static str {
@@ -43,6 +48,7 @@ pub fn label(code: &str) -> &'static str {
         NO_AGENT => "agent de cette session non connecté, ou trop ancien : rien n'est envoyé",
         NOT_SHOWN => "ce type de session ne peut rien afficher à la personne",
         NOT_RECORDED => "aucun enregistrement en cours à observer pour cette session",
+        OWN_SESSION => "cette session attend une autre personne que son utilisateur",
         _ => "supervision refusée",
     }
 }
@@ -59,7 +65,9 @@ pub struct Supervisor<'a> {
 }
 
 /// The sessions in progress at `now` whose user, resource, display name or
-/// `account@resource` contains `filter` (case ignored), most recent first.
+/// `account@resource` contains `filter` (case ignored): those that need a
+/// supervisor, then the others, most recent first. Whether one waits is
+/// filled by the caller, who knows the observations.
 ///
 /// # Errors
 ///
@@ -72,7 +80,7 @@ pub async fn live(
     let rows = sqlx::query!(
         r#"SELECT s.id::text AS "id!", u.name AS "user!", r.name AS resource, r.display_name,
                   g.account, g.protocol, g.channel, s.opened_at, s.deadline_at,
-                  s.cut_at IS NOT NULL AS "cut!",
+                  s.cut_at IS NOT NULL AS "cut!", g.rights,
                   EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
                             AND ar.emergency_id IS NOT NULL) AS "emergency!"
            FROM access_session s
@@ -85,11 +93,13 @@ pub async fn live(
                   OR strpos(lower(u.name), lower($2)) > 0
                   OR strpos(lower(g.account || '@' || r.name), lower($2)) > 0
                   OR strpos(lower(r.display_name), lower($2)) > 0)
-           ORDER BY s.opened_at DESC, s.id
+           ORDER BY (g.rights & $4) <> 0 DESC, s.opened_at DESC, s.id
            LIMIT $3"#,
         i64_of(now.saturating_sub(OLDEST_SECS)),
         filter,
         i64_of(MAX_LIVE_SESSIONS as u64 + 1),
+        // Never lost past the limit: they wait for a supervisor.
+        i32::try_from(Rights::SUPERVISED.bits()).unwrap_or(0),
     )
     .fetch_all(pool)
     .await?;
@@ -112,6 +122,8 @@ pub async fn live(
                 emergency: r.emergency,
                 messages: shows_messages(protocol, channel),
                 cut: r.cut,
+                supervised: supervised(r.rights),
+                waiting: false,
             })
         })
         .collect::<Result<Vec<_>, CoreError>>()?;
@@ -119,6 +131,11 @@ pub async fn live(
         sessions,
         truncated,
     })
+}
+
+/// Whether the rights of a grant, as stored, ask for a supervisor.
+fn supervised(rights: i32) -> bool {
+    stored_rights(rights).contains(Rights::SUPERVISED)
 }
 
 /// The protocol and the channel of a grant, as stored.
@@ -150,6 +167,8 @@ pub struct Watched {
     pub messages: bool,
     /// Already cut.
     pub cut: bool,
+    /// Nothing typed reaches the target without a supervisor (section 7).
+    pub supervised: bool,
 }
 
 /// The session `id`, if it is in progress; locked until the end of `tx`:
@@ -161,7 +180,7 @@ async fn watched(
 ) -> Result<Option<Watched>, CoreError> {
     let row = sqlx::query!(
         r#"SELECT s.agent_id::text AS "agent!", l.user_id::text AS "user!",
-                  g.protocol, g.channel, s.cut_at IS NOT NULL AS "cut!"
+                  g.protocol, g.channel, g.rights, s.cut_at IS NOT NULL AS "cut!"
            FROM access_session s
            JOIN access_grant g ON g.jti = s.jti
            JOIN login_session l ON l.id = g.login_session_id
@@ -180,6 +199,7 @@ async fn watched(
             user: uuid(&r.user)?,
             messages: shows_messages(protocol, channel),
             cut: r.cut,
+            supervised: supervised(r.rights),
         })
     })
     .transpose()
@@ -326,6 +346,9 @@ pub async fn observe(
     let on = watched(&mut tx, id, now).await?.ok_or(NotSent::Unknown)?;
     if on.cut {
         return Err(NotSent::Unknown);
+    }
+    if on.supervised && on.user == by.user {
+        return Err(NotSent::Refused(OWN_SESSION));
     }
     // Never without the knowledge of the user.
     if !on.messages {

@@ -415,6 +415,11 @@ event_kinds! {
     ApprovalRequirementSet => "approval_requirement.set",
     /// Such a requirement was removed (granting).
     ApprovalRequirementRemoved => "approval_requirement.removed",
+    /// The sessions of everything, a resource or a group of accounts need a
+    /// supervisor who watches them (ADR-0045, section 7). Granting.
+    SupervisionRequirementSet => "supervision_requirement.set",
+    /// They no longer do, by that setting (granting).
+    SupervisionRequirementRemoved => "supervision_requirement.removed",
     /// A campaign of review of the rights was opened, on the rights held at
     /// its instant (ADR-0040, section 10). Granting.
     ReviewOpened => "recertification.opened",
@@ -1065,6 +1070,8 @@ pub mod field {
     pub const BACKUP_TIME: &str = "backup_time";
     /// Whether a requirement asks for a ticket number.
     pub const TICKET_REQUIRED: &str = "ticket_required";
+    /// The session needs a supervisor who watches it.
+    pub const SUPERVISED: &str = "supervised";
     /// Length of the ticket number of a request.
     pub const TICKET_LENGTH: &str = "ticket_length";
     /// HMAC-SHA-256 of the ticket number of a request, keyed as
@@ -1374,6 +1381,7 @@ pub mod field {
         BACKUP_ID,
         BACKUP_TIME,
         TICKET_REQUIRED,
+        SUPERVISED,
         TICKET_LENGTH,
         TICKET_HMAC,
         TICKET_CHECK,
@@ -1601,7 +1609,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 223);
+        assert_eq!(names.len(), 225);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

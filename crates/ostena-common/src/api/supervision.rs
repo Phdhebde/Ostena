@@ -126,6 +126,7 @@ pub const fn shows_messages(protocol: Protocol, channel: SessionChannel) -> bool
 /// One session in progress.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "flags of the JSON document")]
 pub struct LiveSession {
     /// The session (canonical UUID).
     pub id: String,
@@ -154,10 +155,18 @@ pub struct LiveSession {
     pub messages: bool,
     /// Already cut by a supervisor, its end not reported yet.
     pub cut: bool,
+    /// Its user can do nothing without a supervisor who watches (section
+    /// 7). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supervised: bool,
+    /// Supervised, and nobody watches now. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub waiting: bool,
 }
 
 /// Core → browser: `GET /api/v1/supervision/sessions`, the sessions in
-/// progress of every user, most recent first.
+/// progress of every user: those that wait for a supervisor, the others that
+/// need one, then the rest, most recent first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LiveSessionList {

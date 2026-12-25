@@ -28,7 +28,6 @@ use crate::api::ApiError;
 use crate::audit;
 use crate::error::CoreError;
 use crate::inventory::{self, Admin};
-use crate::observation::WAIT;
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
 use crate::stored::{self, StoredFile, read_files};
@@ -62,6 +61,8 @@ struct Named {
     /// The resource has VNC settings: the desktop can open (ADR-0029).
     vnc: bool,
     display_name: Option<String>,
+    /// Used under the eyes of a supervisor only (ADR-0045, section 7).
+    supervised: bool,
 }
 
 impl PgWebBackend {
@@ -117,7 +118,8 @@ impl PgWebBackend {
                             browser: match protocol {
                                 Protocol::Ssh => n.pinned,
                                 Protocol::Rdp => n.rdp,
-                                Protocol::Web => n.web,
+                                // Nobody can watch it.
+                                Protocol::Web => n.web && !n.supervised,
                                 Protocol::Vnc => n.vnc,
                             },
                             max_session_secs: e.max_session_secs,
@@ -136,6 +138,7 @@ impl PgWebBackend {
                     account: n.account,
                     accesses,
                     display_name: n.display_name,
+                    supervised: n.supervised,
                 })
             })
             .collect();
@@ -176,7 +179,13 @@ impl PgWebBackend {
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                       r.rdp_port IS NOT NULL AS "rdp!",
                       coalesce(r.web_mode = 'proxy', false) AS "web!",
-                      r.vnc_port IS NOT NULL AS "vnc!", r.display_name
+                      r.vnc_port IS NOT NULL AS "vnc!", r.display_name,
+                      EXISTS (SELECT 1 FROM supervision_requirement q
+                              WHERE (q.resource_id IS NULL AND q.account_group_id IS NULL)
+                                 OR q.resource_id = r.id
+                                 OR q.account_group_id IN
+                                        (SELECT m.group_id FROM account_group_member m
+                                         WHERE m.account_id = a.id)) AS "supervised!"
                FROM target_account a JOIN resource r ON r.id = a.resource_id
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
@@ -203,6 +212,7 @@ impl PgWebBackend {
                         web: r.web,
                         vnc: r.vnc,
                         display_name: r.display_name,
+                        supervised: r.supervised,
                     },
                 ))
             })
@@ -485,18 +495,19 @@ impl PgWebBackend {
 
     /// What the recording of the session `id`, in progress, has from `from`
     /// on, for a supervisor who watches it (ADR-0045): waits for something to
-    /// show, at most [`WAIT`], then answers with nothing. No position
+    /// show, at most `wait`, then answers with nothing. No position
     /// follows once the recording is sealed and read to its end.
     pub(super) async fn growing_window(
         &self,
         session: &SessionRecord,
         id: Uuid,
         from: Cursor,
+        wait: Duration,
     ) -> Result<RecordingFile, WebError> {
         let Some(transcripts) = self.transcripts.clone() else {
             return Err(recording_unknown());
         };
-        let deadline = tokio::time::Instant::now() + WAIT;
+        let deadline = tokio::time::Instant::now() + wait;
         loop {
             // Before the read: what is written after it wakes the wait.
             let mut growing = transcripts.growing(id);

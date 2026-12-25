@@ -23,6 +23,13 @@ use tokio::time::Instant;
 pub const LEASE: Duration = Duration::from_secs(25);
 /// Longest wait of a request for what follows.
 pub const WAIT: Duration = Duration::from_secs(10);
+/// [`LEASE`] of a supervised session (section 7): its user can type until
+/// then after the supervisor is gone without a word.
+pub const SUPERVISED_LEASE: Duration = Duration::from_secs(8);
+/// [`WAIT`] for a supervised session.
+pub const SUPERVISED_WAIT: Duration = Duration::from_secs(3);
+/// How often the observations left by their page are looked for.
+pub const SWEEP: Duration = Duration::from_secs(1);
 /// Most observations at the same time, for the whole core.
 const MAX_OBSERVATIONS: usize = 32;
 /// Of which one login session holds at most these.
@@ -43,6 +50,18 @@ pub struct Observation {
     pub supervisor: Uuid,
     /// Their address when they started.
     pub address: String,
+    /// The session waits for a supervisor to go on (section 7).
+    pub supervised: bool,
+}
+
+impl Observation {
+    fn lease(&self) -> Duration {
+        if self.supervised {
+            SUPERVISED_LEASE
+        } else {
+            LEASE
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -118,16 +137,21 @@ impl Observations {
         Some(count(&entries, key.1))
     }
 
-    /// Renews one; whether it is in progress.
-    pub fn renew(&self, key: Key) -> bool {
+    /// Renews one; how long its page may wait for what follows, `None` if
+    /// it is not in progress.
+    pub fn renew(&self, key: Key) -> Option<Duration> {
         let now = Instant::now();
         match self.entries().get_mut(&key) {
-            Some(entry) if now.duration_since(entry.seen) < LEASE => {
+            Some(entry) if now.duration_since(entry.seen) < entry.observation.lease() => {
                 entry.seen = now;
-                true
+                Some(if entry.observation.supervised {
+                    SUPERVISED_WAIT
+                } else {
+                    WAIT
+                })
             }
             // Ended with its record by `expired`.
-            _ => false,
+            _ => None,
         }
     }
 
@@ -143,23 +167,28 @@ impl Observations {
         let now = Instant::now();
         let mut entries = self.entries();
         let old: Vec<(Key, Entry)> = entries
-            .extract_if(|_, e| now.duration_since(e.seen) >= LEASE)
+            .extract_if(|_, e| now.duration_since(e.seen) >= e.observation.lease())
             .collect();
         old.into_iter()
             .map(|(key, entry)| over(&entries, key, entry))
             .collect()
     }
 
-    /// The sessions watched: their agent, and how many observers.
-    pub fn watched(&self) -> Vec<(Uuid, Uuid, u16)> {
+    /// How many supervisors watch `session`.
+    pub fn observers(&self, session: Uuid) -> u16 {
+        count(&self.entries(), session)
+    }
+
+    /// The sessions watched: their agent, then the session.
+    pub fn watched(&self) -> Vec<(Uuid, Uuid)> {
         let entries = self.entries();
-        let agents: HashMap<Uuid, Uuid> = entries
+        let sessions: HashMap<Uuid, Uuid> = entries
             .iter()
             .map(|(key, e)| (key.1, e.observation.agent))
             .collect();
-        agents
+        sessions
             .into_iter()
-            .map(|(session, agent)| (agent, session, count(&entries, session)))
+            .map(|(session, agent)| (agent, session))
             .collect()
     }
 }
@@ -200,6 +229,7 @@ mod tests {
             user: id(101),
             supervisor: id(n),
             address: "192.0.2.1:1".into(),
+            supervised: false,
         }
     }
 
@@ -208,13 +238,14 @@ mod tests {
         let all = Observations::default();
         assert_eq!(all.start((id(1), id(9)), by(1)), Some(1));
         assert_eq!(all.start((id(2), id(9)), by(2)), Some(2));
-        assert_eq!(all.watched(), [(id(100), id(9), 2)]);
+        assert_eq!(all.watched(), [(id(100), id(9))]);
+        assert_eq!(all.observers(id(9)), 2);
         for _ in 0..3 {
             tokio::time::advance(WAIT).await;
-            assert!(all.renew((id(1), id(9))));
+            assert_eq!(all.renew((id(1), id(9))), Some(WAIT));
         }
         // The second one asked for nothing more.
-        assert!(!all.renew((id(2), id(9))));
+        assert_eq!(all.renew((id(2), id(9))), None);
         let over = all.expired();
         assert_eq!(over.len(), 1);
         assert_eq!((over[0].key, over[0].left), ((id(2), id(9)), 1));
@@ -222,8 +253,26 @@ mod tests {
         let over = all.stop((id(1), id(9))).unwrap();
         assert_eq!((over.lasted, over.left), (3 * WAIT, 0));
         assert!(all.stop((id(1), id(9))).is_none());
-        assert!(!all.renew((id(1), id(9))));
+        assert_eq!(all.renew((id(1), id(9))), None);
         assert_eq!(all.watched(), []);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_supervised_session_loses_its_supervisor_sooner() {
+        let all = Observations::default();
+        let supervised = Observation {
+            supervised: true,
+            ..by(1)
+        };
+        all.start((id(1), id(9)), supervised);
+        all.start((id(1), id(8)), by(1));
+        tokio::time::advance(SUPERVISED_WAIT).await;
+        assert_eq!(all.renew((id(1), id(9))), Some(SUPERVISED_WAIT));
+        tokio::time::advance(SUPERVISED_LEASE).await;
+        assert_eq!(all.renew((id(1), id(9))), None);
+        let over = all.expired();
+        assert_eq!((over.len(), over[0].key), (1, (id(1), id(9))));
+        assert_eq!(all.renew((id(1), id(8))), Some(WAIT));
     }
 
     #[tokio::test(start_paused = true)]

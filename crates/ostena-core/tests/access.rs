@@ -590,6 +590,135 @@ fn the_functions_of_the_right_are_signed_and_kept() {
     });
 }
 
+/// ADR-0045, section 7: where a supervisor is required, the portal alone
+/// opens sessions, whose grant says it; a grant issued before does not.
+#[test]
+fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
+    use ostena_common::api::portal::Protocol as AccessProtocol;
+    use ostena_common::api::web::AccessChannel;
+    use ostena_core::inventory::RequirementScope as Scope;
+
+    block_on(async {
+        let Some(f) = fixture("a_required_supervisor_is_signed").await else {
+            return;
+        };
+        let native = f.request("srv-lab01", "root");
+        let portal = access::WebRequest {
+            subject: f.user,
+            login_session: f.login,
+            account: "root".into(),
+            resource: "srv-lab01".into(),
+            protocol: AccessProtocol::Ssh,
+            desktop: None,
+            channel: AccessChannel::Web,
+            client_address: "192.0.2.7:443".into(),
+        };
+        let web = async || {
+            let issued = access::web_grant(
+                &f.pool,
+                &f.policies,
+                &f.authority,
+                &portal,
+                |_| Some(AGENT),
+                now(),
+            )
+            .await
+            .unwrap();
+            // As the gateway does when the page presents it.
+            sqlx::query("UPDATE access_grant SET presented_at = issued_at WHERE jti = $1")
+                .bind(&issued.content.jti.to_bytes()[..])
+                .execute(&f.pool)
+                .await
+                .unwrap();
+            issued
+        };
+        let supervised =
+            |issued: &access::WebIssued| issued.content.claims.rights.contains(Rights::SUPERVISED);
+        let before = [f.grant(&native).await.unwrap().grant, web().await.grant];
+
+        // Unknown names, then the three scopes: each one is enough.
+        for scope in [Scope::Resource("rien"), Scope::AccountGroup("rien")] {
+            assert!(
+                inventory::require_supervision(&f.pool, scope)
+                    .await
+                    .is_err()
+            );
+        }
+        inventory::create_account_group(&f.pool, "sensibles")
+            .await
+            .unwrap();
+        inventory::add_account_group_member(&f.pool, "sensibles", "srv-lab01", "root")
+            .await
+            .unwrap();
+        for scope in [
+            Scope::Resource("srv-lab01"),
+            Scope::AccountGroup("sensibles"),
+            Scope::Everything,
+        ] {
+            assert!(!supervised(&web().await));
+            assert!(
+                inventory::require_supervision(&f.pool, scope)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !inventory::require_supervision(&f.pool, scope)
+                    .await
+                    .unwrap()
+            );
+            assert_eq!(f.code(&native).await, access::SUPERVISED_ONLY);
+            assert!(supervised(&web().await), "{scope:?}");
+            assert_eq!(inventory::list_supervision(&f.pool).await.unwrap().len(), 1);
+            assert!(inventory::remove_supervision(&f.pool, scope).await.unwrap());
+            assert!(!inventory::remove_supervision(&f.pool, scope).await.unwrap());
+        }
+        assert_eq!(audit_count(&f.pool, "supervision_requirement.set").await, 3);
+        assert_eq!(
+            audit_count(&f.pool, "supervision_requirement.removed").await,
+            3
+        );
+        // Another resource changes nothing here.
+        let other = Scope::Resource("srv-other");
+        assert!(
+            inventory::require_supervision(&f.pool, other)
+                .await
+                .unwrap()
+        );
+        f.grant(&native).await.unwrap();
+
+        // A grant from before opens nothing once it is required.
+        let here = Scope::Resource("srv-lab01");
+        assert!(inventory::require_supervision(&f.pool, here).await.unwrap());
+        for grant in &before {
+            assert_eq!(
+                f.open(grant).await.unwrap_err().code,
+                access::SUPERVISION_NEEDED
+            );
+        }
+        let checked = access::check(&f.pool, "alice", "srv-lab01", "root", now()).await;
+        assert!(checked.unwrap().supervised);
+        let issued = web().await;
+        let yes = Some(&ostena_audit::Value::Bool(true));
+        let record = last_record(&f.pool, "access.web_granted").await;
+        assert_eq!(record.field("supervised"), yes);
+        // Once signed, it holds, even if no longer required.
+        assert!(inventory::remove_supervision(&f.pool, here).await.unwrap());
+        f.open(&issued.grant).await.unwrap();
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(record.field("supervised"), yes);
+        let live = ostena_core::supervision::live(&f.pool, None, now())
+            .await
+            .unwrap();
+        assert!(live.sessions[0].supervised);
+        // Its functions are still those of the rule: no deadline comes.
+        let open = ostena_core::deadlines::open_sessions(&f.pool, now())
+            .await
+            .unwrap();
+        assert!(open[0].functions.is_empty());
+        f.db.drop_database().await;
+    });
+}
+
 #[test]
 fn a_session_uses_any_valid_right_on_the_account() {
     block_on(async {

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM supervision_requirement\n         WHERE resource_id IS NOT DISTINCT FROM $1::text::uuid\n           AND account_group_id IS NOT DISTINCT FROM $2::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8c98543e7570a34c1eeccc7a19644b71b0eab046e21644ddf0084a242195669f"
+}

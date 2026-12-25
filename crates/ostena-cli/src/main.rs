@@ -427,6 +427,13 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreApprovalCommand,
     },
+    /// Whose sessions need a supervisor who watches them (ADR-0045): nothing
+    /// typed reaches the target while nobody does, and the native clients
+    /// are refused. The sessions in progress are not changed.
+    Supervision {
+        #[command(subcommand)]
+        command: CoreSupervisionCommand,
+    },
     /// Emergency accesses and their reviews (ADR-0039): they are opened,
     /// ended and reviewed in the portal only.
     Emergency {
@@ -1065,7 +1072,7 @@ enum CoreScheduleCommand {
 #[derive(Debug, clap::Args)]
 #[group(required = true, multiple = false)]
 struct RequirementScopeArgs {
-    /// Every request.
+    /// Every account.
     #[arg(long)]
     everything: bool,
     /// The accounts of this resource.
@@ -1105,6 +1112,34 @@ enum CoreApprovalCommand {
         scope: RequirementScopeArgs,
     },
     /// List what is required.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreSupervisionCommand {
+    /// Require a supervisor for the next sessions of a scope.
+    Require {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        #[command(flatten)]
+        scope: RequirementScopeArgs,
+    },
+    /// Remove what was set for a scope: its next sessions need nobody,
+    /// unless another setting applies.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        #[command(flatten)]
+        scope: RequirementScopeArgs,
+    },
+    /// List where a supervisor is required.
     List {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
@@ -2709,6 +2744,25 @@ fn run_approval(command: CoreApprovalCommand) -> ExitCode {
     }
 }
 
+/// `ostena core supervision`.
+#[cfg(target_os = "linux")]
+fn run_supervision(command: CoreSupervisionCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreSupervisionCommand::Require { config, scope } => inv::supervision_require(
+            &config,
+            scope.resource.as_deref(),
+            scope.account_group.as_deref(),
+        ),
+        CoreSupervisionCommand::Remove { config, scope } => inv::supervision_remove(
+            &config,
+            scope.resource.as_deref(),
+            scope.account_group.as_deref(),
+        ),
+        CoreSupervisionCommand::List { config } => inv::supervision_list(&config),
+    }
+}
+
 /// `ostena core account-group`.
 #[cfg(target_os = "linux")]
 fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
@@ -2791,6 +2845,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         CoreCommand::AccountGroup { command } => run_account_group(command),
         CoreCommand::Schedule { command } => run_schedule(command),
         CoreCommand::Approval { command } => run_approval(command),
+        CoreCommand::Supervision { command } => run_supervision(command),
         CoreCommand::AccessRequest {
             command: CoreAccessRequestCommand::List { config, pending },
         } => core_inventory::access_request_list(&config, pending),

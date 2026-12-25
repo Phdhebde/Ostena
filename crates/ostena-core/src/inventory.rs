@@ -32,6 +32,7 @@ mod farms;
 mod requirements;
 mod rules;
 mod schedules;
+mod supervision;
 
 pub use farms::{
     FarmMemberRow, FarmRemoval, FarmRow, list_farms, remove_farm_member, set_farm_member,
@@ -53,6 +54,8 @@ pub use schedules::{
     NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
     set_resource_time_zone,
 };
+pub(crate) use supervision::supervision_required;
+pub use supervision::{SupervisionRow, list_supervision, remove_supervision, require_supervision};
 
 /// Longest validity of a right, seconds (366 days).
 pub const MAX_RIGHT_SECS: u64 = 366 * 86_400;

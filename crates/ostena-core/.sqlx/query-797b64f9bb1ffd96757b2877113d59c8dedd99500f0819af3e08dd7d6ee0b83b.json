@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.name AS \"resource?\", g.name AS \"account_group?\", q.set_by\n           FROM supervision_requirement q\n           LEFT JOIN resource r ON r.id = q.resource_id\n           LEFT JOIN account_group g ON g.id = q.account_group_id\n           ORDER BY g.name NULLS FIRST, r.name NULLS FIRST",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "resource?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "account_group?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "set_by",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "supervision_requirement",
+            "name": "set_by"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "797b64f9bb1ffd96757b2877113d59c8dedd99500f0819af3e08dd7d6ee0b83b"
+}
