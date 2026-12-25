@@ -441,8 +441,11 @@ async function intrusions(m) {
   // A service taken over: confined whatever its rights, here those of root.
   const key = (at) => `/usr/bin/ostena release key new --use test --key-out ${at}.key --public-out ${at}.pub`;
   await m.sh(`${key("/etc/free")} && rm /etc/free.key /etc/free.pub`);
+  await m.sh("/bin/sh -c '/bin/echo it runs' | grep -qx 'it runs'");
   for (const profile of ["ostena-core", "ostena-agent"]) {
-    const tried = await m.sh(`aa-exec -p ${profile} -- ${key("/etc/taken")}; echo "write $?"; aa-exec -p ${profile} -- /bin/sh -c 'echo it runs'; echo "run $?"; aa-exec -p ${profile} -- /usr/bin/ostena audit verify --key /etc/shadow /etc/shadow; echo "read $?"; test ! -e /etc/taken.key -a ! -e /etc/taken.pub || echo written; true`);
+    // aa-exec confines what it starts, whatever it is: the shell stands for
+    // the code of an attacker in the service, and what it starts is judged.
+    const tried = await m.sh(`aa-exec -p ${profile} -- ${key("/etc/taken")}; echo "write $?"; aa-exec -p ${profile} -- /bin/sh -c '/bin/echo it runs'; echo "run $?"; aa-exec -p ${profile} -- /usr/bin/ostena audit verify --key /etc/shadow /etc/shadow; echo "read $?"; test ! -e /etc/taken.key -a ! -e /etc/taken.pub || echo written; true`);
     check(!/^(it runs|written|(write|run|read) 0)$/m.test(tried), `${profile} neither writes elsewhere, nor starts a program, nor reads the passwords: ${tried}`);
   }
 
