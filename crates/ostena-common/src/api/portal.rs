@@ -75,6 +75,7 @@ impl Protocol {
 /// One protocol of a catalogue entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "flags of the JSON document")]
 pub struct CatalogAccess {
     /// The protocol.
     pub protocol: Protocol,
@@ -1943,6 +1944,10 @@ mod tests {
         );
         assert!(Created::parse(format!(r#"{{"id":"{ID}"}}"#).as_bytes()).is_ok());
         assert!(Created::parse(br#"{"id":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn the_inventory_is_checked() {
         let view = InventoryView {
             gateway_groups: vec!["lab".into()],
             resources: vec![ResourceItem {
@@ -2120,7 +2125,6 @@ mod tests {
             display_name: None,
             emergency: false,
             isolated: false,
-            entra: false,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),
