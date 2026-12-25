@@ -31,7 +31,7 @@ use ostena_tunnel::browser::{self, Answer};
 use ostena_tunnel::held::DETACHED;
 use ostena_tunnel::{Channel, ChannelRecv, ChannelSend, CoreTunnel, StreamClass, Uuid};
 use ostena_ws::{CloseCode, Event, Opcode, Parser};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
 use tokio::sync::{mpsc, watch};
 
 /// The sub-protocol of the frames, the only one the `101` selects.
@@ -255,7 +255,9 @@ pub async fn refuse<IO: AsyncRead + AsyncWrite>(io: IO, code: CloseCode, reason:
 /// Relays the WebSocket `io` and the browser stream `channel` until one
 /// side ends, the login session is revoked (`cut`) or the browser stalls
 /// for `stall`. `touch` is called on each frame of the user, not on those
-/// the page sends by itself.
+/// the page sends by itself. The connection is given back when the close of
+/// the core was sent: dropped at once, it could be reset before the browser
+/// reads it ([`Leaving::closed`]).
 pub async fn relay<IO>(
     io: IO,
     channel: Channel,
@@ -263,7 +265,7 @@ pub async fn relay<IO>(
     stall: Duration,
     continuity: Continuity,
     touch: impl Fn() + Send,
-) -> Relayed
+) -> (Relayed, Option<Leaving<IO>>)
 where
     IO: AsyncRead + AsyncWrite + Send,
 {
@@ -322,22 +324,34 @@ where
                 let _ = tx.send(Out::Close(end.2, end.0)).await;
             };
             let ((), stalled) = tokio::join!(close, &mut writing);
-            if !stalled {
-                let _ = tokio::time::timeout(LINGER, browser.closed()).await;
-            }
             (Some(end), stalled)
         }
     };
+    let leaving = (ending.is_some() && !stalled).then_some(Leaving(browser));
     let (reason, code, _) = if stalled {
         ("navigateur trop lent", Some("GTW-E004"), STALLED)
     } else {
         ending.unwrap_or(("WebSocket fermée", None, CloseCode::NORMAL))
     };
-    Relayed {
+    let relayed = Relayed {
         reason,
         code,
         from_browser: counts.0.load(Ordering::Relaxed),
         to_browser: counts.1.load(Ordering::Relaxed),
+    };
+    (relayed, leaving)
+}
+
+/// A connection whose relay ended and whose browser has the close of the
+/// core on its way. The end of the session does not depend on it: it is
+/// recorded first.
+pub struct Leaving<IO>(FromBrowser<ReadHalf<IO>>);
+
+impl<IO: AsyncRead + AsyncWrite> Leaving<IO> {
+    /// Waits for the close of the browser, for [`LINGER`] at most, then
+    /// drops the connection.
+    pub async fn closed(mut self) {
+        let _ = tokio::time::timeout(LINGER, self.0.closed()).await;
     }
 }
 
