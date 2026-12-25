@@ -15,14 +15,14 @@ En navigateur isolé (mode 3), les mêmes lignes sont dans l'enregistrement de l
 
 ## Champs
 
-Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement quand ils ont une valeur. La ligne de fin a ses propres champs (plus bas).
+Les champs paraissent toujours dans cet ordre ; `code`, `scope_code` et `sha256` seulement quand ils ont une valeur. La ligne de fin a ses propres champs (plus bas).
 
 | Champ | Type | Contenu |
 |---|---|---|
 | `v` | chaîne | toujours `"web-jsonl-v1"` |
 | `ts_ms` | entier | instant où l'événement est complet, en millisecondes depuis l'époque Unix (UTC) |
 | `session` | chaîne | identifiant de la session d'application |
-| `kind` | chaîne | `request`, `denied`, `login`, `ws_open` ou `ws_close` (plus bas) |
+| `kind` | chaîne | `request`, `denied`, `login`, `ws_open`, `ws_close` ou `file` (plus bas) |
 | `origin` | chaîne | origine autorisée de l'application (`https://hôte[:port]`) ; vide si la requête n'a pas pu être rattachée à une origine de la session |
 | `method` | chaîne | méthode HTTP reçue du navigateur |
 | `path` | chaîne | chemin reçu du navigateur, sans requête ni fragment ; coupé à 1 024 octets et terminé par `…` au-delà |
@@ -32,6 +32,7 @@ Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement
 | `duration_ms` | entier | de la réception de la requête au dernier octet rendu, ou à la fin de la WebSocket |
 | `code` | chaîne | pour `denied`, et pour `login` en échec : code `WPX-E…` du refus (ADR-0030, section 8) |
 | `scope_code` | chaîne | quand le contrôle de périmètre a refusé (`WPX-E005`) : code `SCP-E…` de l'ADR-0005 |
+| `sha256` | chaîne | pour `file` : SHA-256 du fichier, en hexadécimal |
 
 ## Types d'événements
 
@@ -42,6 +43,7 @@ Les champs paraissent toujours dans cet ordre ; `code` et `scope_code` seulement
 | `login` | une requête jouée par l'agent pour la connexion par formulaire de l'application (PR 7b2), à l'ouverture de la session et avant toute requête du navigateur : le `GET` de la page puis le `POST` du formulaire, sur l'origine d'entrée ; `bytes_in` est la taille du formulaire envoyé (jamais son contenu), `status` celui de l'application ; une réponse ni `2xx` ni `3xx` au `POST` porte `code` = `WPX-E015`. Quand la page est lue (`hidden_fields`, amendement du 2026-12-23), s'ajoutent les `GET` des redirections suivies, et `code` dit aussi une page inutilisable (`WPX-E016`) ou une réponse qui redemande le mot de passe (`WPX-E015`, avec le statut `200` de l'application) |
 | `ws_open` | l'application a accepté une WebSocket (`101`) |
 | `ws_close` | la WebSocket est terminée, avec ses volumes dans les deux sens |
+| `file` | en navigateur isolé seulement : un fichier est passé en entier. `method` vaut `UPLOAD` (vers l'application), `DOWNLOAD` ou `PRINT` (vers la personne), `path` est le **nom du fichier**, `origin` est vide, `sha256` est là. Un fichier refusé ou coupé est un `denied` avec la même `method` : `bytes_in` ou `bytes_out` dit ce qui est passé, `code` pourquoi |
 | `end` | la session est terminée : dernière ligne du journal |
 
 ## Ligne de fin

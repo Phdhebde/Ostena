@@ -63,7 +63,7 @@ Chaque protocole n'accorde que les fonctions qui ont un sens pour lui, quoi que 
 | SSH | transferts (les deux sens ensemble), redirections de ports, d'agent, X11 |
 | RDP | presse-papiers, transferts, lecteurs, imprimante, audio |
 | VNC | presse-papiers |
-| web | presse-papiers, transferts |
+| web | presse-papiers (navigateur isolé seulement, ADR-0013), transferts, écriture |
 
 En SSH, un transfert dans **un seul sens** n'est jamais accordé : l'agent ne sait pas séparer les sens de `sftp`, `scp` et `rsync` (ADR-0004, bits 2 et 3 ensemble) ; accorder les deux élargirait la règle, on retire donc les deux.
 

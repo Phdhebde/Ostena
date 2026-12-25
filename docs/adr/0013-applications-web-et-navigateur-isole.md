@@ -6,6 +6,7 @@
 - **Amendement** : 2026-12-25, résultats du prototype du bac à sable (jalon M5, ligne 9) : racine minimale, `MemoryDenyWriteExecute` conservé, politique corrigée, latence mesurée au-delà de l'objectif (fin du document)
 - **Amendement** : 2026-12-25, mise en œuvre de l'affichage et des entrées (jalon M5, ligne 13a) : configuration en deux fichiers, unité éprouvée, événements réels, limites (fin du document)
 - **Amendement** : 2026-12-25, enregistrement de l'écran avec les requêtes, observation en direct, recherche (jalon M5, ligne 13b) (fin du document)
+- **Amendement** : 2026-12-25, presse-papiers, fichiers et impression en PDF ; preuve que rien ne subsiste (jalon M5, ligne 13c) (fin du document)
 
 ## Contexte
 
@@ -304,4 +305,30 @@ Une session du navigateur isolé enregistre maintenant **ce que la personne a vu
 
 - La relecture ne revient pas en arrière sans reprendre au début, comme pour RDP.
 - Un superviseur voit les images enregistrées : deux par seconde au plus.
-- Presse-papiers, envoi, téléchargement et impression : ligne 13c.
+- Presse-papiers, envoi, téléchargement et impression : amendement suivant.
+
+## Amendement du 2026-12-25 : presse-papiers, fichiers, impression (jalon M5, ligne 13c)
+
+### Décision
+
+1. **Une fonction par sens**, comme pour un bureau : `clipboard-to-target`, `clipboard-from-target`, `upload`, `download`. Rien par défaut. L'impression est un téléchargement : elle rend un PDF, et demande `download`.
+2. **Le presse-papiers ne vaut qu'ici.** Derrière le proxy, l'application s'affiche dans le navigateur du poste, et aucun droit ne retient une copie. Le core retire donc ces deux fonctions du grant d'une application en mode `proxy`, même si la règle les donne : un droit affiché doit tenir.
+3. **Du texte seulement**, 256 Kio au plus. Pas de HTML ni d'images : ils demanderaient de lire un contenu hostile dans l'agent ou sur le poste.
+4. **La page ne lit jamais le presse-papiers seule.** Le texte de la personne y entre quand elle colle, avant la touche. Ce que la page copie ne sort, et elle n'imprime, que dans les 10 secondes qui suivent une action de la personne.
+5. **L'agent n'écrit aucun fichier** ; le bac à sable, lui, n'a qu'un système de fichiers en mémoire. Un téléchargement est lu dans la réponse arrêtée par le contrôle des requêtes, et relayé par morceaux ; un envoi entre dans la page par morceaux. 256 Mio au plus par fichier, moins si le droit le dit.
+6. **Le contenu ne traverse aucun analyseur** de l'agent. Le nom est réduit à un nom simple avant d'être montré ou proposé à l'enregistrement.
+7. **Chaque fichier a sa ligne** dans l'enregistrement : sens, nom, taille, SHA-256, ou la raison de l'arrêt. Le presse-papiers n'y est pas : il laisse à l'agent son sens, sa taille et son empreinte.
+8. **Rien ne subsiste.** Un essai avec un vrai Chromium le vérifie : après une session qui a gardé un cookie, du stockage, un cache, un texte collé et un fichier, il ne reste ni processus, ni fichier nouveau sur la machine, et la session suivante du même service ne retrouve rien.
+
+### Deux défauts trouvés en chemin
+
+- **Un navigateur pouvait survivre à sa session.** Quand l'agent partait pendant que la page était immobile, le service n'en voyait rien : la fermeture de l'entrée du navigateur n'avait pas d'effet, et la session gardait sa place et sa mémoire. Le service arrête maintenant le navigateur dès que l'agent ferme son côté. L'essai du point 8 l'a montré.
+- **Une touche pouvait dépasser le texte collé** dans la page du portail, en VNC et en RDP : l'application collait alors l'ancien contenu. Les touches attendent maintenant que le texte soit parti.
+
+### Limites
+
+- Ces droits sont appliqués par l'agent sur ce que dit le navigateur. Une faille de Chromium permettrait de faire passer un contenu pour un autre, mais pas de sortir sans la fonction : l'agent n'ouvre au portail que ce que le grant annonce.
+- Un droit `clipboard-from-target` ou `download` refusé n'empêche pas de photographier l'écran, ni de recopier.
+- **Un lien `download`** vers un fichier de l'application est demandé deux fois à celle-ci : par la page, puis par l'agent.
+- Le bastion n'analyse pas les fichiers : ce n'est pas un antivirus.
+- Glisser-déposer, dossiers et choix d'un fichier par une API de système de fichiers ne sont pas servis.
