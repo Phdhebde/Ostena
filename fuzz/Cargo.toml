@@ -210,6 +210,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "recorder_search"
+path = "fuzz_targets/recorder_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recorder_cast"
 path = "fuzz_targets/recorder_cast.rs"
 test = false

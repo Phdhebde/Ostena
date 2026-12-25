@@ -1,0 +1,4 @@
+{"version":2,"width":80,"height":24,"timestamp":1,"command":"uptime"}
+[0.500000,"o","\u001b]0;t\u0007root@fw:~# "]
+[1.000000,"o","ipt\b \bptables -F\r\n"]
+[1.500000,"m","file-write /tmp/x"]

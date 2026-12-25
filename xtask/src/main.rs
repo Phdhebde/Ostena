@@ -1411,7 +1411,7 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
 }
 
 /// Fuzz target run by `cargo xtask fuzz`.
-const FUZZ_TARGETS: [&str; 70] = [
+const FUZZ_TARGETS: [&str; 71] = [
     "grant_decode",
     "scope_target",
     "scope_policy",
@@ -1433,6 +1433,7 @@ const FUZZ_TARGETS: [&str; 70] = [
     "recorder_cast",
     "recorder_graphics",
     "recorder_web",
+    "recorder_search",
     "recording_open",
     "hybrid_decode",
     "rdp_x224",

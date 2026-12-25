@@ -15,7 +15,8 @@
 //!   the verifier and the player of the portal; with a VNC profile
 //!   (ADR-0029), the screen recorded by the agent;
 //! - [`h264`] — the encoder of the recorded VNC screen: lossless
-//!   macroblocks, low frame rate, no dependency.
+//!   macroblocks, low frame rate, no dependency;
+//! - [`search`] — what a recording lets one search for (ADR-0046).
 //!
 //! No I/O of its own besides [`std::io::Write`], no runtime, no database:
 //! the decoder runs on untrusted input and is fuzzed on its own.
@@ -31,6 +32,7 @@ pub mod h264;
 pub mod mkv;
 #[cfg(feature = "seal")]
 pub mod resume;
+pub mod search;
 pub mod web;
 pub mod wire;
 

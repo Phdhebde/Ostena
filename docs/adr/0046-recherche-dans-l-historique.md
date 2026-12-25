@@ -35,7 +35,7 @@ L'index est une table de la base du core, avec un index GIN. Pas de moteur embar
 
 | Source | Contenu indexé |
 |---|---|
-| Terminal SSH | ce qui est affiché, séquences d'échappement retirées, et la commande d'un `exec` |
+| Terminal SSH | ce qui est affiché, séquences d'échappement retirées, la commande d'un `exec`, et les notes de transfert (noms des fichiers) |
 | Application web en mode 1 | méthode, hôte et chemin du journal `web-jsonl-v1`, qui n'a déjà ni requête ni corps |
 | RDP | le **titre des fenêtres**, quand la cible le donne : c'est le cas de RemoteApp (ligne 14). Un bureau complet n'envoie que des images |
 | VNC | rien |
@@ -46,9 +46,13 @@ Reconnaître du texte dans l'image d'un bureau (OCR) reste hors de portée de la
 
 ### 5. Découpage en mots
 
-Minuscules, sans accents. Un mot est une suite de lettres, chiffres et `_`. Une suite sans espace qui contient de la ponctuation (`/etc/ssh/sshd_config`, `10.0.0.12`, `--force`) est indexée **entière et en morceaux**. Mots de 1 à 128 octets ; 512 empreintes au plus par passage, au-delà le passage est coupé en deux.
+Minuscules, sans accents. Un mot est une suite de lettres, chiffres et `_`, de 128 octets au plus. Deux mots voisins que seule de la ponctuation sépare sont aussi indexés **ensemble** : `/etc/ssh/sshd_config` donne `etc`, `ssh`, `sshd_config`, `etc/ssh` et `ssh/sshd_config`. Une adresse IP ou un début de chemin se cherchent donc tels quels, sans ramener tout ce qui contient un `10` ou un `etc`.
 
-La recherche trouve les passages qui contiennent **tous** les mots. Un texte entre guillemets doit se suivre tel quel : la vérification dans l'enregistrement s'en charge. **Pas de recherche par début de mot ni par motif** : une empreinte ne s'y prête pas. C'est le prix de la section 2, et la page le dit.
+Un passage se termine dès que la ligne en cours est finie après 32 lignes, et au plus tard à 64 lignes ou 8 Kio. Il se relit seul, sans rien de ce qui précède.
+
+Une ligne de terminal est suivie avec ses corrections (retour arrière, déplacements et effacements dans la ligne) : une commande tapée lettre à lettre se retrouve entière. Ce qui a été affiché puis recouvert est gardé.
+
+La recherche trouve les passages qui contiennent **tous** les mots. Un texte entre guillemets doit se suivre tel quel, sur une même ligne : la vérification dans l'enregistrement s'en charge. **Pas de recherche par début de mot ni par motif** : une empreinte ne s'y prête pas. C'est le prix de la section 2, et la page le dit.
 
 ### 6. Quand l'index se fait
 
