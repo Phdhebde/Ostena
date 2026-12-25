@@ -29,6 +29,7 @@ use crate::functions::Functions;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
 mod farms;
+mod remote_app;
 mod requirements;
 mod rules;
 mod schedules;
@@ -39,6 +40,7 @@ pub use farms::{
     set_load_balance_info,
 };
 pub(crate) use farms::{is_member_of_session, members_of};
+pub use remote_app::set_remote_app;
 pub use requirements::{
     Requirement, RequirementRow, RequirementScope, list_requirements, remove_requirement,
     set_requirement,
@@ -678,6 +680,8 @@ pub struct ResourceRow {
     pub host_key_pinned: bool,
     /// Its RDP settings, when it is served by RDP (ADR-0019).
     pub rdp: Option<ResourceRdp>,
+    /// The program it opens instead of the desktop (ADR-0048).
+    pub remote_app: Option<String>,
     /// Its settings of web application (ADR-0030).
     pub web: Option<ResourceWeb>,
     /// Its VNC settings, when it is served by VNC (ADR-0029).
@@ -1424,7 +1428,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
-                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
+                  r.rdp_remote_app, r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
                   r.web_auth, r.web_auth_params,
                   r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
                   r.vnc_legacy, r.vnc_credentials, r.display_name,
@@ -1462,6 +1466,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     }),
                     _ => None,
                 },
+                remote_app: r.rdp_remote_app,
                 web: WebSettings::stored(
                     r.web_origins,
                     r.web_spki_sha256,

@@ -790,6 +790,21 @@ enum CoreResourceCommand {
         /// 1 to 64 characters, e.g. `Base de production`.
         display_name: Option<String>,
     },
+    /// Set the application an RDP resource opens instead of the desktop
+    /// (ADR-0048); without a program, the whole desktop again.
+    RemoteApp {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        resource: String,
+        /// `||alias` of an application published on the target, or its path
+        /// there.
+        program: Option<String>,
+        /// Its arguments, as one text; never a secret.
+        #[arg(long, requires = "program", allow_hyphen_values = true)]
+        arguments: Option<String>,
+    },
     /// The RDS farm behind an RDP resource (ADR-0042): the hosts its
     /// Connection Broker may send the sessions to.
     Farm {
@@ -2685,6 +2700,12 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             name,
             display_name,
         } => inv::resource_display_name(&config, &name, display_name.as_deref()),
+        CoreResourceCommand::RemoteApp {
+            config,
+            resource,
+            program,
+            arguments,
+        } => inv::resource_remote_app(&config, &resource, program, arguments),
         CoreResourceCommand::Farm { command } => run_farm(command),
     }
 }

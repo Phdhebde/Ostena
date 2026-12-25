@@ -42,8 +42,8 @@ use ironrdp_pdu::rdp::autodetect::{
 };
 use ironrdp_pdu::rdp::capability_sets::{
     Bitmap, BitmapDrawingFlags, CapabilitySet, General, GeneralExtraFlags, Input, InputFlags,
-    MultifragmentUpdate, Order, OrderFlags, OrderSupportExFlags, Pointer, VirtualChannel,
-    VirtualChannelFlags,
+    MultifragmentUpdate, Order, OrderFlags, OrderSupportExFlags, Pointer, Rail, RailSupportLevel,
+    VirtualChannel, VirtualChannelFlags, WindowList, WindowSupportLevel,
 };
 use ironrdp_pdu::rdp::headers::{
     CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
@@ -119,6 +119,11 @@ pub enum Script {
     /// [`DRIVE_FILE`], reads it, tries to write it, queries it, closes it,
     /// and logs off.
     Drives,
+    /// A session host that publishes applications: offers `drdynvc` and
+    /// `rail`, opens the program asked for unless it is [`UNPUBLISHED`],
+    /// describes its window, minimises it once maximised, then logs off
+    /// once restored.
+    RemoteApp,
 }
 
 /// The I/O channel of `ironrdp-acceptor`.
@@ -126,6 +131,9 @@ const IO_CHANNEL: u16 = 1003;
 
 /// The file the drive script opens on the drive of the client.
 pub const DRIVE_FILE: &str = "\\report.txt";
+
+/// The program that [`Script::RemoteApp`] does not publish.
+pub const UNPUBLISHED: &str = "||cmd";
 
 /// The text the clipboard script copies on the target.
 pub const TARGET_TEXT: &str = "Get-Service | Where Status -eq 'Running' ✓";
@@ -245,6 +253,8 @@ pub struct Seen {
     /// The responses of the client on `rdpdr`, whole, by completion
     /// identifier.
     pub drive_responses: Vec<(u32, Vec<u8>)>,
+    /// The messages of the client on `rail`.
+    pub rail: Vec<Vec<u8>>,
 }
 
 /// A running target.
@@ -432,8 +442,8 @@ impl Stream {
     }
 }
 
-fn capabilities(size: DesktopSize) -> Vec<CapabilitySet> {
-    vec![
+fn capabilities(size: DesktopSize, remote_app: bool) -> Vec<CapabilitySet> {
+    let mut sets = vec![
         CapabilitySet::General(General {
             extra_flags: GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED,
             ..General::default()
@@ -470,7 +480,18 @@ fn capabilities(size: DesktopSize) -> Vec<CapabilitySet> {
         CapabilitySet::MultiFragmentUpdate(MultifragmentUpdate {
             max_request_size: 8 * 1024 * 1024,
         }),
-    ]
+    ];
+    if remote_app {
+        sets.push(CapabilitySet::Rail(Rail {
+            support_level: RailSupportLevel::SUPPORTED,
+        }));
+        sets.push(CapabilitySet::WindowList(WindowList {
+            support_level: WindowSupportLevel::SupportedEx,
+            num_icon_caches: 3,
+            num_icon_cache_entries: 12,
+        }));
+    }
+    sets
 }
 
 /// The single account of the target.
@@ -527,10 +548,11 @@ fn serve(
     } else {
         SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
     };
-    let mut acceptor = Acceptor::new(security, size, capabilities(size), None);
+    let remote_app = options.script == Script::RemoteApp;
+    let mut acceptor = Acceptor::new(security, size, capabilities(size, remote_app), None);
     if matches!(
         options.script,
-        Script::Graphics | Script::Echo | Script::Clipboard | Script::Drives
+        Script::Graphics | Script::Echo | Script::Clipboard | Script::Drives | Script::RemoteApp
     ) {
         assert!(acceptor.attach_dynamic_static_channel(Declared::new(DRDYNVC).unwrap()));
     }
@@ -551,6 +573,11 @@ fn serve(
                 Declared::new(ostena_rdp::channels::RDPSND).unwrap()
             )
         );
+    }
+    if remote_app {
+        assert!(acceptor.attach_dynamic_static_channel(
+            Declared::new(ostena_rdp::remote_app::CHANNEL).unwrap()
+        ));
     }
     let mut buf = WriteBuf::new();
 
@@ -817,6 +844,18 @@ fn serve(
                 Some(id) => drives(stream, seen, user, id)?,
                 None => wait_input(stream, seen)?,
             }
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::RemoteApp => {
+            let rail = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(ostena_rdp::remote_app::CHANNEL)
+                .ok_or("rail non joint")?;
+            publish(stream, seen, user, rail)?;
             send(
                 stream,
                 io,
@@ -1416,6 +1455,81 @@ fn rdpdr_next(
         let (header, _) = ostena_rdp::rdpdr::header(&message).map_err(|e| e.to_string())?;
         return Ok((header.packet, message));
     }
+}
+
+/// A fast-path frame of one window order for window 9: `fields`, then
+/// `body`.
+fn window_order(fields: u32, body: &[u8]) -> Vec<u8> {
+    use ironrdp_pdu::fast_path::{
+        EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode,
+    };
+    let mut data = 1u16.to_le_bytes().to_vec();
+    data.push(0x2e);
+    data.extend_from_slice(&u16::try_from(11 + body.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(&fields.to_le_bytes());
+    data.extend_from_slice(&9u32.to_le_bytes());
+    data.extend_from_slice(body);
+    let update = encode_vec(&FastPathUpdatePdu {
+        fragmentation: Fragmentation::Single,
+        update_code: UpdateCode::Orders,
+        compression_flags: None,
+        compression_type: None,
+        data: &data,
+    })
+    .unwrap();
+    let mut frame =
+        encode_vec(&FastPathHeader::new(EncryptionFlags::empty(), update.len())).unwrap();
+    frame.extend_from_slice(&update);
+    frame
+}
+
+/// The script of the published applications ([`Script::RemoteApp`]) on
+/// channel `id`.
+fn publish(stream: &mut Stream, seen: &mut Seen, user: u16, id: u16) -> Result<(), String> {
+    let mut pending = Vec::new();
+    let mut next = |stream: &mut Stream, seen: &mut Seen| loop {
+        if let Some(message) = channel_next(stream, seen, id, false, &mut pending)? {
+            seen.rail.push(message.clone());
+            return Ok::<_, String>(message);
+        }
+    };
+    // Handshake: build 17763.
+    channel_send(stream, (user, id), &[5, 0, 8, 0, 0x63, 0x45, 0, 0])?;
+    let program = loop {
+        let message = next(stream, seen)?;
+        if message[0] == 1 {
+            let length = usize::from(u16::from_le_bytes([message[6], message[7]]));
+            break message[12..12 + length].to_vec();
+        }
+    };
+    let refused = program
+        == UNPUBLISHED
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>();
+    let mut result = vec![0x80, 0, 0, 0, 0, 0, if refused { 3 } else { 0 }, 0];
+    result.extend_from_slice(&[0; 6]);
+    result.extend_from_slice(&u16::try_from(program.len()).unwrap().to_le_bytes());
+    result.extend_from_slice(&program);
+    result[2] = u8::try_from(result.len()).unwrap();
+    channel_send(stream, (user, id), &result)?;
+    if refused {
+        while stream.read_frame().is_ok() {}
+        return Ok(());
+    }
+    // A new window without owner, that can be maximised, shown.
+    let mut body = 0u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&0x00cf_0000u32.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.push(5);
+    for (fields, body) in [(0x1100_001a, &body[..]), (0x0100_0010, &[2])] {
+        stream
+            .write_all(&window_order(fields, body))
+            .map_err(|e| err("fenêtre", e))?;
+        // Maximised, then restored.
+        next(stream, seen)?;
+    }
+    Ok(())
 }
 
 /// The drive script ([`Script::Drives`]) on channel `id`.

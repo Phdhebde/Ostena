@@ -37,7 +37,7 @@ Relevé sur `dev` le 2026-12-24.
 
 Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est vert, `dev` dans `main` avec l'accord du mainteneur du projet, trois PR au plus en même temps, jamais deux sur les mêmes points de conflit. Tant que M4 n'est pas dans `main`, **rien de M5 n'entre dans `dev`**.
 
-- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, 0051 par la PR 10, 0052 par la PR 15a, prochain numéro libre 0053, attribué une PR à la fois.
+- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, 0051 par la PR 10, 0052 par la PR 15a, 0053 par la PR 14, prochain numéro libre 0054, attribué une PR à la fois.
 - Numéros d'ADR réservés : 0044 signatures durables hybrides, 0045 supervision en direct, 0046 recherche, 0047 Ostena fournisseur d'identité, 0048 RemoteApp, 0049 RD Gateway amont, Entra ID et LAPS, 0050 appliance.
 - Tout nouvel analyseur de données réseau (RAIL, assertions, CONNECT, CDP) arrive avec ses tests de propriétés et sa cible de fuzz.
 
@@ -67,9 +67,9 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | à faire |
 | 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | à faire |
 | 13b | `isolated-browser-files` | L17 | Presse-papiers, téléchargements, impression, enregistrement vidéo ; preuve que rien ne subsiste. | 0013 | 13a | à faire |
-| 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | à faire |
+| 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | en relecture |
 | 15a | `laps` | L13 | Lecture d'un mot de passe Windows LAPS dans l'annuaire, à la place du secret local. | 0049 | — | fusionnée (#233) |
-| 15b | `upstream-gateway` | L13 | Client RD Gateway vers une passerelle existante du client. | 0049 | — | en relecture |
+| 15b | `upstream-gateway` | L13 | Client RD Gateway vers une passerelle existante du client. | 0049 | — | fusionnée (#234) |
 | 15c | `rds-aad-auth` | L13 | Authentification RDS AAD vers un poste Entra ID. | 0049 | 15a | à faire |
 
 ### Vague 3 : appliance, charge, démonstration

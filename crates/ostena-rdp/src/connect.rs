@@ -42,6 +42,7 @@ use crate::keyboard::KeyboardLayout;
 use crate::license::{self, Licenses};
 use crate::profile::{ServerSettings, TargetProfile, server_settings, to_hex};
 use crate::redirect::{self, Redirection, RoutingToken};
+use crate::remote_app::RemoteApp;
 use crate::transport::{MAX_PDU, Transport};
 use crate::upstream::Upstream;
 
@@ -82,6 +83,9 @@ pub struct ConnectParams {
     /// `rdpdr`: the channel is declared (native sessions only, ADR-0028
     /// section 4). Without it, the target is never offered the channel.
     pub drives: bool,
+    /// The application to open instead of the desktop (ADR-0048); only with
+    /// `graphics`.
+    pub remote_app: Option<RemoteApp>,
 }
 
 impl std::fmt::Debug for ConnectParams {
@@ -334,8 +338,12 @@ fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
         client_dir: String::new(),
         alternate_shell: String::new(),
         work_dir: String::new(),
-        remote_application_mode: false,
-        rail_support_level: RailSupportLevel::empty(),
+        remote_application_mode: params.remote_app.is_some(),
+        rail_support_level: if params.remote_app.is_some() {
+            RailSupportLevel::SUPPORTED
+        } else {
+            RailSupportLevel::empty()
+        },
         platform: MajorPlatformType::UNSPECIFIED,
         hardware_id: Some(params.hardware_id),
         request_data: None,
@@ -359,6 +367,10 @@ fn connector_error(phase: Phase, e: &ConnectorError) -> RdpError {
     match e.kind() {
         ConnectorErrorKind::AccessDenied => RdpError::AccessDenied,
         ConnectorErrorKind::Negotiation(_) => RdpError::NoNla,
+        // The connector has no kind for it.
+        _ if text.contains("RemoteApp") => RdpError::RemoteApp(
+            "la cible ne publie pas d'applications (RemoteApp absent ou désactivé)".into(),
+        ),
         _ if phase == Phase::Licensing => RdpError::License(text),
         _ => RdpError::Protocol(text),
     }
@@ -453,6 +465,9 @@ fn declare_channels(
         names.push(crate::rdpdr::CHANNEL);
         // Never served: what the target needs to open `rdpdr`.
         names.push(RDPSND);
+    }
+    if params.remote_app.is_some() {
+        names.push(crate::remote_app::CHANNEL);
     }
     for name in names {
         if !connector.attach_dynamic_static_channel(Declared::new(name)?) {

@@ -198,6 +198,11 @@ fn replay_rdp_egfx_corpus() {
 }
 
 #[test]
+fn replay_rdp_remote_app_corpus() {
+    replay("rdp_remote_app", ostena_rdp::fuzz::remote_app);
+}
+
+#[test]
 fn replay_rdp_drdynvc_corpus() {
     replay("rdp_drdynvc", ostena_rdp::fuzz::drdynvc);
 }
@@ -546,6 +551,7 @@ async fn write_server_seed_corpus() {
             graphics,
             clipboard: false,
             drives: false,
+            remote_app: None,
         };
         let established =
             tokio::time::timeout(Duration::from_secs(20), establish(target.addr, params))
@@ -674,6 +680,7 @@ async fn write_seed_corpus() {
             graphics: false,
             clipboard: false,
             drives: false,
+            remote_app: None,
         };
         let established =
             tokio::time::timeout(Duration::from_secs(20), establish(target.addr, params))

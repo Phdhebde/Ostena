@@ -1107,6 +1107,7 @@ fn rdp_target_params_round_trip() {
         height: 720,
         farm: None,
         laps: false,
+        remote_app: None,
     };
     let value = params.to_value();
     assert_eq!(
@@ -1126,9 +1127,32 @@ fn rdp_target_params_round_trip() {
     // LAPS (ADR-0049): said only when it is so, which a former agent refuses.
     let laps = RdpTargetParams {
         laps: true,
-        ..params
+        ..params.clone()
     };
     assert_eq!(laps.to_value()["laps"], true);
+    // An application (ADR-0048), as `ostena-rdp` reads it.
+    let app = |program: &str, arguments: Option<&str>| RdpRemoteAppParams {
+        program: program.into(),
+        arguments: arguments.map(Into::into),
+    };
+    let with_app = RdpTargetParams {
+        remote_app: Some(app("||mmc", Some("/s"))),
+        ..params
+    };
+    assert_eq!(
+        with_app.to_value()["remote_app"],
+        serde_json::json!({ "program": "||mmc", "arguments": "/s" })
+    );
+    assert!(app(&"é".repeat(260), Some(&"a".repeat(2048))).is_valid());
+    for refused in [
+        app(" ", None),
+        app(&"a".repeat(261), None),
+        app("a\u{7}", None),
+        app("a", Some("")),
+        app("a", Some(&"a".repeat(2049))),
+    ] {
+        assert!(!refused.is_valid(), "{refused:?}");
+    }
     assert!(
         serde_json::from_value::<RdpTargetParams>(serde_json::json!({
             "account": "a", "mode": "delegation", "width": 1, "height": 1, "x": 1
@@ -1162,6 +1186,7 @@ fn the_farm_travels_with_the_rdp_parameters() {
             load_balance_info: Some("tsv://MS Terminal Services Plugin.1.Admins".into()),
         }),
         laps: false,
+        remote_app: None,
     };
     assert_eq!(serde_json::to_string(&params).unwrap(), json);
     assert_eq!(

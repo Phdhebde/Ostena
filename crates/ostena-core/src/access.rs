@@ -32,8 +32,8 @@ use ostena_grant::{
 };
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{
-    CoreMessage, RdpFarmMemberParams, RdpFarmParams, RdpTargetParams, SessionProtocol,
-    VncTargetParams, WebTargetParams,
+    CoreMessage, RdpFarmMemberParams, RdpFarmParams, RdpRemoteAppParams, RdpTargetParams,
+    SessionProtocol, VncTargetParams, WebTargetParams,
 };
 use sqlx::PgPool;
 
@@ -360,6 +360,8 @@ pub enum Target {
         mode: RdpMode,
         /// The farm behind it (ADR-0042).
         farm: Option<RdpFarmParams>,
+        /// The application it opens instead of the desktop (ADR-0048).
+        remote_app: Option<RdpRemoteAppParams>,
     },
 }
 
@@ -434,7 +436,8 @@ async fn allowed(
     let Some(r) = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
-                  rdp_mode, rdp_load_balance_info, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                  rdp_mode, rdp_load_balance_info, rdp_remote_app,
+                  rdp_remote_app_arguments, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                   web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
                   vnc_legacy, vnc_credentials
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
@@ -479,6 +482,10 @@ async fn allowed(
             certificate_sha256: r.rdp_certificate_sha256,
             mode: r.rdp_mode,
             farm,
+            remote_app: r.rdp_remote_app.map(|program| RdpRemoteAppParams {
+                program,
+                arguments: r.rdp_remote_app_arguments,
+            }),
         },
         crate::inventory::WebSettings::stored(
             r.web_origins,
@@ -624,6 +631,7 @@ struct TargetRdp {
     certificate_sha256: Option<Vec<u8>>,
     mode: Option<String>,
     farm: Option<RdpFarmParams>,
+    remote_app: Option<RdpRemoteAppParams>,
 }
 
 /// The port and what the agent needs of `resource` for `protocol`: the
@@ -669,6 +677,7 @@ fn target_of(
                         .and_then(|c| <[u8; 32]>::try_from(c.as_slice()).ok()),
                     mode,
                     farm: rdp.farm,
+                    remote_app: rdp.remote_app,
                 },
             ))
         }
@@ -2159,6 +2168,13 @@ pub async fn open_session(
     } else {
         event.text(field::CUSTODY, allowed.custody.as_str())
     };
+    let event = match &allowed.target {
+        Target::Rdp {
+            remote_app: Some(app),
+            ..
+        } => event.text(field::REMOTE_APP, truncate(&app.program)),
+        _ => event,
+    };
     // Granting, last statement before the commit.
     let appended = audit::append(&mut tx, event).await?;
     tx.commit()
@@ -2317,6 +2333,7 @@ fn session_params(
             certificate_sha256,
             mode,
             farm,
+            remote_app,
         } => CoreMessage::SessionParams {
             request_id,
             session_id: session.to_string(),
@@ -2336,6 +2353,7 @@ fn session_params(
                     height: desktop_side(opening.desktop.1),
                     farm,
                     laps: allowed.custody == Custody::Laps,
+                    remote_app,
                 }
                 .to_value(),
             ),

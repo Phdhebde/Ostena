@@ -37,7 +37,7 @@ L'index est une table de la base du core, avec un index GIN. Pas de moteur embar
 |---|---|
 | Terminal SSH | ce qui est affiché, séquences d'échappement retirées, la commande d'un `exec`, et les notes de transfert (noms des fichiers) |
 | Application web en mode 1 | méthode, hôte et chemin du journal `web-jsonl-v1`, qui n'a déjà ni requête ni corps |
-| RDP | le **titre des fenêtres**, quand la cible le donne : c'est le cas de RemoteApp (ligne 14). Un bureau complet n'envoie que des images |
+| RDP | rien : l'enregistrement ne garde que des images. Le titre des fenêtres de RemoteApp, prévu ici d'abord, n'est pas enregistré ([ADR-0048](0048-remoteapp.md)) |
 | VNC | rien |
 
 Les frappes ne sont pas enregistrées (ADR-0016), donc pas indexées. Une commande se retrouve parce que le terminal l'affiche. Un mot de passe tapé sans écho n'est ni dans l'enregistrement, ni dans l'index.

@@ -51,6 +51,7 @@ fn params(trust: TargetTrust, mechanism: Mechanism, restricted_admin: bool) -> C
         graphics: false,
         clipboard: false,
         drives: false,
+        remote_app: None,
     }
 }
 

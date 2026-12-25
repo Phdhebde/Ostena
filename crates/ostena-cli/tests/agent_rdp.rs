@@ -292,6 +292,7 @@ fn grant(core: &TestCore, lab: &Lab) -> String {
             height: 768,
             farm: None,
             laps: false,
+            remote_app: None,
         },
     )
     .unwrap()

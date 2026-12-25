@@ -125,6 +125,7 @@ const PLAIN: &[&str] = &[
     field::NODE,
     field::RDP_TARGET_NAME,
     field::REDIRECTED_TO,
+    field::REMOTE_APP,
     field::REQUEST,
     field::RESOURCE,
     field::SCHEDULE,

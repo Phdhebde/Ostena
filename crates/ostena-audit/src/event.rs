@@ -301,6 +301,10 @@ event_kinds! {
     /// (without `load_balance_info`; ADR-0042): granting, protective when
     /// it goes with the last member.
     RdpFarmLoadBalanceInfoSet => "rdp_farm.load_balance_info_set",
+    /// The application an RDP resource opens instead of the desktop was set,
+    /// or cleared (without `remote_app`; ADR-0048): granting, its users
+    /// reach another part of the target.
+    ResourceRemoteAppSet => "resource.remote_app_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -978,6 +982,9 @@ pub mod field {
     pub const FARM_MEMBER: &str = "farm_member";
     /// The load balancing information a farm is asked with (ADR-0042).
     pub const LOAD_BALANCE_INFO: &str = "load_balance_info";
+    /// The program an RDP resource opens instead of the desktop (ADR-0048);
+    /// its arguments are not recorded.
+    pub const REMOTE_APP: &str = "remote_app";
     /// The host of the farm an RDP session was redirected to and lived on,
     /// as the agent reports it (ADR-0042); absent without redirection.
     pub const REDIRECTED_TO: &str = "redirected_to";
@@ -1343,6 +1350,7 @@ pub mod field {
         RDP_TARGET_NAME,
         FARM_MEMBER,
         LOAD_BALANCE_INFO,
+        REMOTE_APP,
         REDIRECTED_TO,
         REDIRECTED_TO_DECLARED,
         DOOR,
@@ -1609,7 +1617,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 225);
+        assert_eq!(names.len(), 226);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

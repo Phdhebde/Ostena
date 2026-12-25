@@ -110,6 +110,33 @@ pub fn redirection(data: &[u8]) {
     }
 }
 
+/// `RemoteApp` (ADR-0048): what the target sends on `rail` and its window
+/// orders, in records of one byte (channel message, fast-path frame, bare
+/// orders) and a length on two bytes (little-endian).
+pub fn remote_app(data: &[u8]) {
+    let app = crate::remote_app::RemoteApp {
+        program: "||app".into(),
+        arguments: None,
+    };
+    let mut client = crate::remote_app::RemoteAppClient::new(app, 1280, 720);
+    let mut rest = data;
+    let mut out = Vec::new();
+    while let Some(([kind, a, b], tail)) = rest.split_first_chunk::<3>() {
+        let end = usize::from(u16::from_le_bytes([*a, *b])).min(tail.len());
+        let (record, next) = tail.split_at(end);
+        rest = next;
+        let read = match kind % 3 {
+            0 => client.message(record, &mut out),
+            1 => client.frame(record, &mut out),
+            _ => client.orders(record, &mut out),
+        };
+        if read.is_err() {
+            return;
+        }
+        out.clear();
+    }
+}
+
 /// The session demultiplexer: fast-path and slow-path frames, I/O channel
 /// (error information, deactivation, redirection), message channel
 /// (Auto-Detect), bitmap updates of the tile fallback. The first two bytes

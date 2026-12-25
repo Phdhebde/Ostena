@@ -1282,6 +1282,7 @@ mod tests {
                 height: 720,
                 farm: None,
                 laps: false,
+                remote_app: None,
             };
             let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
             read.validate().unwrap();
@@ -1303,6 +1304,7 @@ mod tests {
             height: 8192,
             farm: None,
             laps: false,
+            remote_app: None,
         };
         let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
         read.validate().unwrap();

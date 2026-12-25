@@ -100,6 +100,7 @@ fn connect_params(server: &str, trust: TargetTrust, auth: Authentication) -> Con
         graphics: false,
         clipboard: false,
         drives: true,
+        remote_app: None,
     }
 }
 

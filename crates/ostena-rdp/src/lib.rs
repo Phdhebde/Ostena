@@ -28,6 +28,7 @@ pub mod profile;
 pub mod rdpdr;
 pub mod recording;
 pub mod redirect;
+pub mod remote_app;
 pub mod server;
 pub mod session;
 pub mod smb;

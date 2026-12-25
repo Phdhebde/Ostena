@@ -809,6 +809,37 @@ pub struct RdpTargetParams {
     /// session (`RDP-E017`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub laps: bool,
+    /// The application the agent opens instead of the desktop (ADR-0048):
+    /// absent for a desktop, and an agent older than it refuses the session
+    /// (`RDP-E017`), never opening the desktop instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_app: Option<RdpRemoteAppParams>,
+}
+
+/// The application of an RDP target (ADR-0048).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpRemoteAppParams {
+    /// `||alias` of a published application, or a path on the target.
+    pub program: String,
+    /// Its arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+}
+
+impl RdpRemoteAppParams {
+    /// Whether the driver of the agent accepts it: 1 to 260 UTF-16 units for
+    /// the program, 1 to 2048 for the arguments, not blank, no control
+    /// character.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let fits = |text: &str, max: usize| {
+            !text.trim().is_empty()
+                && text.encode_utf16().count() <= max
+                && !text.chars().any(char::is_control)
+        };
+        fits(&self.program, 260) && self.arguments.as_deref().is_none_or(|a| fits(a, 2048))
+    }
 }
 
 /// Most hosts in a farm (ADR-0042): with their names and fingerprints,

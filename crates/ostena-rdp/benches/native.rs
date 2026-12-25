@@ -119,6 +119,7 @@ fn params(name: &str, fingerprint: [u8; 32], user: &str, password: &str) -> Conn
         graphics: true,
         clipboard: false,
         drives: false,
+        remote_app: None,
     }
 }
 
