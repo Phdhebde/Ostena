@@ -3,7 +3,7 @@
 - **Statut** : Proposé ; sections 1 (LAPS, ligne 15a), 2 (RD Gateway en amont, ligne 15b) et 3 (Entra ID, ligne 15c) mises en œuvre
 - **Date** : 2026-12-25
 - **Portée** : jalon M5, ligne 15 de [plan-m5.md](../plan-m5.md)
-- **Complète** : [ADR-0019](0019-driver-rdp-et-passthrough-navigateur.md) (driver RDP), [ADR-0026](0026-fermeture-des-sessions-windows.md) (fermeture des sessions Windows), [ADR-0038](0038-coffre-fort.md) section 10 (source du secret)
+- **Complète** : [ADR-0019](0019-driver-rdp-et-passthrough-navigateur.md) (driver RDP), [ADR-0026](0026-fermeture-des-sessions-windows-des-cibles.md) (fermeture des sessions Windows), [ADR-0038](0038-coffre-fort.md) section 10 (source du secret)
 
 ## Contexte
 
@@ -55,7 +55,7 @@ ostena core account source administrateur laps --resource srv-01
 - l'historique des mots de passe et le mot de passe DSRM des contrôleurs de domaine, qui servent à la reprise après sinistre ;
 - forcer un changement après la session : il demande un droit d'écriture dans l'annuaire. La stratégie LAPS sait déjà le faire elle-même après usage (*post-authentication actions*).
 
-**Limite en production.** Un compte local n'a pas de Kerberos : il s'authentifie en NTLM, admis en Restricted Admin (`[rdp] ntlm_fallback`). Mais l'agent ferme aussi la session Windows par un canal de gestion où NTLM est refusé en production ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 7). **Une session par un compte LAPS y est donc refusée par défaut (`RDP-E022`)**, comme pour tout compte local. Elle s'ouvre quand la ressource est déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 8).
+**Limite en production.** Un compte local n'a pas de Kerberos : il s'authentifie en NTLM, admis en Restricted Admin (`[rdp] ntlm_fallback`). Mais l'agent ferme aussi la session Windows par un canal de gestion où NTLM est refusé en production ([ADR-0026](0026-fermeture-des-sessions-windows-des-cibles.md), section 7). **Une session par un compte LAPS y est donc refusée par défaut (`RDP-E022`)**, comme pour tout compte local. Elle s'ouvre quand la ressource est déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 8).
 
 ### 2. Passer par la RD Gateway du client
 
@@ -88,7 +88,7 @@ Certains serveurs ne se joignent que par la **RD Gateway** que le client a déj�
 - la réauthentification en cours de session : l'agent ne l'annonce pas, et une passerelle qui la demande quand même coupe la session ;
 - Windows Server 2012 R2, sans transport WebSocket et hors support.
 
-**Limite en production.** L'agent ferme les sessions Windows par le port 445 de la cible ([ADR-0026](0026-fermeture-des-sessions-windows.md)), que la RD Gateway ne transporte pas. Une cible derrière une passerelle n'est donc admise en production que si le port 445 lui est ouvert depuis l'agent. Sinon elle est refusée, sauf si la ressource est déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 8).
+**Limite en production.** L'agent ferme les sessions Windows par le port 445 de la cible ([ADR-0026](0026-fermeture-des-sessions-windows-des-cibles.md)), que la RD Gateway ne transporte pas. Une cible derrière une passerelle n'est donc admise en production que si le port 445 lui est ouvert depuis l'agent. Sinon elle est refusée, sauf si la ressource est déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 8).
 
 **Audit et journaux.** L'agent écrit `rdp.upstream_gateway_joined` (passerelle, compte, cible, ce qui est interdit), `rdp.upstream_gateway_lost` et `rdp.upstream_gateway_failed`. L'audit du core ne porte pas la passerelle, qu'il ne connaît pas.
 
@@ -118,7 +118,7 @@ agent   -> poste      TLS épinglé, puis l'assertion signée (jeton, nonces, cl
 | Clé | RSA-2048, `RS256`, une par session, en mémoire, effacée après (écart accepté de l'[ADR-0009](0009-choix-cryptographiques.md)) |
 | Poste | certificat épinglé ou vérifié par la PKI, comme ailleurs, **avant** l'envoi de l'assertion. Aucun repli vers NLA ni TLS seul |
 | Nom | le nom DNS de la ressource, qui doit être celui du poste dans Entra ID. Une adresse IP est refusée |
-| Fermeture des sessions | l'agent ne peut pas les fermer sans mot de passe : la ressource doit être déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 8), sinon elle est refusée |
+| Fermeture des sessions | l'agent ne peut pas les fermer sans mot de passe : la ressource doit être déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows-des-cibles.md), section 8), sinon elle est refusée |
 | Réseau | l'agent joint `login.microsoftonline.com` (ou le nuage national configuré) en HTTPS : TLS 1.3, autorités données par `ca_bundle`, TLS 1.2 en option (`CFG-P021`). Aucune redirection suivie |
 | Clients natifs | refusés (`ACC-E015`) : la connexion chez Microsoft se joue dans le portail |
 | Délai | trois minutes pour se connecter chez Microsoft, puis le délai habituel |
