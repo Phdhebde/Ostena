@@ -43,8 +43,8 @@ Le critère de sortie de M5 est une coupure en moins de 1 s.
 | --- | --- |
 | SSH natif | sortie d'erreur du canal de session, comme l'avertissement de l'ADR-0031 |
 | Terminal du portail | bandeau du portail ; dans le terminal si le navigateur parle une version plus ancienne du framing |
-| RDP et VNC du portail | bandeau du portail |
-| RDP et VNC natifs, application web | aucun affichage possible : refus `SUP-E002`, rien n'est envoyé |
+| RDP, VNC et navigateur isolé (ADR-0013) du portail | bandeau du portail |
+| RDP et VNC natifs, application web du proxy | aucun affichage possible : refus `SUP-E002`, rien n'est envoyé |
 
 - Le bandeau vient d'une trame `Notice` (0x51, version 4 du framing, vers le navigateur, UTF-8, 1 Kio au plus). Le portail l'affiche comme du texte, précédé de « Message d'un superviseur ».
 - Le texte est écrit dans la chaîne **avant** d'être envoyé (événement accordant) : sans trace, pas de message.
@@ -81,9 +81,9 @@ Le superviseur regarde une session en cours ; il ne peut pas y agir. **La person
 
 | Session | Ce que voit la personne |
 | --- | --- |
-| Terminal, RDP et VNC du portail | « Observée en direct » dans le bandeau de la session, sans pouvoir le masquer ; trame `ObserverPresence` (0x50, toutes les versions du framing) |
+| Terminal, RDP, VNC et navigateur isolé du portail | « Observée en direct » dans le bandeau de la session, sans pouvoir le masquer ; trame `ObserverPresence` (0x50, toutes les versions du framing) |
 | SSH natif | une ligne au début et à la fin de l'observation, sur la sortie d'erreur du canal |
-| RDP et VNC natifs, application web | aucun affichage possible : **l'observation est refusée** (`SUP-E002`) |
+| RDP et VNC natifs, application web du proxy | aucun affichage possible : **l'observation est refusée** (`SUP-E002`) |
 
 Observer à l'insu de la personne n'est pas offert, même en option : ce serait une surveillance cachée, que l'information préalable des personnes ([information-des-personnes.md](../conformite/information-des-personnes.md)) exclut. Le nom du superviseur n'est pas montré, comme pour un message. Il est dans la chaîne d'audit.
 
@@ -123,9 +123,9 @@ ostena core supervision list
 
 | Accès | Sous l'exigence |
 | --- | --- |
-| Terminal, RDP et VNC du portail | ouverts, saisies retenues sans superviseur |
+| Terminal, RDP, VNC et navigateur isolé du portail | ouverts, saisies retenues sans superviseur |
 | Clients natifs SSH, RDP et VNC, fichier `.rdp` | refusés, `ACC-E012` |
-| Application web | refusée, `ACC-E012` |
+| Application web du proxy | refusée, `ACC-E012` |
 | Mot de passe du coffre affiché (ADR-0038) | refusé, `CKO-E023` |
 | Accès d'urgence (ADR-0039) | **exempté** : une urgence ne peut pas attendre un superviseur ; elle a sa propre relecture |
 

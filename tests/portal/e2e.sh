@@ -289,12 +289,12 @@ for project in chromium firefox; do
   # its reviewer; 31 to 33: password of the vault asked for, its approver,
   # the administrator who follows the vault; 34 and 35: session supervised
   # and its supervisor; 36 and 37: desktop watched and its supervisor;
-  # 38 and 39: session that needs a supervisor, and who watches it; 40:
-  # web application in the isolated browser
+  # 38 and 39: session that needs a supervisor, and who watches it; 40 and 41:
+  # web application in the isolated browser, and its supervisor
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 40); do
+  for slot in $(seq 1 41); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -332,6 +332,7 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-35" supervisor > /dev/null
   core user role-grant "e2e-$project-37" supervisor > /dev/null
   core user role-grant "e2e-$project-39" supervisor > /dev/null
+  core user role-grant "e2e-$project-41" supervisor > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done

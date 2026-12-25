@@ -1252,8 +1252,13 @@ const fn servable(protocol: AccessProtocol, channel: AccessChannel) -> Rights {
 
 /// Whether a session can stay shut until a supervisor watches it: one that
 /// can be watched, whose user is told (ADR-0045, section 5).
-fn can_wait(protocol: AccessProtocol, channel: AccessChannel) -> bool {
-    channel == AccessChannel::Web && protocol != AccessProtocol::Web
+fn can_wait(protocol: AccessProtocol, channel: AccessChannel, target: &Target) -> bool {
+    channel == AccessChannel::Web && (protocol != AccessProtocol::Web || is_isolated(target))
+}
+
+/// Whether `target` is a web application of the isolated browser (ADR-0013).
+fn is_isolated(target: &Target) -> bool {
+    matches!(target, Target::Web(w) if w.mode == WebMode::Isolated)
 }
 
 /// `event`, which says so when `rights` ask for a supervisor.
@@ -1467,7 +1472,7 @@ async fn issue_web<P: Into<Picked>>(
         now,
     )
     .await?;
-    let allowed = if can_wait(request.protocol, request.channel) {
+    let allowed = if can_wait(request.protocol, request.channel, &allowed.target) {
         allowed
     } else {
         allowed.unsupervised(request.channel.as_str())?
@@ -2189,6 +2194,7 @@ pub async fn open_session(
             remote_app: Some(app),
             ..
         } => event.text(field::REMOTE_APP, truncate(&app.program)),
+        target if is_isolated(target) => event.bool(field::ISOLATED, true),
         _ => event,
     };
     // Granting, last statement before the commit.

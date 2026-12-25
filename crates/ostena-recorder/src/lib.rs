@@ -13,7 +13,9 @@
 //! - [`mkv`] and [`graphics`] — the recording of an RDP session (ADR-0023):
 //!   Matroska written live by the agent, read back strictly by the core,
 //!   the verifier and the player of the portal; with a VNC profile
-//!   (ADR-0029), the screen recorded by the agent;
+//!   (ADR-0029), the screen recorded by the agent, and a web profile
+//!   (ADR-0013), the images and the requests of an isolated browser;
+//! - [`jpeg`] — the size of the images of an isolated browser (ADR-0013);
 //! - [`h264`] — the encoder of the recorded VNC screen: lossless
 //!   macroblocks, low frame rate, no dependency;
 //! - [`search`] — what a recording lets one search for (ADR-0046).
@@ -29,6 +31,7 @@ mod error;
 pub mod event;
 pub mod graphics;
 pub mod h264;
+pub mod jpeg;
 pub mod mkv;
 #[cfg(feature = "seal")]
 pub mod resume;

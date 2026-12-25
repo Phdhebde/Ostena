@@ -4,7 +4,8 @@
 // requests are read here); the page of the portal receives images only.
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
-import { axe, clean, cutAndBack, cuttable, enter, home, login, quit, sessionStatus, tile, userFor, watch } from "./common";
+import type { Locator } from "@playwright/test";
+import { axe, clean, cutAndBack, cuttable, enter, home, login, origin, quit, sessionStatus, tile, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_ISOLATED_RESOURCE ?? "";
 const asked = () => readFileSync(process.env.OSTENA_E2E_CONSOLE_LOG ?? "", "utf8").split("\n");
@@ -14,9 +15,9 @@ test.beforeEach(async ({ context, page }) => {
   await cuttable(context);
 });
 
-test("catalogue : une application s'ouvre dans le navigateur isolé", async ({ context, page }, info) => {
+test("catalogue : une application s'ouvre dans le navigateur isolé", async ({ browser, context, page }, info) => {
   test.skip(resource === "", "pas de navigateur isolé");
-  test.setTimeout(60_000);
+  test.setTimeout(180_000);
   const user = userFor(info, 40);
   await page.goto("/");
   await login(page, user);
@@ -35,13 +36,14 @@ test("catalogue : une application s'ouvre dans le navigateur isolé", async ({ c
   // The application takes the room of the page: one pixel for one.
   const canvas = page.locator(".desktop-screen canvas");
   await expect(canvas).toHaveAttribute("data-width", /^[1-9][0-9]*$/);
-  /** The colour at a point of the application. */
-  const colour = (x: number, y: number) =>
-    canvas.evaluate((c: HTMLCanvasElement, [x, y]) => Array.from(c.getContext("2d")?.getImageData(x, y, 1, 1).data ?? []), [x, y] as const);
-  const blue = async () => {
-    const [r = 0, g = 0, b = 0] = await colour(20, 180);
+  /** Whether the coloured part of the application is drawn there. */
+  const blueOn = async (canvas: Locator) => {
+    const [r = 0, g = 0, b = 0] = await canvas.evaluate((c: HTMLCanvasElement) =>
+      Array.from(c.getContext("2d")?.getImageData(20, 180, 1, 1).data ?? []),
+    );
     return b > 200 && r < 60 && g < 60;
   };
+  const blue = () => blueOn(canvas);
   await expect.poll(blue, { timeout: 15_000 }).toBe(true);
   await axe(page, [".desktop-screen"]);
 
@@ -74,8 +76,61 @@ test("catalogue : une application s'ouvre dans le navigateur isolé", async ({ c
   await expect.poll(async () => Number(await canvas.getAttribute("data-width"))).toBeLessThan(width);
   await expect.poll(blue).toBe(true);
 
+  // A supervisor sees the application as the person does, who is told
+  // (ADR-0045).
+  const other = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: "fr-FR" });
+  const second = await other.newPage();
+  await watch(other, second);
+  await second.goto("/");
+  await login(second, userFor(info, 41));
+  await second.getByRole("link", { name: "En cours", exact: true }).click();
+  const line = second.locator("main li").filter({ hasText: user.name });
+  await line.getByRole("button", { name: `Observer la session de ${user.name} sur ${resource}` }).click();
+  const why = second.getByRole("dialog", { name: `Observer la session de ${user.name} sur ${resource} ?` });
+  await why.getByLabel("Raison, pour le journal d'audit seulement").fill("Contrôle du soir");
+  await why.getByRole("button", { name: "Observer", exact: true }).click();
+  const view = second.getByRole("dialog", { name: `Observation de la session de ${user.name}` });
+  await expect(view.locator('[data-state="live"]')).toBeVisible();
+  const recorded = `Écran enregistré de operateur@${resource}`;
+  await expect.poll(() => blueOn(view.getByLabel(recorded))).toBe(true);
+  await expect(page.locator(".pill .observed")).toHaveText("Observée en direct");
+  await axe(second, [".replay-screen"]);
+
   await quit(page, resource);
   await expect(home(page)).toBeVisible();
+  await expect(view.locator('[data-state="over"]')).toContainText("La session est terminée.", { timeout: 15_000 });
+  await clean(second);
+  await other.close();
+
+  // Replayed from the history, with its requests.
+  await page.getByRole("link", { name: "Historique", exact: true }).click();
+  const replay = page.getByRole("button", { name: `Revoir ${resource}, operateur@${resource}` }).first();
+  await expect(async () => {
+    await page.getByRole("button", { name: "Actualiser" }).click();
+    await expect(replay).toBeVisible({ timeout: 1_000 });
+  }).toPass({ timeout: 20_000 });
+  await replay.click();
+  const screen = page.getByLabel(recorded);
+  await expect.poll(() => blueOn(screen)).toBe(true);
+  await page.getByLabel("Vitesse").selectOption("8");
+  await expect(page.getByText("Fin de l'enregistrement.")).toBeVisible({ timeout: 30_000 });
+  await page.getByText(/requête\(s\) jusqu'ici/).click();
+  await expect(page.locator(".transcript-markers")).toContainText(`/open/typed/${word}2`);
+  await axe(page, [".replay-screen"]);
+  await page.getByRole("button", { name: "Revenir à la liste" }).click();
+
+  // A request is found by its text (ADR-0046); the replay opens there.
+  await page.getByRole("link", { name: "Chercher dans le contenu" }).click();
+  await page.getByLabel("Ce qui s'est affiché").fill("open clicked");
+  const moment = page.locator("li.line").filter({ hasText: "/open/clicked" }).first();
+  await expect(async () => {
+    await page.getByRole("button", { name: "Chercher", exact: true }).click();
+    await expect(moment).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+  await moment.getByRole("button", { name: `Revoir ${resource}, operateur@${resource}` }).click();
+  await expect.poll(() => blueOn(screen)).toBe(true);
+  await page.getByRole("button", { name: "Revenir à la liste" }).click();
+  await expect(moment).toBeVisible();
   expect(context.pages()).toHaveLength(1);
   await clean(page, [/WebSocket connection to .*absent/, /wss:.*absent/]);
 });

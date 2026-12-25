@@ -9,7 +9,9 @@
 // the file, ADR-0023, § 3); forward, it draws without waiting.
 //
 // A VNC recording (ADR-0029, section 10) has pictures of the screen only
-// (kind 3), decoded by WebCodecs (ScreenViewer).
+// (kind 3), decoded by WebCodecs (ScreenViewer). That of an isolated
+// browser (ADR-0013) has whole images (kind 4), decoded by the browser out
+// of the page, and the journal line of each request (kind 5).
 //
 // The recording comes window after window (plan M3, PR 14b): the reader
 // says when it has read every byte fed (`starving`), the player then asks
@@ -18,6 +20,7 @@
 // recording.
 
 import type { Feed } from "../cast-player.ts";
+import { Pictures } from "../vnc/pictures";
 import { ScreenViewer } from "../vnc/screen";
 import { Ticker } from "./ticker";
 import { RdpViewer } from "./viewer";
@@ -55,6 +58,10 @@ export interface FreeableSurfaces extends EgfxSurfaces {
 const KIND_EGFX = 1;
 const KIND_BITMAP = 2;
 const KIND_SCREEN = 3;
+const KIND_IMAGE = 4;
+const KIND_REQUEST = 5;
+/** The size of an image, before it. */
+const SIZE_BYTES = 4;
 /** Longest run of drawing in one animation frame, ms: the page stays
  *  responsive while the player catches up. */
 const SLICE_MS = 12;
@@ -93,6 +100,10 @@ export class Player {
   private viewer: RdpViewer;
   /** The pictures of a VNC recording, from its first one. */
   private screens: ScreenViewer | null = null;
+  /** The images of an isolated browser, from its first one. */
+  private pictures: Pictures<ImageBitmap> | null = null;
+  /** Where to go without waiting, ms. */
+  private goal = 0;
   /** The message read and not yet drawn: its time and kind. */
   private ahead: { time: number; kind: number } | null = null;
   /** Position in the recording, ms. */
@@ -112,6 +123,8 @@ export class Player {
   /** Called with the position at each animation frame, and at the end. */
   onProgress: (position: number) => void = () => {};
   onEnd: (ending: Ending) => void = () => {};
+  /** Called with the journal line of each request, at its time. */
+  onRequest: (line: Uint8Array, time: number) => void = () => {};
 
   private constructor(
     private readonly canvas: HTMLCanvasElement,
@@ -183,6 +196,11 @@ export class Player {
     this.ticker.start();
   }
 
+  /** Goes forward to `position` ms, drawing without waiting. */
+  skipTo(position: number): void {
+    this.goal = position;
+  }
+
   pause(): void {
     this.ticker.stop();
   }
@@ -216,19 +234,25 @@ export class Player {
     [this.source, this.screen, this.surfaces, this.viewer] = this.start(first);
     this.ahead = null;
     this.position = 0;
+    this.goal = 0;
     this.ended = null;
     this.onProgress(0);
   }
 
   /** One animation frame of drawing; whether to go on. */
   private tick(): boolean {
-    const target = this.live ? Infinity : (performance.now() - this.origin) * this.speed;
+    const target = this.live ? Infinity : Math.max(this.goal, (performance.now() - this.origin) * this.speed);
     const caughtUp = this.drawUntil(target, performance.now() + SLICE_MS);
     if (this.fetching) {
       // Waiting for the next window: the clock waits as well.
       this.origin = performance.now() - this.position / this.speed;
     } else if (caughtUp && !this.live) {
       this.position = target;
+      if (target === this.goal) {
+        // Reached: the clock goes on from there.
+        this.origin = performance.now() - target / this.speed;
+        this.goal = 0;
+      }
     }
     this.onProgress(this.position);
     return this.ended === null;
@@ -305,6 +329,11 @@ export class Player {
         } else if (this.ahead.kind === KIND_SCREEN) {
           this.screens ??= new ScreenViewer(this.canvas);
           this.screens.picture(data);
+        } else if (this.ahead.kind === KIND_IMAGE) {
+          this.pictures ??= this.openPictures();
+          this.pictures.show(data.subarray(SIZE_BYTES));
+        } else if (this.ahead.kind === KIND_REQUEST) {
+          this.onRequest(data, this.ahead.time);
         }
       } catch {
         // A message the viewer cannot draw: the recording goes on, as the
@@ -313,6 +342,24 @@ export class Player {
       this.position = this.ahead.time;
       this.ahead = null;
     }
+  }
+
+  private openPictures(): Pictures<ImageBitmap> {
+    const { canvas } = this;
+    return new Pictures(
+      (data) => createImageBitmap(new Blob([data as BlobPart], { type: "image/jpeg" })),
+      (picture) => {
+        if (canvas.width !== picture.width || canvas.height !== picture.height) {
+          canvas.width = picture.width;
+          canvas.height = picture.height;
+        }
+        canvas.getContext("2d")?.drawImage(picture, 0, 0);
+      },
+      () => {
+        // An image that cannot be read: the recording goes on with the next.
+        this.pictures = null;
+      },
+    );
   }
 
   private finish(): void {
@@ -330,6 +377,8 @@ export class Player {
   private release(): void {
     this.screens?.close();
     this.screens = null;
+    this.pictures?.stop();
+    this.pictures = null;
     this.viewer.close();
     this.screen.free();
     this.surfaces.free();

@@ -81,6 +81,7 @@ pub async fn live(
         r#"SELECT s.id::text AS "id!", u.name AS "user!", r.name AS resource, r.display_name,
                   g.account, g.protocol, g.channel, s.opened_at, s.deadline_at,
                   s.cut_at IS NOT NULL AS "cut!", g.rights,
+                  (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!",
                   EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
                             AND ar.emergency_id IS NOT NULL) AS "emergency!"
            FROM access_session s
@@ -120,7 +121,8 @@ pub async fn live(
                 opened_at: u64::try_from(r.opened_at).unwrap_or(0),
                 ends_at: r.deadline_at.and_then(|d| u64::try_from(d).ok()),
                 emergency: r.emergency,
-                messages: shows_messages(protocol, channel),
+                isolated: r.isolated,
+                messages: shows_messages(protocol, channel, r.isolated),
                 cut: r.cut,
                 supervised: supervised(r.rights),
                 waiting: false,
@@ -180,7 +182,8 @@ async fn watched(
 ) -> Result<Option<Watched>, CoreError> {
     let row = sqlx::query!(
         r#"SELECT s.agent_id::text AS "agent!", l.user_id::text AS "user!",
-                  g.protocol, g.channel, g.rights, s.cut_at IS NOT NULL AS "cut!"
+                  g.protocol, g.channel, g.rights, s.cut_at IS NOT NULL AS "cut!",
+                  (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
            FROM access_session s
            JOIN access_grant g ON g.jti = s.jti
            JOIN login_session l ON l.id = g.login_session_id
@@ -197,7 +200,7 @@ async fn watched(
             session: id,
             agent: uuid(&r.agent)?,
             user: uuid(&r.user)?,
-            messages: shows_messages(protocol, channel),
+            messages: shows_messages(protocol, channel, r.isolated),
             cut: r.cut,
             supervised: supervised(r.rights),
         })

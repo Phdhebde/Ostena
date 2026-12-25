@@ -84,7 +84,7 @@ use ostena_crypto::CryptoError;
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::recording::{Content as Contents, DataKey, EncryptWriter, MasterKey, OpenError};
 use ostena_platform::worm::{self, Protection};
-use ostena_recorder::graphics::{self, Content, GraphicsReader};
+use ostena_recorder::graphics::{self, Content, GraphicsReader, Profile};
 use ostena_recorder::web;
 use ostena_recorder::{
     CastState, CastWriter, Decoder, EndReason, Frame, Limits, NoteKind, RecorderError, Sealed,
@@ -151,15 +151,22 @@ pub enum Format {
     /// Web application: the `web-jsonl-v1` journal, written by the agent
     /// (ADR-0030).
     WebJsonl,
+    /// Web application in an isolated browser: Matroska, its images and the
+    /// lines of the same journal, written by the agent (ADR-0013).
+    MkvWeb,
 }
 
 impl Format {
+    /// Every format.
+    pub const ALL: [Self; 4] = [Self::Asciicast, Self::Mkv, Self::WebJsonl, Self::MkvWeb];
+
     /// Its name, in the row and in the seal.
     pub const fn name(self) -> &'static str {
         match self {
             Self::Asciicast => "asciicast",
             Self::Mkv => "mkv",
             Self::WebJsonl => "web-jsonl",
+            Self::MkvWeb => "mkv-web",
         }
     }
 
@@ -167,7 +174,7 @@ impl Format {
     pub const fn extension(self) -> &'static str {
         match self {
             Self::Asciicast => "cast",
-            Self::Mkv => "mkv",
+            Self::Mkv | Self::MkvWeb => "mkv",
             Self::WebJsonl => "jsonl",
         }
     }
@@ -176,16 +183,14 @@ impl Format {
     pub const fn content(self) -> Contents {
         match self {
             Self::Asciicast => Contents::Asciicast,
-            Self::Mkv => Contents::Matroska,
+            Self::Mkv | Self::MkvWeb => Contents::Matroska,
             Self::WebJsonl => Contents::WebJsonl,
         }
     }
 
     /// The format of a name.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Asciicast, Self::Mkv, Self::WebJsonl]
-            .into_iter()
-            .find(|f| f.name() == name)
+        Self::ALL.into_iter().find(|f| f.name() == name)
     }
 }
 
@@ -1222,7 +1227,8 @@ async fn new_key(at: &Context<'_>) -> Result<Option<(DataKey, Vec<u8>)>, String>
 
 /// Registers the transcript of `session` for `agent`: an open SSH, RDP,
 /// VNC or web session of this agent, not yet recorded; its format follows the
-/// protocol. The grace of the agent is kept, for the core that may have to
+/// protocol, and for a web application where it opened: the isolated browser
+/// has no origin of its own, hence no token. The grace of the agent is kept, for the core that may have to
 /// go on with it. `None`: not recordable.
 async fn register(
     pool: &PgPool,
@@ -1235,7 +1241,9 @@ async fn register(
         "INSERT INTO session_transcript (session_id, agent_id, started_at, format, grace_secs)
          SELECT s.id, s.agent_id, $3,
                 CASE g.protocol WHEN 'ssh' THEN 'asciicast'
-                                WHEN 'web' THEN 'web-jsonl' ELSE 'mkv' END, $4
+                                WHEN 'web' THEN CASE WHEN g.web_token IS NULL
+                                                     THEN 'mkv-web' ELSE 'web-jsonl' END
+                                ELSE 'mkv' END, $4
          FROM access_session s JOIN access_grant g ON g.jti = s.jti
          WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid
            AND s.closed_at IS NULL AND g.protocol IN ('ssh', 'rdp', 'vnc', 'web')
@@ -1355,7 +1363,7 @@ fn write_file(
             Some(state) => CastWriter::resume(out, session.to_bytes(), state),
             None => CastWriter::new(out, session.to_bytes()),
         }),
-        Format::Mkv | Format::WebJsonl => FileWriter::Raw {
+        Format::Mkv | Format::WebJsonl | Format::MkvWeb => FileWriter::Raw {
             out,
             hasher: ostena_crypto::sha256::Hasher::new(),
             messages: before.messages,
@@ -1677,7 +1685,8 @@ async fn remember_command(pool: &PgPool, session: Uuid, command: &Command) {
 /// The strict reader of a stream, by format.
 enum StreamReader {
     Cast(Decoder),
-    Mkv(GraphicsReader),
+    /// Whether it is that of an isolated browser.
+    Mkv(GraphicsReader, bool),
     Web(web::JournalReader),
 }
 
@@ -1690,7 +1699,10 @@ impl StreamReader {
     fn new(format: Format, store: &Transcripts, session: Uuid) -> Self {
         match format {
             Format::Asciicast => Self::Cast(Decoder::new(store.limits)),
-            Format::Mkv => Self::Mkv(GraphicsReader::new(store.graphics_limits)),
+            Format::Mkv | Format::MkvWeb => Self::Mkv(
+                GraphicsReader::new(store.graphics_limits),
+                format == Format::MkvWeb,
+            ),
             Format::WebJsonl => Self::Web(web::JournalReader::new(
                 store.web_limits,
                 &session.to_string(),
@@ -1701,7 +1713,7 @@ impl StreamReader {
     fn feed(&mut self, bytes: &[u8]) {
         match self {
             Self::Cast(d) => d.feed(bytes),
-            Self::Mkv(r) => r.feed(bytes),
+            Self::Mkv(r, _) => r.feed(bytes),
             Self::Web(r) => r.feed(bytes),
         }
     }
@@ -1709,7 +1721,7 @@ impl StreamReader {
     fn pending(&self) -> usize {
         match self {
             Self::Cast(d) => d.pending(),
-            Self::Mkv(r) => r.pending(),
+            Self::Mkv(r, _) => r.pending(),
             Self::Web(r) => r.pending(),
         }
     }
@@ -1717,7 +1729,7 @@ impl StreamReader {
     fn finish(&self) -> Result<(), RecorderError> {
         match self {
             Self::Cast(d) => d.finish(),
-            Self::Mkv(r) => r.finish(),
+            Self::Mkv(r, _) => r.finish(),
             Self::Web(r) => r.finish(),
         }
     }
@@ -1729,13 +1741,22 @@ impl StreamReader {
             Self::Cast(_) => Err(RecorderError::Malformed(
                 "enregistrement dans un transcript",
             )),
-            Self::Mkv(r) => Ok(r.next_unit()?.map(|unit| {
-                if let Content::End { reason, .. } = unit.content {
-                    out.reason = Some(reason);
+            Self::Mkv(r, web) => {
+                let Some(unit) = r.next_unit()? else {
+                    return Ok(None);
+                };
+                match &unit.content {
+                    Content::Header(h) if (h.profile == Profile::Web) != *web => {
+                        return Err(RecorderError::Malformed(
+                            "enregistrement d'une autre sorte de session",
+                        ));
+                    }
+                    Content::End { reason, .. } => out.reason = Some(*reason),
+                    _ => {}
                 }
                 let message = matches!(unit.content, Content::Message { .. });
-                Item::Unit(unit.raw, message)
-            })),
+                Ok(Some(Item::Unit(unit.raw, message)))
+            }
             Self::Web(r) => Ok(r.next_line()?.map(|line| {
                 if let Some(end) = line.event.end {
                     out.reason = Some(end);
@@ -1750,7 +1771,7 @@ impl StreamReader {
     fn output_bytes(&self) -> u64 {
         match self {
             Self::Cast(d) => d.output_bytes(),
-            Self::Mkv(r) => r.counts().video_bytes,
+            Self::Mkv(r, _) => r.counts().video_bytes,
             Self::Web(r) => r.bytes_out(),
         }
     }

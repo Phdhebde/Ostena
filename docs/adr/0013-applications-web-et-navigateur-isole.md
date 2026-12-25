@@ -5,6 +5,7 @@
 - **Révision** : 2026-12-07, ADR-0030 : le navigateur isolé n'est plus le seul mode. Il devient le **mode 3**, réservé aux consoles non fiables et prévu pour la v1 ; le jalon M3 livre le **mode 1**, un proxy isolé (origine dédiée par session, cookies gardés par le bastion, en-têtes imposés, origines autorisées par application), décrit par l'ADR-0030, qui répond à l'objection ci-dessous. Le reste de cet ADR décrit le mode 3 et reste sa référence.
 - **Amendement** : 2026-12-25, résultats du prototype du bac à sable (jalon M5, ligne 9) : racine minimale, `MemoryDenyWriteExecute` conservé, politique corrigée, latence mesurée au-delà de l'objectif (fin du document)
 - **Amendement** : 2026-12-25, mise en œuvre de l'affichage et des entrées (jalon M5, ligne 13a) : configuration en deux fichiers, unité éprouvée, événements réels, limites (fin du document)
+- **Amendement** : 2026-12-25, enregistrement de l'écran avec les requêtes, observation en direct, recherche (jalon M5, ligne 13b) (fin du document)
 
 ## Contexte
 
@@ -277,5 +278,30 @@ Même machine que le prototype, page de 800 × 600 avec un champ, 200 frappes, d
 - **Une empreinte vaut pour toutes les origines de l'application**, pas pour la sienne seule : l'option de Chromium n'est pas par nom.
 - **La lecture seule** refuse aussi les WebSocket, les *workers* et les cadres d'une autre origine : certaines consoles ne s'affichent pas.
 - **Les échanges WebSocket** ne sont pas journalisés un par un, seulement leur ouverture.
-- **Pas de surveillance en direct** (ADR-0045) : une session qui l'exige est refusée.
-- Presse-papiers, fichiers et enregistrement de l'écran : ligne 13b.
+- Enregistrement de l'écran et surveillance en direct : amendement suivant. Presse-papiers et fichiers : ligne 13c.
+
+## Amendement du 2026-12-25 : enregistrement, observation, recherche (jalon M5, ligne 13b)
+
+Une session du navigateur isolé enregistre maintenant **ce que la personne a vu**, avec les requêtes, dans un seul fichier. Format : [mkv-web.md](../formats/mkv-web.md).
+
+### Décision
+
+1. **Un fichier Matroska par session**, `<session>.mkv`, `format = "mkv-web"` dans `transcript.sealed`. Il remplace le journal `web-jsonl-v1` pour ce mode : les mêmes lignes y sont, à leur instant, entre les images. Un seul flux, un seul sceau, une seule conservation. L'application servie par le proxy garde son journal.
+2. **Le JPEG tel que Chromium l'a fait.** L'agent en vérifie la taille dans l'en-tête, sans jamais le décoder ni le réencoder : une page hostile ne lui fait lire aucune image. L'H.264 aurait demandé un décodeur JPEG dans l'agent, donc une dépendance et une surface de plus.
+3. **Une image toutes les 500 ms au plus, 128 Kio/s en moyenne au plus** : la session la plus longue (8 h 10) tient dans la limite de 4 Gio d'un enregistrement. Une image qui vient trop tôt attend ; la dernière est toujours gardée. Ce qui reste à l'écran est donc enregistré, un affichage plus court que 500 ms peut manquer.
+4. **Pas d'enregistrement, pas de session.** Au-delà de 1 Mio que le core n'a pas pris, la session se fige : rien ne s'affiche et rien n'est transmis. Au-delà de 16 Mio, ou si le core refuse, elle est coupée (`web.recording_lost`).
+5. **Le core sait quel enregistrement il attend**, d'après l'accès : celui d'un bureau n'est pas pris pour une application, ni l'inverse.
+6. **La session s'observe** ([ADR-0045](0045-supervision-des-sessions-en-direct.md)) : elle s'affiche dans la page du portail, qui avertit la personne. Elle est donc aussi admise là où un superviseur est exigé, et reçoit ses messages. `access.session_opened` porte `isolated`.
+7. **Les requêtes se cherchent** ([ADR-0046](0046-recherche-dans-l-historique.md)), et un résultat ouvre la relecture à cet instant. Le texte des images n'est pas lu.
+8. **Ni clavier ni souris** ne sont enregistrés. Un mot de passe tapé dans un champ masqué n'apparaît pas ; dans un champ en clair, il est dans l'image.
+
+### Deux défauts trouvés en chemin
+
+- **Une page immobile gardait son ancienne taille** quand la fenêtre changeait : Chromium ne donne pas de nouvelle image à une capture en cours si rien ne bouge. L'agent arrête et relance la capture. Le curseur clignotant d'un champ le cachait ; il ne clignote plus, pour qu'une page au repos ne produise pas d'image.
+- **Le binaire livré n'ouvrait pas la sortie du bac à sable**, alors que celui des tests le faisait : avec musl, la bibliothèque standard de Rust prend `O_PATH` pour un mode d'accès et l'efface. L'appel est fait directement, et le test du paquet le couvre.
+
+### Limites
+
+- La relecture ne revient pas en arrière sans reprendre au début, comme pour RDP.
+- Un superviseur voit les images enregistrées : deux par seconde au plus.
+- Presse-papiers, envoi, téléchargement et impression : ligne 13c.

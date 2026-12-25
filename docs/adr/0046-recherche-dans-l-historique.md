@@ -37,6 +37,7 @@ L'index est une table de la base du core, avec un index GIN. Pas de moteur embar
 |---|---|
 | Terminal SSH | ce qui est affiché, séquences d'échappement retirées, la commande d'un `exec`, et les notes de transfert (noms des fichiers) |
 | Application web en mode 1 | méthode, hôte et chemin du journal `web-jsonl-v1`, qui n'a déjà ni requête ni corps |
+| Application web en navigateur isolé ([ADR-0013](0013-applications-web-et-navigateur-isole.md)) | les mêmes lignes, prises dans l'enregistrement de l'écran ; rien des images |
 | RDP | rien : l'enregistrement ne garde que des images. Le titre des fenêtres de RemoteApp, prévu ici d'abord, n'est pas enregistré ([ADR-0048](0048-remoteapp.md)) |
 | VNC | rien |
 

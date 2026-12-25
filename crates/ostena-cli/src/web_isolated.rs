@@ -11,8 +11,11 @@
 //!   through the origins of the application only, each pinned by the scope
 //!   control. Only the account of the service may use it.
 //! - The rights of the grant are applied by the agent on each request that
-//!   the browser stops at. The session is journaled as the ones of the
-//!   proxy (`web-jsonl-v1`), and fails closed as they do.
+//!   the browser stops at. What the person saw and these requests are
+//!   recorded in one file ([`ostena_webproxy::isolated::recording`]): no
+//!   request leaves before the core took its start, and the session ends
+//!   if it no longer does. This is what lets a supervisor watch it
+//!   (ADR-0045).
 //! - No secret enters this browser: an application that needs one is
 //!   refused.
 //!
@@ -39,15 +42,15 @@ use ostena_webproxy::egress::{Egress, Refused};
 use ostena_webproxy::isolated::bridge::{Bridge, Cause, Session as Page};
 use ostena_webproxy::isolated::control::Rules;
 use ostena_webproxy::isolated::link::{self, Answer, Open};
-use ostena_webproxy::journal::{self, End, Kind};
+use ostena_webproxy::isolated::recording::{Feed, Recording};
+use ostena_webproxy::journal::{self, Kind};
 use ostena_webproxy::{AppOrigin, Code, Journal, WebEvent};
 use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
-use crate::web_apps::{
-    GatewayPinning, JournalPump, StreamJournal, WebApps, end_text, ended, journal_end, sha256_hex,
-};
+use crate::vnc_recording::recorded_end;
+use crate::web_apps::{GatewayPinning, WebApps, end_text, ended, sha256_hex};
 
 /// Buffer between the tunnel stream and the bridge.
 const PIPE: usize = 256 * 1024;
@@ -225,7 +228,7 @@ impl WayOut {
 /// What the perimeter refused to a session, each destination once.
 struct Denied {
     session: String,
-    journal: Arc<StreamJournal>,
+    journal: Arc<Recording>,
     seen: Mutex<HashSet<String>>,
 }
 
@@ -376,6 +379,75 @@ async fn refused(
     ended(reason)
 }
 
+/// The pump of a recording (ADR-0016), in a task of its own.
+struct Pump(tokio::task::JoinHandle<Result<(), String>>);
+
+impl Pump {
+    /// Opens the recording stream of `session` and starts its recording.
+    async fn start(apps: &WebApps, session: Uuid) -> Result<(Arc<Recording>, Self), String> {
+        let gateway = apps.gateway.get().ok_or("pas de lien avec le core")?;
+        let channel = gateway.open_recording(session).await.map_err(|e| {
+            tracing::warn!(
+                event = "web.recording_lost",
+                session = %session,
+                code = e.code(),
+                "flux d'enregistrement refusé : {e}"
+            );
+            format!("enregistrement impossible ({})", e.code())
+        })?;
+        let (recording, feed) = Recording::start(session.to_bytes(), journal::now_ms(), SIZE);
+        let options = crate::native_grace::pump(gateway, session, apps.grace);
+        let task = tokio::spawn(Self::run(feed, channel, options));
+        Ok((Arc::new(recording), Self(task)))
+    }
+
+    async fn run(
+        feed: Feed,
+        channel: Channel,
+        options: ostena_tunnel::recording::Options,
+    ) -> Result<(), String> {
+        let (to_pump, pieces) = mpsc::channel(ostena_tunnel::recording::QUEUE);
+        let feeding = tokio::spawn(feed.forward(to_pump));
+        let result = ostena_tunnel::recording::run(pieces, channel, options).await;
+        feeding.abort();
+        result.map_err(|e| format!("{} : {e}", e.code()))
+    }
+
+    /// Resolves only if the recording is lost while the session runs.
+    async fn lost(&mut self) -> String {
+        match (&mut self.0).await {
+            Ok(Err(e)) => e,
+            Ok(Ok(())) | Err(_) => "pompe de l'enregistrement arrêtée".into(),
+        }
+    }
+
+    /// Writes the end, then waits until the core has every byte.
+    async fn finish(
+        mut self,
+        recording: &Recording,
+        (session, reason): (Uuid, EndReason),
+        lost: Option<String>,
+    ) {
+        let (images, bytes) = recording.finish(recorded_end(reason));
+        let lost = match lost {
+            Some(lost) => Some(lost),
+            None => match (&mut self.0).await {
+                Ok(Ok(())) => None,
+                Ok(Err(e)) => Some(e),
+                Err(_) => Some("pompe de l'enregistrement arrêtée".into()),
+            },
+        };
+        if let Some(e) = lost {
+            tracing::warn!(
+                event = "web.recording_lost",
+                session = %session,
+                "enregistrement du navigateur isolé incomplet : {e}"
+            );
+        }
+        tracing::info!(event = "web.recording_ended", session = %session, images, bytes);
+    }
+}
+
 impl WebApps {
     /// Runs the web session `session` in an isolated browser, displayed on
     /// `channel`.
@@ -409,37 +481,38 @@ impl WebApps {
                 return refused(session_id, bridge, copies, reason).await;
             }
         };
+        crate::web_ssh::supervise(&session, &managed);
         let bridge = bridge.with_gate(managed.gate());
-        // The journal first: no request leaves unrecorded.
-        let (journal, mut pump) =
-            match JournalPump::start(&self.gateway, session_id, self.grace).await {
-                Ok(started) => started,
-                Err(e) => {
-                    managed.finish(EndReason::Error);
-                    return refused(session_id, bridge, copies, e.reason).await;
-                }
-            };
+        // The recording first: nothing is shown nor asked unrecorded.
+        let (recording, mut pump) = match Pump::start(self, session_id).await {
+            Ok(started) => started,
+            Err(e) => {
+                managed.finish(EndReason::Error);
+                return refused(session_id, bridge, copies, e).await;
+            }
+        };
         let opened = self
-            .open_browser(isolated, &session, &params, &journal)
+            .open_browser(isolated, &session, &params, &recording)
             .await;
         let (browser, page, way_out) = match opened {
             Ok(opened) => opened,
             Err(e) => {
-                journal.close(End::Error);
                 managed.finish(EndReason::Error);
-                pump.finish(None, session_id).await;
+                pump.finish(&recording, (session_id, EndReason::Error), None)
+                    .await;
                 let reason = format!("navigateur isolé : {e}");
                 return refused(session_id, bridge, copies, reason).await;
             }
         };
         let activity = managed.activity();
         let (words, heard) = mpsc::channel(MAX_MESSAGES + 1);
-        let mut pumped = None;
+        let mut lost = None;
+        let bridge = bridge.with_recording(Arc::clone(&recording));
         let (text, reason, end) = {
             let running = bridge.with_words(heard).run(
                 browser.into_split(),
                 page,
-                journal.clone(),
+                recording.clone(),
                 move || activity.touch(),
             );
             tokio::pin!(running);
@@ -452,17 +525,16 @@ impl WebApps {
                     let end = tokio::time::timeout(CLOSE_GRACE, &mut running).await;
                     (end_text(reason), reason, end.ok())
                 }
-                () = journal.failure() => ("journal perdu", EndReason::Error, None),
-                result = &mut pump.0 => {
-                    pumped = Some(result);
-                    ("journal perdu", EndReason::Error, None)
+                () = recording.lost() => ("enregistrement perdu", EndReason::Error, None),
+                e = pump.lost() => {
+                    lost = Some(e);
+                    ("enregistrement perdu", EndReason::Error, None)
                 }
             }
         };
         drop(way_out);
-        journal.close(journal_end(reason));
         managed.finish(reason);
-        pump.finish(pumped, session_id).await;
+        pump.finish(&recording, (session_id, reason), lost).await;
         // What the page is told last leaves before the stream.
         let _ = tokio::time::timeout(CLOSE_GRACE, copies).await;
         let bytes = end.map_or(0, |end| end.bytes_to_portal);
@@ -487,7 +559,7 @@ impl WebApps {
         isolated: &Isolated,
         session: &Session,
         params: &WebTargetParams,
-        journal: &Arc<StreamJournal>,
+        recording: &Arc<Recording>,
     ) -> Result<(UnixStream, Page, WayOut), String> {
         let session_id = session.session_id;
         let claims = &session.grant.claims;
@@ -500,7 +572,7 @@ impl WebApps {
         );
         let denied = Denied {
             session: session_id.to_string(),
-            journal: Arc::clone(journal),
+            journal: Arc::clone(recording),
             seen: Mutex::default(),
         };
         // Nobody goes out before the service has answered.

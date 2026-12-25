@@ -105,7 +105,7 @@ export const en: Record<Key, string> = {
   "protocol.web": "Web",
 
   "passage.terminal": "Opening the way… What the terminal shows will be recorded, not your keystrokes.",
-  "passage.isolated": "Opening the way… The requests of the application will be logged, not the screen, the keyboard nor the mouse.",
+  "passage.isolated": "Opening the way… The screen and the requests of the application will be recorded, not the keyboard nor the mouse.",
   "passage.screen": "Opening the way… The screen will be recorded, not the keyboard nor the mouse.",
   "passage.failed": "{name} does not open",
   "passage.support": "For your support team:",
@@ -162,7 +162,7 @@ export const en: Record<Key, string> = {
   "session.heldLong": "You see the session, but nothing you type is sent while nobody watches it.",
   "terminal.open": "Session open. What the terminal shows is recorded, not your keystrokes. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
   "desktop.open": "Session open. The screen is recorded, not the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
-  "isolated.open": "Session open in an isolated browser. Its requests are logged, not the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
+  "isolated.open": "Session open in an isolated browser. Its screen and its requests are recorded, not the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
   "isolated.label": "Web application of {label}",
   "desktop.label": "Remote desktop of {label}",
 
@@ -510,6 +510,8 @@ export const en: Record<Key, string> = {
   "replay.progress": "Progress",
   "replay.screen": "Recorded screen of {target}",
   "replay.ended": "End of the recording.",
+  "replay.requests": "{count} request(s) so far",
+  "replay.moreRequests": "{count} older request(s) not shown.",
   "replay.cut": "The recording stops here: it is incomplete ({code}).",
   "transcript.command": "Command:",
   "transcript.screen": "Recorded terminal of {target}",

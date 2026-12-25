@@ -41,7 +41,8 @@ export function desktopSize(): Desktop {
   };
 }
 
-/** Whether it opens in a tab of its own, under its own origin (ADR-0030). */
+/** Whether it opens in a tab of its own, under its own origin (ADR-0030):
+ *  its session has a journal, not a screen. */
 export const inTab = (target: { protocol: string; isolated?: boolean }) =>
   target.protocol === "web" && target.isolated !== true;
 

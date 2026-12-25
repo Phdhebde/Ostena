@@ -1976,7 +1976,7 @@ fn a_web_journal_is_written_as_received_and_sealed() {
             let pool = pool.clone();
             async move {
                 sqlx::query(
-                    "UPDATE access_grant SET protocol = 'web'
+                    "UPDATE access_grant SET protocol = 'web', channel = 'web', web_token = repeat('a', 26)
                      WHERE jti = (SELECT jti FROM access_session WHERE id = $1::uuid)",
                 )
                 .bind(session.to_string())

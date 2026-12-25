@@ -241,10 +241,10 @@ pub fn search(data: &[u8]) {
     let Some((&first, file)) = data.split_first() else {
         return;
     };
-    let source = if first & 1 == 0 {
-        Source::Terminal
-    } else {
-        Source::Web
+    let source = match first & 3 {
+        0 | 2 => Source::Terminal,
+        1 => Source::Web,
+        _ => Source::WebScreen,
     };
     let read = |file: &[u8], chunk: usize| {
         let mut reader = Reader::at(source);
@@ -257,7 +257,7 @@ pub fn search(data: &[u8]) {
     };
     let whole = read(file, file.len());
     assert_eq!(
-        read(file, usize::from(first >> 1)),
+        read(file, usize::from(first >> 2)),
         whole,
         "passages independent of the chunking"
     );

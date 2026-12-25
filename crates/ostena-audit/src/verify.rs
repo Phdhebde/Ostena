@@ -295,7 +295,11 @@ impl SshSession {
             None => "cast",
             Some(Value::Text(p)) if p == "ssh" => "cast",
             Some(Value::Text(p)) if p == "rdp" => "mkv",
-            Some(Value::Text(p)) if p == "web" => "jsonl",
+            // Its images too, in an isolated browser (ADR-0013).
+            Some(Value::Text(p)) if p == "web" => match get(crate::field::ISOLATED) {
+                Some(Value::Bool(true)) => "mkv",
+                _ => "jsonl",
+            },
             Some(_) => return None,
         };
         let session = match get(crate::field::ACCESS_SESSION)? {
@@ -340,10 +344,10 @@ fn extension_of(format: Option<&Value>) -> Option<(&'static str, bool)> {
         None => Some(("cast", false)),
         Some(Value::Text(f)) => match f.as_str() {
             "asciicast" => Some(("cast", false)),
-            "mkv" => Some(("mkv", false)),
+            "mkv" | "mkv-web" => Some(("mkv", false)),
             "web-jsonl" => Some(("jsonl", false)),
             "asciicast-segment" => Some(("cast", true)),
-            "mkv-segment" => Some(("mkv", true)),
+            "mkv-segment" | "mkv-web-segment" => Some(("mkv", true)),
             "web-jsonl-segment" => Some(("jsonl", true)),
             _ => None,
         },

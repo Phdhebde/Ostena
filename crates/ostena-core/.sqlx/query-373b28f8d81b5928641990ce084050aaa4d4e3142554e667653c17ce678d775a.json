@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, r.display_name,\n                      g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      CASE WHEN t.purged_at IS NULL THEN t.state END AS \"recording?\",\n                      EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id\n                                AND ar.emergency_id IS NOT NULL) AS \"emergency!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN resource r ON r.id = g.resource_id\n               LEFT JOIN session_transcript t ON t.session_id = s.id\n               WHERE l.user_id = $1::text::uuid\n               ORDER BY s.opened_at DESC, s.id\n               LIMIT $2",
+  "query": "SELECT s.id::text AS \"id!\", r.name AS resource, r.display_name,\n                      g.account, g.protocol,\n                      g.channel, s.opened_at, s.closed_at, s.close_reason,\n                      t.state AS recording, u.name AS \"user!\",\n                      EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id\n                                AND ar.emergency_id IS NOT NULL) AS \"emergency!\",\n                      (g.protocol = 'web' AND g.web_token IS NULL) AS \"isolated!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id\n               JOIN resource r ON r.id = g.resource_id\n               JOIN session_transcript t ON t.session_id = s.id AND t.purged_at IS NULL\n               WHERE s.id = ANY ($1::text[]::uuid[])",
   "describe": {
     "columns": [
       {
@@ -99,21 +99,42 @@
       },
       {
         "ordinal": 9,
-        "name": "recording?",
+        "name": "recording",
         "type_info": "Text",
-        "origin": "Expression"
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "state"
+          }
+        }
       },
       {
         "ordinal": 10,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
         "name": "emergency!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "isolated!",
         "type_info": "Bool",
         "origin": "Expression"
       }
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Int8"
+        "TextArray"
       ]
     },
     "nullable": [
@@ -126,9 +147,11 @@
       false,
       true,
       true,
+      false,
+      false,
       null,
       null
     ]
   },
-  "hash": "5cd87350c8e395fc373fc62cd542ed0c128f3a33189c54bff521973892702f3a"
+  "hash": "373b28f8d81b5928641990ce084050aaa4d4e3142554e667653c17ce678d775a"
 }

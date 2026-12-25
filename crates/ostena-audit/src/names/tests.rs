@@ -153,6 +153,7 @@ const NOT_TEXT: &[&str] = &[
     field::SSH_HOST_SHA256,
     field::STAMPED_AT,
     field::SUPERVISED,
+    field::ISOLATED,
     field::TARGET_ZONE,
     field::TERM,
     field::THRESHOLD,

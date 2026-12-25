@@ -1206,7 +1206,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une application web. Avec from : une fenêtre du fichier déchiffré.",
+            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, VNC ou d'une application web en navigateur isolé (ADR-0013), asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une autre application web. Avec from : une fenêtre du fichier déchiffré.",
             "content": {
               "video/x-matroska": {
                 "schema": {
@@ -5182,7 +5182,8 @@
         "x-ostena-optional": [
           "user",
           "display_name",
-          "emergency"
+          "emergency",
+          "isolated"
         ],
         "properties": {
           "id": {
@@ -5244,6 +5245,10 @@
           "emergency": {
             "type": "boolean",
             "description": "Ouverte sous un accès d'urgence, sans approbateur (ADR-0039). Absent si faux."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Application web affichée depuis un navigateur isolé (ADR-0013) : son écran est enregistré avec ses requêtes. Absent si faux."
           }
         },
         "examples": [
@@ -5292,6 +5297,18 @@
             "end": null,
             "recording": "recording",
             "emergency": true
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "resource": "console-san",
+            "account": "admin",
+            "protocol": "web",
+            "channel": "web",
+            "opened_at": 1799990000,
+            "closed_at": 1799990600,
+            "end": "closed",
+            "recording": "sealed",
+            "isolated": true
           }
         ]
       },
@@ -8649,7 +8666,8 @@
           "display_name",
           "emergency",
           "supervised",
-          "waiting"
+          "waiting",
+          "isolated"
         ],
         "properties": {
           "id": {
@@ -8707,6 +8725,10 @@
           "cut": {
             "type": "boolean",
             "description": "Déjà coupée par un superviseur, fin non encore rapportée par l'agent."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Application web affichée depuis un navigateur isolé (ADR-0013), seule application web qui s'observe. Absent si faux."
           }
         },
         "examples": [
@@ -8721,6 +8743,19 @@
             "ends_at": 1800028800,
             "messages": true,
             "cut": false
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "console-san",
+            "account": "admin",
+            "protocol": "web",
+            "channel": "web",
+            "opened_at": 1800000000,
+            "ends_at": 1800028800,
+            "messages": true,
+            "cut": false,
+            "isolated": true
           }
         ]
       },

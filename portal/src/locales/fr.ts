@@ -105,7 +105,7 @@ export const fr = {
   "protocol.web": "Web",
 
   "passage.terminal": "On vous ouvre le passage… L'affichage du terminal sera enregistré, pas vos frappes.",
-  "passage.isolated": "On vous ouvre le passage… Les requêtes de l'application seront journalisées, ni l'écran, ni le clavier, ni la souris.",
+  "passage.isolated": "On vous ouvre le passage… L'écran et les requêtes de l'application seront enregistrés, ni le clavier, ni la souris.",
   "passage.screen": "On vous ouvre le passage… L'écran sera enregistré, ni le clavier ni la souris.",
   "passage.failed": "{name} ne s'ouvre pas",
   "passage.support": "À donner à votre support :",
@@ -162,7 +162,7 @@ export const fr = {
   "session.heldLong": "Vous voyez la session, mais rien de ce que vous tapez n'est transmis tant que personne ne la suit.",
   "terminal.open": "Session ouverte. Ce que le terminal affiche est enregistré, pas vos frappes. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
   "desktop.open": "Session ouverte. L'écran est enregistré, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
-  "isolated.open": "Session ouverte dans un navigateur isolé. Ses requêtes sont journalisées, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
+  "isolated.open": "Session ouverte dans un navigateur isolé. Son écran et ses requêtes sont enregistrés, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
   "isolated.label": "Application web de {label}",
   "desktop.label": "Bureau distant de {label}",
 
@@ -510,6 +510,8 @@ export const fr = {
   "replay.progress": "Avancement",
   "replay.screen": "Écran enregistré de {target}",
   "replay.ended": "Fin de l'enregistrement.",
+  "replay.requests": "{count} requête(s) jusqu'ici",
+  "replay.moreRequests": "{count} requête(s) plus ancienne(s) non affichée(s).",
   "replay.cut": "L'enregistrement s'arrête ici : il est incomplet ({code}).",
   "transcript.command": "Commande :",
   "transcript.screen": "Terminal enregistré de {target}",

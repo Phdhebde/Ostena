@@ -2255,6 +2255,7 @@ kbd {
 
 .replay-screen {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -2279,6 +2280,18 @@ kbd {
   padding: 0.5rem 1.5rem;
   color: var(--pill-muted);
   font-size: 0.875rem;
+}
+
+.replay-notes .transcript-markers {
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.replay-notes .replay-request {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .replay-notes summary {

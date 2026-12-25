@@ -1079,6 +1079,9 @@ pub mod field {
     pub const TICKET_REQUIRED: &str = "ticket_required";
     /// The session needs a supervisor who watches it.
     pub const SUPERVISED: &str = "supervised";
+    /// The web application opened in an isolated browser (ADR-0013): its
+    /// recording is a Matroska file.
+    pub const ISOLATED: &str = "isolated";
     /// Length of the ticket number of a request.
     pub const TICKET_LENGTH: &str = "ticket_length";
     /// HMAC-SHA-256 of the ticket number of a request, keyed as

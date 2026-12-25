@@ -68,6 +68,7 @@ Répertoire `core.ssh.transcripts_dir` (par exemple `/var/lib/ostena/transcripts
 | RDP | Matroska H.264 ([ADR-0023](../adr/0023-enregistrement-des-sessions-rdp.md)) | l'image de l'écran | clavier, souris, tactile, ni même leurs instants ; presse-papiers et lecteurs redirigés |
 | VNC | Matroska H.264, profil VNC ([ADR-0029](../adr/0029-acces-vnc.md), § 10) | l'image de l'écran, 5 images par seconde au plus | clavier, souris |
 | Applications web | journal `web-jsonl-v1` ([format](../formats/web-jsonl-v1.md)) | par requête : instant, origine, méthode, **chemin** (sans requête ni fragment), statut, volumes, durée, code de refus | corps, valeurs d'en-tête, cookies, contenu du formulaire de connexion |
+| Applications web en navigateur isolé | Matroska, images JPEG ([format](../formats/mkv-web.md)) | l'image de la page, 2 par seconde au plus, et les lignes du journal ci-dessus | clavier, souris ; corps, valeurs d'en-tête, cookies |
 
 Un enregistrement repris par un autre core a un fichier par reprise, sous les mêmes règles. Pendant la session, un fichier d'état chiffré (`<session>.state`, 168 octets) l'accompagne sur les deux nœuds : positions, et 3 octets au plus de la sortie du terminal ; il est supprimé une fois l'enregistrement scellé.
 

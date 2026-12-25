@@ -21,6 +21,9 @@ ostena-common.workspace = true
 ostena-crypto.workspace = true
 # Frames of the portal and sessions of the agent, for the isolated browser.
 ostena-frame.workspace = true
+# The recording of its images (ADR-0013); the tests read back what the engine
+# writes as the core does.
+ostena-recorder.workspace = true
 ostena-scope.workspace = true
 ostena-session.workspace = true
 # Messages with the isolated browser service, and its DevTools protocol
@@ -43,9 +46,7 @@ hyper = { workspace = true, features = ["client", "server"] }
 hyper-util = { workspace = true, features = ["server", "http1", "service"] }
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true
-# The reader of the core checks the lines the engine writes.
-ostena-recorder.workspace = true
-tokio = { workspace = true, features = ["macros"] }
+tokio = { workspace = true, features = ["macros", "test-util"] }
 
 [lints]
 workspace = true

@@ -378,11 +378,13 @@ async fn uplink<R: AsyncRead>(
     tokio::pin!(reader);
     let mut parser = Parser::default();
     let mut frames = Receiver::default();
-    let mut buf = vec![0u8; READ_BUFFER];
+    // A read stops anywhere: the start of a message waits for its end.
+    let mut unread = Vec::with_capacity(READ_BUFFER);
     // The `Resume` of the browser, outside of its sequence.
     let mut joined = !learnt.resumed;
     loop {
-        let n = match reader.read(&mut buf).await {
+        unread.reserve(READ_BUFFER);
+        match reader.read_buf(&mut unread).await {
             // Without a word: the session may go on elsewhere.
             Ok(0) | Err(_) => {
                 return (
@@ -391,11 +393,11 @@ async fn uplink<R: AsyncRead>(
                     CloseCode::GOING_AWAY,
                 );
             }
-            Ok(n) => n,
-        };
-        let mut input = &buf[..n];
-        while !input.is_empty() {
-            let (used, event) = match parser.parse(input) {
+            Ok(_) => {}
+        }
+        let mut done = 0;
+        while done < unread.len() {
+            let (used, event) = match parser.parse(&unread[done..]) {
                 Ok(parsed) => parsed,
                 Err(e) => {
                     learnt.over.store(true, Ordering::SeqCst);
@@ -409,7 +411,7 @@ async fn uplink<R: AsyncRead>(
             if used == 0 {
                 break;
             }
-            input = &input[used..];
+            done += used;
             match event {
                 None | Some(Event::Pong(_)) => {}
                 Some(Event::Binary(message)) => {
@@ -465,6 +467,7 @@ async fn uplink<R: AsyncRead>(
                 }
             }
         }
+        unread.drain(..done);
     }
 }
 

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.sha256, t.size, t.state,\n                      t.wrapped_key, t.key_kid, t.segment, s.opened_at\n               FROM session_transcript t JOIN access_session s ON s.id = t.session_id\n               WHERE t.indexed_at IS NULL AND t.purged_at IS NULL AND t.state <> 'recording'\n                 AND t.format IN ('asciicast', 'web-jsonl')\n                 AND t.session_id <> ALL ($1::text[]::uuid[])\n               ORDER BY t.sealed_at DESC\n               LIMIT 1",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.sha256, t.size, t.state,\n                      t.wrapped_key, t.key_kid, t.segment, s.opened_at\n               FROM session_transcript t JOIN access_session s ON s.id = t.session_id\n               WHERE t.indexed_at IS NULL AND t.purged_at IS NULL AND t.state <> 'recording'\n                 AND t.format IN ('asciicast', 'web-jsonl', 'mkv-web')\n                 AND t.session_id <> ALL ($1::text[]::uuid[])\n               ORDER BY t.sealed_at DESC\n               LIMIT 1",
   "describe": {
     "columns": [
       {
@@ -115,5 +115,5 @@
       false
     ]
   },
-  "hash": "e338adcda308eed568b15dafa2dac59e8b940bea129c097b32c0e3409aacf8f7"
+  "hash": "adba5ae8886dc2dc97b07204bfebdb3a93b1061aa84a20cd198acf3d18c00113"
 }
