@@ -1,0 +1,7 @@
+# The menu of the appliance (ostena appliance console, ADR-0050). The two that
+# read ask for nothing; everything else asks for the password, every time.
+Defaults:admin timestamp_timeout=0, use_pty, env_reset, passwd_tries=3
+admin ALL=(root) NOPASSWD: /usr/bin/ostena appliance status, /usr/bin/ostena appliance journal
+admin ALL=(root) PASSWD: /usr/bin/ostena appliance network, /usr/bin/ostena appliance time, \
+    /usr/bin/ostena appliance rebind, /usr/bin/ostena appliance intervention, \
+    /usr/bin/ostena appliance reboot, /usr/bin/ostena appliance poweroff

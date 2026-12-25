@@ -7,6 +7,8 @@
 
 mod agent;
 mod agent_vault;
+#[cfg(target_os = "linux")]
+mod appliance;
 mod audit;
 mod audit_read;
 mod audit_reconcile;
@@ -118,6 +120,12 @@ enum Command {
     Agent {
         #[command(subcommand)]
         command: AgentCommand,
+    },
+    /// The console of the appliance (Linux): its menu, and what it runs.
+    #[cfg(target_os = "linux")]
+    Appliance {
+        #[command(subcommand)]
+        command: appliance::ApplianceCommand,
     },
     /// Audit chain: offline verification of an export (any workstation),
     /// keyed hash of a login name (audit role).
@@ -2326,6 +2334,8 @@ fn main() -> ExitCode {
             command: ConfigCommand::Ssh { dir },
         }) => login::config_ssh(dir.as_deref()),
         Some(Command::Release { command }) => run_release(command),
+        #[cfg(target_os = "linux")]
+        Some(Command::Appliance { command }) => appliance::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Update { command }) => update::main(command),
         #[cfg(target_os = "linux")]
