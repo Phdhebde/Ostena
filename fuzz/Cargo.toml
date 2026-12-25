@@ -294,6 +294,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rdp_remote_app"
+path = "fuzz_targets/rdp_remote_app.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rdp_redirection"
 path = "fuzz_targets/rdp_redirection.rs"
 test = false
