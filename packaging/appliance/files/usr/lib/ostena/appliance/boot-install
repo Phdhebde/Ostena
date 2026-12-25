@@ -36,5 +36,5 @@ if [ "$(cat "$keys/installed" 2>/dev/null || true)" != "$now" ]; then
 fi
 sign "$source/systemd-bootx64.efi" EFI/systemd/systemd-bootx64.efi
 sign "$source/systemd-bootx64.efi" EFI/BOOT/BOOTX64.EFI
-printf 'default ostena.efi\ntimeout 3\neditor no\nauto-entries no\n' >"$esp/loader/loader.conf"
+printf 'default ostena.efi\ntimeout 3\neditor no\nauto-entries no\nauto-firmware no\n' >"$esp/loader/loader.conf"
 sync -f "$esp/loader/loader.conf"
