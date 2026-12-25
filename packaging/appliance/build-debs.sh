@@ -61,6 +61,16 @@ uki() { # command line, output
         previous=$(stat -Lc %s "$file")
     done
     objcopy "${args[@]}" "$stub" "$2"
+    # objcopy dates the file from the clock: from the commit instead, and no
+    # checksum, which covers that date and which the firmware does not read.
+    local pe
+    pe=$(od -An -tu4 -j60 -N4 "$2" | tr -d ' ')
+    little "$SOURCE_DATE_EPOCH" | dd of="$2" bs=1 seek=$((pe + 8)) conv=notrunc status=none
+    little 0 | dd of="$2" bs=1 seek=$((pe + 88)) conv=notrunc status=none
+}
+little() { # number -> its four bytes, the lowest first
+    local at
+    for at in 0 8 16 24; do printf "\\x$(printf %02x $((($1 >> at) & 255)))"; done
 }
 uki /tmp/ostena/cmdline /tmp/ostena/ostena.efi
 uki /tmp/ostena/cmdline-installer /tmp/ostena/ostena-installer.efi

@@ -39,7 +39,11 @@ build "$out"
 build "$out/again"
 status=0
 for file in deb/ostena-installer.efi ostena-appliance.img; do
-    cmp "$out/$file" "$out/again/$file" || status=1
+    cmp "$out/$file" "$out/again/$file" || {
+        status=1
+        cmp -l "$out/$file" "$out/again/$file" | head -n 20 || true
+        echo "$file: $(cmp -l "$out/$file" "$out/again/$file" | wc -l) bytes differ"
+    }
 done
 (cd "$out/bundle" && for tar in *.tar; do cmp "$tar" "../again/bundle/$tar" || exit 1; done) || status=1
 [ "$status" = 0 ] || { echo "::error::appliance: two builds differ"; exit 1; }
