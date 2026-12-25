@@ -569,12 +569,17 @@ const fn default_end_warning() -> u64 {
     DEFAULT_END_WARNING_SECS
 }
 
+/// Most sessions of one agent at once (NF-05). Each takes up to three
+/// streams of the tunnel from the core, which bounds them
+/// (`ostena_tunnel::Limits::max_sessions`).
+pub const MAX_AGENT_SESSIONS: u32 = 5_000;
+
 /// `[agent.sessions]`: the quotas and delays of the session manager of the
 /// agent, common to every protocol (SSH, RDP, web; ADR-0018).
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AgentSessionsConfig {
-    /// Sessions of the agent at once, every protocol, 1 to 1 024; default
+    /// Sessions of the agent at once, every protocol, 1 to 5 000; default
     /// `agent.ssh.max_sessions` if set (jalon M1), else 64.
     #[serde(default)]
     pub max_sessions: Option<u32>,
@@ -928,7 +933,7 @@ fn sessions_consistency(sessions: &AgentSessionsConfig, out: &mut Vec<Violation>
         (
             "max_sessions",
             sessions.max_sessions.map(u64::from),
-            1..=1024,
+            1..=u64::from(MAX_AGENT_SESSIONS),
         ),
         (
             "max_sessions_per_user",

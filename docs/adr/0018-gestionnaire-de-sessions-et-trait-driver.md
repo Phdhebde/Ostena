@@ -70,7 +70,7 @@ Trois clés facultatives dans `[agent.ssh]`, sans valeur par défaut, pour ne ri
 
 | Clé | Défaut | Bornes | Raison du défaut |
 |---|---|---|---|
-| `max_sessions` | 64 (ou `agent.ssh.max_sessions` s'il est renseigné, clé du jalon M1 devenue obsolète) | 1 à 1 024 | inchangé depuis le jalon M1 |
+| `max_sessions` | 64 (ou `agent.ssh.max_sessions` s'il est renseigné, clé du jalon M1 devenue obsolète) | 1 à 5 000 (1 024 avant le 2026-12-25) | inchangé depuis le jalon M1 |
 | `max_sessions_per_user` | 8 | 1 à 256 | un administrateur n'ouvre que quelques sessions à la fois ; un compte volé ne peut pas épuiser l'agent seul |
 | `max_sessions_per_target` | 8 | 1 à 256 | Windows Server n'admet que deux sessions d'administration sans licences RDS ; 8 laisse travailler une équipe sur une même cible Linux |
 | `idle_timeout_secs` | 900 (15 min) | 0 ou 60 à 86 400 | une session oubliée ouverte est coupée ; 0 (jamais) est refusé en production (`CFG-P017`) |

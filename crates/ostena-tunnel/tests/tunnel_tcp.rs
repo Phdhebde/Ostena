@@ -119,6 +119,44 @@ fn channels_echo_with_their_class_priority() {
     });
 }
 
+/// Many more sessions than there is room for at first (NF-05).
+#[test]
+fn the_room_grows_with_the_sessions() {
+    run(async {
+        let limits = Limits {
+            max_sessions: 64,
+            first_sessions: 1,
+            ..fast()
+        };
+        let core = TestCore::start(limits, Behaviour::default()).unwrap();
+        let id = core.agent_identity(group(), valid(), true).unwrap();
+        let (tunnel, _) = connect(&tcp_config(&core, &id, group(), limits).unwrap())
+            .await
+            .unwrap();
+        let mut open = Vec::new();
+        for _ in 0..64 * 4 {
+            let mut channel = tokio::time::timeout(
+                Duration::from_secs(5),
+                tunnel.open_channel(Uuid::random().unwrap(), StreamClass::Interactive),
+            )
+            .await
+            .expect("no room")
+            .unwrap();
+            channel.send.write_all(b"ping").await.unwrap();
+            let mut echo = [0; 4];
+            channel.recv.read_exact(&mut echo).await.unwrap();
+            assert_eq!(&echo, b"ping");
+            open.push(channel);
+        }
+        let extra = tokio::time::timeout(
+            Duration::from_millis(500),
+            tunnel.open_channel(Uuid::random().unwrap(), StreamClass::Interactive),
+        )
+        .await;
+        assert!(extra.is_err(), "beyond the bound");
+    });
+}
+
 #[test]
 fn stream_limit_is_enforced_by_the_peer() {
     run(async {

@@ -107,9 +107,23 @@ struct Shared {
     open_channels: AtomicUsize,
     /// [`control::MESSAGES_VERSION`] of the peer.
     peer_messages: u16,
+    limits: Limits,
+    /// Streams the peer may have open now ([`Limits::grown`]).
+    allowed: Mutex<u32>,
 }
 
 impl Shared {
+    /// Lets the peer open more streams before it runs out of them.
+    fn make_room(&self) {
+        let open = self.open_channels.load(Ordering::Relaxed);
+        if let Ok(mut allowed) = self.allowed.lock()
+            && let Some(more) = self.limits.grown(*allowed, open)
+        {
+            self.conn.allow_streams(*allowed, more);
+            *allowed = more;
+        }
+    }
+
     /// Records the first failure and closes the connection with its message.
     fn fail(&self, error: TunnelError) {
         // Recorded before the close: `closed` reads it once the close is seen.
@@ -169,9 +183,9 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
         control: ChannelSend,
         mut recv: ChannelRecv,
         heartbeat: Duration,
-        timeout: Duration,
         endpoint: Option<Endpoint>,
         peer_messages: u16,
+        limits: Limits,
     ) -> Self {
         let shared = Arc::new(Shared {
             conn,
@@ -181,7 +195,10 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
             muted: AtomicBool::new(false),
             open_channels: AtomicUsize::new(0),
             peer_messages,
+            limits,
+            allowed: Mutex::new(limits.max_streams()),
         });
+        let timeout = limits.heartbeat_timeout;
         let (tx, inbox) = mpsc::channel(INBOX);
 
         let reader = {
@@ -333,13 +350,15 @@ impl<Out: Message, In: Message> Tunnel<Out, In> {
         };
         send.set_priority(class.priority())
             .map_err(|e| TunnelError::ConnectionLost(e.to_string()))?;
+        let open = OpenChannel::new(&self.shared);
+        self.shared.make_room();
         Ok((
             session,
             class,
             Channel {
                 send,
                 recv,
-                _open: Some(OpenChannel::new(&self.shared)),
+                _open: Some(open),
             },
         ))
     }
@@ -635,9 +654,9 @@ pub async fn connect(config: &AgentConfig) -> Result<(AgentTunnel, HelloAck), Tu
         send,
         recv,
         heartbeat,
-        limits.heartbeat_timeout,
         endpoint,
         messages.unwrap_or(0),
+        limits,
     );
     tracing::info!(
         event = "tunnel.connected",
@@ -1046,9 +1065,9 @@ async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelErro
         send,
         recv,
         limits.heartbeat_interval,
-        limits.heartbeat_timeout,
         None,
         messages.unwrap_or(0),
+        limits,
     );
     Ok(Accepted {
         tunnel,

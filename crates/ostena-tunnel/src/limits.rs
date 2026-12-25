@@ -13,9 +13,14 @@ const STREAMS_PER_SESSION: u32 = 4;
 /// Tunnel bounds. Every value is checked by [`Limits::validate`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
-    /// Concurrent sessions (1 to 4096). Each has up to four streams, plus
-    /// one control stream per tunnel.
+    /// Concurrent sessions (1 to 4096), of up to four streams each, plus
+    /// one control stream per tunnel. A native session has one stream only:
+    /// the bound leaves room for the most sessions of an agent.
     pub max_sessions: u32,
+    /// Sessions that there is room for at first. QUIC keeps an entry for
+    /// each stream allowed, open or not: the room doubles, up to
+    /// `max_sessions`, as the peer fills it ([`Limits::grown`]).
+    pub first_sessions: u32,
     /// Receive window of one stream, in bytes (16 KiB to 16 MiB).
     pub stream_window: u32,
     /// Receive and send windows of the whole connection, in bytes (at least
@@ -36,7 +41,8 @@ pub struct Limits {
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            max_sessions: 256,
+            max_sessions: 4096,
+            first_sessions: 256,
             stream_window: 256 * 1024,
             connection_window: 8 * 1024 * 1024,
             keep_alive: Duration::from_secs(5),
@@ -59,6 +65,9 @@ impl Limits {
         if !(1..=4096).contains(&self.max_sessions) {
             return fail("max_sessions hors de 1..=4096");
         }
+        if self.first_sessions == 0 {
+            return fail("first_sessions nul");
+        }
         if !(16 * 1024..=16 * 1024 * 1024).contains(&self.stream_window) {
             return fail("stream_window hors de 16 Kio..=16 Mio");
         }
@@ -78,9 +87,16 @@ impl Limits {
         Ok(())
     }
 
-    /// Streams a peer may open: three per session plus the control stream.
+    /// Streams a peer may have open at first, the control stream included.
     pub fn max_streams(&self) -> u32 {
-        self.max_sessions * STREAMS_PER_SESSION + 1
+        self.first_sessions.min(self.max_sessions) * STREAMS_PER_SESSION + 1
+    }
+
+    /// The streams to allow once `open` of the `allowed` ones are open;
+    /// `None` while there is room, or once at the bound.
+    pub(crate) fn grown(&self, allowed: u32, open: usize) -> Option<u32> {
+        let most = self.max_sessions * STREAMS_PER_SESSION + 1;
+        (allowed < most && open > allowed as usize / 2).then(|| allowed.saturating_mul(2).min(most))
     }
 
     /// Upper bound of the transport buffers of one tunnel, in bytes: what
@@ -127,8 +143,30 @@ mod tests {
     }
 
     #[test]
+    fn the_room_grows_up_to_the_bound() {
+        let l = Limits::default();
+        assert_eq!(l.grown(1025, 512), None);
+        let mut allowed = l.max_streams();
+        let mut steps = 0;
+        while let Some(more) = l.grown(allowed, allowed as usize) {
+            assert!(more > allowed);
+            allowed = more;
+            steps += 1;
+        }
+        assert_eq!((allowed, steps), (4 * 4096 + 1, 4));
+        // As small as it is told.
+        let one = Limits {
+            max_sessions: 1,
+            ..l
+        };
+        assert_eq!(one.max_streams(), 5);
+        assert_eq!(one.grown(5, 5), None);
+    }
+
+    #[test]
     fn each_bound_is_checked() {
-        let cases: [fn(&mut Limits); 9] = [
+        let cases: [fn(&mut Limits); 10] = [
+            |l| l.first_sessions = 0,
             |l| l.max_sessions = 0,
             |l| l.max_sessions = 4097,
             |l| l.stream_window = 1024,
