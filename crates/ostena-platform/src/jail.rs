@@ -26,7 +26,7 @@ use std::io;
 use std::net::{Ipv4Addr, Shutdown, SocketAddrV4, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt as _;
-use std::os::unix::fs::{OpenOptionsExt as _, symlink};
+use std::os::unix::fs::symlink;
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -483,12 +483,16 @@ fn enter_root(root: &Path) -> io::Result<()> {
 }
 
 /// A handle on the socket of the perimeter proxy: a path, not a connection.
-fn locate(socket: &Path) -> io::Result<fs::File> {
-    fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_PATH | libc::O_NOFOLLOW)
-        .open(socket)
-        .map_err(|e| named(&e, "socket du proxy de périmètre"))
+fn locate(socket: &Path) -> io::Result<OwnedFd> {
+    let path = c_path(socket)?;
+    let flags = libc::O_PATH | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+    // Not `fs::OpenOptions`: with musl, it takes `O_PATH` for an access mode
+    // and drops it, and a socket cannot be opened without.
+    // SAFETY: a live string; no mode, as nothing is created.
+    let fd = unsafe { libc::open(path.as_ptr(), flags) };
+    check(fd, "socket du proxy de périmètre")?;
+    // SAFETY: just opened, owned by nobody else.
+    Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 /// Raises the loopback interface of the new network namespace.
@@ -576,4 +580,27 @@ fn relay_one(browser: &TcpStream) -> io::Result<()> {
         let _ = io::copy(&mut &*browser, &mut &agent);
         agent.shutdown(Shutdown::Write)
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The rest needs a process of its own: `crates/ostena-cli/tests/webiso.rs`.
+    #[test]
+    fn a_socket_is_located_without_a_connection() {
+        let dir = std::env::temp_dir().join(format!("ostena-jail-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("way");
+        let _listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert!(locate(&path).is_ok());
+        let link = dir.join("link");
+        symlink(&path, &link).unwrap();
+        // The link itself is located, never followed.
+        let located = locate(&link).unwrap();
+        let found = fs::read_link(format!("/proc/self/fd/{}", located.as_raw_fd()));
+        assert_eq!(found.unwrap(), link);
+        assert!(locate(&dir.join("absent")).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
