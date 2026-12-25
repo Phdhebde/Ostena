@@ -153,9 +153,13 @@
   {#if requests.length > 1}
     <div class="people" role="group" aria-label={t("approvals.people")}>
       {#each requests as x (x.id)}
-        <button type="button" class="person" aria-pressed={x.id === r.id} onclick={() => choose(x.id)}>
-          {x.requester}<span class="visually-hidden">, {nameOf(x)}</span>
-        </button>
+        <button
+          type="button"
+          class="person"
+          aria-label={`${x.requester}, ${nameOf(x)}`}
+          aria-pressed={x.id === r.id}
+          onclick={() => choose(x.id)}>{x.requester}</button
+        >
       {/each}
     </div>
   {/if}
