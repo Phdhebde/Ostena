@@ -1,0 +1,36 @@
+# The agent on the appliance (ADR-0050), applied by its unit.
+abi <abi/3.0>,
+include <tunables/global>
+
+profile ostena-agent flags=(attach_disconnected) {
+  include <abstractions/base>
+  include <abstractions/nameservice>
+
+  network inet stream,
+  network inet dgram,
+  network inet6 stream,
+  network inet6 dgram,
+  network netlink raw,
+  network unix stream,
+  network unix dgram,
+  signal (receive) peer=unconfined,
+
+  /usr/bin/ostena mr,
+  /etc/hostname r,
+  /etc/ostena/ostena.toml r,
+  /etc/ostena/root.pem r,
+  /etc/ostena/*.pem r,
+  /var/lib/ostena/{,**} rwkl,
+  /{,var/}tmp/** rwk,
+  /run/ostena/{,**} rwk,
+  /run/ostena-egress/{,**} rw,
+  /run/ostena-webiso/{,**} rw,
+  /run/systemd/notify w,
+  /run/systemd/journal/{socket,stdout} rw,
+  /etc/machine-id r,
+  @{PROC}/@{pid}/** r,
+  @{PROC}/sys/** r,
+  @{PROC}/{meminfo,stat,cpuinfo,loadavg,uptime} r,
+  /sys/fs/cgroup/** r,
+  /sys/devices/system/cpu/** r,
+}

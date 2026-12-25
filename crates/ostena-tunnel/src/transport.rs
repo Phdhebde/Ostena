@@ -385,6 +385,14 @@ impl Conn {
         }
     }
 
+    /// Lets the peer have `now` streams open at once, `before` until then.
+    pub(crate) fn allow_streams(&self, before: u32, now: u32) {
+        match self {
+            Self::Quic(c) => c.set_max_concurrent_bi_streams(VarInt::from_u32(now)),
+            Self::Tcp { conn, .. } => conn.allow_more(now.saturating_sub(before)),
+        }
+    }
+
     /// Closes on `error`, whose message (and so its code) reaches the peer.
     pub(crate) fn close(&self, code: u32, error: &TunnelError) {
         match self {

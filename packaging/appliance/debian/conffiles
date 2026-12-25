@@ -1,0 +1,7 @@
+/etc/apparmor.d/ostena-agent
+/etc/apparmor.d/ostena-core
+/etc/apt/apt.conf.d/60ostena-appliance
+/etc/audit/rules.d/60-ostena-appliance.rules
+/etc/security/pwquality.conf.d/ostena-appliance.conf
+/etc/sudoers.d/ostena-appliance
+/etc/systemd/journald.conf.d/ostena-appliance.conf

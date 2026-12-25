@@ -1,0 +1,9 @@
+#!/bin/sh
+# postinst of ostena-appliance-boot (ADR-0050): on an installed appliance,
+# signs the new boot files and puts them on the EFI partition. Nothing in the
+# image itself, which has no key.
+set -e
+if [ "$1" = configure ] && [ -s /etc/ostena/appliance/secure-boot/boot.key ] && mountpoint -q /efi; then
+    /usr/lib/ostena/appliance/boot-install
+fi
+exit 0

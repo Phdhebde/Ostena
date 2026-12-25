@@ -1200,7 +1200,8 @@ impl Gateway {
 
     /// Queues the report of the end of session `session_id` if the gateway
     /// has a queue; `false` without one (the caller sends it itself).
-    /// `redirected_to`: the host of the farm it lived on (ADR-0042).
+    /// `redirected_to`: the host of the farm it lived on (ADR-0042). It is
+    /// on the disk once [`ReportQueue::saved`] returns.
     pub fn queue_closed(
         &self,
         session_id: Uuid,
@@ -1254,6 +1255,9 @@ impl Gateway {
             bytes_from_target,
             redirected_to,
         ) {
+            if let Some(queue) = &self.reports {
+                queue.saved().await;
+            }
             return;
         }
         let message = AgentMessage::SessionClosed {

@@ -1242,6 +1242,8 @@ async fn echo_channels(tunnel: Arc<CoreTunnel>, state: Arc<State>, behaviour: Be
             continue;
         }
         tokio::spawn(async move {
+            // Whole, or its count would end here (disjoint captures).
+            let mut channel: Channel = channel;
             let mut buf = vec![0u8; 16 * 1024];
             while let Ok(Some(n)) = channel.recv.read(&mut buf).await {
                 if channel.send.write_all(&buf[..n]).await.is_err() {

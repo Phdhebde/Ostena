@@ -20,7 +20,7 @@ set -euo pipefail
 ALL="linux portal offline-build ssh-interop vnc-interop core-db pair-lab release-linux references-linux
 agent-linux portal-e2e fuzz-smoke windows-tests release-windows
 references-windows agent-windows rdp-windows bench package msi-sign
-install-windows install-debian all-in-one all-in-one-update vault-add backup
+install-windows install-debian all-in-one all-in-one-update appliance vault-add backup
 release-sign demo-m1 docker"
 
 PORTAL="portal release-linux portal-e2e"
@@ -32,9 +32,11 @@ AIO="portal release-linux all-in-one all-in-one-update"
 # node installed by the first one.
 VAULT="portal release-linux vault-add"
 BACKUP="portal release-linux backup"
+# The appliance (ADR-0050), configured by the first guide.
+APPLIANCE="portal release-linux appliance"
 PACKAGES="portal release-linux references-linux agent-linux release-windows
 references-windows agent-windows package msi-sign install-windows
-install-debian docker $AIO $VAULT $BACKUP"
+install-debian docker $AIO $VAULT $BACKUP $APPLIANCE"
 # What docker-publish needs (ADR-0027).
 PUBLISH="portal release-linux docker"
 
@@ -76,13 +78,15 @@ dev_result() {
 # The jobs for one file of a pull request to dev.
 jobs_of() {
     case "$1" in
-        docs/guide-installation.md | packaging/bundle/* | tests/packaging/all-in-one.sh | tests/packaging/sign-bundle.sh) echo "$AIO $VAULT $BACKUP" ;;
+        docs/guide-installation.md | packaging/bundle/* | tests/packaging/all-in-one.sh | tests/packaging/sign-bundle.sh) echo "$AIO $VAULT $BACKUP $APPLIANCE" ;;
+        packaging/appliance/* | tests/packaging/appliance*) echo "$APPLIANCE" ;;
+        crates/ostena-cli/src/appliance.rs) echo "linux core-db windows-tests $APPLIANCE" ;;
         docs/exploitation/coffre-installation.md | tests/packaging/vault-add.sh) echo "$VAULT" ;;
         docs/exploitation/sauvegarde.md | tests/packaging/backup-restore.sh) echo "$BACKUP" ;;
         # The order of the update of a pair, held by a test of ostena-cli.
         docs/exploitation/paire-de-noeuds.md) echo "core-db" ;;
         tests/packaging/all-in-one* | tests/packaging/previous-* | tests/packaging/replay.mjs) echo "$AIO" ;;
-        xtask/src/bundle.rs) echo "linux windows-tests $AIO $VAULT $BACKUP" ;;
+        xtask/src/bundle.rs) echo "linux windows-tests $AIO $VAULT $BACKUP $APPLIANCE" ;;
         docs/* | *.md | LICENSE) ;;
         # Used by everything, or the CI itself.
         Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) echo "$ALL" ;;

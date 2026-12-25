@@ -182,9 +182,14 @@ impl Segments {
             } = start;
             let (items, queued) = mpsc::channel(4);
             let (written, mut progress) = watch::channel(Progress::default());
-            let writing = tokio::task::spawn_blocking(move || {
-                write_file(created, &before, (false, format), SESSION, queued, &written)
-            });
+            let writing = tokio::spawn(write_file(
+                created,
+                before,
+                (false, format),
+                SESSION,
+                queued,
+                written,
+            ));
             let look = |acked| Moment {
                 file: std::fs::read(&path).unwrap(),
                 states: std::fs::read(&states).unwrap_or_default(),

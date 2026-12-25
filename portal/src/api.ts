@@ -2,6 +2,7 @@
 // session is the HttpOnly cookie, never seen by this code. The portal shows
 // stable codes, never a free text from the server.
 import type { ShownPassword } from "./envelope";
+import type { Block, Entry } from "./help";
 import * as webauthn from "./webauthn";
 import type { WebAuthnAssertion } from "./webauthn";
 
@@ -1208,3 +1209,15 @@ export async function showPassword(id: string): Promise<{ password: string; rota
     throw new ApiError("PORTAL-E008");
   }
 }
+
+/** A file of the documentation, served with the portal (scripts/docs.mjs). */
+async function guide<T>(name: string): Promise<T> {
+  const response = await fetch(`/docs/${name}.json`, { credentials: "same-origin" }).catch(() => null);
+  if (response === null || !response.ok) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return (await response.json()) as T;
+}
+
+export const guides = () => guide<Entry[]>("summary");
+export const guidePage = (name: string) => guide<Block[]>(name);

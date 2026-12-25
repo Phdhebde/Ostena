@@ -43,7 +43,7 @@ Tasks:
                  --build-references only builds the reference agents and the test
                  core into DIR; --binaries measures those of DIR, with the release
                  agent copied next to them, and builds nothing
-  bench [native|portal|load|rdp]
+  bench [native|portal|load|rdp|endurance [SECS]]
                  Run the access benches and fail if an objective of latency or of
                  session setup is missed or not measured (docs/bancs.md): native
                  (default), the SSH, RDP, VNC and tunnel benches of the crates;
@@ -51,7 +51,9 @@ Tasks:
                  Chromium, end to end (tests/portal/e2e.sh and its environment);
                  load, the same and the native SSH client while up to 64 sessions
                  are open; rdp, the RDP desktop through the Windows agent, on the
-                 host of the laboratory (lab/bench-rdp.sh). Raw samples and
+                 host of the laboratory (lab/bench-rdp.sh); endurance, 50 mixed
+                 sessions for SECS (default 28800, 8 hours) on the core, the agent
+                 and PostgreSQL held to 2 processors and 3 GiB. Raw samples and
                  summary in target/bench/, summary appended to
                  $GITHUB_STEP_SUMMARY if set
   fuzz [SECS] [--shard I/N | TARGET...]
@@ -90,7 +92,10 @@ fn main() -> ExitCode {
         Some("portal") => portal::portal(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("sbom") => sbom(),
         Some("footprint") => footprint(&std::env::args().skip(2).collect::<Vec<_>>()),
-        Some("bench") => access_bench(std::env::args().nth(2).as_deref()),
+        Some("bench") => access_bench(
+            std::env::args().nth(2).as_deref(),
+            std::env::args().nth(3).as_deref(),
+        ),
         Some("fuzz") => fuzz(&std::env::args().skip(2).collect::<Vec<_>>()),
         Some("offline-bundle") => {
             bundle::offline_bundle(&std::env::args().skip(2).collect::<Vec<_>>())
@@ -274,12 +279,13 @@ const NATIVE_BENCHES: [(&str, &str); 4] = [
 ];
 
 /// Runs a suite of access benches and holds it to its objectives.
-fn access_bench(suite: Option<&str>) -> Result<()> {
+fn access_bench(suite: Option<&str>, seconds: Option<&str>) -> Result<()> {
     let (suite, name) = match suite {
         None | Some("native") => (bench::Suite::Native, "native"),
         Some("portal") => (bench::Suite::Portal, "portal"),
         Some("load") => (bench::Suite::Load, "load"),
         Some("rdp") => (bench::Suite::Rdp, "rdp"),
+        Some("endurance") => (bench::Suite::Endurance, "endurance-run"),
         Some(other) => return Err(format!("unknown bench suite: {other}").into()),
     };
     let root = workspace_root()?;
@@ -304,17 +310,26 @@ fn access_bench(suite: Option<&str>) -> Result<()> {
                 }
             }
         }
-        bench::Suite::Portal | bench::Suite::Load => {
+        bench::Suite::Portal | bench::Suite::Load | bench::Suite::Endurance => {
             let target = bench_target(&root, "ostena-rfb")?;
             let mut cmd = Command::new("bash");
             cmd.arg(root.join("tests/portal/e2e.sh"))
                 .args(["--config", "bench.config.ts"])
                 .env("OSTENA_E2E_BENCH", &lines)
                 .env("OSTENA_BENCH_VNC_TARGET", target);
-            if suite == bench::Suite::Load {
-                cmd.arg("load.spec.ts").env("OSTENA_E2E_BENCH_LOAD", "1");
-            } else {
-                cmd.arg("latency.spec.ts");
+            match suite {
+                bench::Suite::Load => {
+                    cmd.arg("load.spec.ts").env("OSTENA_E2E_BENCH_LOAD", "1");
+                }
+                bench::Suite::Endurance => {
+                    let seconds: u32 = seconds.unwrap_or("28800").parse()?;
+                    cmd.arg("endurance.spec.ts")
+                        .env("OSTENA_E2E_BENCH_LOAD", "1")
+                        .env("OSTENA_E2E_BENCH_ENDURANCE", seconds.to_string());
+                }
+                _ => {
+                    cmd.arg("latency.spec.ts");
+                }
             }
             run(cmd)?;
         }
@@ -1213,9 +1228,13 @@ const TESTING_MARKER: &[u8] = b"ostena-testing-core";
 /// the SSH server.
 const SSH_MARKER: &[u8] = b"SSH-2.0-Ostena";
 
-/// The event of the RDP service of the agent (`web_rdp`, ADR-0019): present
-/// in a binary that links the RDP driver, which only the Windows agent does.
+/// The event of the RDP service of the agent (`web_rdp`, ADR-0019).
 const RDP_STARTED: &str = "agent.rdp_started";
+
+/// The module of that service, as its events name it: present in a binary
+/// that links the RDP driver, which only the Windows agent does. Not the event
+/// itself: the guides embedded in the portal tell it.
+const RDP_MARKER: &[u8] = b"ostena::web_rdp";
 
 /// Fails if a test-only feature (`testing`) of an Ostena crate is enabled in
 /// the release build of ostena-cli, if the SSH server or the RDP feature is
@@ -1290,7 +1309,7 @@ fn check_release(binary: Option<&str>) -> Result<()> {
             );
         }
         eprintln!("{path}: SSH server linked");
-        let rdp = contains(&bytes, RDP_STARTED.as_bytes());
+        let rdp = contains(&bytes, RDP_MARKER);
         if pe::is_pe(&bytes) {
             // The Windows agent serves the RDP sessions of the portal.
             if !rdp {

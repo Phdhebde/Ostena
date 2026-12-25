@@ -25,14 +25,18 @@ interface Report {
 
 export interface Load {
   pid: number;
+  /** Whether it still runs. */
+  running(): boolean;
   /** Ends the sessions, writes what they saw; refuses a load that was not
    *  held to the end. */
   stop(): Promise<Report>;
 }
 
-/** Opens `sessions` sessions described by `config` and has them type. */
-export async function load(bench: string, config: string, sessions: number): Promise<Load> {
-  const child = spawn(process.execPath, [script, config, String(sessions)], { stdio: ["pipe", "pipe", "inherit"] });
+/** Opens `sessions` sessions described by `config` and has them type; what
+ *  they see is also written to `windows` as it goes, if given. */
+export async function load(bench: string, config: string, sessions: number, windows?: string): Promise<Load> {
+  const args = [script, config, String(sessions), ...(windows === undefined ? [] : [windows])];
+  const child = spawn(process.execPath, args, { stdio: ["pipe", "pipe", "inherit"] });
   const ended = new Promise<number | null>((resolve) => child.on("exit", resolve));
   const lines = createInterface({ input: child.stdout })[Symbol.asyncIterator]();
   const first = await lines.next();
@@ -41,6 +45,7 @@ export async function load(bench: string, config: string, sessions: number): Pro
   }
   return {
     pid: child.pid,
+    running: () => child.exitCode === null,
     stop: async () => {
       child.stdin.end();
       const line = await lines.next();

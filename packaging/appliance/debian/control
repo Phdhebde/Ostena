@@ -1,0 +1,13 @@
+Package: ostena-appliance
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Ostena project <maintainers@ostena.invalid>
+Installed-Size: @SIZE@
+Depends: ostena-core (= @VERSION@), ostena-agent (= @VERSION@), ostena-appliance-boot (= @VERSION@), apparmor, apt, auditd, ca-certificates, console-setup, cryptsetup-bin, dbus, dosfstools, e2fsprogs, gdisk, iproute2, iputils-ping, kbd, kmod, less, libpam-pwquality, libpam-systemd, libtss2-rc0, libtss2-tcti-device0, lvm2, nftables, openssl, procps, sbsigntool, squashfs-tools, sudo, systemd-sysv, systemd-timesyncd, tpm2-tools, tzdata, udev, util-linux
+Section: admin
+Priority: optional
+Homepage: https://github.com/Phdhebde/Ostena
+Description: Ostena administration bastion, appliance
+ The hardened system of the Ostena appliance (ADR-0050): installer,
+ confinement, firewall, audit rules, kernel settings and limited console.
+ Only for a machine installed from the medium of the appliance.

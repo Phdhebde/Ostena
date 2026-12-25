@@ -131,6 +131,8 @@ ExecStart={exe} agent run --config {config}
 Restart=on-failure
 RestartSec={delay}
 TimeoutStopSec=330
+# Two connections per SSH session, 5 000 sessions at most.
+LimitNOFILE=65536
 User={user}
 Group={user}
 UMask=0077

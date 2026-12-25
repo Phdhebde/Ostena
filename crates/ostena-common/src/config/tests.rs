@@ -970,8 +970,8 @@ fn sessions_section_has_safe_defaults_and_bounds() {
     assert_eq!(c.agent.unwrap().session_bounds().max_sessions, 100);
 
     for (field, bad, good) in [
-        ("max_sessions", 0, 1024),
-        ("max_sessions", 1025, 1),
+        ("max_sessions", 0, 5_000),
+        ("max_sessions", 5_001, 1),
         ("max_sessions_per_user", 0, 1),
         ("max_sessions_per_user", 257, 256),
         ("max_sessions_per_target", 0, 1),

@@ -1,0 +1,17 @@
+# What the intervention shell of the console runs as root: a login identity
+# (auid) that is a person, not a service (ADR-0050).
+-a always,exit -F arch=b64 -S execve,execveat -F euid=0 -F auid>=1000 -F auid!=unset -k intervention
+-a always,exit -F arch=b32 -S all -k foreign-abi
+# Who, and what starts the machine or guards it.
+-w /etc/passwd -p wa -k identity
+-w /etc/shadow -p wa -k identity
+-w /etc/sudoers -p wa -k identity
+-w /etc/sudoers.d -p wa -k identity
+-w /etc/ostena -p wa -k ostena
+-w /etc/apparmor.d -p wa -k confinement
+-w /etc/nftables.conf -p wa -k network
+-w /etc/systemd -p wa -k services
+-w /efi -p wa -k boot
+-a always,exit -F arch=b64 -S init_module,finit_module,delete_module -k modules
+# Locked until the next boot.
+-e 2

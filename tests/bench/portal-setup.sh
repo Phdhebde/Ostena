@@ -8,6 +8,8 @@
 #   target, and its resource bench-vnc;
 # - with OSTENA_E2E_BENCH_LAB, the Windows agent and the RDP target
 #   (lab/bench-rdp-agent.sh);
+# - with OSTENA_E2E_BENCH_ENDURANCE (seconds), the limits of an all-in-one
+#   node around the core, the agent and PostgreSQL;
 # - the resources, the users and the native SSH configurations of the load
 #   (tests/bench/load.mjs), written to $work/load.json.
 #
@@ -22,6 +24,32 @@ for _ in $(seq 1 50); do [ -s "$work/echo.port" ] && break; sleep 0.1; done
 bench_env=(OSTENA_E2E_BENCH="$bench" OSTENA_E2E_BENCH_ECHO="$(cat "$work/echo.port")"
   OSTENA_E2E_BENCH_CORE_PID="$core_pid" OSTENA_E2E_BENCH_AGENT_PID="$agent_pid")
 load_ssh=() load_vnc=() load_rdp=()
+# Longer than the endurance, if that is the bench.
+session_mins=$((${OSTENA_E2E_BENCH_ENDURANCE:-0} / 60 + 60))
+
+# The core, the agent and PostgreSQL within the machine of an all-in-one
+# node (ADR-0032): 2 processors and 3 GiB for the three. The targets, the
+# load and the browser stay outside.
+if [ -n "${OSTENA_E2E_BENCH_ENDURANCE:-}" ]; then
+  node_group="/sys/fs/cgroup/ostena-bench-$$"
+  [ -f /sys/fs/cgroup/cgroup.controllers ] || die "cgroup v2 absent : le nœud ne peut pas être borné"
+  echo "+cpu +memory" | $SUDO tee /sys/fs/cgroup/cgroup.subtree_control > /dev/null
+  $SUDO mkdir "$node_group"
+  echo "200000 100000" | $SUDO tee "$node_group/cpu.max" > /dev/null
+  echo 3G | $SUDO tee "$node_group/memory.max" > /dev/null
+  [ ! -f "$node_group/memory.swap.max" ] || echo 0 | $SUDO tee "$node_group/memory.swap.max" > /dev/null
+  postmaster="$(pgrep -o -u postgres postgres)" || die "PostgreSQL introuvable"
+  # shellcheck disable=SC2034 # cleanup of e2e.sh
+  node_home="$(sed -n 's/^0:://p' "/proc/$postmaster/cgroup")"
+  # The connections of the server, then those it opens later with it.
+  for pid in "$postmaster" $(pgrep -P "$postmaster") "$core_pid" "$agent_pid"; do
+    echo "$pid" | $SUDO tee "$node_group/cgroup.procs" > /dev/null || true
+  done
+  for pid in "$postmaster" "$core_pid" "$agent_pid"; do
+    grep -q "^$pid$" "$node_group/cgroup.procs" || die "processus $pid hors du nœud borné"
+  done
+  bench_env+=(OSTENA_E2E_BENCH_NODE="$node_group")
+fi
 
 if [ -n "${OSTENA_E2E_BENCH_LAB:-}" ]; then
   # shellcheck source=lab/bench-rdp-agent.sh
@@ -43,13 +71,13 @@ else
   }
   vnc_rule() {
     core rule create --user "$1" --account "console@$2" --protocol vnc --days 1 \
-      --max-session-mins 60 > /dev/null
+      --max-session-mins "$session_mins" > /dev/null
   }
   vnc_resource bench-vnc
   vnc_rule e2e-chromium-17 bench-vnc
   # load.spec.ts measures the terminal and the desktop in one login session.
   core right grant --user e2e-chromium-17 --resource srv-e2e --account "$target_user" \
-    --days 1 --max-session-mins 60 > /dev/null
+    --days 1 --max-session-mins "$session_mins" > /dev/null
   bench_env+=(OSTENA_E2E_BENCH_VNC=bench-vnc)
 fi
 
@@ -82,7 +110,7 @@ if [ -n "${OSTENA_E2E_BENCH_LOAD:-}" ]; then
       | core user totp-enroll "$name" --confirm --stdin > /dev/null
     for r in "${load_ssh[@]}"; do
       core right grant --user "$name" --resource "$r" --account "$target_user" \
-        --days 1 --max-session-mins 60 > /dev/null
+        --days 1 --max-session-mins "$session_mins" > /dev/null
     done
     for r in "${load_vnc[@]}"; do vnc_rule "$name" "$r"; done
     for r in "${load_rdp[@]}"; do rdp_rule "$name" "$r"; done
@@ -106,8 +134,9 @@ Host bastion.e2e
 Include "$work/$name/ssh_config"
 EOF
     load_users="$(jq -c --arg n "$name" --arg p "$password" --arg s "$secret" \
-      --arg c "$work/$name/bench_config" \
-      '. + [{name: $n, password: $p, secret: $s, ssh_config: $c}]' <<< "$load_users")"
+      --arg c "$work/$name/bench_config" --argjson after "$(($(date +%s) / 30 + 1))" \
+      '. + [{name: $n, password: $p, secret: $s, ssh_config: $c, used_step: $after}]' \
+      <<< "$load_users")"
   done
   # Both native configurations turn off ObscureKeystrokeTiming: OpenSSH 9.5
   # and later send a key at the next multiple of 20 ms, which would hide

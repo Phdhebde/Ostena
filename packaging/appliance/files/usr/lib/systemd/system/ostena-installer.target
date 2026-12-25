@@ -1,0 +1,8 @@
+# The installation medium (ADR-0050) starts this instead of a system: the same
+# installer on the screen and on the serial line, the first to answer has it.
+[Unit]
+Description=Installation of the Ostena appliance
+Requires=basic.target
+Wants=ostena-installer@tty1.service ostena-installer@ttyS0.service
+After=basic.target
+AllowIsolate=yes

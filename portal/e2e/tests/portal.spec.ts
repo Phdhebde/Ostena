@@ -110,3 +110,24 @@ test("mention d'information sur la page de connexion, dans les deux langues", as
   await expect(english).toContainText("Your sessions are recorded.");
   await clean(page);
 });
+
+test("guides embarqués : recherche, page, titre et retour", async ({ page }, info) => {
+  const user = userFor(info, 44);
+  await page.goto("/");
+  await login(page, user);
+  await expect(home(page)).toBeVisible();
+  await page.getByRole("link", { name: "Aide" }).click();
+  await expect(page.getByRole("heading", { name: "Aide", level: 1 })).toBeFocused();
+  await axe(page);
+  await page.getByRole("searchbox").fill("durcissement windows");
+  await page.getByRole("link", { name: /^Durcissement Windows/ }).click();
+  await expect(page.getByRole("heading", { name: /^Durcissement Windows/, level: 1 })).toBeFocused();
+  await axe(page);
+  // A link to a heading of another guide stays inside the portal.
+  await page.getByRole("link", { name: "installation de l'agent" }).first().click();
+  await expect(page).toHaveURL(/#help\/exploitation-agent-installation\/windows$/);
+  await expect(page.getByRole("heading", { name: "Windows", exact: true })).toBeInViewport();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Windows", exact: true })).toBeInViewport();
+  await clean(page);
+});

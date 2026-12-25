@@ -2,7 +2,7 @@
 // the native SSH client, held open and typed in at once, without a browser.
 // Never part of the product.
 //
-//   node tests/bench/load.mjs <load.json> <sessions>
+//   node tests/bench/load.mjs <load.json> <sessions> [windows.jsonl]
 //
 // load.json is written by tests/bench/portal-setup.sh. The sessions are of
 // each kind in turn (VNC desktop, RDP desktop, terminal of the portal,
@@ -15,9 +15,11 @@
 // Prints `ready` once every session answers, then, when its standard input
 // ends, one line of JSON: what was typed and answered, and how late this
 // process itself ran (its event loop), which tells its own saturation from
-// that of Ostena. Exits 1 if a session ended before that.
+// that of Ostena. Exits 1 if a session ended before that. With a third
+// argument, also writes there, every ten minutes, what was typed and answered
+// since the last time: a drift does not hide in the figures of the whole.
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { monitorEventLoopDelay } from "node:perf_hooks";
 import { totp } from "../../portal/e2e/tests/totp.mjs";
 
@@ -26,8 +28,9 @@ const LARGE_EVERY = 25;
 const PASTE = "p".repeat(2_000);
 /** A key without an answer for this long: the session is lost. */
 const LOST_MS = 20_000;
+const WINDOW_MS = 10 * 60_000;
 
-const [file = "", wanted = "0"] = process.argv.slice(2);
+const [file = "", wanted = "0", windows] = process.argv.slice(2);
 const config = JSON.parse(readFileSync(file, "utf8"));
 const count = Number(wanted);
 
@@ -101,8 +104,11 @@ class Session {
   }
 }
 
-/** The cookie of a login session of the portal. */
+/** The cookie of a login session of the portal. The native client took a code
+ *  of this user (portal-setup.sh): only a later one is accepted. */
 async function login(user) {
+  const wait = (user.used_step + 1) * 30_000 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   const response = await fetch(`${config.origin}/api/v1/session`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: config.origin },
@@ -354,6 +360,21 @@ const since = performance.now();
 console.log("ready");
 
 const quantile = (sorted, p) => sorted[Math.max(0, Math.ceil(sorted.length * p) - 1)] ?? 0;
+if (windows !== undefined) {
+  const seen = new Map(sessions.map((s) => [s, 0]));
+  setInterval(() => {
+    const samples = sessions.flatMap((s) => s.samples.slice(seen.get(s))).sort((a, b) => a - b);
+    for (const s of sessions) {
+      seen.set(s, s.samples.length);
+    }
+    appendFileSync(windows, `${JSON.stringify({
+      seconds: Math.round((performance.now() - since) / 1_000),
+      answers: samples.length,
+      p50_us: Math.round(quantile(samples, 0.5) * 1_000),
+      p99_us: Math.round(quantile(samples, 0.99) * 1_000),
+    })}\n`);
+  }, WINDOW_MS).unref();
+}
 process.stdin.resume();
 process.stdin.on("end", () => {
   const seconds = (performance.now() - since) / 1_000;

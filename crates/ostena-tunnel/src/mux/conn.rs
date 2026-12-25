@@ -159,6 +159,11 @@ impl Connection {
         Ok(self.halves(accepted))
     }
 
+    /// Lets the peer open `more` streams beyond its limit.
+    pub fn allow_more(&self, more: u32) {
+        self.inner.lock().allow_more(more);
+    }
+
     fn halves(&self, (id, notify): (u32, Arc<Notify>)) -> (SendStream, RecvStream) {
         (
             SendStream {

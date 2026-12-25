@@ -230,15 +230,23 @@ impl Authorizer for TunnelAuthorizer {
         let id = Uuid::from_bytes(summary.session_id);
         // The encrypted queue keeps it until the core acknowledges it
         // (ADR-0012).
-        if self.core.gateway.get().is_some_and(|gateway| {
-            gateway.queue_closed(
+        if let Some(gateway) = self.core.gateway.get()
+            && gateway.queue_closed(
                 id,
                 summary.reason,
                 summary.bytes_to_target,
                 summary.bytes_from_target,
                 None,
             )
-        }) {
+        {
+            // A stopping agent waits until it is on the disk.
+            if let Some(queue) = gateway.reports().cloned() {
+                let saving = self.reports.sending();
+                tokio::spawn(async move {
+                    queue.saved().await;
+                    drop(saving);
+                });
+            }
             return;
         }
         let Some(link) = self.core.link.get().cloned() else {

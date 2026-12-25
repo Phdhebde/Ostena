@@ -1,0 +1,15 @@
+Package: ostena-appliance-boot
+Version: @VERSION@
+Architecture: amd64
+Maintainer: Ostena project <maintainers@ostena.invalid>
+Installed-Size: @SIZE@
+Depends: @KERNEL@
+Provides: linux-initramfs-tool
+Conflicts: initramfs-tools, dracut
+Section: admin
+Priority: optional
+Homepage: https://github.com/Phdhebde/Ostena
+Description: Ostena administration bastion, boot files of the appliance
+ Kernel, initrd and command line of the Ostena appliance in one file
+ (ADR-0050), built with the image, and the boot loader. The machine signs
+ them with its own key when it installs them.

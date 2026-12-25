@@ -1,0 +1,26 @@
+#!/bin/sh
+# postinst of ostena-appliance (ADR-0050). Idempotent.
+set -e
+if [ "$1" = configure ]; then
+    if ! getent passwd admin >/dev/null; then
+        useradd --uid 1000 --user-group --create-home --groups systemd-journal \
+            --shell /usr/lib/ostena/appliance/console admin
+    fi
+    install -d -m 0755 /etc/ostena
+    install -d -m 0700 /etc/ostena/appliance
+    if [ -z "$2" ]; then
+        # First installation: what the exploitant then owns.
+        install -m 0600 /usr/share/ostena/appliance/nftables.conf /etc/nftables.conf
+        install -d /etc/systemd/network
+        install -m 0644 /usr/share/ostena/appliance/10-ostena.network /etc/systemd/network/
+        passwd -l root >/dev/null
+        systemctl enable nftables.service systemd-networkd.service >/dev/null 2>&1
+        systemctl disable apt-daily.timer apt-daily-upgrade.timer >/dev/null 2>&1 || true
+        systemctl mask apt-daily.service apt-daily-upgrade.service ctrl-alt-del.target >/dev/null 2>&1
+    fi
+    if [ -d /run/systemd/system ] && ! grep -q ostena.installer /proc/cmdline; then
+        systemctl daemon-reload || true
+        apparmor_parser -r /etc/apparmor.d/ostena-core /etc/apparmor.d/ostena-agent || true
+    fi
+fi
+exit 0

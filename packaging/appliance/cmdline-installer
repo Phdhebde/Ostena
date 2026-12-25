@@ -1,0 +1,1 @@
+root=PARTLABEL=ostena-installer rootfstype=squashfs ro systemd.volatile=overlay systemd.unit=ostena-installer.target systemd.firstboot=no ostena.installer console=ttyS0,115200 console=tty0 rd.shell=0 loglevel=4
