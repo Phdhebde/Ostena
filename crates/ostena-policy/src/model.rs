@@ -81,7 +81,11 @@ impl Protocol {
                 .with(Function::PrinterRedirection)
                 .with(Function::AudioRedirection),
             Self::Vnc => Functions::CLIPBOARD,
-            Self::Web => Functions::TRANSFER.with(Function::Write),
+            // The clipboard: in an isolated browser only, which the core
+            // knows (ADR-0013).
+            Self::Web => Functions::CLIPBOARD
+                .union(Functions::TRANSFER)
+                .with(Function::Write),
         }
     }
 }

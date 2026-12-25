@@ -591,6 +591,99 @@ fn the_functions_of_the_right_are_signed_and_kept() {
     });
 }
 
+/// ADR-0013: the same rule gives the clipboard of an isolated browser, and
+/// never that of an application behind the proxy, which no right holds back.
+#[test]
+fn only_the_isolated_browser_has_a_clipboard() {
+    use ostena_common::api::portal::{Protocol as AccessProtocol, ResourceWeb, WebAuth, WebMode};
+    use ostena_common::api::web::AccessChannel;
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, WebSettings,
+    };
+
+    block_on(async {
+        let Some(f) = fixture("only_the_isolated_browser_has").await else {
+            return;
+        };
+        let served = Rights::WEB_WRITE.with(Rights::FILE_DOWNLOAD);
+        for (name, mode, expected) in [
+            (
+                "console",
+                WebMode::Isolated,
+                served
+                    .with(Rights::CLIPBOARD_TO_TARGET)
+                    .with(Rights::CLIPBOARD_FROM_TARGET),
+            ),
+            ("proxied", WebMode::Proxy, served),
+        ] {
+            let web = WebSettings::of(&ResourceWeb {
+                origins: vec!["https://10.20.0.7".into()],
+                spki_sha256: vec!["ab".repeat(32)],
+                mode,
+                tls12: false,
+                paths: vec![],
+                auth: WebAuth::None {},
+            })
+            .unwrap();
+            let target = NewTarget {
+                name,
+                host: "10.20.0.7",
+                port: 443,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: None,
+                web: Some(&web),
+                vnc: None,
+            };
+            inventory::add_resource_by(&f.pool, Admin::Database, &target)
+                .await
+                .unwrap();
+            inventory::add_account(&f.pool, name, "admin")
+                .await
+                .unwrap();
+            let rule = NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: name,
+                    account: "admin",
+                },
+                protocols: vec![ostena_policy::Protocol::Web],
+                effect: RuleEffect::Allow {
+                    functions: Functions::parse(&["write", "download", "clipboard"]).unwrap(),
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            };
+            inventory::create_rule(&f.pool, &rule).await.unwrap();
+            let request = access::WebRequest {
+                subject: f.user,
+                login_session: f.login,
+                account: "admin".into(),
+                resource: name.into(),
+                protocol: AccessProtocol::Web,
+                desktop: None,
+                channel: AccessChannel::Web,
+                client_address: "192.0.2.7:443".into(),
+            };
+            let issued = access::web_grant(
+                &f.pool,
+                &f.policies,
+                &f.authority,
+                &request,
+                |_| Some(AGENT),
+                now(),
+            )
+            .await
+            .unwrap();
+            assert_eq!(issued.content.claims.rights, expected, "{name}");
+        }
+        f.db.drop_database().await;
+    });
+}
+
 /// ADR-0045, section 7: where a supervisor is required, the portal alone
 /// opens sessions, whose grant says it; a grant issued before does not.
 #[test]

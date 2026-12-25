@@ -1195,7 +1195,8 @@ pub struct WebIssued {
     pub rdp_file: Option<String>,
 }
 
-/// The rights a web session may carry: upload, download, write (ADR-0030).
+/// The rights a web session may carry: upload, download, write (ADR-0030);
+/// the clipboard too in an isolated browser ([`granted_rights`]).
 const WEB_RIGHTS: Rights = Rights::FILE_UPLOAD
     .with(Rights::FILE_DOWNLOAD)
     .with(Rights::WEB_WRITE);
@@ -1241,7 +1242,7 @@ const CLIPBOARD_RIGHTS: Rights = Rights::CLIPBOARD_TO_TARGET.with(Rights::CLIPBO
 const fn servable(protocol: AccessProtocol, channel: AccessChannel) -> Rights {
     match protocol {
         AccessProtocol::Ssh => Rights::NONE,
-        AccessProtocol::Web => WEB_RIGHTS,
+        AccessProtocol::Web => WEB_RIGHTS.with(CLIPBOARD_RIGHTS),
         AccessProtocol::Rdp if channel.is_native_rdp() => CLIPBOARD_RIGHTS
             .with(Rights::DRIVE_REDIRECTION)
             .with(Rights::FILE_UPLOAD)
@@ -1272,13 +1273,18 @@ fn with_supervision(event: Event, rights: Rights) -> Event {
 
 /// The rights of the grant: those of the rule that the session can carry.
 /// Over RDP, files only cross on a drive, and a drive is only there for
-/// files: one without the other gives neither.
+/// files: one without the other gives neither. The clipboard of a web
+/// application is that of its isolated browser (ADR-0013): behind the
+/// proxy, it is the one of the workstation, which no right holds back.
 fn granted_rights(allowed: &Allowed, protocol: AccessProtocol, channel: AccessChannel) -> Rights {
     let rights = masked(allowed.functions.rights(), servable(protocol, channel));
     if protocol == AccessProtocol::Rdp
         && !(transfers(rights) && rights.contains(Rights::DRIVE_REDIRECTION))
     {
         return masked(rights, CLIPBOARD_RIGHTS);
+    }
+    if protocol == AccessProtocol::Web && !is_isolated(&allowed.target) {
+        return masked(rights, WEB_RIGHTS);
     }
     rights
 }
