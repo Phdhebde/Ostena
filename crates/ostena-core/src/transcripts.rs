@@ -99,6 +99,7 @@ pub use self::takeover::{Recovered, recover};
 use crate::audit::{self, Recorder};
 use crate::copies::{self, Copies};
 use crate::error::CoreError;
+use crate::search::keys::{SearchKey, SearchMaster};
 use crate::store::{agent_event, i64_of, truncate};
 
 /// Code of a stream the core refuses to record: unknown session, of
@@ -131,6 +132,8 @@ const REASON_DOMAIN: &[u8] = b"ostena/access-request-reason/v1\0";
 /// Domain of the keyed hash of the ticket number of an access request
 /// (ADR-0039).
 const TICKET_DOMAIN: &[u8] = b"ostena/access-request-ticket/v1\0";
+/// Domain of the keyed hash of a query of the search (ADR-0046).
+const QUERY_DOMAIN: &[u8] = b"ostena/search-query/v1\0";
 /// Bytes read from the stream at once.
 const READ_CHUNK: usize = 16 * 1024;
 /// Buffer of the file writer.
@@ -239,11 +242,12 @@ pub enum Unreadable {
     Key,
 }
 
-/// A master key of the recordings (ADR-0035), and what the keys of their
-/// states are derived from.
+/// A master key of the recordings (ADR-0035), what the keys of their
+/// states are derived from, and what wraps the keys of the search.
 pub struct RecordingKey {
     master: MasterKey,
     states: StateMaster,
+    search: SearchMaster,
 }
 
 impl RecordingKey {
@@ -256,6 +260,7 @@ impl RecordingKey {
         Ok(Self {
             master: MasterKey::new(bytes)?,
             states: StateMaster::new(bytes)?,
+            search: SearchMaster::new(bytes)?,
         })
     }
 
@@ -922,6 +927,38 @@ impl Transcripts {
             }),
             Some(Err(_)) => Ok(WindowRead::Altered),
         }
+    }
+
+    /// A new key for the search in `period` (ADR-0046), wrapped, and the
+    /// identifier of the master key; `None` without a master key: there is no
+    /// search then.
+    ///
+    /// # Errors
+    ///
+    /// [`CryptoError`].
+    pub(crate) fn new_search_key(
+        &self,
+        period: i32,
+    ) -> Result<Option<(Vec<u8>, String)>, CryptoError> {
+        let Some(keys) = &self.keys else {
+            return Ok(None);
+        };
+        let wrapped = keys.current.search.new_key(period)?;
+        Ok(Some((wrapped, keys.current.kid().to_owned())))
+    }
+
+    /// The key of the search in `period`, unwrapped; `None` if its master key
+    /// is not there or it does not open.
+    pub(crate) fn search_key(&self, period: i32, wrapped: &[u8], kid: &str) -> Option<SearchKey> {
+        let key = self.keys.as_ref()?.find(kid)?;
+        key.search.open(period, wrapped).ok()
+    }
+
+    /// The keyed hash of a query of `login_session`, for the audit chain: one
+    /// may search for a password that leaked.
+    pub fn query_tag(&self, login_session: Uuid, query: &str) -> [u8; 32] {
+        self.mac
+            .tag(&[QUERY_DOMAIN, &login_session.to_bytes(), query.as_bytes()])
     }
 
     /// Changes each time the file being written for `session` grows; `None`

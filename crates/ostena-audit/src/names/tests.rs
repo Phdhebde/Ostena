@@ -49,6 +49,8 @@ const NOT_TEXT: &[&str] = &[
     field::CLIENT_PORT,
     field::CLOSED_TUNNELS,
     field::COMMAND_HMAC,
+    field::QUERY_HMAC,
+    field::PASSAGES,
     field::COMPILE_MICROS,
     field::COMPLETE,
     field::CONFIRMED,

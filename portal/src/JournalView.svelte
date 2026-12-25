@@ -3,7 +3,7 @@
   // bastion relayed or refused, without any body, header value, query or
   // fragment (format `web-jsonl-v1`). The file is fetched window after
   // window (one consultation in the audit chain), then read here as text.
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import { ApiError, UNREACHABLE, recording } from "./api";
   import type { AccessSession } from "./api";
   import Icon from "./Icon.svelte";
@@ -18,18 +18,27 @@
     /** The reason given by the audit role for the session of another
      *  user (plan M3, R8); `undefined` for the user's own. */
     reason?: string | undefined;
+    /** The request to show first, Unix seconds: a result of the search
+     *  (ADR-0046). */
+    at?: number | undefined;
     onLeave: () => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, reason, onLeave, onFailure }: Props = $props();
+  let { session, reason, at, onLeave, onFailure }: Props = $props();
 
   let backButton: HTMLButtonElement;
   let journal = $state<Journal | null>(null);
+  /** The request looked for; -1 without one. */
+  const wanted = $derived(
+    at === undefined ? -1 : (journal?.requests.findIndex((r) => Math.floor(r.tsMs / 1000) === at) ?? -1),
+  );
   let failure = $state<string | null>(null);
 
   onMount(async () => {
     try {
       journal = readJournal(await recording(session.id, reason));
+      await tick();
+      document.getElementById("demande-cherchee")?.scrollIntoView({ block: "center" });
     } catch (e) {
       failure = e instanceof ApiError ? (onFailure(e) ?? e.code) : UNREACHABLE;
       backButton?.focus();
@@ -87,7 +96,7 @@
         </thead>
         <tbody>
           {#each journal.requests as r, i (i)}
-            <tr>
+            <tr id={i === wanted ? "demande-cherchee" : undefined} class:found={i === wanted}>
               <td class="mono">{time(r.tsMs)}</td>
               <td>{kindName(r.kind)}</td>
               <td class="mono">{r.method}</td>

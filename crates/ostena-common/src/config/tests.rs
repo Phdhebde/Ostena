@@ -4077,3 +4077,11 @@ transcripts_dir = "/var/lib/ostena/transcripts"
     assert!(!names.iter().any(|n| n == "core.tls_private_key"));
     assert!(names.contains(&"core.ssh.recording_previous_keys[1]".to_owned()));
 }
+
+#[test]
+fn the_search_is_on_unless_it_is_cut() {
+    let search = |text: &str| core_with(text).core.unwrap().search.enabled;
+    assert!(search(""));
+    assert!(search("[core.search]"));
+    assert!(!search("[core.search]\nenabled = false"));
+}

@@ -11,6 +11,7 @@ mod checkout;
 mod emergency;
 mod review;
 mod saml;
+mod search;
 mod sso;
 mod supervision;
 mod views;
@@ -33,6 +34,7 @@ use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryV
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
+use ostena_common::api::search::{SearchAnswer, SearchRequest};
 use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
@@ -172,6 +174,8 @@ pub struct PgWebBackend {
     openings: views::Openings,
     /// The bound of the reads of recordings (PT-M3-03).
     reads: views::ReadSlots,
+    /// The searches in progress (ADR-0046); `None`: no search.
+    searches: Option<Arc<tokio::sync::Semaphore>>,
     /// Who watches which session (ADR-0045), shared with the core, which
     /// ends those left by their page.
     observations: Arc<Observations>,
@@ -199,6 +203,7 @@ impl PgWebBackend {
             suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
+            searches: None,
             observations: Arc::default(),
             stalled: None,
         }
@@ -209,6 +214,15 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
         self.stalled = Some(stalled);
+        self
+    }
+
+    /// The same store, with the search in the history of the sessions
+    /// (ADR-0046) if `enabled`; it needs the recordings and their key.
+    #[must_use]
+    pub fn with_search(mut self, enabled: bool) -> Self {
+        self.searches =
+            enabled.then(|| Arc::new(tokio::sync::Semaphore::new(search::MAX_SEARCHES)));
         self
     }
 
@@ -1321,6 +1335,15 @@ impl WebBackend for PgWebBackend {
         peer: SocketAddr,
     ) -> Result<CutAnswer, WebError> {
         self.session_cut(session, id, &request, peer).await
+    }
+
+    async fn search(
+        &self,
+        session: &SessionRecord,
+        request: SearchRequest,
+        peer: SocketAddr,
+    ) -> Result<SearchAnswer, WebError> {
+        self.searched(session, request, peer).await
     }
 
     async fn tell_session(

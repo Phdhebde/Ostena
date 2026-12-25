@@ -301,7 +301,7 @@ fn window_position(value: &str) -> Option<(u64, u64)> {
     Some((number(offset)?, number(index)?))
 }
 
-fn checked_reason(raw: &str) -> Result<Option<String>, WireError> {
+pub(super) fn checked_reason(raw: &str) -> Result<Option<String>, WireError> {
     let reason = raw.trim();
     if reason.is_empty() {
         return Ok(None);
@@ -470,10 +470,16 @@ impl AccessSessionList {
     /// [`WireError`].
     pub fn parse(body: &[u8]) -> Result<Self, WireError> {
         let list: Self = parse_bounded(body, MAX_ACCESS_SESSIONS_BODY)?;
-        if list.sessions.len() > MAX_ACCESS_SESSIONS {
+        list.check()?;
+        Ok(list)
+    }
+
+    /// Checks each session.
+    pub(super) fn check(&self) -> Result<(), WireError> {
+        if self.sessions.len() > MAX_ACCESS_SESSIONS {
             return Err(WireError::Field("sessions", "100 sessions au plus"));
         }
-        for s in &list.sessions {
+        for s in &self.sessions {
             if !is_uuid(&s.id) {
                 return Err(WireError::Field("id", "UUID canonique attendu"));
             }
@@ -493,7 +499,7 @@ impl AccessSessionList {
                 ));
             }
         }
-        Ok(list)
+        Ok(())
     }
 }
 

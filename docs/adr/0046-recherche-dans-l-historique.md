@@ -1,6 +1,6 @@
 # ADR-0046 : Recherche dans l'historique des sessions
 
-- **Statut** : Proposé
+- **Statut** : Accepté, mis en œuvre (ligne 11)
 - **Date** : 2026-12-25
 - **Portée** : jalon M5, lignes 7 (cet ADR) et 11 (mise en œuvre) de [plan-m5.md](../plan-m5.md)
 - **Complète** : [ADR-0016](0016-transcripts-des-sessions.md) (transcripts), [ADR-0030](0030-applications-web-par-proxy-isole.md) (journal des applications web), [ADR-0033](0033-conservation-et-purge.md) (purge), [ADR-0035](0035-chiffrement-des-enregistrements.md) (chiffrement), [ADR-0011](0011-socle-du-core-et-postgresql.md) (PostgreSQL)
@@ -22,7 +22,7 @@ L'index est une table de la base du core, avec un index GIN. Pas de moteur embar
 ### 2. L'index ne contient pas de mots, seulement leurs empreintes à clé
 
 - Chaque mot est remplacé par `HMAC-SHA-256(clé du mois, mot normalisé)`, tronqué à 32 bits. Une recherche calcule l'empreinte des mots demandés et compare.
-- **Une clé par mois**, tirée au hasard, enveloppée comme les clés des enregistrements. Elle est détruite avec la partition du mois : une vieille sauvegarde de l'index devient muette, comme les enregistrements qu'elle accompagne.
+- **Une clé par mois** (un douzième d'année moyenne, compté depuis 1970), tirée au hasard, enveloppée comme les clés des enregistrements. Elle est détruite avec la partition du mois : une vieille sauvegarde de l'index devient muette, comme les enregistrements qu'elle accompagne.
 - 32 bits suffisent, parce que le résultat est **toujours vérifié** : le core ouvre le passage de l'enregistrement et y cherche les vrais mots. Une collision coûte une lecture, jamais un faux résultat.
 - Ce qui reste visible de qui lit la base sans la clé : combien de passages partagent une même empreinte dans un mois. C'est bien moins que le texte, mais ce n'est pas rien. Le volume chiffré reste exigé.
 
@@ -35,7 +35,7 @@ L'index est une table de la base du core, avec un index GIN. Pas de moteur embar
 
 | Source | Contenu indexé |
 |---|---|
-| Terminal SSH | ce qui est affiché, séquences d'échappement retirées, et la commande d'un `exec` |
+| Terminal SSH | ce qui est affiché, séquences d'échappement retirées, la commande d'un `exec`, et les notes de transfert (noms des fichiers) |
 | Application web en mode 1 | méthode, hôte et chemin du journal `web-jsonl-v1`, qui n'a déjà ni requête ni corps |
 | RDP | le **titre des fenêtres**, quand la cible le donne : c'est le cas de RemoteApp (ligne 14). Un bureau complet n'envoie que des images |
 | VNC | rien |
@@ -46,9 +46,13 @@ Reconnaître du texte dans l'image d'un bureau (OCR) reste hors de portée de la
 
 ### 5. Découpage en mots
 
-Minuscules, sans accents. Un mot est une suite de lettres, chiffres et `_`. Une suite sans espace qui contient de la ponctuation (`/etc/ssh/sshd_config`, `10.0.0.12`, `--force`) est indexée **entière et en morceaux**. Mots de 1 à 128 octets ; 512 empreintes au plus par passage, au-delà le passage est coupé en deux.
+Minuscules, sans accents. Un mot est une suite de lettres, chiffres et `_`, de 128 octets au plus. Deux mots voisins que seule de la ponctuation sépare sont aussi indexés **ensemble** : `/etc/ssh/sshd_config` donne `etc`, `ssh`, `sshd_config`, `etc/ssh` et `ssh/sshd_config`. Une adresse IP ou un début de chemin se cherchent donc tels quels, sans ramener tout ce qui contient un `10` ou un `etc`.
 
-La recherche trouve les passages qui contiennent **tous** les mots. Un texte entre guillemets doit se suivre tel quel : la vérification dans l'enregistrement s'en charge. **Pas de recherche par début de mot ni par motif** : une empreinte ne s'y prête pas. C'est le prix de la section 2, et la page le dit.
+Un passage se termine dès que la ligne en cours est finie après 32 lignes, et au plus tard à 64 lignes ou 8 Kio. Il se relit seul, sans rien de ce qui précède.
+
+Une ligne de terminal est suivie avec ses corrections (retour arrière, déplacements et effacements dans la ligne) : une commande tapée lettre à lettre se retrouve entière. Ce qui a été affiché puis recouvert est gardé.
+
+La recherche trouve les passages qui contiennent **tous** les mots. Un texte entre guillemets doit se suivre tel quel, sur une même ligne : la vérification dans l'enregistrement s'en charge. **Pas de recherche par début de mot ni par motif** : une empreinte ne s'y prête pas. C'est le prix de la section 2, et la page le dit.
 
 ### 6. Quand l'index se fait
 
@@ -60,8 +64,8 @@ Sur une paire, seul le nœud actif indexe ; l'index suit la réplication de la b
 
 - Chacun cherche dans **ses** sessions. Le rôle `audit` cherche dans toutes, avec un motif, comme pour un rejeu.
 - Un résultat donne la personne, la cible, l'instant, un extrait de trois lignes, et ouvre le rejeu à cet instant. Le rejeu garde son propre motif et son propre événement.
-- Événement `recording.searched` (**accordant** : sans trace, pas de résultat), avec le motif, la période, les filtres, le nombre de résultats et les sessions dont un extrait a été montré. **Les mots cherchés n'y figurent pas en clair** : on cherche parfois un mot de passe qui a fui. La chaîne en garde l'empreinte à clé, comme pour une commande `exec` (ADR-0014).
-- Au plus 200 passages ouverts par recherche et 4 recherches à la fois. Au-delà, la page demande de préciser.
+- Événement `recording.searched` (**accordant** : sans trace, pas de résultat), avec le motif et le nombre d'extraits montrés. Quand le rôle `audit` voit l'extrait de la session d'un autre, un `recording.excerpt_shown` (accordant lui aussi, dans la même transaction) nomme la session, la personne et le nombre d'extraits : son export de données le contient. **Les mots cherchés n'y figurent pas en clair** : on cherche parfois un mot de passe qui a fui. La chaîne en garde l'empreinte à clé, comme pour une commande `exec` (ADR-0014).
+- Au plus 200 passages ouverts par recherche et 4 recherches à la fois. Au-delà, ou après 15 s, la page demande de préciser. Codes : `SCH-E001` (recherche coupée, ou pas de `recording_key`), `SCH-E002` (trop longue), `SCH-E003` (trop de recherches à la fois).
 
 ### 8. Purge
 
@@ -86,7 +90,7 @@ Les lignes d'index d'un enregistrement sont effacées dans la transaction qui le
 
 Les passages s'ajoutent à un index déjà plein au rythme de 27 000 lignes par seconde sur un cœur.
 
-Ces temps ne comprennent ni la vérification dans les enregistrements ni le portail : la ligne 11 mesure l'ensemble. Le texte est synthétique ; un vrai terminal répète davantage ses mots, ce qui réduit l'index et concentre les résultats.
+Ces temps ne comprennent pas la vérification dans les enregistrements. Mesurée à part (ligne 11, binaire non optimisé, 200 enregistrements chiffrés de 600 Kio, cache du système chaud), elle ajoute 0,2 s pour 50 résultats et 0,8 s dans le pire cas, 200 passages ouverts pour rien. Au p95, le total reste sous 1 s ; le pire cas s'en approche. Les deux mesures n'ont pas été faites ensemble sur 100 millions de lignes. Le texte est synthétique ; un vrai terminal répète davantage ses mots, ce qui réduit l'index et concentre les résultats.
 
 ## Solutions écartées
 
@@ -97,7 +101,7 @@ Ces temps ne comprennent ni la vérification dans les enregistrements ni le port
 
 ## Conséquences
 
-- Aucune dépendance nouvelle. Une clé de plus dans la hiérarchie des clés d'enregistrement, sans réglage nouveau.
+- Aucune dépendance nouvelle. La recherche exige `core.ssh.recording_key`, déjà obligatoire en production : sans elle, rien n'est indexé. Une clé de plus dans la hiérarchie des clés d'enregistrement, sans réglage nouveau.
 - Le disque de la base croît d'environ 110 octets par ligne affichée : le guide de dimensionnement le dit.
 - L'extraction du texte d'un terminal est un nouvel analyseur de données hostiles : tests de propriétés et cible de fuzz.
 - `[core.search] enabled = false` coupe l'indexation. Elle est active par défaut : l'index ne contient rien que l'enregistrement ne contienne déjà.

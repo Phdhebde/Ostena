@@ -22,7 +22,7 @@
 
 1. **Collecte** : création du compte (administrateur, ou synchronisation d'un annuaire LDAPS, ou première connexion par un fournisseur OIDC/SAML, ou annonce SCIM de ce fournisseur) ; connexion (`ostena login` ou portail), avec l'adresse du poste ; demande d'accès éventuelle, avec motif ; ouverture de session par l'agent passerelle.
 2. **Enregistrement** : l'agent capte l'écran (RDP, VNC), la sortie du terminal (SSH) ou le journal des requêtes (web) et l'envoie au core par le tunnel mTLS, sans rien écrire sur son disque ; le core chiffre et écrit le fichier en ajout seul, puis le scelle dans la chaîne d'audit.
-3. **Consultation** : la personne rejoue ses propres sessions ; le rôle `audit` rejoue toute session (motif obligatoire pour celle d'autrui, tracé dans `recording.viewed`) et lit la chaîne.
+3. **Consultation** : la personne rejoue ses propres sessions ; le rôle `audit` rejoue toute session (motif obligatoire pour celle d'autrui, tracé dans `recording.viewed`) et lit la chaîne. Une recherche par mots dans ce que les sessions SSH et web ont affiché suit les mêmes règles : ses propres sessions, ou toutes pour le rôle `audit` avec un motif (`recording.searched`, et `recording.excerpt_shown` pour chaque session d'autrui montrée).
 4. **Copies** : export SIEM au fil de l'eau ; exports de la chaîne et des époques ; export par personne ; sauvegardes.
 5. **Effacement** : purge horaire à l'échéance de `[core.retention]`, scellée (`recording.purged`, `retention.purged`) ; retrait des époques échues de la chaîne par le propriétaire de la base (`audit.epoch_retired`).
 
@@ -75,9 +75,9 @@
 | Élément | Proposition |
 |---|---|
 | Impacts sur les personnes | exposition de l'activité professionnelle détaillée d'un administrateur (horaires, cibles, écrans) ; détournement à des fins disciplinaires hors de la finalité ; exposition des données de tiers et des secrets affichés à l'écran |
-| Menaces | auditeur ou administrateur du système qui consulte sans motif légitime ; vol du disque ou d'une sauvegarde ; copie des fichiers sur la machine en marche ; SIEM aux droits larges ou conservé longtemps ; export par personne ou enregistrement emporté puis mal protégé |
+| Menaces | auditeur ou administrateur du système qui consulte sans motif légitime ; recherche par mots employée pour surveiller une personne plutôt que pour enquêter sur un incident ; vol du disque ou d'une sauvegarde ; copie des fichiers sur la machine en marche ; SIEM aux droits larges ou conservé longtemps ; export par personne ou enregistrement emporté puis mal protégé |
 | Sources de risque | personnel interne habilité (auditeur, administrateur système, infogérant) ; attaquant ayant compromis le core ou le SIEM |
-| Mesures | chiffrement par enregistrement et LUKS ; rôles séparés ; motif obligatoire et tracé ; pseudonymisation du SIEM ; revue des `recording.viewed` |
+| Mesures | chiffrement par enregistrement et LUKS ; index de recherche sans mots en clair, `[core.search] enabled = false` pour s'en passer ; rôles séparés ; motif obligatoire et tracé ; pseudonymisation du SIEM ; revue des `recording.viewed` et `recording.searched` |
 | Risque résiduel | l'administrateur du système du core, qui détient la clé maîtresse sur la machine en marche, peut lire les enregistrements (ADR-0035, conséquences) ; noms en clair dans les enregistrements d'audit antérieurs à la migration 45, jusqu'au retrait de leur époque ; journal du coffre sans terme automatique |
 | Gravité | `[[proposition : importante]]` |
 | Vraisemblance | `[[proposition : limitée, avec les mesures]]` |

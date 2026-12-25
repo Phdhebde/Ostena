@@ -198,7 +198,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             return emergency_round_trip(name, bytes)
                 .or_else(|| review_round_trip(name, bytes))
                 .or_else(|| vault_round_trip(name, bytes))
-                .or_else(|| supervision_round_trip(name, bytes));
+                .or_else(|| supervision_round_trip(name, bytes))
+                .or_else(|| search_round_trip(name, bytes));
         }
     })
 }
@@ -232,6 +233,27 @@ fn emergency_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "EmergencyState" => strict::<EmergencyState>(bytes),
         "TicketCheck" => strict::<TicketCheck>(bytes),
         "Verdict" => strict::<Verdict>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the search (ADR-0046).
+fn search_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::search::{SearchAnswer, SearchHit, SearchRequest};
+    Some(match name {
+        "SearchRequest" => serde_json::to_value(SearchRequest::parse(bytes).unwrap()).unwrap(),
+        "SearchAnswer" => serde_json::to_value(SearchAnswer::parse(bytes).unwrap()).unwrap(),
+        "SearchHit" => {
+            let hit: SearchHit = serde_json::from_slice(bytes).unwrap();
+            // Checked as an answer of one.
+            let answer = SearchAnswer {
+                hits: vec![hit.clone()],
+                more: false,
+                pending: 0,
+            };
+            SearchAnswer::parse(&serde_json::to_vec(&answer).unwrap()).unwrap();
+            serde_json::to_value(hit).unwrap()
+        }
         _ => return None,
     })
 }

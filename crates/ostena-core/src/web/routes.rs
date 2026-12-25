@@ -130,6 +130,8 @@ pub enum Handler {
     Recording,
     /// The sessions of every user, for the audit role (plan M3, R8).
     AuditSessions,
+    /// `POST /api/v1/search` (ADR-0046).
+    Search,
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
     LiveSessions,
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -506,6 +508,14 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/audit/access-sessions",
         Access::Role(Role::Audit),
         Handler::AuditSessions,
+    ),
+    // In the recordings of the user, or of everyone for the audit role with
+    // a reason: the backend decides (ADR-0046).
+    route(
+        Verb::Post,
+        "/api/v1/search",
+        Access::Session,
+        Handler::Search,
     ),
     // The sessions in progress of every user (ADR-0045). A cut only takes
     // away, and is urgent; a message grants nothing: neither asks for a

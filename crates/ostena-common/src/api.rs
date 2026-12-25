@@ -10,6 +10,7 @@ pub mod login;
 pub mod portal;
 pub mod review;
 pub mod scim;
+pub mod search;
 pub mod supervision;
 pub mod web;
 pub mod webauthn;

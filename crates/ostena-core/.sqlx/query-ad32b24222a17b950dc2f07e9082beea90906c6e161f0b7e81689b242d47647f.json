@@ -1,0 +1,81 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.session_id::text AS \"session!\", p.at, p.file_offset, p.chunk, p.skip\n           FROM search_passage p\n           WHERE p.period = $1 AND p.words @> $2\n             AND ($3::bigint IS NULL OR p.at >= $3) AND ($4::bigint IS NULL OR p.at < $4)\n             AND (p.at < $7 OR (p.at = $7 AND (p.session_id, p.file_offset, p.skip)\n                                               < ($8::text::uuid, $9::bigint, $10::integer)))\n             AND EXISTS (SELECT 1 FROM access_session s\n                           JOIN session_transcript t ON t.session_id = s.id\n                           JOIN access_grant g ON g.jti = s.jti\n                           JOIN login_session l ON l.id = g.login_session_id\n                           JOIN app_user u ON u.id = l.user_id\n                           JOIN resource r ON r.id = g.resource_id\n                          WHERE s.id = p.session_id AND t.purged_at IS NULL\n                            AND ($5::text IS NULL OR l.user_id = $5::text::uuid)\n                            AND ($6::text IS NULL\n                                 OR strpos(lower(u.name), lower($6)) > 0\n                                 OR strpos(lower(g.account || '@' || r.name), lower($6)) > 0\n                                 OR strpos(lower(r.display_name), lower($6)) > 0))\n           ORDER BY p.at DESC, p.session_id DESC, p.file_offset DESC, p.skip DESC\n           LIMIT $11",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "search_passage",
+            "name": "at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "file_offset",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "search_passage",
+            "name": "file_offset"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "chunk",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "search_passage",
+            "name": "chunk"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "skip",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "search_passage",
+            "name": "skip"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4Array",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Int4",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "ad32b24222a17b950dc2f07e9082beea90906c6e161f0b7e81689b242d47647f"
+}

@@ -40,6 +40,7 @@ use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
+use ostena_common::api::search::{SearchAnswer, SearchRequest};
 use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 
 use super::WebError;
@@ -430,6 +431,19 @@ pub trait WebBackend: Send + Sync + 'static {
             sessions: vec![],
             truncated: false,
         }))
+    }
+
+    /// Searches what the recordings showed, for the user of `session`
+    /// (ADR-0046): in their own sessions, or in those of everyone for the
+    /// audit role, with a reason. A store without index refuses.
+    fn search(
+        &self,
+        session: &SessionRecord,
+        request: SearchRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SearchAnswer, WebError>> + Send {
+        let _ = (session, request, peer);
+        std::future::ready(Err(super::search_refused(crate::search::DISABLED)))
     }
 
     /// Cuts the session `id` for the supervisor of `session`, asked from

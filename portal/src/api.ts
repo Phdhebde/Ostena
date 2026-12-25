@@ -397,6 +397,46 @@ export async function auditSessions(filter: string): Promise<AccessSession[]> {
   return body.sessions;
 }
 
+/** What to look for in the history (ADR-0046). */
+export interface SearchRequest {
+  query: string;
+  everyone?: boolean;
+  reason?: string;
+  filter?: string;
+  /** Unix seconds, `until` excluded. */
+  from?: number;
+  until?: number;
+}
+
+/** Some lines that a session showed. */
+export interface SearchHit {
+  session: AccessSession;
+  /** When the line that matches was shown, Unix seconds, and the same in
+   *  the recording, ms. */
+  at: number;
+  offset_ms: number;
+  lines: string[];
+  /** Which of them matches. */
+  line: number;
+}
+
+export interface SearchAnswer {
+  hits: SearchHit[];
+  more: boolean;
+  /** Finished recordings not indexed yet. */
+  pending: number;
+}
+
+/** Searches in what the finished sessions showed: a `POST`, so that the
+ *  words stay out of the addresses. */
+export async function searchHistory(request: SearchRequest): Promise<SearchAnswer> {
+  const response = await call("POST", "/api/v1/search", request);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SearchAnswer;
+}
+
 /** One session in progress, as the role supervisor sees it (ADR-0045). */
 export interface LiveSession {
   id: string;

@@ -417,6 +417,43 @@ impl Cursor<'_> {
     }
 }
 
+/// The values of the fields `names` of an object already checked, numbers as
+/// they are written; reads up to the first value that is neither a string
+/// nor an integer. For the search (ADR-0046), which judges nothing.
+pub(crate) fn flat_strings<const N: usize>(
+    text: &str,
+    names: &[&str; N],
+) -> Option<[Option<String>; N]> {
+    let mut c = Cursor { text, at: 0 };
+    let mut found = [const { None }; N];
+    c.expect('{').ok()?;
+    loop {
+        let key = c.string().ok()?;
+        c.expect(':').ok()?;
+        let value = match c.peek()? {
+            '"' => c.string().ok()?,
+            '0'..='9' => c.number().ok()?.to_string(),
+            _ => break,
+        };
+        if let Some(i) = names.iter().position(|n| *n == key) {
+            found[i] = Some(value);
+        }
+        if c.bump() != Some(',') {
+            break;
+        }
+    }
+    Some(found)
+}
+
+/// `"a","b"`, and nothing else.
+pub(crate) fn two_strings(text: &str) -> Option<[String; 2]> {
+    let mut c = Cursor { text, at: 0 };
+    let first = c.string().ok()?;
+    c.expect(',').ok()?;
+    let second = c.string().ok()?;
+    c.peek().is_none().then_some([first, second])
+}
+
 /// A flat JSON object: string keys, string or unsigned integer values.
 fn parse_object(text: &str) -> Result<Vec<(String, Value)>, RecorderError> {
     let mut c = Cursor { text, at: 0 };
