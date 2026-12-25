@@ -51,7 +51,7 @@ use tokio::net::{UnixListener, UnixStream};
 use tokio::sync::mpsc;
 
 use crate::vnc_recording::recorded_end;
-use crate::web_apps::{GatewayPinning, WebApps, end_text, ended, sha256_hex};
+use crate::web_apps::{GatewayPinning, WebApps, end_text, ended, identity_of, sha256_hex};
 
 /// Buffer between the tunnel stream and the bridge.
 const PIPE: usize = 256 * 1024;
@@ -324,6 +324,7 @@ fn open_of(
         pins,
         tls12: params.tls12,
         egress,
+        identity: params.assertion_url.clone(),
         width: SIZE.0,
         height: SIZE.1,
     };
@@ -622,6 +623,7 @@ impl WebApps {
                 paths: params.paths.clone(),
                 upload: claims.rights.contains(Rights::FILE_UPLOAD),
                 download: claims.rights.contains(Rights::FILE_DOWNLOAD),
+                identity: identity_of(&self.gateway, session_id, params),
             },
             size: SIZE,
         };
@@ -645,6 +647,7 @@ mod tests {
             paths: vec!["/ui".into(), "/api".into()],
             auth: WebAuth::None {},
             isolated: true,
+            assertion_url: None,
         }
     }
 

@@ -222,6 +222,7 @@ fn params(host: &str, port: u16, pin: &str) -> WebTargetParams {
         paths: vec![],
         auth: WebAuth::None {},
         isolated: true,
+        assertion_url: None,
     }
 }
 

@@ -57,6 +57,11 @@ fetch('/say/popup');
 document.onkeydown = (e) => { fetch('/say/popup-' + e.key).then(() => window.close()); };
 </script>";
 
+pub(crate) const SIGNED_IN: &str = "<script>fetch('/say/signed-in')</script>";
+/// The request of SAML by the page itself.
+pub(crate) const SIGN_IN: &str = "<form method=post action='https://bastion.example/sso'>
+<input name=SAMLRequest value=saml></form><script>document.forms[0].submit()</script>";
+
 /// A page that does with files and the clipboard what its keys say.
 pub(crate) const FILES: &str = r"<!doctype html><title>Compte rendu</title>
 <body style='margin:0;font:20px sans-serif'><p id=text>du texte copié</p>
@@ -177,13 +182,35 @@ pub(crate) async fn application_with(
                     let what = path.strip_prefix("/say/").unwrap_or(line).to_owned();
                     asked.note(what);
                     if line.starts_with("POST") {
-                        let mut body = [0; 1];
+                        let length = head
+                            .lines()
+                            .filter_map(|line| line.split_once(": "))
+                            .find(|(name, _)| name.eq_ignore_ascii_case("content-length"))
+                            .map_or(0, |(_, length)| length.parse().unwrap());
+                        let mut body = vec![0; length];
                         let _ = tls.read_exact(&mut body).await;
+                    }
+                    let to_ostena = match path.as_str() {
+                        "/signin" => Some("oidc"),
+                        "/signin-saml" => Some("saml"),
+                        _ => None,
+                    };
+                    if let Some(kind) = to_ostena {
+                        let answer = format!(
+                            "HTTP/1.1 302 Found\r\nContent-Length: 0\r\n\
+                             Location: https://bastion.example/sso?x={kind}\r\n\r\n"
+                        );
+                        if tls.write_all(answer.as_bytes()).await.is_err() {
+                            return;
+                        }
+                        continue;
                     }
                     let (extra, body) = match path.as_str() {
                         "/" => ("", PAGE),
                         "/popup" => ("", POPUP),
                         "/files" => ("", FILES),
+                        "/signin-post" => ("", SIGN_IN),
+                        "/cb?code=1" | "/acs" => ("", SIGNED_IN),
                         "/report" => (
                             "Content-Disposition: attachment; filename=\"rapport.txt\"\r\n",
                             "le rapport",

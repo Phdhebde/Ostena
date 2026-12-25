@@ -54,9 +54,10 @@ use ostena_scope::PinnedTarget;
 use ostena_session::{Claim, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::control::WebTargetParams;
-use ostena_tunnel::gateway::{Gateway, Session};
+use ostena_tunnel::gateway::{Gateway, Session, SessionError};
 use ostena_tunnel::held::{Attachments, DETACHED};
 use ostena_tunnel::{Channel, TunnelError, Uuid, recording};
+use ostena_webproxy::identity::{Asking, Assertion, Identity, Provider};
 use ostena_webproxy::journal::{self, End};
 use ostena_webproxy::{
     AppAuth, AppOrigin, Code, Denial, Journal, OriginSpec, Pinning, PublicSite, SessionSpec,
@@ -283,7 +284,7 @@ impl Pinning for GatewayPinning {
             code: Code::Scope,
             reason: e.to_string(),
             scope_code: match &e {
-                ostena_tunnel::gateway::SessionError::Scope(s) => Some(s.code().as_str()),
+                SessionError::Scope(s) => Some(s.code().as_str()),
                 _ => None,
             },
         })
@@ -544,6 +545,41 @@ fn spec_of(
         max_file_bytes,
         limits: ostena_webproxy::Limits::default(),
         auth,
+        identity: None,
+    })
+}
+
+/// The core, for the applications that trust Ostena (ADR-0047).
+struct CoreProvider {
+    gateway: Arc<OnceLock<Gateway>>,
+    session: Uuid,
+}
+
+impl Provider for CoreProvider {
+    fn ask(&self, post: bool, parameters: String) -> Asking<'_> {
+        Box::pin(async move {
+            let gateway = self.gateway.get().ok_or("pas de lien avec le core")?;
+            match gateway.assertion(self.session, post, parameters).await {
+                Ok((url, form)) => Ok(Assertion { url, form }),
+                Err(SessionError::Core { code, message }) => Err(format!("{code} : {message}")),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+    }
+}
+
+/// Who answers the application of `params`, if it trusts Ostena.
+pub(crate) fn identity_of(
+    gateway: &Arc<OnceLock<Gateway>>,
+    session: Uuid,
+    params: &WebTargetParams,
+) -> Option<Identity> {
+    params.assertion_url.clone().map(|url| Identity {
+        url,
+        provider: Arc::new(CoreProvider {
+            gateway: Arc::clone(gateway),
+            session,
+        }),
     })
 }
 
@@ -642,7 +678,7 @@ impl WebApps {
         } else {
             auth_of(&params, self.secrets.as_deref())
         };
-        let spec = auth
+        let mut spec = auth
             .and_then(|auth| {
                 spec_of(
                     session_id,
@@ -656,6 +692,7 @@ impl WebApps {
                 tracing::warn!(event = "web.session_refused", session = %session_id, "{e}");
                 ended(format!("application web refusée : {e}"))
             })?;
+        spec.identity = identity_of(&self.gateway, session_id, &params);
         if params.tls12 {
             // Accepted deviation (ADR-0030, section 6), per application.
             tracing::warn!(
@@ -939,6 +976,7 @@ mod tests {
             paths: vec!["/ui".into()],
             auth: WebAuth::default(),
             isolated: false,
+            assertion_url: None,
         }
     }
 

@@ -27,6 +27,7 @@ use std::time::Duration;
 
 use ostena_crypto::tls::target::testing::Versions;
 use ostena_frame::payload::{Payload, Size};
+use ostena_webproxy::identity::{Asking, Assertion, Identity, Provider};
 use ostena_webproxy::isolated::bridge::{Bridge, BridgeEnd, Cause, Functions, Session};
 use ostena_webproxy::isolated::control::Rules;
 use ostena_webproxy::isolated::link::{self, Answer, Open};
@@ -52,6 +53,7 @@ struct How {
     tls12: bool,
     functions: Functions,
     path: &'static str,
+    identity: Option<Identity>,
 }
 
 impl Default for How {
@@ -62,6 +64,7 @@ impl Default for How {
             tls12: false,
             functions: Functions::default(),
             path: "/",
+            identity: None,
         }
     }
 }
@@ -109,6 +112,7 @@ async fn visit(site: Site, how: How) -> Opened {
         tls12,
         functions,
         path,
+        identity,
         ..
     } = how;
     let mut agent = UnixStream::connect(site.service.dir.join("run").join(link::SOCKET))
@@ -122,6 +126,7 @@ async fn visit(site: Site, how: How) -> Opened {
         authorities: Vec::new(),
         tls12,
         egress: site.socket.clone(),
+        identity: identity.as_ref().map(|i| i.url.clone()),
         width: SIZE.0,
         height: SIZE.1,
     };
@@ -143,6 +148,7 @@ async fn visit(site: Site, how: How) -> Opened {
                 paths: Vec::new(),
                 upload: functions.upload,
                 download: functions.download,
+                identity,
             },
             start: format!("{origin}{path}"),
             size: SIZE,
@@ -257,6 +263,7 @@ async fn a_person_uses_an_application() {
         pins: Vec::new(),
         authorities: Vec::new(),
         egress: service.dir.join("egress.sock"),
+        identity: None,
         width: 800,
         height: 600,
         tls12: false,
@@ -271,6 +278,72 @@ async fn a_person_uses_an_application() {
     let end = running.await.unwrap();
     assert_eq!(end.cause, Cause::PersonClosed);
     assert!(end.images > 3 && end.inputs > 10, "{end:?}");
+}
+
+/// Ostena, that answers with the address of the application.
+struct Ostena(std::sync::Mutex<(String, Vec<String>)>);
+
+impl Provider for Ostena {
+    fn ask(&self, post: bool, parameters: String) -> Asking<'_> {
+        let (origin, asked) = &mut *self.0.lock().unwrap();
+        asked.push(format!("{post} {parameters}"));
+        let answer = if parameters.contains("saml") {
+            Assertion {
+                url: format!("{origin}/acs"),
+                form: Some("SAMLResponse=PHg%2BPA%3D%3D".into()),
+            }
+        } else {
+            Assertion {
+                url: format!("{origin}/cb?code=1"),
+                form: None,
+            }
+        };
+        Box::pin(std::future::ready(Ok(answer)))
+    }
+}
+
+/// The application asks Ostena who is there: the agent answers in the
+/// browser, that never reaches Ostena.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_application_trusts_ostena() {
+    for (path, by_script, asked, back) in [
+        ("/signin", false, "false x=oidc", "GET /cb?code=1 HTTP/1.1"),
+        ("/signin-saml", false, "false x=saml", "POST /acs HTTP/1.1"),
+        (
+            "/signin-post",
+            true,
+            "true SAMLRequest=saml",
+            "POST /acs HTTP/1.1",
+        ),
+    ] {
+        let Some(site) = site("identity", Versions::Tls13).await else {
+            return;
+        };
+        let ostena = Arc::new(Ostena(std::sync::Mutex::new((
+            site.origin.clone(),
+            Vec::new(),
+        ))));
+        let how = How {
+            // The form of the assertion is the only one that leaves; a page
+            // that posts its request is not read-only.
+            read_only: !by_script,
+            path,
+            identity: Some(Identity {
+                url: "https://bastion.example/sso".into(),
+                provider: ostena.clone(),
+            }),
+            ..How::default()
+        };
+        let mut opened = visit(site, how).await;
+        opened.portal.until(&opened.asked, back).await;
+        opened.portal.until(&opened.asked, "signed-in").await;
+        assert_eq!(ostena.0.lock().unwrap().1, [asked]);
+        let lines = opened.journal.lines().concat();
+        assert!(lines.contains("\"kind\":\"login\""), "{lines}");
+        assert!(!lines.contains("code=1"), "{lines}");
+        opened.portal.send(&Payload::Close { reason: 1 }).await;
+        while opened.portal.read().await {}
+    }
 }
 
 /// Nothing moves in the page: its image still takes each size asked for.
