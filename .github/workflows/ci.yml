@@ -171,6 +171,9 @@ jobs:
           OSTENA_TEST_BROWSER="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           export OSTENA_TEST_BROWSER
           cd ../..
+          # As installed by a package: the service refuses a browser that
+          # another account than root or its own may change.
+          sudo chown -R root:root "$PLAYWRIGHT_BROWSERS_PATH"
           # The whole workspace: the features, so the binaries, of the tests above.
           cargo test --locked --workspace --test webiso --test webiso_browser
           test="$(find target/debug/deps -name 'webiso_browser-*' -type f -perm -u+x)"
