@@ -140,6 +140,7 @@
           protocol: access.protocol as AccessProtocol,
           name: nameOf(item),
           isolated: access.isolated === true,
+          ...(access.protocol === "web" && item.start_url !== undefined ? { startUrl: item.start_url } : {}),
         },
         centreOf(event),
       );

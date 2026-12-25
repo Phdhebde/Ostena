@@ -176,7 +176,7 @@ chmod 700 "$work/credentials"
     --out "$work/issuing.pem" < shares.txt > /dev/null 2>&1
   cp media1/root.pem "$work/root.pem"
 )
-for key in grant audit user_ca host_ca; do
+for key in grant audit user_ca host_ca federation; do
   "$bin" ca key new --key-out "$work/credentials/$key.key" --public-out "$work/$key.pub" > /dev/null
 done
 "$bin" ca key new-mac --out "$work/credentials/totp.key" > /dev/null
@@ -234,6 +234,10 @@ Mention d'information du laboratoire E2E.
 Vos sessions sont enregistrées."""
 en_file = "$work/notice.en.txt"
 
+# The provider of the applications that trust Ostena (ADR-0047).
+[core.federation]
+signing_key = { credential = "federation.key" }
+
 [core.audit]
 signing_key = { credential = "audit.key" }
 # The runners cannot make files append-only (CAP_LINUX_IMMUTABLE):
@@ -290,11 +294,12 @@ for project in chromium firefox; do
   # the administrator who follows the vault; 34 and 35: session supervised
   # and its supervisor; 36 and 37: desktop watched and its supervisor;
   # 38 and 39: session that needs a supervisor, and who watches it; 40 and 41:
-  # web application in the isolated browser, and its supervisor
+  # web application in the isolated browser, and its supervisor; 42:
+  # applications that trust Ostena
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
-  # review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 41); do
+  # federation.spec.ts, review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
+  for slot in $(seq 1 42); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -578,6 +583,24 @@ EOF
       --days 1 --max-session-mins 30 > /dev/null
   done
   web_env=(OSTENA_E2E_WEB_RESOURCE=bmc-e2e)
+  # Applications that trust Ostena (ADR-0047): the browser goes there by
+  # itself, the test plays their servers. One account, then two.
+  for app in wiki forge; do
+    core federation add "$app-e2e" --group e2e --start-url "https://$app.example/" \
+      --redirect-uri "https://$app.example/cb" --secret-out "$work/$app.secret" > "$work/$app.client"
+    client_id="$(sed -n 's/^client_id\t//p' "$work/$app.client")"
+    [ -n "$client_id" ] || die "client_id absent pour $app-e2e"
+    printf '{"id":"%s","secret":"%s"}' "$client_id" "$(cat "$work/$app.secret")" > "$work/$app.json"
+    chmod 600 "$work/$app.json"
+  done
+  for account in lecteur@wiki-e2e lecteur@forge-e2e auteur@forge-e2e; do
+    core account add --resource "${account#*@}" "${account%@*}" > /dev/null
+    for project in chromium firefox; do
+      core rule create --user "e2e-$project-42" --account "$account" --protocol web \
+        --allow write --allow upload --allow download --days 1 --max-session-mins 30 > /dev/null
+    done
+  done
+  web_env+=("OSTENA_E2E_FEDERATED=$work")
   # The same console, without account, in the isolated browser (ADR-0013).
   if [ -n "$browser" ]; then
     core resource add iso-e2e --host "$target_host" --port "$console_port" --group e2e \

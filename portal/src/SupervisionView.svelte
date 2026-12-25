@@ -135,7 +135,7 @@
   }
 
   function describe(s: LiveSession): string {
-    const channel = s.channel === "cli" ? ` ${t("sessions.native")}` : "";
+    const channel = s.channel === "web" ? "" : ` ${t(s.channel === "cli" ? "sessions.native" : "sessions.federated")}`;
     const end = s.ends_at === null ? "" : ` ${t("live.until", { time: formatTime(s.ends_at) })}`;
     return `${t("sessions.since", { time: formatTime(s.opened_at) })}${end} ${t(`kind.${s.protocol}` as Key)}${channel}.`;
   }
