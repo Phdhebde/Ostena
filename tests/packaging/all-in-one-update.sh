@@ -255,6 +255,9 @@ interruption() { # <name> <label>: seconds from the first refused session to the
         || fail "the service did not come back after $1"
     read -r seconds refused <"$work/cut.$1"
     cuts=$((cuts + 1))
+    # The guide announces a few seconds: an agent that waits its whole grace
+    # period (30 s) for a core that is gone must not go unnoticed.
+    awk -v s="$seconds" 'BEGIN { exit !(s < 15) }' || fail "$2: $seconds s without a new session, 15 at most"
     if docker exec "$AIO_WS" grep -q ended "/tmp/kept.$1"; then kept="session en cours coupée"; else kept="session en cours maintenue"; fi
     ok "$2 : ${seconds} s sans nouvelle session SSH possible ($refused refusées) ; $kept"
     docker exec "$AIO_WS" pkill -x ssh 2>/dev/null || true
