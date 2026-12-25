@@ -136,6 +136,12 @@ pub enum Handler {
     CutSession,
     /// `POST /api/v1/supervision/sessions/{id}/message`.
     TellSession,
+    /// `POST /api/v1/supervision/sessions/{id}/watch`.
+    WatchSession,
+    /// `GET /api/v1/supervision/sessions/{id}/watch`.
+    WatchedWindow,
+    /// `DELETE /api/v1/supervision/sessions/{id}/watch`.
+    UnwatchSession,
     /// The minimal inventory, for its administration.
     AdminInventory,
     /// Adds a resource.
@@ -521,6 +527,26 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/supervision/sessions/{id}/message",
         Access::Role(Role::Supervisor),
         Handler::TellSession,
+    ),
+    // An observation shows, and lasts: the page asks for what follows until
+    // it leaves.
+    route(
+        Verb::Post,
+        "/api/v1/supervision/sessions/{id}/watch",
+        Access::Role(Role::Supervisor),
+        Handler::WatchSession,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/supervision/sessions/{id}/watch",
+        Access::Role(Role::Supervisor),
+        Handler::WatchedWindow,
+    ),
+    route(
+        Verb::Delete,
+        "/api/v1/supervision/sessions/{id}/watch",
+        Access::Role(Role::Supervisor),
+        Handler::UnwatchSession,
     ),
     route(
         Verb::Get,

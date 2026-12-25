@@ -53,7 +53,7 @@ use hyper::header::{
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
-use ostena_common::api::supervision::{CutRequest, MessageRequest};
+use ostena_common::api::supervision::{MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest,
     ReauthenticateRequest, RevokeRequest, SessionRequest, WireError,
@@ -1487,9 +1487,12 @@ async fn run<B: WebBackend>(
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
         Handler::AuditSessions => audit_sessions(&c).await,
-        Handler::LiveSessions | Handler::CutSession | Handler::TellSession => {
-            supervision(route.handler, &c, body).await
-        }
+        Handler::LiveSessions
+        | Handler::CutSession
+        | Handler::TellSession
+        | Handler::WatchSession
+        | Handler::WatchedWindow
+        | Handler::UnwatchSession => supervision(route.handler, &c, body).await,
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
         Handler::AccessRequests
         | Handler::CreateAccessRequest
@@ -1871,6 +1874,11 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
             c.peer,
         );
     }
+    Ok(window(file))
+}
+
+/// The bytes of a recording and, for a window, where the next one starts.
+fn window(file: session::RecordingFile) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(file.bytes));
     response
         .headers_mut()
@@ -1880,7 +1888,7 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
     {
         response.headers_mut().insert(RECORDING_NEXT, next);
     }
-    Ok(response)
+    response
 }
 
 /// Header of a window of a recording: where the next one starts, absent
@@ -1916,8 +1924,27 @@ async fn supervision<B: WebBackend>(
         return Ok(json(StatusCode::OK, &backend.live_sessions(filter).await?));
     }
     let id = c.params.id.ok_or_else(access_session_unknown)?;
+    if handler == Handler::WatchedWindow {
+        let query = ostena_common::api::portal::recording_query(c.query.as_deref())
+            .map_err(|e| WebError::body(&e))?;
+        let from = query.from.unwrap_or_default();
+        return Ok(window(
+            backend.watched_window(c.session()?, id, from).await?,
+        ));
+    }
+    if handler == Handler::UnwatchSession {
+        backend.unwatch_session(c.session()?, id).await?;
+        return Ok(empty(StatusCode::NO_CONTENT));
+    }
+    if handler == Handler::WatchSession {
+        let request = ReasonRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .watch_session(c.session()?, id, request, c.peer)
+            .await?;
+        return Ok(empty(StatusCode::NO_CONTENT));
+    }
     if handler == Handler::CutSession {
-        let request = CutRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        let request = ReasonRequest::parse(body).map_err(|e| WebError::body(&e))?;
         let answer = backend
             .cut_session(c.session()?, id, request, c.peer)
             .await?;

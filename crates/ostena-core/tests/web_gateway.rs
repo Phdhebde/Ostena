@@ -40,7 +40,7 @@ use ostena_core::inventory;
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::transcripts::Transcripts;
+use ostena_core::transcripts::{RecordingKey, RecordingKeys, Transcripts};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
@@ -152,7 +152,11 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
                 HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
                 WormSetting::Disabled,
             )
-            .unwrap(),
+            .unwrap()
+            .with_recording_keys(RecordingKeys::new(
+                RecordingKey::new(&SecretBytes::from((1..=32).collect::<Vec<u8>>())).unwrap(),
+                Vec::new(),
+            )),
         )),
         name_mac: Some(Arc::new(ostena_core::name_mac::NameMac::new(
             HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
@@ -1452,6 +1456,195 @@ fn a_supervisor_writes_to_a_session_and_cuts_it() {
                 }
             )]
         ));
+        b.end().await;
+    });
+}
+
+/// ADR-0045, section 5: a supervisor watches the terminal of someone else
+/// from the recording being written, whose user is told; what they leave
+/// ends, and nothing is shown without the agent.
+#[test]
+fn a_supervisor_watches_a_session_whose_user_is_told() {
+    block_on(async {
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::{EndReason, Event, Frame, encode};
+        use ostena_tunnel::gateway::SupervisorOrder;
+
+        const LIST: &str = "/api/v1/supervision/sessions";
+        let Some(b) = Bench::start("a_supervisor_watches_a_session_whose_user_is_told").await
+        else {
+            return;
+        };
+        let gateway = b.gateway.clone().unwrap();
+        let mut orders = gateway.subscribe_supervisor_orders();
+        let mut told = async || {
+            let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+            match order.unwrap() {
+                SupervisorOrder::Observed {
+                    session_id,
+                    observers,
+                } => (session_id, observers),
+                other => panic!("{other:?}"),
+            }
+        };
+        let alice = b.login("alice").await;
+        let _page = b.open(&alice).await;
+        let id: String =
+            sqlx::query_scalar("SELECT id::text FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&b.pool)
+                .await
+                .unwrap();
+        let session = Uuid::parse(&id).unwrap();
+        let path = format!("{LIST}/{id}/watch");
+        let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+
+        // Without the role: nothing.
+        let bob = b.login("bob").await;
+        for (method, body) in [("POST", reason), ("GET", ""), ("DELETE", "")] {
+            let reply = b.send(method, &path, Some(&bob), body).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method}");
+        }
+        inventory::grant_role(&b.pool, "bob", Role::Supervisor, Separation::Strict)
+            .await
+            .unwrap();
+        let bob = b.login("bob").await;
+        let refused = async |method: &str, body: &str| {
+            let reply = b.send(method, &path, Some(&bob), body).await;
+            (reply.status, reply.code())
+        };
+        // Nothing recorded yet; nothing to read without an observation.
+        assert_eq!(
+            refused("POST", reason).await,
+            (StatusCode::CONFLICT, "SUP-E003".into())
+        );
+        assert_eq!(
+            refused("GET", "").await,
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+
+        // The agent records.
+        let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+        let stream = gateway.open_recording(session).await.unwrap();
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+        let show = async |at_us: u64, event: Event| {
+            let mut bytes = Vec::new();
+            encode(&Frame { at_us, event }, &mut bytes).unwrap();
+            frames.send(bytes).await.unwrap();
+        };
+        let start = Event::Start {
+            cols: 80,
+            rows: 24,
+            started_ms: 1_800_000_000_000,
+            term: "xterm-256color".into(),
+            command: None,
+        };
+        show(0, start).await;
+        show(1000, Event::Output(b"avant ".to_vec())).await;
+        assert_eq!(
+            refused("POST", r#"{"reason":" "}"#).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = b.send("POST", &path, Some(&bob), reason).await;
+            if reply.status == StatusCode::NO_CONTENT {
+                break;
+            }
+            assert_eq!(reply.code(), "SUP-E003");
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(b.count("access.session_observed").await, 1);
+        assert_eq!(told().await, (session, 1));
+
+        // From the start, then as it comes.
+        let mut from = "0.0".to_owned();
+        let mut window = async || {
+            let reply = b
+                .send("GET", &format!("{path}?from={from}"), Some(&bob), "")
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            let next = reply.headers.get("ostena-recording-next");
+            let over = next.is_none();
+            if let Some(next) = next {
+                next.to_str().unwrap().clone_into(&mut from);
+            }
+            (String::from_utf8(reply.body).unwrap(), over)
+        };
+        let mut seen = String::new();
+        while !seen.contains("avant ") {
+            seen += &window().await.0;
+        }
+        assert!(seen.starts_with(r#"{"version":2"#), "{seen}");
+        let mut slowest = Duration::ZERO;
+        for n in 0..20u64 {
+            let text = format!("ligne-{n}.");
+            let (((bytes, over), seen), shown) =
+                tokio::join!(async { (window().await, Instant::now()) }, async {
+                    // The request waits already.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let shown = Instant::now();
+                    show(2000 + n, Event::Output(text.clone().into_bytes())).await;
+                    shown
+                });
+            slowest = slowest.max(seen.duration_since(shown));
+            assert!(bytes.contains(&text) && !over, "{bytes}");
+        }
+        println!("affichage vu au plus tard {slowest:?} après l'agent");
+        assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+
+        // Said again while it lasts, once recorded.
+        assert_eq!(told().await, (session, 1));
+        // Left, then taken back: two observations in the chain.
+        let left = async || {
+            let reply = b.send("DELETE", &path, Some(&bob), "").await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        };
+        left().await;
+        left().await;
+        while told().await.1 != 0 {}
+        assert_eq!(
+            refused("GET", "").await,
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+        let reply = b.send("POST", &path, Some(&bob), reason).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(told().await, (session, 1));
+
+        // The end of the session: read to its end, then no position.
+        let output_bytes = 6
+            + (0..20)
+                .map(|n| format!("ligne-{n}.").len() as u64)
+                .sum::<u64>();
+        let end = Event::End {
+            reason: EndReason::Closed,
+            output_bytes,
+        };
+        show(3000, end).await;
+        drop(frames);
+        pumped.await.unwrap().unwrap();
+        let deadline = Instant::now() + WAIT;
+        while !window().await.1 {
+            assert!(Instant::now() < deadline);
+        }
+        while told().await.1 != 0 {}
+        let deadline = Instant::now() + WAIT;
+        while b.count("access.session_observation_ended").await < 2 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(b.count("access.session_observed").await, 2);
+
+        // No longer recorded, then no agent: nothing to watch.
+        assert_eq!(refused("POST", reason).await.1, "SUP-E003");
+        gateway.link().stop().await;
+        let deadline = Instant::now() + WAIT;
+        while refused("POST", reason).await != (StatusCode::SERVICE_UNAVAILABLE, "SUP-E001".into())
+        {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         b.end().await;
     });
 }

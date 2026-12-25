@@ -45,15 +45,16 @@ fn parse_bounded<'a, T: Deserialize<'a>>(body: &'a [u8], max: usize) -> Result<T
     serde_json::from_slice(body).map_err(|e| WireError::Json(e.to_string()))
 }
 
-/// Browser → core: `POST /api/v1/supervision/sessions/{id}/cut`.
+/// Browser → core: `POST /api/v1/supervision/sessions/{id}/cut` and
+/// `POST /api/v1/supervision/sessions/{id}/watch`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CutRequest {
+pub struct ReasonRequest {
     /// Why, for the audit chain ([`is_message`]); not shown to the user.
     pub reason: String,
 }
 
-impl CutRequest {
+impl ReasonRequest {
     /// Parses and checks a request body.
     ///
     /// # Errors
@@ -205,9 +206,9 @@ impl LiveSessionList {
 ///
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
-    if let Ok(r) = CutRequest::parse(data) {
+    if let Ok(r) = ReasonRequest::parse(data) {
         let again = serde_json::to_vec(&r).ok();
-        assert_eq!(again.and_then(|b| CutRequest::parse(&b).ok()), Some(r));
+        assert_eq!(again.and_then(|b| ReasonRequest::parse(&b).ok()), Some(r));
     }
     if let Ok(r) = MessageRequest::parse(data) {
         let again = serde_json::to_vec(&r).ok();
@@ -246,10 +247,10 @@ mod tests {
 
     #[test]
     fn requests_are_strict() {
-        assert!(CutRequest::parse(br#"{"reason":"commande inattendue"}"#).is_ok());
-        assert!(CutRequest::parse(br#"{"reason":""}"#).is_err());
-        assert!(CutRequest::parse(br#"{"reason":"a","force":true}"#).is_err());
-        assert!(CutRequest::parse(b"{}").is_err());
+        assert!(ReasonRequest::parse(br#"{"reason":"commande inattendue"}"#).is_ok());
+        assert!(ReasonRequest::parse(br#"{"reason":""}"#).is_err());
+        assert!(ReasonRequest::parse(br#"{"reason":"a","force":true}"#).is_err());
+        assert!(ReasonRequest::parse(b"{}").is_err());
         assert!(MessageRequest::parse(br#"{"text":"bonjour"}"#).is_ok());
         assert!(MessageRequest::parse(br#"{"text":"a\nb"}"#).is_err());
         assert!(MessageRequest::parse(&vec![b' '; MAX_BODY + 1]).is_err());

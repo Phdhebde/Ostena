@@ -10,6 +10,9 @@
 //!   ([`crate::web`]).
 //! - A **message** is recorded first (`access.session_message_sent`,
 //!   granting: not recorded, not sent), then sent once.
+//! - An **observation** is recorded first (`access.session_observed`,
+//!   granting), then told to the user; what is shown is the recording being
+//!   written ([`crate::observation`], [`crate::transcripts`]).
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::portal::{Protocol, SessionChannel};
@@ -31,11 +34,15 @@ pub const NO_AGENT: &str = "SUP-E001";
 /// `SUP-E002`: this kind of session cannot show a message.
 pub const NOT_SHOWN: &str = "SUP-E002";
 
+/// `SUP-E003`: nothing of the session is being recorded.
+pub const NOT_RECORDED: &str = "SUP-E003";
+
 /// The label of a `SUP-E…` code.
 pub fn label(code: &str) -> &'static str {
     match code {
-        NO_AGENT => "l'agent de cette session n'est pas connecté : message non envoyé",
-        NOT_SHOWN => "ce type de session ne peut pas afficher de message",
+        NO_AGENT => "agent de cette session non connecté, ou trop ancien : rien n'est envoyé",
+        NOT_SHOWN => "ce type de session ne peut rien afficher à la personne",
+        NOT_RECORDED => "aucun enregistrement en cours à observer pour cette session",
         _ => "supervision refusée",
     }
 }
@@ -297,6 +304,56 @@ pub async fn tell(
     let event = event(EventKind::AccessSessionMessageSent, by, &on).text(field::MESSAGE, text);
     let appended = audit::append(&mut tx, event).await?;
     tx.commit().await?;
+    Ok((on, appended))
+}
+
+/// Records that `by` starts to watch the session `id`, for `reason`, before
+/// anything is shown; `reachable` tells whether its agent is connected and
+/// can tell its user.
+///
+/// # Errors
+///
+/// [`NotSent`]: nothing is written, nothing must be shown.
+pub async fn observe(
+    pool: &PgPool,
+    by: &Supervisor<'_>,
+    id: Uuid,
+    reason: &str,
+    now: u64,
+    reachable: impl Fn(Uuid) -> bool,
+) -> Result<(Watched, Appended), NotSent> {
+    let mut tx = pool.begin().await?;
+    let on = watched(&mut tx, id, now).await?.ok_or(NotSent::Unknown)?;
+    if on.cut {
+        return Err(NotSent::Unknown);
+    }
+    // Never without the knowledge of the user.
+    if !on.messages {
+        return Err(NotSent::Refused(NOT_SHOWN));
+    }
+    if !reachable(on.agent) {
+        return Err(NotSent::Refused(NO_AGENT));
+    }
+    let recorded = sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM session_transcript
+                          WHERE session_id = $1::text::uuid AND state = 'recording') AS "is!""#,
+        id.to_string(),
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if !recorded {
+        return Err(NotSent::Refused(NOT_RECORDED));
+    }
+    let event = event(EventKind::AccessSessionObserved, by, &on).text(field::REASON, reason);
+    let appended = audit::append(&mut tx, event).await?;
+    tx.commit().await?;
+    tracing::info!(
+        event = "access.session_observed",
+        session = %id,
+        agent = %on.agent,
+        supervisor = %by.user,
+        "session observée par un superviseur"
+    );
     Ok((on, appended))
 }
 

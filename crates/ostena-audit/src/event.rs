@@ -119,6 +119,12 @@ event_kinds! {
     /// A supervisor writes to the user of an open session (ADR-0045): the
     /// text. Granting: not sent without its record.
     AccessSessionMessageSent => "access.session_message_sent",
+    /// A supervisor starts to watch an open session (ADR-0045): the reason.
+    /// Granting: nothing is shown without its record.
+    AccessSessionObserved => "access.session_observed",
+    /// A supervisor no longer watches a session (ADR-0045): how long it
+    /// lasted. Best effort.
+    AccessSessionObservationEnded => "access.session_observation_ended",
     /// The SSH host key of an agent was certified.
     SshHostCertified => "ssh.host_certified",
     /// The SSH host key of an agent was not certified (code, reason).
@@ -1583,7 +1589,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 219);
+        assert_eq!(names.len(), 221);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
