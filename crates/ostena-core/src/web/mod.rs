@@ -53,6 +53,7 @@ use hyper::header::{
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
+use ostena_common::api::search::SearchRequest;
 use ostena_common::api::supervision::{MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest,
@@ -1487,6 +1488,7 @@ async fn run<B: WebBackend>(
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
         Handler::AuditSessions => audit_sessions(&c).await,
+        Handler::Search => search(&c, body).await,
         Handler::LiveSessions
         | Handler::CutSession
         | Handler::TellSession
@@ -1911,6 +1913,20 @@ async fn audit_sessions<B: WebBackend>(
     Ok(json(StatusCode::OK, &list))
 }
 
+/// The search in the history of the sessions (ADR-0046).
+async fn search<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let request = SearchRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let answer = c
+        .shared
+        .backend
+        .search(c.session()?, request, c.peer)
+        .await?;
+    Ok(json(StatusCode::OK, &answer))
+}
+
 /// The supervision of the live sessions (role `supervisor`, ADR-0045).
 async fn supervision<B: WebBackend>(
     handler: Handler,
@@ -1955,6 +1971,15 @@ async fn supervision<B: WebBackend>(
         .tell_session(c.session()?, id, request, c.peer)
         .await?;
     Ok(empty(StatusCode::NO_CONTENT))
+}
+
+/// A search that is not run (ADR-0046): `503` with its `SCH-E…` code.
+pub(crate) fn search_refused(code: &'static str) -> WebError {
+    WebError::refused(
+        StatusCode::SERVICE_UNAVAILABLE,
+        code,
+        crate::search::label(code),
+    )
 }
 
 /// `404` `WEB-E005` for a session unknown or finished.

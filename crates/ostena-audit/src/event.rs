@@ -329,6 +329,12 @@ event_kinds! {
     /// another user, for the audit role, carries `role` and the mandatory
     /// `reason` (plan M3, R8).
     RecordingViewed => "recording.viewed",
+    /// The words shown by the recordings were searched (ADR-0046): by whom,
+    /// the keyed hash of the query, how many passages were shown.
+    RecordingSearched => "recording.searched",
+    /// The role `audit` was shown some lines of the recording of another
+    /// user, found by a search (ADR-0046).
+    RecordingExcerptShown => "recording.excerpt_shown",
     /// A grant of the direct door of the native RDP server was issued and
     /// pushed to the connected agents of its group (ADR-0028): granting.
     AccessNativeGranted => "access.native_granted",
@@ -838,6 +844,10 @@ pub mod field {
     pub const OUTPUT_BYTES: &str = "output_bytes";
     /// Keyed hash (HMAC-SHA-256) of a command.
     pub const COMMAND_HMAC: &str = "command_hmac";
+    /// Keyed hash (HMAC-SHA-256) of a query of the search (ADR-0046).
+    pub const QUERY_HMAC: &str = "query_hmac";
+    /// Number of passages of recordings shown.
+    pub const PASSAGES: &str = "passages";
     /// Length, in bytes.
     pub const LENGTH: &str = "length";
     /// Whether a transcript is complete (ended by its end frame).
@@ -1277,6 +1287,8 @@ pub mod field {
         INVALID_UTF8,
         OUTPUT_BYTES,
         COMMAND_HMAC,
+        QUERY_HMAC,
+        PASSAGES,
         LENGTH,
         COMPLETE,
         IMMUTABLE,
@@ -1589,7 +1601,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 221);
+        assert_eq!(names.len(), 223);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

@@ -122,6 +122,29 @@ pub struct CoreConfig {
     /// The review of the rights (ADR-0040, section 10).
     #[serde(default)]
     pub rights_review: super::rights_review::CoreRightsReviewConfig,
+    /// The search in the history of the sessions (ADR-0046).
+    #[serde(default)]
+    pub search: CoreSearchConfig,
+}
+
+/// `[core.search]`: the index of what the sessions showed, by keyed hashes
+/// (ADR-0046). It needs `core.ssh.recording_key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreSearchConfig {
+    /// Whether the recordings are indexed, and can be searched.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+
+const fn enabled() -> bool {
+    true
+}
+
+impl Default for CoreSearchConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Default life of an access request not decided, seconds (1 h).

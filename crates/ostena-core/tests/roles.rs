@@ -159,6 +159,10 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("resource.time_zone", &["UPDATE"]),
     ("resource.display_name", &["UPDATE"]),
     ("recording_peer", &["INSERT", "SELECT", "UPDATE"]),
+    ("search_passage", &["DELETE", "INSERT", "SELECT"]),
+    ("search_period", &["SELECT"]),
+    ("search_period.wrapped_key", &["UPDATE"]),
+    ("search_period.key_kid", &["UPDATE"]),
     (
         "session_transcript",
         &["DELETE", "INSERT", "SELECT", "UPDATE"],

@@ -885,7 +885,7 @@ fn what_is_kept_exported_and_erased() {
         let owner = f.db.owner_pool().await;
         assert_eq!(
             schema::revert(&owner, 40).await.unwrap(),
-            [49, 48, 47, 46, 45, 44, 43, 42, 41]
+            [50, 49, 48, 47, 46, 45, 44, 43, 42, 41]
         );
         owner.close().await;
         f.end().await;

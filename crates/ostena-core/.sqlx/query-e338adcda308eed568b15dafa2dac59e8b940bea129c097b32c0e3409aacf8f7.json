@@ -1,0 +1,119 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT t.session_id::text AS \"session!\", t.format, t.sha256, t.size, t.state,\n                      t.wrapped_key, t.key_kid, t.segment, s.opened_at\n               FROM session_transcript t JOIN access_session s ON s.id = t.session_id\n               WHERE t.indexed_at IS NULL AND t.purged_at IS NULL AND t.state <> 'recording'\n                 AND t.format IN ('asciicast', 'web-jsonl')\n                 AND t.session_id <> ALL ($1::text[]::uuid[])\n               ORDER BY t.sealed_at DESC\n               LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "format",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "format"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "wrapped_key",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "wrapped_key"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "key_kid",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "key_kid"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "segment",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "session_transcript",
+            "name": "segment"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "opened_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      false,
+      true,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "e338adcda308eed568b15dafa2dac59e8b940bea129c097b32c0e3409aacf8f7"
+}

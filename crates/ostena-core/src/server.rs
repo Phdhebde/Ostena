@@ -994,6 +994,17 @@ fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
     .spawn()
 }
 
+/// The index of the search in the history (ADR-0046), if it is enabled and
+/// the recordings have their key.
+fn indexer(shared: &Shared, config: &CoreConfig) -> Option<JoinHandle<()>> {
+    if !config.search.enabled {
+        return None;
+    }
+    let transcripts = shared.transcripts.clone()?;
+    crate::search::Indexer::new(shared.store.pool().clone(), transcripts)
+        .map(crate::search::Indexer::spawn)
+}
+
 /// The epochs of the audit chain (ADR-0034).
 fn epoch_keeper(
     shared: &Shared,
@@ -1234,6 +1245,7 @@ async fn start_login(
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
+                .with_search(config.search.enabled)
                 .with_observations(shared.observations.clone())
                 .with_oidc(oidc)
                 .with_saml(saml),
@@ -1420,6 +1432,7 @@ impl RunningCore {
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
         tasks.extend(copying);
         tasks.extend([retention(&shared, config), reviews(&shared, config)]);
+        tasks.extend(indexer(&shared, config));
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
         tasks.extend(vault_link::spawn(config, &shared.store, &shared.recorder));

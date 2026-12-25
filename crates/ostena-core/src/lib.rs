@@ -46,9 +46,11 @@ pub mod review;
 pub mod roles;
 pub mod schema;
 pub mod scim;
+pub mod search;
 pub mod server;
 pub mod ssh_ca;
 pub mod store;
+mod stored;
 pub mod supervision;
 #[cfg(feature = "testing")]
 pub mod testing;

@@ -1317,6 +1317,47 @@
         }
       }
     },
+    "/api/v1/search": {
+      "post": {
+        "operationId": "searchHistory",
+        "summary": "Cherche dans ce que les sessions ont affiché.",
+        "description": "Dans ses propres sessions, ou dans celles de tous pour le rôle audit (everyone), avec un motif. Tous les mots doivent être dans le même passage ; un texte entre guillemets se suit tel quel. Chaque résultat a été vérifié dans l'enregistrement. Rien n'est rendu sans l'événement recording.searched ; la recherche du rôle audit écrit en plus recording.excerpt_shown pour chaque session d'autrui dont un extrait est montré. Les mots cherchés n'y sont pas en clair (ADR-0046). Une session en cours ne se trouve pas.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les résultats, les plus récents d'abord.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/SearchUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/supervision/sessions": {
       "get": {
         "operationId": "listLiveSessions",
@@ -3798,6 +3839,16 @@
       },
       "LiveAgentAbsent": {
         "description": "Agent de la session non connecté, ou trop ancien pour les messages (`SUP-E001`) ; base indisponible.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SearchUnavailable": {
+        "description": "SCH-E001 : recherche absente ou désactivée. SCH-E002 : recherche trop longue, à préciser. SCH-E003 : trop de recherches en cours.",
         "content": {
           "application/json": {
             "schema": {
@@ -8680,6 +8731,177 @@
               }
             ],
             "truncated": false
+          }
+        ]
+      },
+      "SearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ],
+        "x-ostena-optional": [
+          "everyone",
+          "reason",
+          "filter",
+          "from",
+          "until"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Les mots, tous à trouver ; entre guillemets, un texte tel quel. Sans caractère de contrôle."
+          },
+          "everyone": {
+            "type": "boolean",
+            "description": "Les sessions de tous (rôle audit). Faux si absent."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 256,
+            "description": "Motif, exigé avec everyone (WEB-E013 sinon)."
+          },
+          "filter": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Cherché sans casse dans la ressource, son nom affiché et « compte@ressource », et dans l'utilisateur avec everyone."
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Affiché à partir de cet instant, secondes Unix."
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Affiché avant cet instant, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "query": "iptables -F",
+            "everyone": true,
+            "reason": "incident INC#4212"
+          }
+        ]
+      },
+      "SearchHit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session",
+          "at",
+          "offset_ms",
+          "lines",
+          "line"
+        ],
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/AccessSessionItem"
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instant où la ligne trouvée a été affichée, secondes Unix."
+          },
+          "offset_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Le même depuis le début de l'enregistrement, en millisecondes : là où ouvrir le rejeu."
+          },
+          "lines": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "description": "Cette ligne et ses voisines."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2,
+            "description": "Rang de la ligne trouvée, depuis 0."
+          }
+        },
+        "examples": [
+          {
+            "session": {
+              "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+              "resource": "srv-lab01",
+              "account": "root",
+              "protocol": "ssh",
+              "channel": "web",
+              "opened_at": 1800000000,
+              "closed_at": null,
+              "end": null,
+              "recording": "recording"
+            },
+            "at": 1800000012,
+            "offset_ms": 12250,
+            "lines": [
+              "root@fw:~# iptables -F"
+            ],
+            "line": 0
+          }
+        ]
+      },
+      "SearchAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hits",
+          "more",
+          "pending"
+        ],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            }
+          },
+          "more": {
+            "type": "boolean",
+            "description": "Il y en a peut-être d'autres : préciser la recherche."
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Enregistrements terminés pas encore indexés, où rien n'a été cherché."
+          }
+        },
+        "examples": [
+          {
+            "hits": [
+              {
+                "session": {
+                  "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                  "resource": "srv-lab01",
+                  "account": "root",
+                  "protocol": "ssh",
+                  "channel": "web",
+                  "opened_at": 1800000000,
+                  "closed_at": null,
+                  "end": null,
+                  "recording": "recording"
+                },
+                "at": 1800000012,
+                "offset_ms": 12250,
+                "lines": [
+                  "root@fw:~# iptables -F"
+                ],
+                "line": 0
+              }
+            ],
+            "more": false,
+            "pending": 0
           }
         ]
       }
