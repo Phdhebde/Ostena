@@ -82,7 +82,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 16 | `appliance` | L15 | Image Debian durcie : démarrage sécurisé, LUKS et TPM, contrôle d'accès obligatoire, console limitée ; construite hors ligne et de façon reproductible. | 0050 | — | en relecture |
 | 17 | `metrics` | L15 | Métriques Prometheus en lecture seule, sans nom de personne. | 0051 | — | fusionnée (#239) |
 | 18 | `load-8h` | L15 | Banc de charge de 8 h, passerelle et tout-en-un ; correction de ce qu'il montre. | — | — | à faire |
-| 19 | `offline-docs` | L15 | Documentation embarquée dans le portail ; durcissement Windows et Intune. | — | 15c, 16 | à faire |
+| 19 | `offline-docs` | L15 | Documentation embarquée dans le portail ; durcissement Windows et Intune. | — | 15c, 16 | en relecture (partie Entra ID avec la 15c) |
 | 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | à faire |
 | 21 | `m5-demo` | — | `lab/demo-m5.sh`, `docs/demo-m5.md`, matrice complète, gel fonctionnel, branche LTS. | — | toutes | à faire |
 

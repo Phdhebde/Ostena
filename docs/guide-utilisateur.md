@@ -195,6 +195,10 @@ Si un superviseur vous écrit, son message s'affiche au bas de votre session, ou
 
 Certaines destinations exigent un superviseur : leurs détails le disent. La session s'ouvre dans le navigateur et vous la voyez, avec le message « En attente d'un superviseur ». Rien de ce que vous tapez n'est transmis, ni gardé pour plus tard, tant qu'un superviseur ne suit pas la session. Il est prévenu dans son portail ; s'il part, le message revient.
 
+### 2.10 Aide
+
+Le bouton **?** de l'en-tête ouvre ce guide et ceux de l'exploitation, dans le portail, sans accès à Internet. **Chercher un titre** filtre la liste ; un lien vers une section garde son adresse, que vous pouvez transmettre. Les guides sont en français.
+
 ## 3. Clients natifs
 
 Les clients natifs sont ceux que vous utilisez déjà : OpenSSH, le client Bureau à distance de Windows (`mstsc`), un client VNC qui sait VeNCrypt. Aucun module n'est à installer, à part le binaire `ostena` pour SSH.

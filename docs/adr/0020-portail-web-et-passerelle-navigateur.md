@@ -577,6 +577,12 @@ Reprise d'une session du portail après la perte de sa WebSocket. Le mécanisme,
 - **La page** envoie un `Ping` après 5 s sans rien recevoir et tient la liaison pour perdue 7 s plus tard. Elle réessaie après 100 ms, puis de plus en plus lentement jusqu'à 2 s, pendant 310 s au plus. L'état est annoncé aux lecteurs d'écran.
 - **Rien n'est écrit** dans le stockage du navigateur : le ticket vit dans la mémoire de la page.
 
+## Amendement du 2026-12-25 : guides embarqués
+
+- Les guides de `docs/` sont livrés dans le portail (« ? » dans l'en-tête), lus sans réseau. `portal/scripts/docs.mjs` les traduit au build en données, jamais en HTML : la page les affiche comme du texte, et la CSP ne change pas.
+- La traduction refuse une construction Markdown inconnue ou un lien mort : la CI le contrôle à chaque PR.
+- Les guides sont publics et servis sans connexion, comme le reste des fichiers du portail. Leur taille a son propre plafond, séparé de celui du code.
+
 ## Conséquences
 
 - **Node** entre dans la chaîne de build, jamais dans le produit. La construction hors ligne demande `vendor/npm/` et la version épinglée de Node, à transférer comme la toolchain Rust.

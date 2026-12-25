@@ -2550,3 +2550,106 @@ progress::-moz-progress-bar {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* ---- The documentation ---- */
+
+.help {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.help-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.help-search {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 28rem;
+}
+
+.view-help nav {
+  display: grid;
+  gap: 1rem;
+}
+
+.help-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: 0.25rem 1.5rem;
+}
+
+.help-list a {
+  display: block;
+  padding: 0.5rem 0;
+}
+
+.help-page {
+  min-width: 0;
+  max-width: 54rem;
+  overflow-wrap: anywhere;
+}
+
+.help-page > * + *,
+.help-page blockquote > * + *,
+.help-page li > * {
+  margin-top: 1rem;
+}
+
+.help-page h1 {
+  font-size: clamp(1.75rem, 3vw, 2.5rem);
+}
+
+.help-page h2 {
+  margin-top: 2.5rem;
+}
+
+.help-page h3,
+.help-page h4 {
+  margin-top: 1.75rem;
+}
+
+.help-page :is(h2, h3, h4) {
+  scroll-margin-top: 1rem;
+}
+
+.help-page :is(ul, ol) {
+  padding-left: 1.5rem;
+}
+
+.help-page ul {
+  list-style: disc;
+}
+
+.help-page ol {
+  list-style: decimal;
+}
+
+.help-page li + li {
+  margin-top: 0.5rem;
+}
+
+.help-page pre {
+  padding: 1rem;
+  overflow-x: auto;
+  border-radius: 0.75rem;
+  background: var(--soft);
+  overflow-wrap: normal;
+}
+
+.help-page blockquote {
+  margin-left: 0;
+  padding-left: 1rem;
+  border-left: 3px solid var(--line);
+}
+
+.help-page .table-wrap {
+  padding: 0;
+}
+
+.help-page td {
+  min-width: 9rem;
+}

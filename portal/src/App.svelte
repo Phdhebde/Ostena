@@ -41,6 +41,7 @@
   import Ring from "./Ring.svelte";
   import SessionView from "./SessionView.svelte";
   import type { Ending } from "./gateway";
+  import HelpView from "./HelpView.svelte";
   import SearchView from "./SearchView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import SupervisionView from "./SupervisionView.svelte";
@@ -73,6 +74,7 @@
     "campaigns",
     "suspended",
     "vault",
+    "help",
   ] as const;
   type View = (typeof VIEWS)[number];
   /** Addresses of the portal before ADR-0037, kept for the bookmarks. */
@@ -204,7 +206,8 @@
       application = federated;
       return "federation";
     }
-    const wanted = window.location.hash.replace(/^#/, "");
+    // What follows a bar belongs to the view (a page of the help).
+    const wanted = window.location.hash.replace(/^#/, "").replace(/\/.*$/, "");
     return ALIASES[wanted] ?? VIEWS.find((v) => v === wanted && v !== "federation") ?? "home";
   }
 
@@ -722,6 +725,9 @@
             </a>
           {/each}
         </nav>
+        <a class="round help" href="#help" aria-label={t("title.help")} aria-current={shown === "help" ? "page" : undefined}>
+          <Icon name="help" />
+        </a>
         <a class="avatar" href="#account">
           <span aria-hidden="true">{initials}</span>
           <span class="visually-hidden">{t("app.account", { name: session.display_name })}</span>
@@ -803,6 +809,8 @@
         <SupervisionView onFailure={failed} />
       {:else if shown === "audit"}
         <SessionsView audit me={session.username} onFailure={failed} />
+      {:else if shown === "help"}
+        <HelpView onFailure={failed} />
       {:else if shown === "device"}
         <DeviceView onFailure={failed} />
       {:else if shown === "federation" && application !== null}

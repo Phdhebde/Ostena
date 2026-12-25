@@ -112,6 +112,8 @@ jobs:
       - run: bash tests/docs/demo-m3-refs.sh
       # And for M4.
       - run: bash tests/docs/demo-m4-refs.sh
+      # The guides embedded in the portal: known Markdown, no dead link.
+      - run: node portal/scripts/docs.mjs --check
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
       # The glue tool of ostena-web-client: its own lockfile (ADR-0020).

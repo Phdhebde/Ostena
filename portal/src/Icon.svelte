@@ -16,6 +16,7 @@
     clock: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2",
     more: "M5 12h.01M12 12h.01M19 12h.01",
     full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+    help: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 16.5h.01",
   } as const;
   export type IconName = keyof typeof PATHS;
 </script>
