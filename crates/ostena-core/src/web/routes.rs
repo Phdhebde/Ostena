@@ -11,6 +11,9 @@ use ostena_common::api::review::MAX_DECISION_BODY;
 use ostena_common::api::web::Role;
 use ostena_tunnel::Uuid;
 
+use crate::federation::listener::ServerRoute;
+use crate::federation::{AUTHORIZE_PATH, DISCOVERY_PATH, KEYS_PATH, TOKEN_PATH, USERINFO_PATH};
+
 /// The methods of the API.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Verb {
@@ -144,6 +147,17 @@ pub enum Handler {
     WatchedWindow,
     /// `DELETE /api/v1/supervision/sessions/{id}/watch`.
     UnwatchSession,
+    /// The request of an application that trusts Ostena, brought by the
+    /// browser (ADR-0047).
+    FederationAuthorize,
+    /// What the server of such an application asks.
+    FederationServer(ServerRoute),
+    /// What an application asks the person who signed in.
+    FederationRequest,
+    /// The account the person enters it with.
+    FederationAnswer,
+    /// The person gives it up.
+    FederationDecline,
     /// The minimal inventory, for its administration.
     AdminInventory,
     /// Adds a resource.
@@ -234,8 +248,9 @@ pub struct Route {
     /// Who may call it.
     pub access: Access,
     /// The CSRF checks apply to it when its method changes state: only the
-    /// CSP reports, sent by the browser itself, and the back-channel
-    /// logouts, sent by a provider and signed, are exempt.
+    /// CSP reports, sent by the browser itself, the back-channel logouts,
+    /// sent by a provider and signed, and the calls of the servers of the
+    /// applications, without cookie, are exempt.
     pub csrf: bool,
     /// It needs an authentication of less than five minutes (`WEB-E007`).
     pub fresh: bool,
@@ -481,6 +496,70 @@ pub static ROUTES: &[Route] = &[
             Handler::DeviceDecision,
         )
     },
+    // Ostena as an identity provider (ADR-0047): `404` without
+    // `[core.federation]`. An application only gets something with the code
+    // that a person signed in here obtained for it.
+    route(
+        Verb::Get,
+        AUTHORIZE_PATH,
+        Access::Public,
+        Handler::FederationAuthorize,
+    ),
+    route(
+        Verb::Get,
+        DISCOVERY_PATH,
+        Access::Public,
+        Handler::FederationServer(ServerRoute::Discovery),
+    ),
+    route(
+        Verb::Get,
+        KEYS_PATH,
+        Access::Public,
+        Handler::FederationServer(ServerRoute::Keys),
+    ),
+    Route {
+        csrf: false,
+        max_body: ostena_authn::provider::MAX_TOKEN_REQUEST,
+        ..route(
+            Verb::Post,
+            TOKEN_PATH,
+            Access::Public,
+            Handler::FederationServer(ServerRoute::Token),
+        )
+    },
+    route(
+        Verb::Get,
+        USERINFO_PATH,
+        Access::Public,
+        Handler::FederationServer(ServerRoute::UserInfo),
+    ),
+    Route {
+        csrf: false,
+        ..route(
+            Verb::Post,
+            USERINFO_PATH,
+            Access::Public,
+            Handler::FederationServer(ServerRoute::UserInfo),
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/federation/requests/{id}",
+        Access::Session,
+        Handler::FederationRequest,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/federation/requests/{id}",
+        Access::Session,
+        Handler::FederationAnswer,
+    ),
+    route(
+        Verb::Delete,
+        "/api/v1/federation/requests/{id}",
+        Access::Session,
+        Handler::FederationDecline,
+    ),
     route(
         Verb::Get,
         "/api/v1/catalog",
@@ -972,7 +1051,9 @@ mod tests {
                 r.method,
                 r.path
             );
-            // The CSRF exemption is a closed list.
+            // The CSRF exemption is a closed list. The servers of the
+            // applications prove themselves by a secret or a token, never
+            // by the cookie of a browser.
             assert!(
                 r.csrf
                     || matches!(
@@ -981,15 +1062,17 @@ mod tests {
                             | Handler::BackchannelLogout
                             | Handler::SamlAcs
                             | Handler::SamlLogout
+                            | Handler::FederationServer(ServerRoute::Token | ServerRoute::UserInfo)
                     ),
                 "{}",
                 r.path
             );
             // A fresh authentication only makes sense with a session.
             assert!(!r.fresh || r.access != Access::Public, "{}", r.path);
-            // Every route but the portal root is under /api/v1.
+            // Every route but the portal root is under /api/v1, and the
+            // discovery document, whose address is that of the standard.
             assert!(
-                r.path == "/" || r.path.starts_with("/api/v1/"),
+                r.path == "/" || r.path == DISCOVERY_PATH || r.path.starts_with("/api/v1/"),
                 "{}",
                 r.path
             );

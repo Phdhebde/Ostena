@@ -1125,6 +1125,7 @@ fn keys(pki: TestPki, transcripts: &std::path::Path) -> Keys {
         ssh: Some(Arc::new(ssh)),
         listener: None,
         rdp_files: None,
+        federation: None,
         totp: None,
         transcripts: Some(Arc::new(
             ostena_core::transcripts::Transcripts::open(

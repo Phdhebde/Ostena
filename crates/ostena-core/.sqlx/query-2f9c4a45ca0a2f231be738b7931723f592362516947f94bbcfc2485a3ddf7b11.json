@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.account, c.attributes, u.name, u.display_name\n               FROM federation_code k\n               JOIN federation_session f ON f.session_id = k.session_id\n               JOIN federation_client c ON c.id = f.client_id AND c.removed_at IS NULL\n               JOIN access_session s ON s.id = k.session_id\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id\n               WHERE k.token_sha256 = $1 AND k.token_expires_at > $2\n                 AND s.closed_at IS NULL AND s.cut_at IS NULL AND NOT s.deadline_refused\n                 AND s.deadline_at > $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "display_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "2f9c4a45ca0a2f231be738b7931723f592362516947f94bbcfc2485a3ddf7b11"
+}

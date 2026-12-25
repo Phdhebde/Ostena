@@ -1099,6 +1099,559 @@
         }
       }
     },
+    "/api/v1/federation/oidc/authorize": {
+      "get": {
+        "operationId": "federationAuthorize",
+        "summary": "Demande d'une application qui fait confiance à Ostena (OpenID Connect).",
+        "description": "Flux du code seulement, avec PKCE S256 sauf dérogation déclarée. La réponse est toujours 303 : vers le portail, qui montre la demande (`/#federation=<id>`) ou le code de son refus (`/#federation_error=<code>`), ou vers l'application avec l'erreur de son protocole. Rien n'est ouvert à cette étape. Absente (404) sans [core.federation] (ADR-0047).",
+        "security": [],
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "description": "L'identifiant donné à la déclaration de l'application.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": true,
+            "description": "Une adresse de retour déclarée, comparée caractère par caractère.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "response_type",
+            "in": "query",
+            "required": true,
+            "description": "code.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "description": "Contient openid.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Rendu tel quel.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "nonce",
+            "in": "query",
+            "required": false,
+            "description": "Repris dans l'assertion ; obligatoire sans PKCE.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": false,
+            "description": "PKCE.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": false,
+            "description": "S256.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            }
+          },
+          {
+            "name": "prompt",
+            "in": "query",
+            "required": false,
+            "description": "login demande une nouvelle authentification ; none est toujours refusé (login_required).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_age",
+            "in": "query",
+            "required": false,
+            "description": "Âge maximal de l'authentification, en secondes.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Vers le portail ou vers l'application.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "operationId": "federationDiscovery",
+        "summary": "Document de découverte OpenID Connect.",
+        "description": "Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Le document (OpenID Connect Discovery 1.0).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/oidc/keys": {
+      "get": {
+        "operationId": "federationKeys",
+        "summary": "Clés publiques qui vérifient les assertions.",
+        "description": "Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Jeu de clés (RFC 7517).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/oidc/token": {
+      "post": {
+        "operationId": "federationToken",
+        "summary": "Échange du code contre l'assertion, par le serveur de l'application.",
+        "description": "Le code sert une seule fois, dans la minute ; présenté deux fois, il révoque le jeton qu'il a donné. L'application prouve qui elle est (client_secret_basic, client_secret_post ou private_key_jwt). Exemptée des contrôles CSRF : sans cookie. Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type",
+                  "code",
+                  "redirect_uri"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string"
+                  },
+                  "client_assertion_type": {
+                    "type": "string"
+                  },
+                  "client_assertion": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'assertion (id_token) et un jeton d'accès de cinq minutes, pour userinfo seulement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "access_token",
+                    "token_type",
+                    "expires_in",
+                    "id_token"
+                  ],
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    },
+                    "token_type": {
+                      "type": "string"
+                    },
+                    "expires_in": {
+                      "type": "integer"
+                    },
+                    "id_token": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Erreur OAuth 2.0 (invalid_request, invalid_grant…).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "invalid_client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/requests/{id}": {
+      "get": {
+        "operationId": "federationRequest",
+        "summary": "Ce que demande une application, et les comptes possibles.",
+        "description": "Les comptes sont ceux que la politique d'accès ouvre maintenant à la personne sur cette application.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La demande.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingFederation"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "description": "FED-E003 : demande inconnue, expirée ou déjà utilisée ; WEB-E005 : Ostena n'est pas fournisseur d'identité.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "federationAnswer",
+        "summary": "Entrer dans l'application avec un compte.",
+        "description": "Écrit un grant consommé aussitôt et la session (événement federation.asserted), puis donne l'adresse de l'application avec un code à usage unique. WEB-E007 ou WEB-E011 : l'application demande une nouvelle authentification.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FederationAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'adresse où envoyer le navigateur.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationRedirect"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "description": "FED-E… : la demande n'est pas acceptée ; ACC-E…, POL-E… : l'accès est refusé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "FED-E003 : demande inconnue, expirée ou déjà utilisée ; WEB-E005 : Ostena n'est pas fournisseur d'identité.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "federationDecline",
+        "summary": "Renoncer à la demande.",
+        "description": "L'application reçoit access_denied.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "L'adresse où envoyer le navigateur.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationRedirect"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "description": "FED-E003 : demande inconnue, expirée ou déjà utilisée ; WEB-E005 : Ostena n'est pas fournisseur d'identité.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/federation/oidc/userinfo": {
+      "get": {
+        "operationId": "federationUserInfo",
+        "summary": "Le compte et les attributs d'un jeton d'accès.",
+        "description": "En-tête Authorization: Bearer. Répond tant que la session est ouverte. Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "sub et les attributs déclarés.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sub"
+                  ],
+                  "properties": {
+                    "sub": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "invalid_token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      },
+      "post": {
+        "operationId": "federationUserInfoPost",
+        "summary": "Le compte et les attributs d'un jeton d'accès.",
+        "description": "En-tête Authorization: Bearer. Répond tant que la session est ouverte. Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "sub et les attributs déclarés.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sub"
+                  ],
+                  "properties": {
+                    "sub": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "invalid_token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
     "/api/v1/catalog": {
       "get": {
         "operationId": "catalog",
@@ -5028,7 +5581,8 @@
         ],
         "x-ostena-optional": [
           "supervised",
-          "display_name"
+          "display_name",
+          "start_url"
         ],
         "properties": {
           "resource": {
@@ -5055,9 +5609,28 @@
           },
           "display_name": {
             "$ref": "#/components/schemas/DisplayName"
+          },
+          "start_url": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "^https://",
+            "description": "L'application fait confiance à Ostena (ADR-0047) : le portail ouvre cette adresse, et l'application renvoie le navigateur demander une assertion. Absent pour les autres."
           }
         },
         "examples": [
+          {
+            "resource": "wiki",
+            "account": "amartin",
+            "accesses": [
+              {
+                "protocol": "web",
+                "browser": true,
+                "max_session_secs": 28800,
+                "valid_until": 1800086400
+              }
+            ],
+            "start_url": "https://wiki.example.org/"
+          },
           {
             "resource": "srv-lab01",
             "account": "root",
@@ -5140,9 +5713,10 @@
         "type": "string",
         "enum": [
           "cli",
-          "web"
+          "web",
+          "federation"
         ],
-        "description": "Client natif ou portail.",
+        "description": "Client natif, portail, ou application qui fait confiance à Ostena (ADR-0047).",
         "examples": [
           "web"
         ]
@@ -8632,12 +9206,112 @@
         "properties": {
           "delivered": {
             "type": "boolean",
-            "description": "L'ordre est parti vers l'agent ; faux si l'agent n'est pas connecté : il partira à sa connexion."
+            "description": "L'ordre est parti vers l'agent ; faux si l'agent n'est pas connecté : il partira à sa connexion. Pour une application qui fait confiance à Ostena : elle est prévenue de la fin de la session."
           }
         },
         "examples": [
           {
             "delivered": true
+          }
+        ]
+      },
+      "FederatedAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "account": "amartin"
+          }
+        ]
+      },
+      "PendingFederation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "accounts",
+          "reauthenticate"
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "accounts": {
+            "type": "array",
+            "description": "Vide : aucun accès ouvert maintenant.",
+            "items": {
+              "$ref": "#/components/schemas/FederatedAccount"
+            }
+          },
+          "reauthenticate": {
+            "type": "boolean",
+            "description": "L'application demande une nouvelle authentification avant d'entrer."
+          }
+        },
+        "examples": [
+          {
+            "resource": "wiki",
+            "accounts": [
+              {
+                "account": "amartin"
+              }
+            ],
+            "reauthenticate": false
+          }
+        ]
+      },
+      "FederationAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "account": "amartin"
+          }
+        ]
+      },
+      "FederationRedirect": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "redirect_url"
+        ],
+        "properties": {
+          "redirect_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "L'adresse de l'application, avec sa réponse."
+          }
+        },
+        "examples": [
+          {
+            "redirect_url": "https://wiki.example.org/callback?code=x&state=y&iss=https%3A%2F%2Fcore.example"
           }
         ]
       },

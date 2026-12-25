@@ -135,6 +135,7 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
         )),
         listener: None,
         rdp_files: None,
+        federation: None,
         totp: Some(totp),
         transcripts: Some(Arc::new(
             // Browser streams write no transcript: rights only, so that the

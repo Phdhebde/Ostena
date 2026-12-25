@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.name, c.rsa, c.secret_sha256, c.key_p256\n               FROM federation_client c JOIN resource r ON r.id = c.resource_id\n               WHERE c.id = $1::text::uuid AND c.removed_at IS NULL AND r.disabled_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "secret_sha256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "secret_sha256"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "key_p256",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "key_p256"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "351b9660808b6d06652c093c5a873d3d672a8e9dd1ad79472c6a7c3ab7358113"
+}

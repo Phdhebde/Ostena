@@ -54,7 +54,9 @@ use ostena_tunnel::{CoreTunnel, Uuid};
 use super::WebError;
 use super::gateway::{self, Continuity, GatewayStream, Opening as StreamOpening, Relayed, Relays};
 use super::resume::{self, Refused};
-use super::session::{InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend};
+use super::session::{
+    IDLE_REASON, InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend,
+};
 use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
@@ -180,6 +182,8 @@ pub struct PgWebBackend {
     /// Who watches which session (ADR-0045), shared with the core, which
     /// ends those left by their page.
     observations: Arc<Observations>,
+    /// The identity provider of the applications (ADR-0047).
+    federation: Option<Arc<crate::federation::Federation>>,
     /// Whether the writes wait for the other node of the pair (ADR-0041).
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -206,6 +210,7 @@ impl PgWebBackend {
             reads: views::ReadSlots::default(),
             searches: None,
             observations: Arc::default(),
+            federation: None,
             stalled: None,
         }
     }
@@ -224,6 +229,16 @@ impl PgWebBackend {
     pub fn with_search(mut self, enabled: bool) -> Self {
         self.searches =
             enabled.then(|| Arc::new(tokio::sync::Semaphore::new(search::MAX_SEARCHES)));
+        self
+    }
+
+    /// The same store, provider of the applications of `federation`.
+    #[must_use]
+    pub fn with_federation(
+        mut self,
+        federation: Option<Arc<crate::federation::Federation>>,
+    ) -> Self {
+        self.federation = federation;
         self
     }
 
@@ -334,7 +349,7 @@ async fn push_direct_grant(agents: &dyn Agents, request: &WebRequest, issued: &a
     }
 }
 
-fn access_refused(refusal: &Refusal) -> WebError {
+pub(super) fn access_refused(refusal: &Refusal) -> WebError {
     let status = match refusal.code {
         access::NO_AGENT => StatusCode::SERVICE_UNAVAILABLE,
         access::RATE_LIMITED => StatusCode::TOO_MANY_REQUESTS,
@@ -660,6 +675,10 @@ impl WebBackend for PgWebBackend {
             .is_none_or(|stalled| !*stalled.borrow())
     }
 
+    fn federation(&self) -> Option<&Arc<crate::federation::Federation>> {
+        self.federation.as_ref()
+    }
+
     async fn open(
         &self,
         request: SessionRequest,
@@ -954,7 +973,7 @@ impl WebBackend for PgWebBackend {
             },
             SessionEnd::Idle => Revocation {
                 revoked_by: CORE_ACTOR.into(),
-                reason: "inactivité du portail",
+                reason: IDLE_REASON,
                 event: core_event(EventKind::WebSessionExpired)
                     .u64(field::EXPIRES_AT, session.last_activity_at)
                     .text(field::CLIENT_ADDR, peer.to_string()),
@@ -1014,7 +1033,7 @@ impl WebBackend for PgWebBackend {
             let id = uuid(&row.id).map_err(|e| broken(&e))?;
             let revocation = Revocation {
                 revoked_by: CORE_ACTOR.into(),
-                reason: "inactivité du portail",
+                reason: IDLE_REASON,
                 event: Event::new(
                     EventKind::WebSessionExpired,
                     Outcome::Success,

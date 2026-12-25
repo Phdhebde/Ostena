@@ -67,6 +67,8 @@ struct Named {
     display_name: Option<String>,
     /// Used under the eyes of a supervisor only (ADR-0045, section 7).
     supervised: bool,
+    /// Where the application that trusts Ostena starts (ADR-0047).
+    start_url: Option<String>,
 }
 
 impl PgWebBackend {
@@ -124,7 +126,10 @@ impl PgWebBackend {
                                 Protocol::Rdp => n.rdp,
                                 // Out of the isolated browser, nobody can
                                 // watch it.
-                                Protocol::Web => n.web && (n.isolated || !n.supervised),
+                                Protocol::Web => {
+                                    (n.web && n.isolated)
+                                        || ((n.web || n.start_url.is_some()) && !n.supervised)
+                                }
                                 Protocol::Vnc => n.vnc,
                             },
                             max_session_secs: e.max_session_secs,
@@ -146,6 +151,7 @@ impl PgWebBackend {
                     accesses,
                     display_name: n.display_name,
                     supervised: n.supervised,
+                    start_url: n.start_url,
                 })
             })
             .collect();
@@ -195,8 +201,11 @@ impl PgWebBackend {
                                  OR q.resource_id = r.id
                                  OR q.account_group_id IN
                                         (SELECT m.group_id FROM account_group_member m
-                                         WHERE m.account_id = a.id)) AS "supervised!"
+                                         WHERE m.account_id = a.id)) AS "supervised!",
+                      f.start_url AS "start_url?"
                FROM target_account a JOIN resource r ON r.id = a.resource_id
+               LEFT JOIN federation_client f ON f.resource_id = r.id AND f.removed_at IS NULL
+                    AND r.web_mode IS NULL
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
                  AND ($2::text IS NULL
@@ -225,6 +234,7 @@ impl PgWebBackend {
                         vnc: r.vnc,
                         display_name: r.display_name,
                         supervised: r.supervised,
+                        start_url: r.start_url,
                     },
                 ))
             })
@@ -243,7 +253,7 @@ impl PgWebBackend {
                       CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
                                 AND ar.emergency_id IS NOT NULL) AS "emergency!",
-                      (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
+                      (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -299,7 +309,7 @@ impl PgWebBackend {
                       u.name AS "user!",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
                                 AND ar.emergency_id IS NOT NULL) AS "emergency!",
-                      (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
+                      (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -362,7 +372,7 @@ impl PgWebBackend {
                       t.state AS recording, u.name AS "user!",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
                                 AND ar.emergency_id IS NOT NULL) AS "emergency!",
-                      (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
+                      (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -897,10 +907,10 @@ impl SessionRow {
             resource: self.resource,
             account: self.account,
             protocol: Protocol::parse(&self.protocol).unwrap_or(Protocol::Ssh),
-            channel: if self.channel == "web" {
-                SessionChannel::Web
-            } else {
-                SessionChannel::Cli
+            channel: match self.channel.as_str() {
+                "web" => SessionChannel::Web,
+                "federation" => SessionChannel::Federation,
+                _ => SessionChannel::Cli,
             },
             opened_at,
             closed_at,

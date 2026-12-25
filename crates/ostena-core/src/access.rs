@@ -18,6 +18,11 @@
 //! `login_session`, `resource`, `target_account`, `access_right`. A
 //! transaction that locks two of them takes them in this order, or two
 //! transactions could wait for each other.
+//!
+//! [`federated`]: an application that trusts Ostena, whose grant the core
+//! consumes itself (ADR-0047).
+
+pub mod federated;
 
 use std::num::NonZeroU16;
 
@@ -322,6 +327,19 @@ impl Allowed {
         )
     }
 
+    /// Refuses an application that no agent opens: only its own request
+    /// lets a person in.
+    fn by_an_agent(self) -> Result<Self, Refusal> {
+        if self.target != Target::Federated {
+            return Ok(self);
+        }
+        Err(Refusal::new(
+            WEB_NOT_CONFIGURED,
+            "application fédérée : elle demande elle-même la connexion".to_owned(),
+        )
+        .version(Some(self.pdp_version)))
+    }
+
     /// Refuses a door where nobody can be asked to wait for a supervisor.
     fn unsupervised(self, door: &str) -> Result<Self, Refusal> {
         if !self.supervised {
@@ -369,6 +387,9 @@ pub enum Target {
     },
     /// A web application (ADR-0030).
     Web(crate::inventory::WebSettings),
+    /// A web application that trusts Ostena to sign its users in, and that
+    /// no agent opens (ADR-0047).
+    Federated,
     /// VNC (ADR-0029).
     Vnc(crate::inventory::VncSettings),
     /// RDP (ADR-0019).
@@ -462,7 +483,10 @@ async fn allowed(
                   rdp_mode, rdp_load_balance_info, rdp_remote_app,
                   rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                   web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
-                  vnc_legacy, vnc_credentials
+                  vnc_legacy, vnc_credentials,
+                  EXISTS (SELECT 1 FROM federation_client f
+                          WHERE f.resource_id = resource.id AND f.removed_at IS NULL)
+                      AS "federated!"
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
         resource,
     )
@@ -495,41 +519,47 @@ async fn allowed(
         None
     };
     let is_farm = farm.is_some();
-    let (port, target) = target_of(
-        protocol,
-        resource,
-        r.port,
-        r.ssh_host_p256_public,
-        TargetRdp {
-            port: r.rdp_port,
-            target_name: r.rdp_target_name.clone(),
-            certificate_sha256: r.rdp_certificate_sha256,
-            mode: r.rdp_mode,
-            farm,
-            remote_app: r.rdp_remote_app.map(|program| RdpRemoteAppParams {
-                program,
-                arguments: r.rdp_remote_app_arguments,
-            }),
-            // A farm belongs to a domain: the agent logs its sessions off.
-            target_ends_sessions: r.rdp_target_ends_sessions && !is_farm,
-        },
-        crate::inventory::WebSettings::stored(
-            r.web_origins,
-            r.web_spki_sha256,
-            r.web_mode.as_deref(),
-            r.web_tls12,
-            r.web_paths,
-            (&r.web_auth, &r.web_auth_params),
-        ),
-        crate::inventory::VncSettings::stored(
-            r.vnc_port,
-            r.vnc_security.as_deref(),
-            r.vnc_target_name,
-            r.vnc_certificate_sha256,
-            &r.vnc_legacy,
-            r.vnc_credentials.as_deref(),
-        ),
-    )?;
+    let web = crate::inventory::WebSettings::stored(
+        r.web_origins,
+        r.web_spki_sha256,
+        r.web_mode.as_deref(),
+        r.web_tls12,
+        r.web_paths,
+        (&r.web_auth, &r.web_auth_params),
+    );
+    let federated = r.federated && web.is_none() && protocol == AccessProtocol::Web;
+    let (port, target) = if federated {
+        (r.port, Target::Federated)
+    } else {
+        target_of(
+            protocol,
+            resource,
+            r.port,
+            r.ssh_host_p256_public,
+            TargetRdp {
+                port: r.rdp_port,
+                target_name: r.rdp_target_name.clone(),
+                certificate_sha256: r.rdp_certificate_sha256,
+                mode: r.rdp_mode,
+                farm,
+                remote_app: r.rdp_remote_app.map(|program| RdpRemoteAppParams {
+                    program,
+                    arguments: r.rdp_remote_app_arguments,
+                }),
+                // A farm belongs to a domain: the agent logs its sessions off.
+                target_ends_sessions: r.rdp_target_ends_sessions && !is_farm,
+            },
+            web,
+            crate::inventory::VncSettings::stored(
+                r.vnc_port,
+                r.vnc_security.as_deref(),
+                r.vnc_target_name,
+                r.vnc_certificate_sha256,
+                &r.vnc_legacy,
+                r.vnc_credentials.as_deref(),
+            ),
+        )?
+    };
     let Some(found) = sqlx::query!(
         r#"SELECT id::text AS "id!", secret_source FROM target_account
            WHERE resource_id = $1::text::uuid AND name = $2 AND disabled_at IS NULL FOR SHARE"#,
@@ -550,7 +580,11 @@ async fn allowed(
     let account_uuid = uuid(&found.id)?;
     // Nothing is asked of the vault for an application where the user logs in
     // by hand.
-    let plays_secret = !matches!(&target, Target::Web(w) if w.auth == WebAuth::None {});
+    let plays_secret = match &target {
+        Target::Web(w) => w.auth != (WebAuth::None {}),
+        Target::Federated => false,
+        _ => true,
+    };
     let right = decided(
         tx,
         policies,
@@ -1544,6 +1578,7 @@ async fn issue_web<P: Into<Picked>>(
         now,
     )
     .await?;
+    let allowed = allowed.by_an_agent()?;
     let allowed = if can_wait(request.protocol, request.channel, &allowed.target) {
         allowed
     } else {
@@ -2226,6 +2261,7 @@ pub async fn open_session(
         now,
     )
     .await
+    .and_then(Allowed::by_an_agent)
     .and_then(|allowed| keeps_functions(allowed, &checked))?;
     let web = web_site(&allowed.target, row.web_token, apps, &checked)?;
     // Computed again now: no longer than the grant (its row and its
@@ -2364,6 +2400,12 @@ fn session_params(
     web: Option<(String, AppsSite)>,
 ) -> CoreMessage {
     match allowed.target {
+        // Never here: refused by `by_an_agent`.
+        Target::Federated => CoreMessage::SessionRefused {
+            request_id,
+            code: WEB_NOT_CONFIGURED.to_owned(),
+            message: label(WEB_NOT_CONFIGURED).to_owned(),
+        },
         // The agent pins the entry origin of the application; the engine
         // pins each origin again at its first use.
         Target::Web(w) => {

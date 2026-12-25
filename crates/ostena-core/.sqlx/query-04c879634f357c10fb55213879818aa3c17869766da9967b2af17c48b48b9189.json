@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE federation_code SET used_at = $2, token_sha256 = $3, token_expires_at = $4\n             WHERE code_sha256 = $1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8",
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "04c879634f357c10fb55213879818aa3c17869766da9967b2af17c48b48b9189"
+}

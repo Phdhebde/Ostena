@@ -27,6 +27,7 @@
 //! the lockout is the account's, in the database.
 
 pub mod apps;
+mod federation;
 pub mod gateway;
 pub mod pg;
 pub mod portal;
@@ -802,7 +803,7 @@ async fn respond<B: WebBackend>(
 }
 
 /// Whether the media type of `headers` is one of `types`.
-fn content_type_is(headers: &HeaderMap, types: &[&str]) -> bool {
+pub(crate) fn content_type_is(headers: &HeaderMap, types: &[&str]) -> bool {
     headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1495,6 +1496,11 @@ async fn run<B: WebBackend>(
         | Handler::WatchSession
         | Handler::WatchedWindow
         | Handler::UnwatchSession => supervision(route.handler, &c, body).await,
+        Handler::FederationAuthorize => federation::authorize(&c).await,
+        Handler::FederationServer(route) => federation::server(route, &c, body).await,
+        Handler::FederationRequest | Handler::FederationAnswer | Handler::FederationDecline => {
+            federation::requests(route.handler, &c, body).await
+        }
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
         Handler::AccessRequests
         | Handler::CreateAccessRequest

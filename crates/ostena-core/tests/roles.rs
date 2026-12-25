@@ -126,6 +126,18 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("enrollment_token", &["INSERT", "SELECT", "UPDATE"]),
     ("federated_flow", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("federated_replay", &["DELETE", "INSERT", "SELECT"]),
+    ("federation_assertion", &["DELETE", "INSERT", "SELECT"]),
+    // An application never changes its addresses: declared again (ADR-0047).
+    ("federation_client", &["INSERT", "SELECT"]),
+    ("federation_client.key_p256", &["UPDATE"]),
+    ("federation_client.removed_at", &["UPDATE"]),
+    ("federation_client.secret_sha256", &["UPDATE"]),
+    ("federation_code", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
+    ("federation_request", &["DELETE", "INSERT", "SELECT"]),
+    (
+        "federation_session",
+        &["DELETE", "INSERT", "SELECT", "UPDATE"],
+    ),
     ("gateway_group", &["INSERT", "SELECT", "UPDATE"]),
     ("gateway_ticket", &["INSERT", "SELECT", "UPDATE"]),
     ("grant_key", &["INSERT", "SELECT", "UPDATE"]),

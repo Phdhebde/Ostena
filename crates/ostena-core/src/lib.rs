@@ -26,6 +26,7 @@ pub mod emergency;
 pub mod epochs;
 pub mod erasure;
 mod error;
+pub mod federation;
 pub mod forwarding;
 pub mod functions;
 pub mod grant_keys;

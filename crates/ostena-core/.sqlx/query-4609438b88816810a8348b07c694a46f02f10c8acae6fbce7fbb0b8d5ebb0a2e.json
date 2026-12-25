@@ -1,0 +1,98 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT f.session_id::text AS \"session!\", f.client_id::text AS \"client!\",\n                      f.sid::text AS \"sid!\", f.logout_attempts, c.logout_url AS \"url!\", c.rsa,\n                      g.account, r.name\n               FROM federation_session f\n               JOIN federation_client c ON c.id = f.client_id AND c.logout_url IS NOT NULL\n               JOIN access_session s ON s.id = f.session_id\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN resource r ON r.id = g.resource_id\n               WHERE f.logout_at <= $1 ORDER BY f.logout_at LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "client!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "sid!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "logout_attempts",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "federation_session",
+            "name": "logout_attempts"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "url!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "logout_url"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      true,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "4609438b88816810a8348b07c694a46f02f10c8acae6fbce7fbb0b8d5ebb0a2e"
+}

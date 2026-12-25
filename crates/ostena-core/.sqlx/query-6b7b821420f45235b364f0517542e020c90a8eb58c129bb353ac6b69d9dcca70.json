@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE federation_client SET secret_sha256 = $2, key_p256 = $3 WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6b7b821420f45235b364f0517542e020c90a8eb58c129bb353ac6b69d9dcca70"
+}

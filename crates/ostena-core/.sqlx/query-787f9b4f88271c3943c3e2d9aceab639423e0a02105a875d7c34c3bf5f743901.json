@@ -1,0 +1,120 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM federation_request q\n               USING federation_client c, resource r\n               WHERE q.id = $1::text::uuid AND q.expires_at > $2\n                 AND c.id = q.client_id AND c.removed_at IS NULL AND r.id = c.resource_id\n               RETURNING c.id::text AS \"client!\", r.name, c.rsa, q.redirect_uri, q.state, q.nonce,\n                         q.challenge, q.max_age, q.created_at",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "redirect_uri",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "redirect_uri"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "nonce",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "nonce"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "challenge",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "challenge"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "max_age",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "max_age"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "787f9b4f88271c3943c3e2d9aceab639423e0a02105a875d7c34c3bf5f743901"
+}

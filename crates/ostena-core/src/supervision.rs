@@ -81,7 +81,7 @@ pub async fn live(
         r#"SELECT s.id::text AS "id!", u.name AS "user!", r.name AS resource, r.display_name,
                   g.account, g.protocol, g.channel, s.opened_at, s.deadline_at,
                   s.cut_at IS NOT NULL AS "cut!", g.rights,
-                  (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!",
+                  (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!",
                   EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
                             AND ar.emergency_id IS NOT NULL) AS "emergency!"
            FROM access_session s
@@ -151,6 +151,7 @@ fn kind(protocol: &str, channel: &str) -> Result<(Protocol, SessionChannel), Cor
     };
     let channel = match channel {
         "web" => SessionChannel::Web,
+        "federation" => SessionChannel::Federation,
         _ => SessionChannel::Cli,
     };
     Ok((protocol, channel))
@@ -161,8 +162,9 @@ fn kind(protocol: &str, channel: &str) -> Result<(Protocol, SessionChannel), Cor
 pub struct Watched {
     /// The session.
     pub session: Uuid,
-    /// The agent that opened it.
-    pub agent: Uuid,
+    /// The agent that opened it; `None`: the core, for an application that
+    /// trusts it (ADR-0047).
+    pub agent: Option<Uuid>,
     /// Its user.
     pub user: Uuid,
     /// Whether it can show a message.
@@ -181,9 +183,9 @@ async fn watched(
     now: u64,
 ) -> Result<Option<Watched>, CoreError> {
     let row = sqlx::query!(
-        r#"SELECT s.agent_id::text AS "agent!", l.user_id::text AS "user!",
+        r#"SELECT s.agent_id::text AS "agent?", l.user_id::text AS "user!",
                   g.protocol, g.channel, g.rights, s.cut_at IS NOT NULL AS "cut!",
-                  (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
+                  (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
            FROM access_session s
            JOIN access_grant g ON g.jti = s.jti
            JOIN login_session l ON l.id = g.login_session_id
@@ -198,7 +200,7 @@ async fn watched(
         let (protocol, channel) = kind(&r.protocol, &r.channel)?;
         Ok(Watched {
             session: id,
-            agent: uuid(&r.agent)?,
+            agent: r.agent.as_deref().map(uuid).transpose()?,
             user: uuid(&r.user)?,
             messages: shows_messages(protocol, channel, r.isolated),
             cut: r.cut,
@@ -210,14 +212,17 @@ async fn watched(
 
 /// The record of an act of `by` on `on`.
 fn event(kind: EventKind, by: &Supervisor<'_>, on: &Watched) -> Event {
-    Event::new(kind, Outcome::Success, ActorKind::User, by.user.to_string())
-        .uuid(field::ACCESS_SESSION, on.session.to_bytes())
-        .uuid(field::AGENT_ID, on.agent.to_bytes())
-        .uuid(field::USER_ID, on.user.to_bytes())
-        .uuid(field::LOGIN_SESSION, by.login_session.to_bytes())
-        .text(field::ROLE, Role::Supervisor.as_str())
-        .text(field::CHANNEL, "web")
-        .text(field::CLIENT_ADDR, by.address)
+    let event = Event::new(kind, Outcome::Success, ActorKind::User, by.user.to_string())
+        .uuid(field::ACCESS_SESSION, on.session.to_bytes());
+    match on.agent {
+        Some(agent) => event.uuid(field::AGENT_ID, agent.to_bytes()),
+        None => event,
+    }
+    .uuid(field::USER_ID, on.user.to_bytes())
+    .uuid(field::LOGIN_SESSION, by.login_session.to_bytes())
+    .text(field::ROLE, Role::Supervisor.as_str())
+    .text(field::CHANNEL, "web")
+    .text(field::CLIENT_ADDR, by.address)
 }
 
 /// A cut written, or already there.
@@ -261,18 +266,41 @@ pub async fn cut(
     .await?;
     let event = event(EventKind::AccessSessionCut, by, &on)
         .text(field::REASON, reason)
-        .u64(field::NOTIFIED_AGENTS, u64::from(connected(on.agent)));
+        .u64(
+            field::NOTIFIED_AGENTS,
+            u64::from(on.agent.is_some_and(connected)),
+        );
     // Protective, last statement before the commit.
     let appended = audit::append_protective(&mut tx, event).await;
     tx.commit().await?;
     tracing::warn!(
         event = "access.session_cut",
         session = %id,
-        agent = %on.agent,
+        agent = on.agent.map(tracing::field::display),
         supervisor = %by.user,
         "session coupée par un superviseur"
     );
     Ok(Some(Cut { on, appended }))
+}
+
+/// Whether the application that `session` opened with an assertion is told
+/// of its end (ADR-0047).
+///
+/// # Errors
+///
+/// [`CoreError`] if the query fails.
+pub async fn application_is_told(pool: &PgPool, session: Uuid) -> Result<bool, CoreError> {
+    sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+             SELECT 1 FROM federation_session f
+             JOIN federation_client c ON c.id = f.client_id
+             WHERE f.session_id = $1::text::uuid AND c.logout_url IS NOT NULL
+           ) AS "told!""#,
+        session.to_string(),
+    )
+    .fetch_one(pool)
+    .await
+    .map_err(CoreError::from)
 }
 
 /// Why a message is not sent.
@@ -321,7 +349,7 @@ pub async fn tell(
     if !on.messages {
         return Err(NotSent::Refused(NOT_SHOWN));
     }
-    if !reachable(on.agent) {
+    if !on.agent.is_some_and(reachable) {
         return Err(NotSent::Refused(NO_AGENT));
     }
     let event = event(EventKind::AccessSessionMessageSent, by, &on).text(field::MESSAGE, text);
@@ -357,7 +385,7 @@ pub async fn observe(
     if !on.messages {
         return Err(NotSent::Refused(NOT_SHOWN));
     }
-    if !reachable(on.agent) {
+    if !on.agent.is_some_and(reachable) {
         return Err(NotSent::Refused(NO_AGENT));
     }
     let recorded = sqlx::query_scalar!(
@@ -376,7 +404,7 @@ pub async fn observe(
     tracing::info!(
         event = "access.session_observed",
         session = %id,
-        agent = %on.agent,
+        agent = on.agent.map(tracing::field::display),
         supervisor = %by.user,
         "session observée par un superviseur"
     );

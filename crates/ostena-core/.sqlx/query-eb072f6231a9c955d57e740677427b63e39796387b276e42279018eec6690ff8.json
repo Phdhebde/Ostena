@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE federation_code SET token_expires_at = 0\n             WHERE code_sha256 = $1 AND token_sha256 IS NOT NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "eb072f6231a9c955d57e740677427b63e39796387b276e42279018eec6690ff8"
+}
