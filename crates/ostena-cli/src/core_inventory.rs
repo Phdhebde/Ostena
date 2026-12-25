@@ -301,7 +301,7 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
         },
     };
     if RdpMode::parse(&args.rdp_mode).is_none() {
-        return fail("--rdp-mode : restricted_admin ou delegation");
+        return fail("--rdp-mode : restricted_admin, delegation ou entra");
     }
     let rdp = match args
         .rdp

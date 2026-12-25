@@ -31,6 +31,8 @@ mod core_vault;
 #[cfg(any(target_os = "linux", all(windows, feature = "rdp")))]
 mod directory_tls;
 mod enroll;
+#[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
+mod entra;
 mod keyset_state;
 #[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
 mod laps;
@@ -763,7 +765,8 @@ enum CoreResourceCommand {
         #[arg(long, requires = "rdp_port")]
         rdp_certificate_sha256: Option<String>,
         /// RDP authentication: `restricted_admin` (no password reaches the
-        /// target) or `delegation`.
+        /// target), `delegation`, or `entra` for a machine joined to Entra ID
+        /// (the user signs in, in the portal only; ADR-0049).
         #[arg(long, requires = "rdp_port", default_value = "restricted_admin")]
         rdp_mode: String,
         /// The settings of a web application (ADR-0030).
