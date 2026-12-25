@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
-use super::identity::DirectoryTlsVersion;
+use super::identity::{DirectoryTlsVersion, parse_https_url};
 use super::scope::{InfrastructureRole, PolicySpec};
 use super::validation::{Code, Host, Violation, parse_host_port};
 use crate::secret::SecretBytes;
@@ -369,6 +369,48 @@ pub struct AgentRdpConfig {
     /// used, and a target that none covers is joined directly.
     #[serde(default)]
     pub gateways: Vec<AgentUpstreamGateway>,
+    /// The application that opens the machines joined to Entra ID
+    /// (ADR-0049, section 3); absent: those targets are refused, and the
+    /// agent never joins Microsoft.
+    #[serde(default)]
+    pub entra: Option<AgentEntraConfig>,
+}
+
+/// Default authority of Entra ID; the national clouds have their own.
+pub const DEFAULT_ENTRA_AUTHORITY: &str = "https://login.microsoftonline.com";
+/// Default time of a request to Entra ID, in seconds.
+pub const DEFAULT_ENTRA_TIMEOUT_SECS: u64 = 10;
+
+fn default_entra_authority() -> String {
+    DEFAULT_ENTRA_AUTHORITY.to_owned()
+}
+const fn default_entra_timeout() -> u64 {
+    DEFAULT_ENTRA_TIMEOUT_SECS
+}
+
+/// `[agent.rdp.entra]`: the application registered in the tenant of the
+/// customer (ADR-0049, section 3). A public client: it has no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentEntraConfig {
+    /// Identifier of the tenant, a GUID (never `common`).
+    pub tenant: String,
+    /// Identifier of the application, a GUID.
+    pub client_id: String,
+    /// The page of the portal the browser comes back to, as registered:
+    /// `https://bastion.example/signin.html`.
+    pub redirect_uri: String,
+    /// Where Entra ID is joined, `https://name` without a path.
+    #[serde(default = "default_entra_authority")]
+    pub authority: String,
+    /// The authorities that certify it, PEM.
+    pub ca_bundle: PathBuf,
+    /// Lowest TLS version towards it: `"1.3"` or `"1.2"` (`CFG-P021`).
+    #[serde(default)]
+    pub tls_min_version: DirectoryTlsVersion,
+    /// Longest time of a request, 1 to 30 s.
+    #[serde(default = "default_entra_timeout")]
+    pub timeout_secs: u64,
 }
 
 /// One RD Gateway of the customer, `[[agent.rdp.gateways]]` (ADR-0049,
@@ -1243,6 +1285,52 @@ fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
         }
     }
     upstream_gateways_consistency(rdp, out);
+    if let Some(entra) = &rdp.entra {
+        entra_consistency(entra, out);
+    }
+}
+
+/// `text` is a GUID in its usual form.
+fn is_guid(text: &str) -> bool {
+    text.len() == 36
+        && text.bytes().enumerate().all(|(i, b)| match i {
+            8 | 13 | 18 | 23 => b == b'-',
+            _ => b.is_ascii_hexdigit(),
+        })
+}
+
+/// Rules of `[agent.rdp.entra]` (`CFG-V022`, `CFG-V008`).
+fn entra_consistency(entra: &AgentEntraConfig, out: &mut Vec<Violation>) {
+    path_rule(out, "agent.rdp.entra.ca_bundle", &entra.ca_bundle);
+    let mut bad = |text: String| {
+        out.push(Violation::new(
+            Code::AgentRdp,
+            format!("agent.rdp.entra.{text}"),
+        ));
+    };
+    for (field, value) in [("tenant", &entra.tenant), ("client_id", &entra.client_id)] {
+        if !is_guid(value) {
+            bad(format!(
+                "{field} = « {value} » : identifiant attendu (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)."
+            ));
+        }
+    }
+    match parse_https_url(&entra.redirect_uri) {
+        Ok((_, _, path)) if path.ends_with("/signin.html") => {}
+        Ok(_) => bad("redirect_uri : page /signin.html du portail attendue.".into()),
+        Err(e) => bad(format!("redirect_uri : {e}.")),
+    }
+    match parse_https_url(&entra.authority) {
+        Ok(_) if entra.authority.matches('/').count() == 2 && !entra.authority.contains('?') => {}
+        Ok(_) => bad("authority : https://nom attendu, sans chemin ni « / » final.".into()),
+        Err(e) => bad(format!("authority : {e}.")),
+    }
+    if !(1..=30).contains(&entra.timeout_secs) {
+        bad(format!(
+            "timeout_secs = {} : attendu de 1 à 30.",
+            entra.timeout_secs
+        ));
+    }
 }
 
 /// Rules of `[agent.rdp.laps]` (`CFG-V022`, `CFG-V008`). `ntlm`: NTLM is
@@ -1576,6 +1664,18 @@ pub(crate) fn tolerated(agent: &AgentConfig, out: &mut Vec<Violation>) {
                 ),
             ));
         }
+    }
+    if let Some(entra) = agent.rdp.as_ref().and_then(|r| r.entra.as_ref())
+        && entra.tls_min_version == DirectoryTlsVersion::Tls12
+    {
+        out.push(Violation::new(
+            Code::DirectoryTls12,
+            format!(
+                "agent.rdp.entra.tls_min_version = « 1.2 » : TLS 1.2 admis vers « {} » (ECDHE, \
+                 AES-256-GCM, extended master secret), profil des annuaires (ADR-0009, ADR-0049).",
+                entra.authority
+            ),
+        ));
     }
     if let Some(native) = &agent.rdp_native {
         out.push(Violation::new(

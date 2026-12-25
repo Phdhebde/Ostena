@@ -569,7 +569,8 @@ pub fn is_host(s: &str) -> bool {
 }
 
 /// How the agent authenticates on an RDP target (ADR-0019): it delegates
-/// the password of the account, or uses Restricted Admin.
+/// the password of the account, uses Restricted Admin, or has the user sign
+/// in to Entra ID (ADR-0049, section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RdpMode {
@@ -577,6 +578,9 @@ pub enum RdpMode {
     Delegation,
     /// Restricted Admin: no password reaches the target.
     RestrictedAdmin,
+    /// A machine joined to Entra ID: the user signs in at each session, in
+    /// the portal only.
+    Entra,
 }
 
 impl RdpMode {
@@ -585,12 +589,13 @@ impl RdpMode {
         match self {
             Self::Delegation => "delegation",
             Self::RestrictedAdmin => "restricted_admin",
+            Self::Entra => "entra",
         }
     }
 
     /// The mode of `name`.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Delegation, Self::RestrictedAdmin]
+        [Self::Delegation, Self::RestrictedAdmin, Self::Entra]
             .into_iter()
             .find(|m| m.as_str() == name)
     }
@@ -1891,7 +1896,11 @@ mod tests {
         ] {
             assert!(NewResource::parse(bad.as_bytes()).is_err(), "{bad}");
         }
-        for m in [RdpMode::Delegation, RdpMode::RestrictedAdmin] {
+        for m in [
+            RdpMode::Delegation,
+            RdpMode::RestrictedAdmin,
+            RdpMode::Entra,
+        ] {
             assert_eq!(RdpMode::parse(m.as_str()), Some(m));
         }
         for bad in [
