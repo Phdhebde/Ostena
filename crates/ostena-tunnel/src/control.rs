@@ -804,6 +804,11 @@ pub struct RdpTargetParams {
     /// one: an agent older than it refuses the session (`RDP-E017`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub farm: Option<RdpFarmParams>,
+    /// The agent reads the password of the account in Windows LAPS
+    /// (ADR-0049): absent when not, and an agent older than it refuses the
+    /// session (`RDP-E017`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub laps: bool,
 }
 
 /// Most hosts in a farm (ADR-0042): with their names and fingerprints,

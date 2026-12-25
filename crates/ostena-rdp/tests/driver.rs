@@ -206,6 +206,7 @@ fn params(target: &Target, account: &str) -> TargetParams {
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: format!("{account}@target"),

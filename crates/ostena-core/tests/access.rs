@@ -20,10 +20,11 @@ use ostena_core::access::{self, Refusal, SshRequest};
 use ostena_core::cache::AgentCache;
 use ostena_core::functions::Functions;
 use ostena_core::grant_keys::GrantAuthority;
+use ostena_core::inventory::Custody;
 use ostena_core::policy::Policies;
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::{inventory, login, pushes};
+use ostena_core::{inventory, login, pushes, schema};
 use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::SigningKey;
 use ostena_grant::{
@@ -1934,6 +1935,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 width: 1280,
                 height: 720,
                 farm: None,
+                laps: false,
             }
         );
         let record = last_record(&f.pool, "access.session_opened").await;
@@ -2092,6 +2094,155 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
             panic!("pas des paramètres de session");
         };
         assert_eq!(login_session.as_deref(), Some(f.login.to_string().as_str()));
+        f.db.drop_database().await;
+    });
+}
+
+const fn custody(vault: bool) -> Custody {
+    if vault {
+        Custody::Vault
+    } else {
+        Custody::Local
+    }
+}
+
+/// A password kept by Windows LAPS (ADR-0049, section 1): the agent is told
+/// for RDP, the journal says it, and settings LAPS cannot serve refuse the
+/// session instead of falling back to the file of the gateway.
+#[test]
+fn a_password_of_laps_is_for_a_local_account_over_rdp() {
+    use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
+    use ostena_common::api::web::{AccessChannel, Desktop};
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
+    };
+
+    block_on(async {
+        let Some(f) = fixture("a_password_of_laps_is_for_a_local_account_over_rdp").await else {
+            return;
+        };
+        let rdp = RdpSettings::of(&ResourceRdp {
+            port: 3389,
+            target_name: Some("win-lab01.corp.example".into()),
+            certificate_sha256: Some("ab".repeat(32)),
+            mode: RdpMode::RestrictedAdmin,
+        })
+        .unwrap();
+        let target = NewTarget {
+            name: "win-lab01",
+            host: "10.20.0.9",
+            port: 22,
+            group: "lab",
+            ssh_host_key: None,
+            rdp: Some(&rdp),
+            web: None,
+            vnc: None,
+        };
+        inventory::add_resource_by(&f.pool, Admin::Database, &target)
+            .await
+            .unwrap();
+        for account in [r"CORP\adm", "admin"] {
+            inventory::add_account(&f.pool, "win-lab01", account)
+                .await
+                .unwrap();
+        }
+        let rule = NewRule {
+            subject: RuleSubject::User("alice"),
+            target: RuleTarget::Account {
+                resource: "win-lab01",
+                account: "admin",
+            },
+            protocols: vec![ostena_policy::Protocol::Rdp],
+            effect: RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 1800,
+                max_file_mib: None,
+                emergency_secs: None,
+            },
+            valid_until: Some(now() + 86_400),
+            schedule: None,
+        };
+        inventory::create_rule(&f.pool, &rule).await.unwrap();
+
+        let laps = |resource, account| {
+            let by = Admin::Database;
+            inventory::set_account_custody(&f.pool, by, resource, account, Custody::Laps)
+        };
+        assert!(laps("win-lab01", r"CORP\adm").await.is_err(), "a domain");
+        assert!(laps("srv-lab01", "root").await.is_err(), "no RDP");
+        assert!(laps("win-lab01", "admin").await.unwrap());
+        assert!(!laps("win-lab01", "admin").await.unwrap(), "unchanged");
+        let record = last_record(&f.pool, "target_account.custody_set").await;
+        let kept = Some(&ostena_audit::Value::Text("laps".into()));
+        assert_eq!(record.field("custody"), kept);
+        let listed = inventory::list_resources(&f.pool).await.unwrap();
+        let win = listed.iter().find(|r| r.name == "win-lab01").unwrap();
+        assert_eq!(
+            (&win.in_laps[..], win.at_vault.len()),
+            (&["admin".to_owned()][..], 0)
+        );
+
+        let request = access::WebRequest {
+            subject: f.user,
+            login_session: f.login,
+            account: "admin".into(),
+            resource: "win-lab01".into(),
+            protocol: AccessProtocol::Rdp,
+            desktop: None,
+            channel: AccessChannel::RdpDirect,
+            client_address: "192.0.2.7:443".into(),
+        };
+        let grant = async |request: &access::WebRequest| {
+            let agent = |_| Some(AGENT);
+            access::web_grant(&f.pool, &f.policies, &f.authority, request, agent, now()).await
+        };
+        let issued = grant(&request).await.unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        opened.params.validate().unwrap();
+        let CoreMessage::SessionParams { rdp, vault, .. } = &opened.params else {
+            panic!("pas des paramètres de session");
+        };
+        assert_eq!(
+            (&rdp.as_ref().unwrap()["laps"], *vault),
+            (&true.into(), false)
+        );
+        let record = last_record(&f.pool, "access.session_opened").await;
+        assert_eq!(record.field("custody"), kept);
+
+        // The settings changed since: refused at the request, and at the
+        // opening of a grant issued before.
+        let before = grant(&request).await.unwrap();
+        let owner = f.db.owner_pool().await;
+        sqlx::query("UPDATE resource SET rdp_mode = 'delegation' WHERE name = 'win-lab01'")
+            .execute(&owner)
+            .await
+            .unwrap();
+        for request in [
+            request.clone(),
+            access::WebRequest {
+                channel: AccessChannel::Web,
+                desktop: Some(Desktop {
+                    width: 1280,
+                    height: 720,
+                }),
+                ..request
+            },
+        ] {
+            let refused = grant(&request).await.unwrap_err();
+            assert_eq!(refused.code, access::LAPS_NOT_USABLE);
+        }
+        let refused = f.open(&before.grant).await.unwrap_err();
+        assert_eq!(refused.code, access::LAPS_NOT_USABLE);
+
+        // The schema goes back only without them.
+        assert!(schema::revert(&owner, 51).await.is_err());
+        let by = Admin::Database;
+        let local = Custody::Local;
+        inventory::set_account_custody(&f.pool, by, "win-lab01", "admin", local)
+            .await
+            .unwrap();
+        assert_eq!(schema::revert(&owner, 51).await.unwrap(), [52]);
+        owner.close().await;
         f.db.drop_database().await;
     });
 }
@@ -2794,7 +2945,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
         // checks the grant against.
         let source = |account, vault| {
             let by = Admin::Database;
-            inventory::set_account_in_vault(&f.pool, by, "kvm-lab01", account, vault)
+            inventory::set_account_custody(&f.pool, by, "kvm-lab01", account, custody(vault))
         };
         assert!(source("nobody", true).await.is_err());
         assert!(source("admin", true).await.unwrap());
@@ -2861,7 +3012,7 @@ fn the_agent_is_told_of_an_ssh_account_at_the_vault() {
         };
         for vault in [true, false] {
             let by = inventory::Admin::Database;
-            inventory::set_account_in_vault(&f.pool, by, "srv-lab01", "root", vault)
+            inventory::set_account_custody(&f.pool, by, "srv-lab01", "root", custody(vault))
                 .await
                 .unwrap();
             let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
@@ -2922,12 +3073,12 @@ fn a_hybrid_key_signs_the_grants_of_the_agents_that_verify_it() {
         let keys = pushed(&f, since);
         assert_eq!(keys.len(), 1);
         assert_eq!(keys[0].kid, Kid::of_hybrid(&verifying).to_string());
-        inventory::set_account_in_vault(
+        inventory::set_account_custody(
             &f.pool,
             inventory::Admin::Database,
             "srv-lab01",
             "root",
-            true,
+            Custody::Vault,
         )
         .await
         .unwrap();
@@ -3373,9 +3524,15 @@ fn the_agent_is_told_of_a_web_account_at_the_vault() {
             };
             inventory::create_rule(&f.pool, &rule).await.unwrap();
             if vault {
-                inventory::set_account_in_vault(&f.pool, Admin::Database, name, "admin", true)
-                    .await
-                    .unwrap();
+                inventory::set_account_custody(
+                    &f.pool,
+                    Admin::Database,
+                    name,
+                    "admin",
+                    Custody::Vault,
+                )
+                .await
+                .unwrap();
             }
             let request = access::WebRequest {
                 subject: f.user,

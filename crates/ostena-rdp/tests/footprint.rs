@@ -132,6 +132,7 @@ async fn memory_per_session() {
                     height: 1080,
                     profile: None,
                     farm: None,
+                    laps: false,
                 },
                 keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
                 label: "footprint".into(),

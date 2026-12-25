@@ -117,6 +117,9 @@ pub struct RdpSessionParams {
     /// absent, a redirection is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub farm: Option<Farm>,
+    /// The password of the account is read in Windows LAPS (ADR-0049).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub laps: bool,
 }
 
 impl RdpSessionParams {
@@ -147,6 +150,15 @@ impl RdpSessionParams {
             if !(DESKTOP_MIN..=DESKTOP_MAX).contains(&side) {
                 return bad("width/height");
             }
+        }
+        // The account of one machine, whose password never leaves the agent.
+        if self.laps
+            && (self.target_name.is_none()
+                || self.mode != RdpMode::RestrictedAdmin
+                || self.farm.is_some()
+                || self.account.contains(['\\', '@']))
+        {
+            return bad("laps");
         }
         self.farm.as_ref().map_or(Ok(()), Farm::validate)
     }
@@ -1111,6 +1123,7 @@ mod tests {
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
         }
     }
 
@@ -1119,6 +1132,24 @@ mod tests {
             realm: "CORP.EXAMPLE.TEST".into(),
             servers: Vec::new(),
         }]
+    }
+
+    #[test]
+    fn a_password_of_laps_is_the_one_of_a_local_account() {
+        let laps = |account, name, mode| RdpSessionParams {
+            laps: true,
+            ..params(account, name, mode)
+        };
+        let (name, mode) = (Some("srv.corp.example"), RdpMode::RestrictedAdmin);
+        laps("admin", name, mode).validate().unwrap();
+        for refused in [
+            laps("admin", None, mode),
+            laps("admin", name, RdpMode::Delegation),
+            laps(r"CORP\admin", name, mode),
+            laps("admin@corp.example", name, mode),
+        ] {
+            assert!(refused.validate().is_err(), "{refused:?}");
+        }
     }
 
     /// The text the core sends for a farm (`ostena-tunnel`,

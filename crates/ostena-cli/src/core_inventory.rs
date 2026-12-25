@@ -16,6 +16,7 @@ use ostena_common::api::portal::{
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
 use ostena_core::functions::Functions;
+use ostena_core::inventory::Custody;
 use ostena_core::{access, credential, erasure, inventory, login, retention, server};
 use ostena_tunnel::Uuid;
 
@@ -423,8 +424,14 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                         "-".to_owned()
                     } else {
                         let label = |account: &String| {
-                            let vault = r.at_vault.contains(account);
-                            format!("{account}{}", if vault { " (coffre)" } else { "" })
+                            let kept = if r.at_vault.contains(account) {
+                                " (coffre)"
+                            } else if r.in_laps.contains(account) {
+                                " (LAPS)"
+                            } else {
+                                ""
+                            };
+                            format!("{account}{kept}")
                         };
                         r.accounts.iter().map(label).collect::<Vec<_>>().join(",")
                     },
@@ -447,11 +454,16 @@ pub(crate) fn account_add(path: &Path, resource: &str, account: &str) -> ExitCod
 }
 
 /// `ostena core account source`.
-pub(crate) fn account_source(path: &Path, resource: &str, account: &str, vault: bool) -> ExitCode {
+pub(crate) fn account_source(
+    path: &Path,
+    resource: &str,
+    account: &str,
+    custody: Custody,
+) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
         let by = inventory::Admin::Database;
-        let changed = inventory::set_account_in_vault(&pool, by, resource, account, vault).await?;
+        let changed = inventory::set_account_custody(&pool, by, resource, account, custody).await?;
         Ok(if changed {
             String::new()
         } else {
