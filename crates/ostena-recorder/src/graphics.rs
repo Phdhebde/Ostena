@@ -20,7 +20,14 @@
 //! [`kind::SCREEN`] blocks (the size of the screen), each followed by its
 //! picture on the video track, encoded by the agent ([`crate::h264`]); the
 //! first picture, and the first after a change of size, is a key picture.
-//! A file has one profile; the kinds of the other are refused.
+//! A file has one profile; the kinds of the others are refused.
+//!
+//! **Web profile** (`S_OSTENA/WEB`, ADR-0013): an application in the isolated
+//! browser of an agent. The private track carries [`kind::IMAGE`] blocks, each
+//! followed on the video track (`V_MJPEG`) by the image as the browser made
+//! it, whole, and [`kind::REQUEST`] blocks: a line of the journal of the web
+//! applications ([`crate::web`]), without its newline. The end block closes
+//! the file: there is no `end` line.
 //!
 //! A cluster opens with the first block, then with the first block at
 //! [`CLUSTER_SPAN_MS`] or more after the start of the current cluster. An
@@ -34,6 +41,7 @@ use std::ops::Range;
 use crate::error::RecorderError;
 use crate::event::EndReason;
 use crate::mkv::{self, put_bytes, put_id, put_size, put_uint};
+use crate::{jpeg, web};
 
 /// The kinds of the blocks of the private track (first byte of a block).
 pub mod kind {
@@ -47,6 +55,11 @@ pub mod kind {
     /// A picture of a VNC screen, the next block on the video track:
     /// `width u16 ‖ height u16` (VNC profile only).
     pub const SCREEN: u8 = 4;
+    /// An image of an isolated browser, the next block on the video track:
+    /// `width u16 ‖ height u16` (web profile only).
+    pub const IMAGE: u8 = 5;
+    /// A line of the journal of a web application (web profile only).
+    pub const REQUEST: u8 = 6;
     /// The end: `reason u8`.
     pub const END: u8 = 15;
 }
@@ -61,6 +74,10 @@ pub const CODEC_GRAPHICS: &str = "S_OSTENA/RDPGFX";
 pub const CODEC_SCREEN: &str = "S_OSTENA/VNC";
 /// Codec of the video track.
 pub const CODEC_VIDEO: &str = "V_MPEG4/ISO/AVC";
+/// Codec of the private track of a web recording.
+pub const CODEC_WEB: &str = "S_OSTENA/WEB";
+/// Codec of the video track of a web recording.
+pub const CODEC_IMAGES: &str = "V_MJPEG";
 /// Longest span of a cluster.
 pub const CLUSTER_SPAN_MS: u64 = 5_000;
 /// Largest relayed message (a PDU or a bitmap update, ADR-0019).
@@ -82,6 +99,8 @@ pub enum Profile {
     Rdp,
     /// The screen of a VNC session, encoded by the agent (ADR-0029).
     Vnc,
+    /// The images and the requests of an isolated browser (ADR-0013).
+    Web,
 }
 
 impl Profile {
@@ -89,6 +108,23 @@ impl Profile {
         match self {
             Self::Rdp => CODEC_GRAPHICS,
             Self::Vnc => CODEC_SCREEN,
+            Self::Web => CODEC_WEB,
+        }
+    }
+
+    const fn video_codec(self) -> &'static str {
+        match self {
+            Self::Rdp | Self::Vnc => CODEC_VIDEO,
+            Self::Web => CODEC_IMAGES,
+        }
+    }
+
+    /// Whether a recording of this profile may have a block of this kind.
+    const fn has(self, kind: u8) -> bool {
+        match self {
+            Self::Rdp => matches!(kind, kind::PDU | kind::SPLICED | kind::BITMAP | kind::END),
+            Self::Vnc => matches!(kind, kind::SCREEN | kind::END),
+            Self::Web => matches!(kind, kind::IMAGE | kind::REQUEST | kind::END),
         }
     }
 
@@ -96,6 +132,7 @@ impl Profile {
         match self {
             Self::Rdp => (b"rdp-graphics", b"rdp-h264"),
             Self::Vnc => (b"vnc-screen", b"vnc-h264"),
+            Self::Web => (b"web-requests", b"web-images"),
         }
     }
 }
@@ -178,7 +215,11 @@ impl Header {
         put_uint(&mut video, mkv::TRACK_UID, TRACK_VIDEO.into());
         put_uint(&mut video, mkv::TRACK_TYPE, 1);
         put_uint(&mut video, mkv::FLAG_LACING, 0);
-        put_bytes(&mut video, mkv::CODEC_ID, CODEC_VIDEO.as_bytes());
+        put_bytes(
+            &mut video,
+            mkv::CODEC_ID,
+            self.profile.video_codec().as_bytes(),
+        );
         put_bytes(&mut video, mkv::NAME, video_name);
         let mut pixels = Vec::with_capacity(8);
         put_uint(&mut pixels, mkv::PIXEL_WIDTH, self.width.into());
@@ -226,6 +267,9 @@ impl Header {
             for (id, body) in mkv::children(entry)? {
                 if id == mkv::CODEC_ID && body == CODEC_SCREEN.as_bytes() {
                     profile = Profile::Vnc;
+                }
+                if id == mkv::CODEC_ID && body == CODEC_WEB.as_bytes() {
+                    profile = Profile::Web;
                 }
                 if id == mkv::VIDEO {
                     let mut w = None;
@@ -376,6 +420,34 @@ impl GraphicsWriter {
         self.block(time_ms, TRACK_VIDEO, is_key(h264), &[h264], out);
     }
 
+    /// An image of an isolated browser, a JPEG of `width` × `height` (web
+    /// profile).
+    pub fn image(
+        &mut self,
+        time_ms: u64,
+        (width, height): (u16, u16),
+        jpeg: &[u8],
+        out: &mut Vec<u8>,
+    ) {
+        let [w0, w1] = width.to_be_bytes();
+        let [h0, h1] = height.to_be_bytes();
+        let size = [kind::IMAGE, w0, w1, h0, h1];
+        self.block(time_ms, TRACK_GRAPHICS, true, &[&size], out);
+        self.block(time_ms, TRACK_VIDEO, true, &[jpeg], out);
+    }
+
+    /// A line of the journal of a web application, without its newline (web
+    /// profile).
+    pub fn request(&mut self, time_ms: u64, line: &[u8], out: &mut Vec<u8>) {
+        self.block(
+            time_ms,
+            TRACK_GRAPHICS,
+            true,
+            &[&[kind::REQUEST], line],
+            out,
+        );
+    }
+
     /// A bitmap update.
     pub fn bitmap(&mut self, time_ms: u64, update: &[u8], out: &mut Vec<u8>) {
         self.block(
@@ -442,6 +514,17 @@ pub enum Message {
         /// Its access unit (Annex B).
         h264: Vec<u8>,
     },
+    /// An image of an isolated browser.
+    Image {
+        /// Size of the image.
+        width: u16,
+        /// Size of the image.
+        height: u16,
+        /// The whole image, whose header says this size.
+        jpeg: Vec<u8>,
+    },
+    /// A line of the journal of a web application, without its newline.
+    Request(Vec<u8>),
 }
 
 /// What a unit of the stream carries.
@@ -504,6 +587,8 @@ pub struct GraphicsReader {
     received: u64,
     header: bool,
     profile: Profile,
+    /// The session that the header names, as the lines of a journal write it.
+    session: String,
     /// Size of the last VNC picture.
     screen: Option<(u16, u16)>,
     cluster: Option<u64>,
@@ -524,6 +609,7 @@ impl GraphicsReader {
             received: 0,
             header: false,
             profile: Profile::Rdp,
+            session: String::new(),
             screen: None,
             cluster: None,
             cluster_empty: false,
@@ -597,8 +683,7 @@ impl GraphicsReader {
             .split_first()
             .ok_or(RecorderError::Malformed("bloc vide"))?;
         let mut video_bytes = 0;
-        let vnc = self.profile == Profile::Vnc;
-        if vnc != (k == kind::SCREEN) && k != kind::END {
+        if !self.profile.has(k) {
             return Err(RecorderError::Malformed("sorte de bloc d'un autre profil"));
         }
         let mut screen = self.screen;
@@ -640,6 +725,43 @@ impl GraphicsReader {
                         h264,
                     },
                     video_bytes,
+                }
+            }
+            kind::IMAGE => {
+                let mut cursor = after;
+                let Some((video, _)) = self.block_at(&mut cursor, &mut cluster)? else {
+                    return Ok(None);
+                };
+                if video.track != TRACK_VIDEO || video.time != time || !video.key {
+                    return Err(RecorderError::Malformed("taille sans son image"));
+                }
+                let (width, height) = jpeg::size(video.payload)
+                    .filter(|(w, h)| body == [w.to_be_bytes(), h.to_be_bytes()].concat())
+                    .ok_or(RecorderError::Malformed("image d'une autre taille"))?;
+                video_bytes = video.payload.len() as u64;
+                let jpeg = video.payload.to_vec();
+                at = cursor;
+                Content::Message {
+                    time_ms: time,
+                    message: Message::Image {
+                        width,
+                        height,
+                        jpeg,
+                    },
+                    video_bytes,
+                }
+            }
+            kind::REQUEST => {
+                if body.len() >= web::MAX_LINE || body.contains(&b'\n') {
+                    return Err(RecorderError::Malformed("ligne du journal web"));
+                }
+                if web::parse_line(body, &self.session)?.end.is_some() {
+                    return Err(RecorderError::Malformed("ligne de fin du journal web"));
+                }
+                Content::Message {
+                    time_ms: time,
+                    message: Message::Request(body.to_vec()),
+                    video_bytes: 0,
                 }
             }
             kind::PDU => {
@@ -705,7 +827,7 @@ impl GraphicsReader {
             }
             _ => return Err(RecorderError::Malformed("sorte de bloc inconnue")),
         };
-        let end = if matches!(k, kind::SPLICED | kind::SCREEN) {
+        let end = if matches!(k, kind::SPLICED | kind::SCREEN | kind::IMAGE) {
             at
         } else {
             after
@@ -916,6 +1038,7 @@ impl GraphicsReader {
         let header = Header::decode(&raw, ebml_end)?;
         self.header = true;
         self.profile = header.profile;
+        self.session = uuid_text(&header.session);
         self.pos += at;
         Ok(Some(Unit {
             raw,

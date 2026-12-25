@@ -13,7 +13,9 @@
 //! session: kind 1 is EGFX PDUs, kind 2 a bitmap update, as the gateway
 //! hands them over; a VNC recording (ADR-0029, section 10) has kind 3
 //! only, a picture of the screen (`width u16 ‖ height u16 ‖ access unit`,
-//! big-endian), decoded by `WebCodecs`.
+//! big-endian), decoded by `WebCodecs`. An isolated browser (ADR-0013) has
+//! kind 4, a picture of the page of the same form with a JPEG, and kind 5,
+//! the journal line of a request, as JSON.
 
 use ostena_recorder::graphics::{Content, GraphicsReader, Limits, Message};
 use wasm_bindgen::prelude::wasm_bindgen;
@@ -24,6 +26,19 @@ pub const EGFX: u8 = 1;
 pub const BITMAP: u8 = 2;
 /// Kind of a picture of a VNC screen.
 pub const SCREEN: u8 = 3;
+/// Kind of a picture of an isolated browser.
+pub const IMAGE: u8 = 4;
+/// Kind of the journal line of a request of an isolated browser.
+pub const REQUEST: u8 = 5;
+
+/// A picture after its size.
+fn picture(width: u16, height: u16, data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(4 + data.len());
+    out.extend_from_slice(&width.to_be_bytes());
+    out.extend_from_slice(&height.to_be_bytes());
+    out.extend_from_slice(data);
+    out
+}
 
 /// A recording being read.
 #[derive(Debug)]
@@ -124,13 +139,13 @@ impl Recording {
                             width,
                             height,
                             h264,
-                        } => {
-                            let mut data = Vec::with_capacity(4 + h264.len());
-                            data.extend_from_slice(&width.to_be_bytes());
-                            data.extend_from_slice(&height.to_be_bytes());
-                            data.extend_from_slice(&h264);
-                            (time_ms, SCREEN, data)
-                        }
+                        } => (time_ms, SCREEN, picture(width, height, &h264)),
+                        Message::Image {
+                            width,
+                            height,
+                            jpeg,
+                        } => (time_ms, IMAGE, picture(width, height, &jpeg)),
+                        Message::Request(line) => (time_ms, REQUEST, line),
                     });
                     true
                 }
@@ -429,6 +444,41 @@ mod tests {
         assert_eq!((time, kind), (200, SCREEN));
         assert_eq!(data[..4], [2, 128, 1, 224]);
         assert_eq!(data[4..], idr);
+        assert!(!r.advance());
+        assert!(r.complete());
+    }
+
+    #[test]
+    fn an_isolated_browser_gives_its_pictures_and_requests() {
+        let header = Header {
+            profile: ostena_recorder::graphics::Profile::Web,
+            session: [5; 16],
+            started_ms: 1_700_000_000_000,
+            width: 640,
+            height: 480,
+        };
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 1, 0xe0, 2, 0x80, 1, 1, 0x11, 0,
+        ];
+        let line = format!(
+            "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1,\"session\":\"{}\",\"kind\":\"request\",\
+             \"origin\":\"https://bmc.lan.example\",\"method\":\"GET\",\"path\":\"/\",\"status\":200,\
+             \"bytes_in\":0,\"bytes_out\":0,\"duration_ms\":4}}",
+            "05050505-0505-0505-0505-050505050505"
+        );
+        let mut bytes = Vec::new();
+        let mut w = GraphicsWriter::new(&header, &mut bytes);
+        w.request(100, line.as_bytes(), &mut bytes);
+        w.image(200, (640, 480), &jpeg, &mut bytes);
+        w.end(300, EndReason::Closed, &mut bytes);
+        let mut r = Recording::new(&bytes).unwrap();
+        assert!(r.advance());
+        assert_eq!(r.current().unwrap(), (100, REQUEST, line.as_bytes()));
+        assert!(r.advance());
+        let (time, kind, data) = r.current().unwrap();
+        assert_eq!((time, kind), (200, IMAGE));
+        assert_eq!(data[..4], [2, 128, 1, 224]);
+        assert_eq!(data[4..], jpeg);
         assert!(!r.advance());
         assert!(r.complete());
     }

@@ -149,6 +149,58 @@ fn a_web_journal_gives_its_requests() {
 }
 
 #[test]
+fn a_web_recording_gives_its_requests_from_any_passage() {
+    use crate::event::EndReason;
+    use crate::graphics::{GraphicsWriter, Header, Profile};
+
+    let mut file = Vec::new();
+    let header = Header {
+        profile: Profile::Web,
+        session: [1; 16],
+        started_ms: 1_796_000_000_000,
+        width: 800,
+        height: 600,
+    };
+    let mut writer = GraphicsWriter::new(&header, &mut file);
+    for i in 0..100u64 {
+        let line = format!(
+            "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":{i},\"kind\":\"request\",\
+             \"origin\":\"https://a\",\"method\":\"GET\",\"path\":\"/{i}\"}}"
+        );
+        writer.request(i * 100, line.as_bytes(), &mut file);
+        // An image holds anything, the bytes of a request included.
+        let image = line.repeat(300);
+        writer.image(i * 100, (800, 600), image.as_bytes(), &mut file);
+    }
+    writer.end(20_000, EndReason::Closed, &mut file);
+
+    let read = |bytes: &[u8], chunk: usize| {
+        let mut reader = Reader::at(Source::WebScreen);
+        let mut all = Vec::new();
+        for piece in bytes.chunks(chunk) {
+            all.extend(reader.feed(piece));
+        }
+        all.extend(reader.finish());
+        all
+    };
+    let whole = read(&file, file.len());
+    let texts: Vec<_> = whole.iter().flat_map(|p| &p.lines).collect();
+    assert_eq!(texts.len(), 100);
+    assert_eq!(texts[42].text, "GET https://a/42");
+    assert_eq!(texts[42].at_us, 42_000);
+    assert_eq!(whole.len(), 4);
+    for chunk in [1, 13, 4096] {
+        assert_eq!(read(&file, chunk), whole);
+    }
+    for passage in &whole {
+        let from = usize::try_from(passage.start).unwrap();
+        assert_eq!(read(&file[from..], 1000)[0].lines, passage.lines);
+    }
+    // What is not a recording gives nothing.
+    assert_eq!(read(b"\0\0\0nonsense", 3).len(), 0);
+}
+
+#[test]
 fn unreadable_lines_are_skipped() {
     let long = "a".repeat(MAX_FILE_LINE);
     let file = format!(

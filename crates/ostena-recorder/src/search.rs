@@ -1,11 +1,12 @@
 //! What a recording lets one search for (ADR-0046): the text a session
 //! showed, cut into **passages**, and the words of a passage.
 //!
-//! - [`Reader`] takes the plaintext of a sealed recording (asciicast v2 or
-//!   `web-jsonl-v1`) and gives its passages. The escape sequences of a
+//! - [`Reader`] takes the plaintext of a sealed recording (asciicast v2,
+//!   `web-jsonl-v1`, or the Matroska of an isolated browser) and gives its
+//!   passages. The escape sequences of a
 //!   terminal are followed as far as one line goes ([`screen`]), then
 //!   dropped.
-//! - A passage starts at a line of the file and depends on nothing before
+//! - A passage starts at a line, or an element, of the file and depends on nothing before
 //!   it: a reader started there ([`Reader::at`]) gives the same passage
 //!   first. A search opens a passage again to check it.
 //! - [`words`] gives the words of a text, those of a query included: lower
@@ -20,7 +21,9 @@
 
 mod screen;
 
-use crate::web::flat_strings;
+use crate::graphics::{TRACK_GRAPHICS, kind};
+use crate::mkv;
+use crate::web::{MAX_LINE, flat_strings};
 use screen::Screen;
 
 /// Lines after which a passage ends, as soon as the terminal is between two
@@ -46,6 +49,9 @@ pub enum Source {
     Terminal,
     /// `web-jsonl-v1` (ADR-0030): method, origin and path.
     Web,
+    /// A web recording (`ostena_recorder::graphics`, ADR-0013): the same, in
+    /// the blocks of its requests.
+    WebScreen,
 }
 
 /// A line shown.
@@ -75,6 +81,8 @@ pub struct Reader {
     partial: Vec<u8>,
     /// The line being read is too long: skipped up to its end.
     skipping: bool,
+    /// Bytes of an element of Matroska still to skip.
+    skip: u64,
     /// Plaintext bytes of the lines of the file already read.
     read: u64,
     start: u64,
@@ -92,6 +100,7 @@ impl Reader {
             source,
             partial: Vec::new(),
             skipping: false,
+            skip: 0,
             read: 0,
             start: 0,
             screen: Screen::default(),
@@ -103,6 +112,9 @@ impl Reader {
 
     /// Reads `bytes`; the passages they end.
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<Passage> {
+        if self.source == Source::WebScreen {
+            return self.elements(bytes);
+        }
         let mut passages = Vec::new();
         for piece in bytes.split_inclusive(|b| *b == b'\n') {
             self.read += piece.len() as u64;
@@ -127,6 +139,49 @@ impl Reader {
             passages.extend(self.cut());
         }
         passages
+    }
+
+    /// Reads the elements of a web recording, whose images are skipped as
+    /// they come. One that cannot be read ends the reading.
+    fn elements(&mut self, bytes: &[u8]) -> Vec<Passage> {
+        let mut passages = Vec::new();
+        if self.skipping {
+            return passages;
+        }
+        let skipped = usize::try_from(self.skip).map_or(bytes.len(), |n| n.min(bytes.len()));
+        self.skip -= skipped as u64;
+        self.read += skipped as u64;
+        let mut buf = std::mem::take(&mut self.partial);
+        buf.extend_from_slice(&bytes[skipped..]);
+        let mut at = 0;
+        loop {
+            let rest = &buf[at..];
+            let used = match element(rest) {
+                Element::Unfinished => {
+                    self.partial = rest.to_vec();
+                    return passages;
+                }
+                Element::Wrong => {
+                    self.skipping = true;
+                    return passages;
+                }
+                Element::Skipped(len) => {
+                    let here = usize::try_from(len).map_or(rest.len(), |n| n.min(rest.len()));
+                    self.skip = len - here as u64;
+                    here
+                }
+                Element::Request(line) => {
+                    let end = line.end;
+                    if let Ok(line) = std::str::from_utf8(&rest[line]) {
+                        self.web_line(line);
+                    }
+                    end
+                }
+            };
+            at += used;
+            self.read += used as u64;
+            passages.extend(self.cut());
+        }
     }
 
     /// The last passage, at the end of the file.
@@ -172,7 +227,7 @@ impl Reader {
         };
         match self.source {
             Source::Terminal => self.cast_line(line),
-            Source::Web => self.web_line(line),
+            Source::Web | Source::WebScreen => self.web_line(line),
         }
     }
 
@@ -222,6 +277,53 @@ impl Reader {
             printable(&format!("{method} {origin}{path}")),
         );
     }
+}
+
+/// The element of Matroska that starts here.
+enum Element {
+    /// Its end, or that of its header, is further.
+    Unfinished,
+    /// Not one of a recording.
+    Wrong,
+    /// Nothing to read in these bytes: a whole element, or the header of one
+    /// that holds the next ones.
+    Skipped(u64),
+    /// The line of a request.
+    Request(std::ops::Range<usize>),
+}
+
+fn element(bytes: &[u8]) -> Element {
+    let header = match mkv::read_header(bytes, true) {
+        Ok(Some(header)) => header,
+        Ok(None) => return Element::Unfinished,
+        Err(_) => return Element::Wrong,
+    };
+    let start = header.len;
+    let Some(size) = header.size else {
+        return Element::Skipped(start as u64);
+    };
+    let whole = Element::Skipped(size.saturating_add(start as u64));
+    if header.id != mkv::SIMPLE_BLOCK {
+        return whole;
+    }
+    // Track, time, flags, kind.
+    match bytes.get(start..start + 5) {
+        Some(&[track, _, _, _, kind::REQUEST]) if track == 0x80 | TRACK_GRAPHICS => {}
+        Some(_) => return whole,
+        None if size < 5 => return whole,
+        None => return Element::Unfinished,
+    }
+    let Some(end) = usize::try_from(size)
+        .ok()
+        .filter(|size| *size <= MAX_LINE + 5)
+        .map(|size| start + size)
+    else {
+        return whole;
+    };
+    if bytes.len() < end {
+        return Element::Unfinished;
+    }
+    Element::Request(start + 5..end)
 }
 
 /// `text` without its control characters, on one line.
