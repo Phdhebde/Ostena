@@ -1430,8 +1430,15 @@ mod tests {
             (CoreMode::RestrictedAdmin, RdpMode::RestrictedAdmin),
             (CoreMode::Entra, RdpMode::Entra),
         ] {
+            // A machine joined to Entra ID: the name of a person, and a
+            // target that ends its sessions itself.
+            let entra = mode == CoreMode::Entra;
             let core = RdpTargetParams {
-                account: r"CORP\adm".into(),
+                account: if entra {
+                    "adm@corp.example".into()
+                } else {
+                    r"CORP\adm".into()
+                },
                 target_name: Some("win01.corp.example".into()),
                 certificate_sha256: Some("ab".repeat(32)),
                 mode,
@@ -1440,7 +1447,7 @@ mod tests {
                 farm: None,
                 laps: false,
                 remote_app: None,
-                target_ends_sessions: false,
+                target_ends_sessions: entra,
             };
             let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
             read.validate().unwrap();
