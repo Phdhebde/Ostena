@@ -24,7 +24,7 @@ L'image du système est construite à dates fixes ; la CI la construit deux fois
 - Noyau, initrd et ligne de commande forment **un seul fichier signé** (UKI). La ligne de commande ne se modifie plus au démarrage. L'initrd est générique et construit avec l'image : la machine n'a ni dracut ni compilateur, une mise à jour livre le fichier entier dans le paquet `ostena-appliance-boot`.
 - La clé de signature est **tirée à l'installation**, gardée sur le disque chiffré et inscrite dans le micrologiciel, qui doit être en *Setup Mode*. Le projet n'a donc pas de clé de démarrage à protéger pour tous ses utilisateurs, et une machine ne démarre que ce qu'elle a signé elle-même.
 - Les certificats d'usine du micrologiciel (`dbDefault`, `dbxDefault`) sont conservés : sans eux, certaines cartes ne s'initialisent plus. Un autre système signé par eux peut démarrer, mais n'ouvre pas le disque (voir plus bas).
-- RSA-3072 et SHA-256 : UEFI ne sait pas vérifier ECDSA. Un micrologiciel qui n'accepte que RSA-2048 n'est **pas** pris en charge ; l'accepter serait un écart à l'[ADR-0009](0009-bibliotheques-cryptographiques.md), à décider par le responsable du projet. Cette clé ne sert qu'au micrologiciel et n'est jamais utilisée par Ostena ; elle est tirée par `openssl`, que l'outil de signature `sbsign` apporte déjà.
+- RSA-3072 et SHA-256 : UEFI ne sait pas vérifier ECDSA. Un micrologiciel qui n'accepte que RSA-2048 n'est **pas** pris en charge ; l'accepter serait un écart à l'[ADR-0009](0009-choix-cryptographiques.md), à décider par le responsable du projet. Cette clé ne sert qu'au micrologiciel et n'est jamais utilisée par Ostena ; elle est tirée par `openssl`, que l'outil de signature `sbsign` apporte déjà.
 
 ### Disque chiffré, ouvert par le TPM
 
