@@ -149,7 +149,7 @@ class Machine {
     this.type("7");
     await this.answer(/password for admin: /, PASSWORD);
     await this.until(/Shell root[^\n]*\n/);
-    this.type("stty -echo cols 500; PS1=; PS2=; PROMPT_COMMAND=; echo re''ady");
+    this.type("set +o emacs +o vi; stty -echo cols 500; PS1=; PS2=; PROMPT_COMMAND=; echo re''ady");
     await this.until(/ready\r?\n/);
   }
 
@@ -168,7 +168,7 @@ class Machine {
     for (;;) {
       const found = /@@end (\d+)\r?\n/.exec(this.seen);
       if (found) {
-        const text = this.seen.slice(0, found.index).replaceAll("\r", "");
+        const text = this.seen.slice(0, found.index).replaceAll("\r", "").replace(/\x1b\[[?0-9;]*[A-Za-z]/g, "");
         this.seen = this.seen.slice(found.index + found[0].length);
         return [text, Number(found[1])];
       }
