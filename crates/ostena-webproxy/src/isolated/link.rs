@@ -215,7 +215,8 @@ mod tests {
             pins: vec![STANDARD.encode([7; 32])],
             authorities: vec![STANDARD.encode(b"der")],
             tls12: false,
-            egress: "/run/ostena/web/1.sock".into(),
+            // Absolute on every system.
+            egress: std::env::temp_dir().join("1.sock"),
             width: 1280,
             height: 800,
         }
