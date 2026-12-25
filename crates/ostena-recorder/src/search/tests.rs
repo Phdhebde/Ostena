@@ -1,4 +1,5 @@
 use std::collections::BTreeSet;
+use std::fmt::Write as _;
 
 use proptest::prelude::*;
 
@@ -8,7 +9,7 @@ fn cast(events: &[&str]) -> String {
     let mut file = String::from("{\"version\":2,\"width\":80,\"height\":24,\"timestamp\":1}\n");
     for (i, text) in events.iter().enumerate() {
         let text = serde_json::to_string(text).unwrap();
-        file.push_str(&format!("[{i}.500000,\"o\",{text}]\n"));
+        writeln!(file, "[{i}.500000,\"o\",{text}]").unwrap();
     }
     file
 }
@@ -218,8 +219,8 @@ fn queries_refused() {
     assert_eq!(Query::parse(" -- \"\" "), Err(QueryError::Empty));
     assert_eq!(Query::parse(&"a ".repeat(200)), Err(QueryError::TooLong));
     assert_eq!(Query::parse(&"a".repeat(129)), Err(QueryError::TooLong));
-    let many: String = (0..17).map(|i| format!("m{i} ")).collect();
-    assert_eq!(Query::parse(&many), Err(QueryError::TooLong));
+    let many: Vec<String> = (0..17).map(|i| format!("m{i}")).collect();
+    assert_eq!(Query::parse(&many.join(" ")), Err(QueryError::TooLong));
     // An open quote goes to the end.
     assert_eq!(Query::parse("a \"b c"), Query::parse("\"b c\" a"));
 }
