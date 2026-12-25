@@ -184,7 +184,7 @@ fn a_sandbox_holds_only_what_the_browser_reads() {
 #[test]
 fn the_only_way_out_is_the_perimeter_proxy() {
     let place = place("egress");
-    let script = r#"
+    let script = r"
         exec 5<>/dev/tcp/127.0.0.1/3128
         echo ask >&5
         head -n 1 <&5 >&4
@@ -192,7 +192,7 @@ fn the_only_way_out_is_the_perimeter_proxy() {
             (exec 6<>/dev/tcp/$to) 2>/dev/null && echo reached $to >&4
         done
         cat <&3 >&4
-    "#;
+    ";
     let mut child = start(&place, script, false);
     place.egress.set_nonblocking(true).unwrap();
     let mut proxy = loop {
@@ -255,6 +255,7 @@ fn nothing_survives_the_guardian() {
     }
     if ready.is_empty() {
         assert!(run(&place, "true", false).is_none());
+        child.wait().unwrap();
         return;
     }
     let sleeping = || {

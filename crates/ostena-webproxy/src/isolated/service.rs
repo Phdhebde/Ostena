@@ -393,6 +393,9 @@ fn arguments(open: &Open, allow_jit: bool) -> Vec<String> {
             open.pins.join(",")
         ));
     }
+    if !open.tls12 {
+        out.push("--ssl-version-min=tls1.3".into());
+    }
     if !allow_jit {
         out.push("--js-flags=--jitless".into());
     }
@@ -564,6 +567,7 @@ mod tests {
             ],
             pins: vec!["cGlu".into()],
             authorities: vec!["Y2E=".into()],
+            tls12: false,
             egress: "/run/x.sock".into(),
             width: 1280,
             height: 800,

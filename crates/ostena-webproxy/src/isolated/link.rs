@@ -40,6 +40,8 @@ pub struct Open {
     pub pins: Vec<String>,
     /// Authorities of the customer: DER, in base64.
     pub authorities: Vec<String>,
+    /// TLS 1.2 admitted, for an application declared so.
+    pub tls12: bool,
     /// Unix socket of the perimeter proxy, owned by the agent.
     pub egress: PathBuf,
     /// Size of the window.
@@ -212,6 +214,7 @@ mod tests {
             origins: vec!["https://app.lan.example:8443".into()],
             pins: vec![STANDARD.encode([7; 32])],
             authorities: vec![STANDARD.encode(b"der")],
+            tls12: false,
             egress: "/run/ostena/web/1.sock".into(),
             width: 1280,
             height: 800,
