@@ -704,7 +704,15 @@ impl TestCore {
             .map_or(0, |t| t.iter().filter(|(_, t)| !t.is_closed()).count())
     }
 
-    /// Sends `message` on every open tunnel.
+    /// Waits until `count` tunnels are open here too: an agent is connected
+    /// a moment before the core holds its tunnel.
+    pub async fn opened(&self, count: usize) {
+        while self.tunnels() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Sends `message` on every open tunnel ([`TestCore::opened`]).
     pub async fn broadcast(&self, message: &CoreMessage) {
         let tunnels: Vec<_> = self
             .state

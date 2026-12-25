@@ -16,7 +16,7 @@
 mod common;
 mod web_stub;
 
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, UdpSocket};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -43,6 +43,7 @@ use ostena_core::inventory::{
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
+use ostena_core::testing::free_port;
 use ostena_core::transcripts::{RecordingKey, RecordingKeys, Transcripts};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
@@ -72,19 +73,6 @@ const PINGS: usize = 500;
 
 fn now() -> u64 {
     ostena_grant::unix_now()
-}
-
-/// A port free for QUIC and TCP, below those the system gives to outgoing
-/// connections: a core stopped and started again must find its port, which
-/// one of them would hold for a minute once closed.
-fn free_port() -> u16 {
-    (0..100)
-        .map(|_| 20_000 + u16::from_be_bytes(ostena_crypto::rand::array().unwrap()) % 12_000)
-        .find(|port| {
-            UdpSocket::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()
-                && TcpListener::bind((Ipv4Addr::LOCALHOST, *port)).is_ok()
-        })
-        .unwrap()
 }
 
 struct Dir(PathBuf);

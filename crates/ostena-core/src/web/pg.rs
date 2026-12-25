@@ -1068,6 +1068,7 @@ impl WebBackend for PgWebBackend {
         // Watched before the grant is presented: a revocation in between
         // still cuts the session.
         let cut = web.relays.watch(session.login_session);
+        let asked = std::time::Instant::now();
         let presented = match access::present_web_grant(
             self.auth.pool(),
             &web.grants,
@@ -1106,6 +1107,7 @@ impl WebBackend for PgWebBackend {
                 if let Some(ticket) = ticket {
                     self.ticket_kept(id, session.login_session, ticket).await;
                 }
+                crate::metrics::OPENINGS.observe(asked.elapsed());
                 tracing::info!(
                     event = "gateway.opened",
                     login_session = %session.login_session,

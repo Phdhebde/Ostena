@@ -31,7 +31,7 @@ use std::time::{Duration, Instant};
 use ostena_common::config::{Config, DatabaseConfig, Mode};
 use ostena_core::db::{self, Pool, Role};
 use ostena_core::pair as core_pair;
-use ostena_core::testing::chain_contains;
+use ostena_core::testing::{chain_contains, free_port};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
 use ostena_crypto::pki::{pem_certificate, pem_private_key};
@@ -91,22 +91,6 @@ fn account(matches: impl Fn(&str, u32) -> bool) -> Option<Account> {
             gid,
         })
     })
-}
-
-/// A port below those the system gives to outgoing connections (32768 and
-/// above): the many connections of the test never take it before its
-/// listener does. Never given twice.
-fn free_port() -> u16 {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    loop {
-        let rank = std::process::id()
-            .wrapping_mul(97)
-            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
-        let port = 20_000 + u16::try_from(rank % 12_000).unwrap();
-        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
-            return port;
-        }
-    }
 }
 
 fn hex(bytes: &[u8]) -> String {

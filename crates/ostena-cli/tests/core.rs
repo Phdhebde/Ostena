@@ -11,8 +11,7 @@
     reason = "test helpers outside #[test] functions"
 )]
 
-use std::io::{BufRead, Write as _};
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
+use std::io::{BufRead, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
@@ -21,7 +20,7 @@ use std::time::{Duration, Instant};
 use ostena_audit::{ExportReader, Frame, Record};
 use ostena_common::config::Mode;
 use ostena_common::secret::SecretBytes;
-use ostena_core::testing::{TestDb, block_on};
+use ostena_core::testing::{TestDb, block_on, free_port};
 use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
@@ -30,24 +29,6 @@ use ostena_crypto::totp::{TotpAlgorithm, TotpSecret, step_at};
 
 const GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 const WAIT: Duration = Duration::from_secs(20);
-
-/// A free TCP port on 127.0.0.1 (the login listener).
-fn free_tcp_port() -> u16 {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-/// A free UDP port on 127.0.0.1 (QUIC listeners).
-fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
 
 fn write_private(path: &Path, bytes: &[u8]) {
     use std::io::Write;
@@ -194,6 +175,8 @@ struct Lab {
     worm_available: bool,
     agent_config: PathBuf,
     login_port: u16,
+    /// Ports of the metrics of the core, then of the agent.
+    metrics: [u16; 2],
 }
 
 impl Drop for Lab {
@@ -290,7 +273,8 @@ fn lab(db: &TestDb) -> Lab {
     let totp_key: [u8; 32] = ostena_crypto::rand::array().unwrap();
     write_private(&dir.join("credentials/totp.key"), &totp_key);
 
-    let (tunnel, enrollment, login_port) = (free_port(), free_port(), free_tcp_port());
+    let (tunnel, enrollment, login_port) = (free_port(), free_port(), free_port());
+    let (core_metrics, agent_metrics) = (free_port(), free_port());
     let p = |name: &str| dir.join(name).display().to_string();
     let database = &db.config;
     let connection = match &database.tcp {
@@ -349,7 +333,9 @@ fn lab(db: &TestDb) -> Lab {
     );
     std::fs::write(
         &core_config,
-        format!("mode = \"development\"\n\n{development}"),
+        format!(
+            "mode = \"development\"\n\n[metrics]\nlisten = \"127.0.0.1:{core_metrics}\"\n\n{development}"
+        ),
     )
     .unwrap();
     let production_config = (db.mode == Mode::Production).then(|| {
@@ -361,7 +347,8 @@ fn lab(db: &TestDb) -> Lab {
     std::fs::write(
         &agent_config,
         format!(
-            "mode = \"development\"\n\n[agent]\ngateway_group = \"{GROUP}\"\n\
+            "mode = \"development\"\n\n[metrics]\nlisten = \"127.0.0.1:{agent_metrics}\"\n\n\
+             [agent]\ngateway_group = \"{GROUP}\"\n\
              core_address = \"127.0.0.1:{tunnel}\"\nenrollment_address = \"127.0.0.1:{enrollment}\"\n\
              tls_certificate = \"{}\"\ntls_private_key = \"{}\"\ntls_core_ca = \"{}\"\n\
              replay_journal = \"{}\"\nshutdown_grace_secs = 2\ncontrol_endpoint = \"{}\"\n",
@@ -380,6 +367,7 @@ fn lab(db: &TestDb) -> Lab {
         worm_available,
         agent_config,
         login_port,
+        metrics: [core_metrics, agent_metrics],
     }
 }
 
@@ -509,6 +497,7 @@ fn the_agent_enrols_survives_core_restarts_and_is_cut_off_once_revoked() {
 
     inventory_is_administered(&lab, &mut agent);
     login_and_logout(&lab, &mut core);
+    metrics_name_nobody(&lab);
 
     // The core restarts: the agent comes back without enrolling again.
     core.stop();
@@ -539,6 +528,43 @@ fn the_agent_enrols_survives_core_restarts_and_is_cut_off_once_revoked() {
     core.stop();
     drop(lab);
     block_on(db.drop_database());
+}
+
+/// The metrics of both roles (ADR-0051), after a login and a refusal.
+fn metrics_name_nobody(lab: &Lab) {
+    let read = |port: u16| {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        stream
+            .write_all(b"GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n")
+            .unwrap();
+        let mut text = String::new();
+        stream.read_to_string(&mut text).unwrap();
+        assert!(text.starts_with("HTTP/1.1 200 OK"), "{text}");
+        for name in ["alice", "root", "srv-", "bastion", "127.0.0.1", GROUP] {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+        text
+    };
+    let [core, agent] = lab.metrics.map(read);
+    for line in [
+        "ostena_core_active 1",
+        "ostena_database_up 1",
+        "ostena_agents_connected 1",
+        "ostena_agents_enrolled 1",
+        "ostena_sessions_open{protocol=\"rdp\"} 0",
+        "ostena_audit_protective_failures_total 0",
+        "ostena_log_events_total{event=\"core.started\",level=\"info\"} 1",
+        "ostena_audit_events_total{event=\"core.started\"} 1",
+    ] {
+        assert!(core.lines().any(|l| l == line), "{line} in {core}");
+    }
+    for line in [
+        "ostena_core_link_up 1",
+        "ostena_sessions_open{protocol=\"ssh\"} 0",
+        "ostena_log_events_total{event=\"agent.started\",level=\"info\"} 1",
+    ] {
+        assert!(agent.lines().any(|l| l == line), "{line} in {agent}");
+    }
 }
 
 /// The minimal inventory with the administration commands (ADR-0014): the

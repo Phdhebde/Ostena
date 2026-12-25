@@ -66,3 +66,8 @@ migration_user = "ostena_admin"         # ostena core migrate (peer), role osten
 # certificate = "/etc/ostena/ca/pair.pem"
 # private_key = { credential = "pair.key" }
 # peer_fingerprints = ["<SHA-256 of the pair certificate of the other node>"]
+
+# Counts for Prometheus, without any name, read on this machine only
+# (docs/exploitation/metriques.md).
+# [metrics]
+# listen = "127.0.0.1:9464"

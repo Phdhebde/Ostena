@@ -149,8 +149,9 @@ async fn insert(
     )
     .execute(&mut *conn)
     .await
-    .map(|_| ())
-    .map_err(write_error)
+    .map_err(write_error)?;
+    ostena_common::metrics::audited(kind.name());
+    Ok(())
 }
 
 /// `names`: the schema has the table of the names, so that `event` holds

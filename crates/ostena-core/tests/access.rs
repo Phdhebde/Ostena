@@ -358,6 +358,10 @@ fn a_grant_opens_one_session_once() {
         };
         let issued = f.grant(&f.request("srv-lab01", "root")).await.unwrap();
         let opened = f.open(&issued.grant).await.unwrap();
+        let counted = ostena_core::metrics::count(&f.pool, now()).await.unwrap();
+        let ssh = counted.sessions.iter().find(|(p, _)| p == "ssh").unwrap();
+        assert_eq!((ssh.1, counted.requests, counted.agents), (1, 0, 3));
+        assert!(counted.unsigned > 0);
         let CoreMessage::SessionParams {
             request_id,
             session_id,

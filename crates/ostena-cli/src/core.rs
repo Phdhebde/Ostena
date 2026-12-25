@@ -19,6 +19,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostena_common::config::{self, Config, CoreConfig, DatabaseConfig, LoggingConfig};
+use ostena_common::metrics::{Kind, Text};
 use ostena_core::audit::{self as core_audit, ExportSummary};
 use ostena_core::cache::AgentCache;
 use ostena_core::db::Role;
@@ -239,6 +240,24 @@ fn receive_recordings(
     .map_err(|e| CoreError::Startup(format!("core.ssh.transcripts_dir : {e}")))
 }
 
+/// The metrics of the core, once it is active.
+struct CoreSource(Arc<std::sync::OnceLock<server::CoreMetrics>>);
+
+impl crate::metrics::Source for CoreSource {
+    async fn write(&self, text: &mut Text) {
+        let active = self.0.get();
+        text.single(
+            "ostena_core_active",
+            Kind::Gauge,
+            "1 si ce nœud est le core actif, 0 s'il attend.",
+            u8::from(active.is_some()),
+        );
+        if let Some(active) = active {
+            active.write(text).await;
+        }
+    }
+}
+
 async fn serve(loaded: Loaded) -> Result<End, CoreError> {
     let Loaded {
         config,
@@ -246,6 +265,14 @@ async fn serve(loaded: Loaded) -> Result<End, CoreError> {
         waivers,
     } = loaded;
     let keys = Keys::load(&core, server::credentials_directory().as_deref())?;
+    // Served while this node is passive too: it says so.
+    let active = Arc::new(std::sync::OnceLock::new());
+    let _metrics = crate::metrics::start(
+        config.metrics.as_ref(),
+        "core",
+        CoreSource(Arc::clone(&active)),
+    )
+    .await;
     let mut stopped = std::pin::pin!(crate::agent::wait_for_signals());
     let pair = config.pair.as_ref().map(|p| Pair {
         node: p.node.clone(),
@@ -320,6 +347,7 @@ async fn serve(loaded: Loaded) -> Result<End, CoreError> {
         }
         Err(e) => return Err(e),
     };
+    let _ = active.set(running.metrics());
     if !asked {
         ostena_platform::service::notify("READY=1\nSTATUS=actif");
         let reason = tokio::select! {

@@ -26,7 +26,7 @@ rdp = ["ssh", "dep:ostena-rdp", "dep:ostena-tsgu", "ostena-ldap/laps"]
 # The web applications of the portal (ADR-0030), with the SSH server and its
 # session manager: on in a release binary, off for the references of
 # `cargo xtask footprint`.
-web = ["ssh", "dep:ostena-webproxy", "hyper/server"]
+web = ["ssh", "dep:ostena-webproxy"]
 # The native VNC listener of the agent (ADR-0029), with the SSH server and
 # its session manager, Debian and Windows agents alike: on in a release
 # binary, off for the references of `cargo xtask footprint`.
@@ -37,7 +37,9 @@ base64.workspace = true
 clap.workspace = true
 # `ostena login` (ADR-0015): one HTTP/1.1 request per connection, no pool.
 http-body-util.workspace = true
-hyper = { workspace = true, features = ["client"] }
+# The server side is the metrics page (ADR-0051), already linked by the web
+# applications and the core.
+hyper = { workspace = true, features = ["client", "server"] }
 hyper-util.workspace = true
 ostena-audit.workspace = true
 ostena-common.workspace = true

@@ -1306,6 +1306,27 @@ impl std::fmt::Debug for RunningCore {
     }
 }
 
+/// The metrics of a running core.
+#[derive(Clone)]
+pub struct CoreMetrics(std::sync::Weak<Shared>);
+
+impl std::fmt::Debug for CoreMetrics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoreMetrics").finish_non_exhaustive()
+    }
+}
+
+impl CoreMetrics {
+    /// Adds them to `text`.
+    pub async fn write(&self, text: &mut ostena_common::metrics::Text) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let counted = crate::metrics::count(shared.store.pool(), unix_now()).await;
+        crate::metrics::write(text, counted.as_ref(), shared.tunnels.open());
+    }
+}
+
 /// What the access decisions of the portal need: the grant key, the
 /// access decision point and the connected agents.
 fn web_access(shared: &Shared) -> WebAccess {
@@ -1462,6 +1483,12 @@ impl RunningCore {
             scim,
             lease,
         })
+    }
+
+    /// What this core says to the metrics (ADR-0051); nothing once it is
+    /// stopped.
+    pub fn metrics(&self) -> CoreMetrics {
+        CoreMetrics(Arc::downgrade(&self.shared))
     }
 
     /// The term of this activation (ADR-0041).

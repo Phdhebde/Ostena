@@ -15,7 +15,6 @@
 
 mod common;
 
-use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,6 +27,7 @@ use ostena_core::functions::Functions;
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
+use ostena_core::testing::free_port;
 use ostena_core::transcripts::{RecordingKey, RecordingKeys, Transcripts};
 use ostena_core::{inventory, login};
 use ostena_crypto::hmac::HmacKey;
@@ -52,14 +52,6 @@ const WAIT: Duration = Duration::from_secs(15);
 
 fn now() -> u64 {
     ostena_grant::unix_now()
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 struct Dir(PathBuf);

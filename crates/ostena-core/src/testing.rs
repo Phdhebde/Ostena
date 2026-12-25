@@ -28,12 +28,32 @@
     reason = "test helpers"
 )]
 
+use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use ostena_common::config::{DatabaseConfig, DatabaseTcp, Mode};
 
 use crate::db::{self, Role};
 use crate::roles::{self, Logins};
+
+/// A port of 127.0.0.1 free over TCP and over UDP: a core listens on both.
+/// Below the ephemeral range, so that no outgoing connection and no port
+/// asked with 0 takes it before the core does, and never twice in a process.
+#[must_use]
+pub fn free_port() -> u16 {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let rank = std::process::id()
+            .wrapping_mul(97)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + u16::try_from(rank % 12_000).unwrap();
+        let address = (Ipv4Addr::LOCALHOST, port);
+        if TcpListener::bind(address).is_ok() && UdpSocket::bind(address).is_ok() {
+            return port;
+        }
+    }
+}
 
 /// Text present in any binary that links this module (the same as the test
 /// core of ostena-tunnel, so that one check covers both).
