@@ -79,12 +79,12 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 16 | `appliance` | L15 | Image Debian durcie : démarrage sécurisé, LUKS et TPM, contrôle d'accès obligatoire, console limitée ; construite hors ligne et de façon reproductible. | 0050 | — | en relecture |
+| 16 | `appliance` | L15 | Image Debian durcie : démarrage sécurisé, LUKS et TPM, contrôle d'accès obligatoire, console limitée ; construite hors ligne et de façon reproductible. | 0050 | — | fusionnée (#244) |
 | 17 | `metrics` | L15 | Métriques Prometheus en lecture seule, sans nom de personne. | 0051 | — | fusionnée (#239) |
-| 18 | `load-8h` | L15 | Banc de charge de 8 h, passerelle et tout-en-un ; correction de ce qu'il montre. | — | — | en relecture : 5 000 sessions SSH tenues, 8 h et RDP non mesurés ([bancs](bancs.md), section 8) |
-| 19 | `offline-docs` | L15 | Documentation embarquée dans le portail ; durcissement Windows et Intune. | — | 15c, 16 | en relecture (partie Entra ID avec la 15c) |
-| 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | en relecture : [rapport](securite/rapport-test-intrusion-m5.md) |
-| 21 | `m5-demo` | — | `lab/demo-m5.sh`, `docs/demo-m5.md`, matrice complète, gel fonctionnel, branche LTS. | — | toutes | en relecture : [dossier de preuves](demo-m5.md) |
+| 18 | `load-8h` | L15 | Banc de charge de 8 h, passerelle et tout-en-un ; correction de ce qu'il montre. | — | — | fusionnée (#244) ; 8 h à jouer sur une machine de 16 vCPU |
+| 19 | `offline-docs` | L15 | Documentation embarquée dans le portail ; durcissement Windows et Intune. | — | 15c, 16 | fusionnée (#244) |
+| 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | livré |
+| 21 | `m5-demo` | — | `lab/demo-m5.sh`, `docs/demo-m5.md`, matrice complète, gel fonctionnel, branche LTS. | — | toutes | livré, sauf la branche LTS |
 
 L'OCR reste optionnel et part en dernier : il ne porte aucun critère de sortie.
 

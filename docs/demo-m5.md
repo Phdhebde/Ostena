@@ -16,7 +16,7 @@ Quatre états, comme pour M3 et M4 : **prouvé** (tout ce que demande le critèr
 | 2. Applications web, trois modes | **partiel** | les trois sont livrés et joués contre des applications de test. Une application n'est fermée à tout autre chemin que si elle ne fait confiance qu'à Ostena : c'est un réglage de l'application |
 | 3. Windows | **partiel** | RemoteApp, LAPS, RD Gateway amont et Entra ID sont écrits et joués contre des cibles de test. **Aucun vrai serveur** |
 | 4. Double signature post-quantique | **prouvé** | sauf les clients natifs RDP et VNC, dont le protocole n'a pas la place : ECDSA P-256 seul, grant de 60 s ([ADR-0004](adr/0004-format-des-grants.md)) |
-| 5. Appliance | @APPL@ |
+| 5. Appliance | **partiel** | installée sans réseau, durcie, mise à jour et ramenée en arrière sans perte dans une machine virtuelle avec démarrage sécurisé et TPM logiciel (job `appliance`). Deux constructions donnent la même image. **Aucune machine physique** |
 | 6. Charge | **partiel** | 5 000 sessions SSH tenues 2 minutes sur 4 vCPU, aucune perdue. **500 sessions RDP et tenue de 8 h : non mesurées** ([bancs](bancs.md), section 8) |
 | 7. Toutes les exigences vérifiées, gel, branche LTS | **partiel** | matrice ci-dessous ; la branche LTS et sa durée de support attendent la décision du mainteneur du projet |
 
@@ -48,7 +48,7 @@ Quand une ligne renvoie à un dossier antérieur, ses preuves y sont détaillée
 | **NF-05** | 500 sessions RDP et 5 000 sessions SSH par passerelle | **partiel** | [bancs](bancs.md), section 8 ; `crates/ostena-tunnel/src/reports/tests.rs::thousands_of_sessions_end_at_once` | **RDP non mesuré, 8 h non mesurées** |
 | **NF-06** | Toute altération détectable par un tiers, hors ligne | **prouvé** | étape 16 ; `crates/ostena-audit/tests/chain_model.rs::prop_tampering_is_detected`, `crates/ostena-audit/src/verify/tests.rs::a_classical_head_after_a_hybrid_one_is_refused` | limite connue : la troncature après la dernière tête signée |
 | **NF-07** | Fonctionnement complet sans Internet, documentation comprise | **partiel** | étape 17 ; guides embarqués : `portal/tests/docs.test.mjs` ; jobs `offline-build`, `all-in-one`, `all-in-one-update` | cérémonie de la clé de publication ; Entra ID demande Internet, par nature |
-| **NF-08** | Nœud complet en moins de 30 min depuis une appliance ; une cible en deux clics | @NF08@ |
+| **NF-08** | Nœud complet en moins de 30 min depuis une appliance ; une cible en deux clics | **partiel** | job `appliance`, temps machine : installation 35 s, premier démarrage 25 s, configuration jusqu'à l'agent 25 s ; deux clics : `portal/e2e/tests/catalog.spec.ts` (job `portal-e2e`) | **temps d'une personne** qui lit le guide et saisit les commandes : **non mesuré** ; machine physique |
 
 ## 3. La démonstration
 
@@ -73,7 +73,7 @@ Quand une ligne renvoie à un dossier antérieur, ses preuves y sont détaillée
 | 15. Les mêmes avec de vrais serveurs, `mstsc` compris | 3 | **non joué** |
 | 16. Double signature : grants et têtes d'audit | 4 | réussi, 5 scénarios |
 | 17. Mise à jour hors ligne en double signature | 4 | réussi, 3 scénarios |
-| 18. Appliance installée, mise à jour, ramenée en arrière | 5 | **non joué** par le script ; voir le critère 5 |
+| 18. Appliance installée, mise à jour, ramenée en arrière | 5 | joué par la CI, pas par ce script (job `appliance`) |
 | 19. Charge de 8 h | 6 | **non joué** |
 
 Relevés uniques : coupure demandée → ordre reçu par l'agent, 5,4 ms ; affichage d'une session → vu par le superviseur, 4,0 ms au plus.
@@ -85,6 +85,7 @@ Tous corrigés.
 - **Le core coupait les sessions enregistrées au-delà de 512 à la fois**, tous agents confondus, et les connexions attendaient. Trouvé par le banc de charge.
 - **Un agent s'arrêtait à environ 500 sessions SSH**, limite de fichiers ouverts de son service.
 - **Des rapports de fin de session pouvaient se perdre** quand beaucoup de sessions finissaient ensemble. `crates/ostena-tunnel/src/reports/tests.rs::thousands_of_sessions_end_at_once`.
+- **La racine de l'appliance était accessible en écriture à tous**, dans la première image construite. Trouvé par la mise à jour, qui refuse de s'installer dans ce cas (`UPD-E009`) ; aucune image n'a été publiée.
 - **Un long collage dans le portail coupait la session**, défaut présent depuis M3.
 - PT-M5-01 à PT-M5-03, gravité faible ([rapport](securite/rapport-test-intrusion-m5.md)).
 

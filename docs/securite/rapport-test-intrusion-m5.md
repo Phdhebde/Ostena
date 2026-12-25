@@ -91,11 +91,17 @@ Lecture de code cible par cible, puis un test automatisé par tentative : les su
 | D9.1 | conforme | `ostena-audit/src/head/tests.rs` : `a_changed_byte_breaks_a_hybrid_head` ; `ostena-cli/tests/update.rs` : `nothing_altered_truncated_or_signed_by_another_is_opened` ; `ostena-grant/src/verify/tests.rs` : `both_signatures_are_required` |
 | D9.2 | conforme | `a_classical_head_after_a_hybrid_one_is_refused`, `a_pinned_key_in_ecdsa_alone_is_refused` |
 | D9.3 | conforme | `e015_a_compact_grant_only_passes_the_compact_doors` |
-@D10@
+| D10.1 | conforme | job `appliance` (`tests/packaging/appliance.mjs`) : le noyau, sa ligne de commande et son image de démarrage sont un seul fichier signé ; un octet changé, le micrologiciel refuse (« Access Denied ») |
+| D10.2 | conforme | même essai : le disque ne s'ouvre pas avec un autre TPM, et root ne peut plus redemander sa clé au TPM une fois la machine démarrée. La clé de secours l'ouvre |
+| D10.3 | conforme | même essai : un service lancé sur un port non prévu répond sur la machine, pas depuis le réseau |
+| D10.4 | conforme | même essai : sept saisies hostiles dans le menu, une interruption, `sudo` et `su` hors du menu : aucun interpréteur. L'intervention redemande le mot de passe et chaque commande est écrite par `auditd` |
+| D10.5 | conforme, sauf le port | même essai, dans les profils du core et de l'agent, avec les droits de root : écrire dans `/etc`, lire `/etc/shadow` et lancer un programme sont refusés. Ouvrir un port n'est pas refusé par le profil, qui ne distingue pas les ports : c'est le pare-feu qui le ferme (D10.3) |
+| D10.6 | conforme pour la mise à jour | même essai : un octet changé dans le bundle, `UPD-E006`, rien n'est écrit. **Le support d'installation n'est vérifié que par la personne**, qui compare son empreinte : la machine, sans clés de démarrage à ce moment, l'exécute tel quel |
 
 ## 4. Limites
 
 - L'annuaire, la RD Gateway, Entra ID et les applications fédérées sont des remplaçants écrits pour les tests. Aucun essai n'a eu lieu contre les vrais produits.
 - Le navigateur isolé est attaqué par une page, pas par une faille de Chromium. Ce qui suivrait une telle faille est limité par le bac à sable (D6.2), testé de l'intérieur.
+- L'appliance est attaquée dans une machine virtuelle, avec un TPM logiciel : ni le bus d'un vrai TPM, ni la mémoire vive, ni le micrologiciel d'un fabricant.
 - L'usure des ressources n'est pas jouée.
 - L'équipe qui a écrit le code a conduit ce test : il ne remplace pas une évaluation indépendante.
