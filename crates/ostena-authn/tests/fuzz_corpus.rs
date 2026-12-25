@@ -131,3 +131,24 @@ fn replay_oidc_provider_corpus() {
         }
     }
 }
+
+#[test]
+fn replay_saml_provider_corpus() {
+    use ostena_authn::saml_provider::Received;
+
+    let seeds = corpus("saml_provider");
+    assert!(seeds.len() >= 4);
+    for (name, data) in seeds {
+        ostena_authn::fuzz::saml_provider(&data);
+        let text = std::str::from_utf8(&data).unwrap();
+        let received = match name.as_str() {
+            "redirect" | "redirect_signed" => Received::redirect(text),
+            "post" => Received::post(text),
+            _ => continue,
+        };
+        let request = received
+            .unwrap()
+            .request("https://b/sso", "https://a/acs", 1_800_000_000);
+        assert_eq!(request.unwrap().id, "_a1", "{name}");
+    }
+}
