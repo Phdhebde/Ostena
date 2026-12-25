@@ -4,6 +4,7 @@
 - **Date** : 2026-11-16
 - **Révision** : 2026-12-07, ADR-0030 : le navigateur isolé n'est plus le seul mode. Il devient le **mode 3**, réservé aux consoles non fiables et prévu pour la v1 ; le jalon M3 livre le **mode 1**, un proxy isolé (origine dédiée par session, cookies gardés par le bastion, en-têtes imposés, origines autorisées par application), décrit par l'ADR-0030, qui répond à l'objection ci-dessous. Le reste de cet ADR décrit le mode 3 et reste sa référence.
 - **Amendement** : 2026-12-25, résultats du prototype du bac à sable (jalon M5, ligne 9) : racine minimale, `MemoryDenyWriteExecute` conservé, politique corrigée, latence mesurée au-delà de l'objectif (fin du document)
+- **Amendement** : 2026-12-25, mise en œuvre de l'affichage et des entrées (jalon M5, ligne 13a) : configuration en deux fichiers, unité éprouvée, événements réels, limites (fin du document)
 
 ## Contexte
 
@@ -222,3 +223,59 @@ Ces 16 ms sont le temps que met Chromium à dessiner la page, que la personne at
 - `cgroup v2` : la machine du prototype est en v1. Plafonds et mort de la session au dépassement restent à montrer.
 - Le paquet `chromium` de Debian 12 : le prototype emploie un Chromium de même origine, construit autrement.
 - L'unité systemd elle-même, son filtre d'appels système, l'épinglage SPKI et les transferts de fichiers.
+
+## Amendement du 2026-12-25 : mise en œuvre, affichage et entrées (jalon M5, ligne 13a)
+
+Le mode 3 s'ouvre depuis le portail, de bout en bout. Mode d'emploi : [navigateur-isole.md](../exploitation/navigateur-isole.md).
+
+### Ce qui remplace la décision d'origine
+
+1. **Deux configurations.** Le service lit `/etc/ostena/webiso.toml`, section `[webiso]` (les clés de la table « Configuration », sans `enabled`, plus `socket_dir` et `agent_account`), refusée à côté d'un autre rôle (`CFG-V031`). L'agent n'a que deux chemins, dans `[agent.web.isolated]`. `browser_path` vaut `/usr/lib/chromium/chromium` : `/usr/bin/chromium` est un script qui lit des options hors de notre contrôle.
+2. **Pas de groupe partagé.** Chaque côté crée son socket dans son propre dossier (`/run/ostena-webiso` et `/run/ostena-egress`, mode 0711) et vérifie l'uid de l'autre (`SO_PEERCRED`). L'agent n'admet à la sortie d'une session que le compte qui lui a répondu comme service.
+3. **La page présente le grant elle-même**, comme pour un bureau (ADR-0020) : pas d'URL de lancement, pas d'origine jetable, donc pas besoin de `core.web.apps_domain`. La reprise après une coupure (ADR-0041) fonctionne. `POST /api/v1/access` et le catalogue portent `isolated`.
+4. **Aucun secret** : une application isolée est en `auth = none`. Toute autre valeur est refusée à l'inscription.
+5. **Messages du tunnel, version 8** (ADR-0008) : le champ `isolated` des paramètres web. Le core ne présente pas un tel grant à un agent plus ancien (`INV-E008`), qui le prendrait pour une application du proxy.
+6. **Images entières** en JPEG, avec la taille de la page du portail. Les zones modifiées et l'H.264 restent des pistes.
+
+### L'unité systemd
+
+`ostena-webiso.service`, livrée par le paquet `ostena-agent` et désactivée. Éprouvée avec systemd, avec ces écarts à l'unité de l'agent :
+
+- **levés parce que le noyau refuse sinon le `/proc` d'une session** : `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectProc`, `ProcSubset`. Le compte est ordinaire et sans capacité : il n'écrit rien dans `/proc/sys` ;
+- **levés pour les cgroups et le nom de machine de chaque session** : `ProtectControlGroups` (le sous-arbre est délégué par `Delegate=`), `ProtectHostname` ;
+- **filtre d'appels** : `@system-service`, plus `@mount`, `seccomp`, `capset` et `sethostname` ;
+- **ajouté** : `PrivateNetwork=yes`. Le service n'a pas de réseau du tout.
+
+`MemoryDenyWriteExecute` est conservé.
+
+### Événements réels
+
+La table « Événements d'audit » est remplacée par :
+
+| Où | Événements |
+|---|---|
+| chaîne d'audit du core | ceux de toute session : `access.web_granted`, `gateway.opened`, `access.session_opened`, `gateway.closed`, `transcript.sealed` |
+| journal scellé de la session (`web-jsonl-v1`) | chaque requête sans ses paramètres, chaque refus avec son code (`WPX-E0xx`), chaque destination refusée une fois (`CONNECT`, 256 au plus) |
+| journal de l'agent | `web.isolated_opened`, `web.isolated_closed`, `web.isolated_refused`, `web.connect_denied`, `web.browser_outdated`, `web.egress_stranger` |
+| journal du service | `webiso.started`, `webiso.session_ended`, `webiso.refused`, `webiso.stranger`, `webiso.browser_outdated` |
+
+### Mesures
+
+Même machine que le prototype, page de 800 × 600 avec un champ, 200 frappes, deux passages :
+
+| | p50 | p99 |
+|---|---|---|
+| Chromium seul, piloté directement | 7,1 et 7,5 ms | 9,3 et 10,9 ms |
+| Par le bac à sable, le service et l'agent | 7,7 et 8,0 ms | 10,2 et 15,7 ms |
+
+**La part du bastion est d'environ 0,5 ms au p50.** Au p99, elle se perd dans la dispersion de Chromium. Le reste est le temps que met le navigateur à dessiner, qu'il faut ajouter au réseau. L'écart à l'objectif de 10 ms, signalé plus haut, demeure.
+
+### Limites
+
+- **Les droits sur les requêtes sont tenus dans Chromium** (lecture seule, chemins, téléchargements), par le CDP. Une page qui prendrait le contrôle du navigateur leur échapperait. Les origines, le périmètre et l'absence de réseau sont tenus hors de lui.
+- **Les autorités publiques restent admises** par Chromium, même quand l'application a une empreinte : il faudrait à l'attaquant un certificat public valide pour ce nom **et** une position sur le chemin de l'agent.
+- **Une empreinte vaut pour toutes les origines de l'application**, pas pour la sienne seule : l'option de Chromium n'est pas par nom.
+- **La lecture seule** refuse aussi les WebSocket, les *workers* et les cadres d'une autre origine : certaines consoles ne s'affichent pas.
+- **Les échanges WebSocket** ne sont pas journalisés un par un, seulement leur ouverture.
+- **Pas de surveillance en direct** (ADR-0045) : une session qui l'exige est refusée.
+- Presse-papiers, fichiers et enregistrement de l'écran : ligne 13b.
