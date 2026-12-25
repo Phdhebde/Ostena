@@ -51,6 +51,7 @@ use ostena_crypto::pki::{pem_certificate, pem_private_key};
 use ostena_crypto::tls::testing::{Offer, browser_client_config};
 use ostena_crypto::tls::{self, Identity};
 use ostena_crypto::totp::{TotpAlgorithm, step_at};
+use ostena_frame::payload::Opaque;
 use ostena_frame::{Decoded, Direction, Flags, Payload, decode_stream};
 use ostena_grant::{Issuer, MemoryReplayStore, Protocol};
 use ostena_platform::private_file::{self, Reader};
@@ -703,6 +704,22 @@ fn browser_gateway_end_to_end() {
             p99.as_micros()
         );
         assert!(p99 < Duration::from_millis(100), "p99 {p99:?}");
+
+        // Messages larger than what the core reads at once, one after the
+        // other: each reaches the agent whole.
+        for index in 0..40 {
+            let chunk = Payload::FileChunk {
+                transfer: 1,
+                offset: index * 16 * 1024,
+                data: Opaque::new(&[7; 16 * 1024]),
+            };
+            ws.frame(&chunk, 1).await;
+        }
+        ws.frame(&Payload::Ping { token: 40 }, 1).await;
+        let (opcode, pong) = ws.recv().await;
+        assert_eq!(opcode, Opcode::Binary as u8, "{pong:?}");
+        let decoded = ostena_frame::decode_message(&pong, Direction::ToBrowser).unwrap();
+        assert_eq!(decoded.payload, Payload::Pong { token: 40 });
 
         // The same grant again: already presented.
         assert_eq!(
