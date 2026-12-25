@@ -58,13 +58,29 @@ pub enum Refused {
     Core(CoreError),
 }
 
-impl From<CoreError> for Refused {
+impl Refused {
+    /// The code and the sentence for a person who is not at the portal.
+    pub(crate) fn told(&self) -> (&'static str, &'static str) {
+        match self {
+            Self::Federation(code, _) => (code.as_str(), code.label()),
+            Self::TooOld => (
+                FedCode::Request.as_str(),
+                "l'application demande une authentification plus récente : \
+                 authentifiez-vous de nouveau au portail, puis rouvrez-la",
+            ),
+            Self::Access(refusal) => (refusal.code, "accès refusé"),
+            Self::Core(e) => (e.code(), "Ostena ne peut pas répondre pour l'instant"),
+        }
+    }
+}
+
+impl std::convert::From<CoreError> for Refused {
     fn from(e: CoreError) -> Self {
         Self::Core(e)
     }
 }
 
-impl From<sqlx::Error> for Refused {
+impl std::convert::From<sqlx::Error> for Refused {
     fn from(e: sqlx::Error) -> Self {
         Self::Core(e.into())
     }
@@ -114,20 +130,39 @@ pub(super) struct Client {
     pub(super) id: Uuid,
     pub(super) resource: String,
     pub(super) rsa: bool,
+    /// Opened by an agent, never directly.
+    pub(super) by_agent: bool,
 }
 
 /// A request to keep while its person signs in.
-pub(super) struct Kept<'a> {
+pub(super) struct Kept {
     pub(super) client: Uuid,
-    pub(super) redirect_uri: &'a str,
+    pub(super) redirect_uri: String,
     /// `state`, or the `RelayState` of SAML.
-    pub(super) state: Option<&'a str>,
-    pub(super) nonce: Option<&'a str>,
-    pub(super) challenge: Option<&'a str>,
+    pub(super) state: Option<String>,
+    pub(super) nonce: Option<String>,
+    pub(super) challenge: Option<String>,
     pub(super) max_age: Option<u64>,
     /// The `ID` of a SAML request, and whether its answer must say
     /// « unspecified ».
-    pub(super) saml: Option<(&'a str, bool)>,
+    pub(super) saml: Option<(String, bool)>,
+}
+
+/// A request checked.
+pub(super) enum Read<K, B> {
+    /// For its person.
+    Kept(K),
+    /// Refused by its protocol: this goes back to the application.
+    Back(B),
+}
+
+/// Who brings the request of an application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum From {
+    /// The browser of a person, or a server of the application.
+    Peer(SocketAddr),
+    /// An agent, for a session it opened.
+    Agent(Uuid),
 }
 
 /// The attributes given to an application, their names replaced.
@@ -168,21 +203,14 @@ fn fill(value: &str, (account, user, display_name): (&str, &str, &str)) -> Strin
 }
 
 impl Federation {
-    pub(super) fn refusal(
-        &self,
-        client: Option<&Client>,
-        code: &str,
-        reason: &str,
-        peer: SocketAddr,
-    ) {
-        let mut event = Event::new(
-            EventKind::FederationRefused,
-            Outcome::Refused,
-            ActorKind::Peer,
-            peer.to_string(),
-        )
-        .text(field::CODE, code)
-        .text(field::REASON, truncate(reason));
+    pub(super) fn refusal(&self, client: Option<&Client>, code: &str, reason: &str, from: From) {
+        let (kind, actor) = match from {
+            From::Peer(peer) => (ActorKind::Peer, peer.to_string()),
+            From::Agent(agent) => (ActorKind::Agent, agent.to_string()),
+        };
+        let mut event = Event::new(EventKind::FederationRefused, Outcome::Refused, kind, actor)
+            .text(field::CODE, code)
+            .text(field::REASON, truncate(reason));
         if let Some(client) = client {
             event = event
                 .uuid(field::FEDERATION_CLIENT, client.id.to_bytes())
@@ -199,7 +227,33 @@ impl Federation {
     /// [`Refused`] for an application or an address of return unknown: the
     /// browser then stays at Ostena.
     pub async fn begin(&self, query: &str, peer: SocketAddr) -> Result<String, Refused> {
-        let now = unix_now();
+        let from = From::Peer(peer);
+        match self.read(query, from).await? {
+            Read::Back(location) => Ok(location),
+            Read::Kept((client, request)) => {
+                self.direct(&client, from)?;
+                self.keep(&request, unix_now()).await
+            }
+        }
+    }
+
+    /// Refuses an application that an agent opens: the assertion never
+    /// goes by the browser of the person.
+    pub(super) fn direct(&self, client: &Client, from: From) -> Result<(), Refused> {
+        if !client.by_agent {
+            return Ok(());
+        }
+        let code = FedCode::ByAgent;
+        self.refusal(Some(client), code.as_str(), code.label(), from);
+        Err(refused(code, code.label()))
+    }
+
+    /// Checks the authorization request `query`.
+    pub(super) async fn read(
+        &self,
+        query: &str,
+        from: From,
+    ) -> Result<Read<(Client, Kept), String>, Refused> {
         let head = Head::parse(query)
             .map_err(|_| refused(FedCode::Request, "client_id ou redirect_uri illisible"))?;
         let unknown = || {
@@ -210,7 +264,8 @@ impl Federation {
         };
         let id = uuid(&head.client_id).map_err(|_| unknown())?;
         let row = sqlx::query!(
-            r#"SELECT r.name, c.redirect_uris, c.pkce_required, c.rsa
+            r#"SELECT r.name, c.redirect_uris, c.pkce_required, c.rsa,
+                      r.web_mode IS NOT NULL AS "by_agent!"
                FROM federation_client c JOIN resource r ON r.id = c.resource_id
                WHERE c.id = $1::text::uuid AND c.protocol = 'oidc' AND c.removed_at IS NULL
                  AND r.disabled_at IS NULL"#,
@@ -223,19 +278,20 @@ impl Federation {
             id,
             resource: row.name,
             rsa: row.rsa,
+            by_agent: row.by_agent,
         };
         if !row.redirect_uris.contains(&head.redirect_uri) {
             self.refusal(
                 Some(&client),
                 FedCode::UnknownClient.as_str(),
                 &format!("adresse de retour non déclarée : {}", head.redirect_uri),
-                peer,
+                from,
             );
             return Err(unknown());
         }
         if self.signer(client.rsa).is_none() {
             let code = FedCode::NoRsaKey;
-            self.refusal(Some(&client), code.as_str(), code.label(), peer);
+            self.refusal(Some(&client), code.as_str(), code.label(), from);
             return Err(refused(code, code.label()));
         }
         // Without PKCE, the nonce is what ties the code to its request
@@ -256,37 +312,35 @@ impl Federation {
                         Some(&client),
                         FedCode::Request.as_str(),
                         &error.to_string(),
-                        peer,
+                        from,
                     );
                 }
                 let state = head.state();
-                return Ok(provider::error_location(
+                return Ok(Read::Back(provider::error_location(
                     &head.redirect_uri,
                     error,
                     state.as_deref(),
                     &self.issuer,
-                ));
+                )));
             }
         };
-        self.keep(
-            &Kept {
-                client: id,
-                redirect_uri: &head.redirect_uri,
-                state: request.state.as_deref(),
-                nonce: request.nonce.as_deref(),
-                challenge: request.challenge.as_deref(),
-                max_age: request.max_age,
-                saml: None,
-            },
-            now,
-        )
-        .await
+        let kept = Kept {
+            client: id,
+            redirect_uri: head.redirect_uri,
+            state: request.state,
+            nonce: request.nonce,
+            challenge: request.challenge,
+            max_age: request.max_age,
+            saml: None,
+        };
+        Ok(Read::Kept((client, kept)))
     }
 
     /// Keeps `request`; where the browser goes to answer it.
-    pub(super) async fn keep(&self, request: &Kept<'_>, now: u64) -> Result<String, Refused> {
+    pub(super) async fn keep(&self, request: &Kept, now: u64) -> Result<String, Refused> {
         let id = new_id()?;
-        let kept = sqlx::query!(
+        let kept =
+            sqlx::query!(
             "INSERT INTO federation_request (id, client_id, redirect_uri, state, nonce, challenge,
                                              max_age, created_at, expires_at, saml_id,
                                              saml_unspecified)
@@ -294,20 +348,20 @@ impl Federation {
              WHERE (SELECT count(*) FROM federation_request WHERE expires_at > $8) < $10",
             id.to_string(),
             request.client.to_string(),
-            request.redirect_uri,
-            request.state,
-            request.nonce,
-            request.challenge,
+            &request.redirect_uri,
+            request.state.as_deref(),
+            request.nonce.as_deref(),
+            request.challenge.as_deref(),
             request.max_age.map(i64_of),
             i64_of(now),
             i64_of(now + REQUEST_SECS),
             MAX_REQUESTS,
-            request.saml.map(|(id, _)| id),
-            request.saml.is_some_and(|(_, unspecified)| unspecified),
+            request.saml.as_ref().map(|(id, _)| id.as_str()),
+            request.saml.as_ref().is_some_and(|(_, unspecified)| *unspecified),
         )
-        .execute(&self.pool)
-        .await?
-        .rows_affected();
+            .execute(&self.pool)
+            .await?
+            .rows_affected();
         if kept == 0 {
             return Err(refused(FedCode::Busy, FedCode::Busy.label()));
         }
@@ -365,7 +419,7 @@ impl Federation {
                 .into_iter()
                 .map(|account| FederatedAccount { account })
                 .collect(),
-            reauthenticate: too_old(session, row.max_age, row.created_at),
+            reauthenticate: too_old(session.authenticated_at, row.max_age, row.created_at),
         })
     }
 
@@ -439,13 +493,14 @@ impl Federation {
         .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(expired)?;
-        if too_old(session, q.max_age, q.created_at) {
+        if too_old(session.authenticated_at, q.max_age, q.created_at) {
             return Err(Refused::TooOld);
         }
         let client = Client {
             id: uuid(&q.client)?,
             resource: q.name,
             rsa: q.rsa,
+            by_agent: false,
         };
         let address = peer.to_string();
         let entry = Entry {
@@ -465,7 +520,12 @@ impl Federation {
         )
         .await
         .map_err(|refusal| {
-            self.refusal(Some(&client), refusal.code, &refusal.reason, peer);
+            self.refusal(
+                Some(&client),
+                refusal.code,
+                &refusal.reason,
+                From::Peer(peer),
+            );
             Refused::Access(refusal)
         })?;
         let (sid, mut events) = self
@@ -480,29 +540,18 @@ impl Federation {
         )
         .execute(&mut *tx)
         .await?;
-        let location = if let Some(saml_id) = &q.saml_id {
-            let decided = Decided {
-                client: client.id,
-                by: session,
-                session: Some(entered.session),
-                saml_id,
-                relay_state: q.state.as_deref(),
-                unspecified: q.saml_unspecified,
-            };
-            self.decided(&mut tx, id, &decided).await?
-        } else {
-            let request = Kept {
-                client: client.id,
-                redirect_uri: &q.redirect_uri,
-                state: q.state.as_deref(),
-                nonce: q.nonce.as_deref(),
-                challenge: q.challenge.as_deref(),
-                max_age: None,
-                saml: None,
-            };
-            self.code(&mut tx, session, entered.session, &request, now)
-                .await?
+        let request = Kept {
+            client: client.id,
+            redirect_uri: q.redirect_uri,
+            state: q.state,
+            nonce: q.nonce,
+            challenge: q.challenge,
+            max_age: None,
+            saml: q.saml_id.map(|id| (id, q.saml_unspecified)),
         };
+        let location = self
+            .entering(&mut tx, session, (id, entered.session), &request, now)
+            .await?;
         events.push(
             entered
                 .event
@@ -524,14 +573,40 @@ impl Federation {
         Ok(location)
     }
 
-    /// Draws the code of `request` for the session `opened`; where the
-    /// browser takes it.
-    async fn code(
+    /// Keeps what the application of `request`, whose identifier is `id`,
+    /// gets for the session `opened`; where the browser goes.
+    async fn entering(
         &self,
         tx: &mut audit::Tx<'_>,
-        session: &SessionRecord,
+        by: &SessionRecord,
+        (id, opened): (Uuid, Uuid),
+        request: &Kept,
+        now: u64,
+    ) -> Result<String, CoreError> {
+        let Some((saml_id, unspecified)) = &request.saml else {
+            return self
+                .code(tx, by.authenticated_at, opened, request, now)
+                .await;
+        };
+        let decided = Decided {
+            client: request.client,
+            by,
+            session: Some(opened),
+            saml_id,
+            relay_state: request.state.as_deref(),
+            unspecified: *unspecified,
+        };
+        self.decided(tx, id, &decided).await
+    }
+
+    /// Draws the code of `request` for the session `opened`; where the
+    /// browser takes it.
+    pub(super) async fn code(
+        &self,
+        tx: &mut audit::Tx<'_>,
+        authenticated_at: u64,
         opened: Uuid,
-        request: &Kept<'_>,
+        request: &Kept,
         now: u64,
     ) -> Result<String, CoreError> {
         let (code, digest) = new_token("")?;
@@ -541,10 +616,10 @@ impl Federation {
              VALUES ($1, $2::text::uuid, $3, $4, $5, $6, $7)",
             &digest[..],
             opened.to_string(),
-            request.redirect_uri,
-            request.challenge,
-            request.nonce,
-            i64_of(session.authenticated_at),
+            &request.redirect_uri,
+            request.challenge.as_deref(),
+            request.nonce.as_deref(),
+            i64_of(authenticated_at),
             i64_of(now + CODE_SECS),
         )
         .execute(&mut **tx)
@@ -553,9 +628,9 @@ impl Federation {
         #[expect(clippy::disallowed_methods)]
         let code = code.expose_secret();
         Ok(provider::code_location(
-            request.redirect_uri,
+            &request.redirect_uri,
             code,
-            request.state,
+            request.state.as_deref(),
             &self.issuer,
         ))
     }
@@ -650,6 +725,7 @@ impl Federation {
             id,
             resource: row.name,
             rsa: row.rsa,
+            by_agent: false,
         })
     }
 
@@ -678,7 +754,7 @@ impl Federation {
     fn token_refused(&self, client: Option<&Client>, e: Refused, peer: SocketAddr) -> OauthError {
         match e {
             Refused::Federation(code, reason) => {
-                self.refusal(client, code.as_str(), &reason, peer);
+                self.refusal(client, code.as_str(), &reason, From::Peer(peer));
                 if code == FedCode::ClientProof {
                     OauthError::InvalidClient
                 } else {
@@ -862,9 +938,9 @@ impl Federation {
 }
 
 /// Whether the application of a request made at `created_at` wants the
-/// person of `session` to authenticate again.
-fn too_old(session: &SessionRecord, max_age: Option<i64>, created_at: i64) -> bool {
-    max_age.is_some_and(|age| i64_of(session.authenticated_at) < created_at.saturating_sub(age))
+/// person, who did at `authenticated_at`, to authenticate again.
+pub(super) fn too_old(authenticated_at: u64, max_age: Option<i64>, created_at: i64) -> bool {
+    max_age.is_some_and(|age| i64_of(authenticated_at) < created_at.saturating_sub(age))
 }
 
 #[cfg(test)]

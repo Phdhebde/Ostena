@@ -755,6 +755,7 @@ export const en: Record<Key, string> = {
   "refusal.FED-E003": "This request has expired or was already used. Start again from the application.",
   "refusal.FED-E007": "This application asks for a signature that Ostena does not have. Tell your administrator.",
   "refusal.FED-E008": "Too many requests are waiting for an answer. Try again in a moment.",
+  "refusal.FED-E009": "Open this application from the portal.",
   "refusal.WEB-E005": "Device code unknown, expired or already used.",
   "refusal.WEB-E006": "Request refused: invalid content.",
   "refusal.WEB-E007": "Sign in again to confirm this action.",

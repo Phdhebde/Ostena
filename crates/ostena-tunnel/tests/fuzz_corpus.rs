@@ -34,11 +34,17 @@ fn json_seeds_decode() {
         "seed-ssh-grant",
         "seed-login-revoked",
         "seed-session-params-ssh",
+        "seed-assertion-answer",
     ] {
         let data = std::fs::read(dir.join(format!("{name}.json"))).expect("seed");
         assert!(decode::<CoreMessage>(&data).is_ok(), "{name}");
     }
-    for name in ["seed-hello", "seed-ssh-host-key", "seed-ssh-grant-request"] {
+    for name in [
+        "seed-hello",
+        "seed-ssh-host-key",
+        "seed-ssh-grant-request",
+        "seed-assertion-request",
+    ] {
         let data = std::fs::read(dir.join(format!("{name}.json"))).expect("seed");
         assert!(decode::<AgentMessage>(&data).is_ok(), "{name}");
     }

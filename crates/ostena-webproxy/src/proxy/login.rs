@@ -375,11 +375,7 @@ impl<P: Pinning> WebSession<P> {
             .map_err(|_| Denial::new(Code::Upstream, "réponse hors délai"))?
             .map_err(|e| Denial::new(Code::Upstream, format!("{origin}: {e}")))?;
         trace.status = Some(resp.status());
-        for value in resp.headers().get_all(header::SET_COOKIE) {
-            if let Ok(v) = value.to_str() {
-                self.jar.store(&host, uri.path(), v, now);
-            }
-        }
+        self.keep_cookies(&resp, &host, uri.path(), now);
         Ok(resp)
     }
 }

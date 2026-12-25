@@ -43,6 +43,10 @@ pub const HOST_KEYS: Rate = Rate {
 /// the sessions they are for. The vault has lower limits of its own.
 pub const VAULT_REQUESTS: Rate = GRANT_REQUESTS;
 
+/// `assertion_request` (ADR-0047): one or two for each session opened on an
+/// application that trusts Ostena, as the grants.
+pub const ASSERTIONS: Rate = GRANT_REQUESTS;
+
 /// Session streams the core refuses (ADR-0016): 8 at once, then one every
 /// 15 s, per agent. A refusal is rare (a race with the close of a
 /// session); beyond the limit, the tunnel of the agent is closed.

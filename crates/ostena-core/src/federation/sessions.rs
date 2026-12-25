@@ -1,6 +1,7 @@
 //! The end of the federated sessions (ADR-0047, section 5). No agent
 //! reports it: the core closes them itself, then tells the application
-//! (Back-Channel Logout 1.0). An application that is not told, or does not
+//! (Back-Channel Logout 1.0). Those opened by an agent ([`super::carried`])
+//! end with it, and the application is told too. An application that is not told, or does not
 //! listen, keeps the person until its own delay: the inventory and the
 //! portal say so, nothing claims otherwise.
 
@@ -27,6 +28,9 @@ pub const LOGOUT_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_ATTEMPTS: i32 = 8;
 /// Sessions closed, or logouts sent, in one pass.
 const BATCH: i64 = 64;
+/// How long after the end of a session opened by an agent its application
+/// is still told, seconds: a core that was stopped then says it late.
+const CARRIED_SECS: u64 = 3600;
 /// Longest answer read from an application.
 const MAX_ANSWER: usize = 4096;
 
@@ -64,6 +68,7 @@ impl Federation {
     /// [`CoreError::Database`], [`CoreError::AuditWrite`].
     pub async fn sweep(self: &Arc<Self>, now: u64) -> Result<(), CoreError> {
         self.close_ended(now).await?;
+        self.carried_ended(now).await?;
         self.tell(now).await?;
         self.forget(now).await
     }
@@ -86,7 +91,7 @@ impl Federation {
                    JOIN access_grant g ON g.jti = s.jti
                    JOIN login_session l ON l.id = g.login_session_id
                    JOIN app_user u ON u.id = l.user_id
-                   WHERE s.closed_at IS NULL
+                   WHERE s.closed_at IS NULL AND g.channel = 'federation'
                      AND (s.cut_at IS NOT NULL OR s.deadline_refused OR s.deadline_at <= $1
                           OR c.removed_at IS NOT NULL OR u.state <> 'active'
                           OR (l.revoked_at IS NOT NULL
@@ -119,6 +124,26 @@ impl Federation {
         let appended = audit::append_many(&mut tx, events).await?;
         tx.commit().await?;
         self.recorder.critical(&appended);
+        Ok(())
+    }
+
+    /// The sessions whose assertion an agent carried end with it: only the
+    /// application is left to tell.
+    async fn carried_ended(&self, now: u64) -> Result<(), CoreError> {
+        if self.logout.is_none() {
+            return Ok(());
+        }
+        sqlx::query!(
+            "UPDATE federation_session f SET logout_at = $1
+             FROM access_session s, access_grant g, federation_client c
+             WHERE s.id = f.session_id AND g.jti = s.jti AND c.id = f.client_id
+               AND g.channel <> 'federation' AND c.logout_url IS NOT NULL
+               AND s.closed_at > $2 AND f.logout_at IS NULL AND f.logout_attempts = 0",
+            i64_of(now),
+            i64_of(now.saturating_sub(CARRIED_SECS)),
+        )
+        .execute(&self.pool)
+        .await?;
         Ok(())
     }
 

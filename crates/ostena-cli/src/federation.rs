@@ -11,7 +11,7 @@ use ostena_common::config::CoreConfig;
 use ostena_common::secret::SecretString;
 use ostena_core::CoreError;
 use ostena_core::federation::DISCOVERY_PATH;
-use ostena_core::federation::clients::{self, ClientRow, NewClient, NewSamlClient};
+use ostena_core::federation::clients::{self, ClientRow, NewClient, NewSamlClient, Reached};
 use ostena_core::federation::saml::{SAML_METADATA_PATH, SAML_METADATA_RSA_PATH, SAML_SSO_PATH};
 use ostena_crypto::assertion::PublicKey;
 use ostena_crypto::p256::VerifyingKey;
@@ -41,19 +41,41 @@ pub(crate) struct Proof {
     client_key: Option<PathBuf>,
 }
 
+/// How the persons reach the application.
+#[derive(Debug, Args)]
+pub(crate) struct ReachedArgs {
+    /// Its gateway group.
+    #[arg(long, required_unless_present = "through_agent")]
+    group: Option<String>,
+    /// Where the portal sends the person (`https://wiki.example.org/`).
+    #[arg(long, required_unless_present = "through_agent")]
+    start_url: Option<String>,
+    /// The application is already a web application of the inventory,
+    /// opened by an agent: the agent takes the assertion to it, and nobody
+    /// enters it directly.
+    #[arg(long, conflicts_with_all = ["group", "start_url"])]
+    through_agent: bool,
+}
+
+impl ReachedArgs {
+    fn reached(&self) -> Reached<'_> {
+        match (&self.group, &self.start_url) {
+            (Some(group), Some(start_url)) => Reached::Directly { group, start_url },
+            _ => Reached::ByAgent,
+        }
+    }
+}
+
 /// An application to declare.
 #[derive(Debug, Args)]
 pub(crate) struct Add {
     #[command(flatten)]
     common: Common,
-    /// Name of the resource it becomes in the inventory.
+    /// Name of the resource it becomes in the inventory; with
+    /// `--through-agent`, of the web application already there.
     resource: String,
-    /// Its gateway group.
-    #[arg(long)]
-    group: String,
-    /// Where the portal sends the person (`https://wiki.example.org/`).
-    #[arg(long)]
-    start_url: String,
+    #[command(flatten)]
+    reached: ReachedArgs,
     /// Address it gets its codes at, compared character by character;
     /// repeated.
     #[arg(long = "redirect-uri", required = true)]
@@ -83,14 +105,11 @@ pub(crate) struct Add {
 pub(crate) struct AddSaml {
     #[command(flatten)]
     common: Common,
-    /// Name of the resource it becomes in the inventory.
+    /// Name of the resource it becomes in the inventory; with
+    /// `--through-agent`, of the web application already there.
     resource: String,
-    /// Its gateway group.
-    #[arg(long)]
-    group: String,
-    /// Where the portal sends the person (`https://wiki.example.org/`).
-    #[arg(long)]
-    start_url: String,
+    #[command(flatten)]
+    reached: ReachedArgs,
     /// What it calls itself: the `entityID` of its metadata.
     #[arg(long)]
     entity_id: String,
@@ -226,8 +245,7 @@ fn add(add: &Add) -> Result<(), String> {
         let issuer = issuer(&core, add)?;
         let client = NewClient {
             resource: &add.resource,
-            group: &add.group,
-            start_url: &add.start_url,
+            reached: add.reached.reached(),
             redirect_uris: &add.redirect_uris,
             logout_url: add.logout_url.as_deref(),
             key: key.as_ref(),
@@ -270,8 +288,7 @@ fn add_saml(add: &AddSaml) -> Result<(), String> {
         }
         let client = NewSamlClient {
             resource: &add.resource,
-            group: &add.group,
-            start_url: &add.start_url,
+            reached: add.reached.reached(),
             entity_id: &add.entity_id,
             acs_url: &add.acs_url,
             request_key: request_key.as_deref(),
@@ -298,10 +315,15 @@ fn add_saml(add: &AddSaml) -> Result<(), String> {
 fn listing(rows: &[ClientRow]) -> String {
     let mut out = String::new();
     for r in rows {
+        let reached = if r.by_agent {
+            "par l'agent"
+        } else {
+            "accès direct"
+        };
         if let Some(entity_id) = &r.entity_id {
             let _ = writeln!(
                 out,
-                "{}\tSAML {entity_id}\t{}\t{}\tnon prévenue de la fin des sessions\t{}",
+                "{}\tSAML {entity_id}\t{}\t{}\tnon prévenue de la fin des sessions\t{}\t{}",
                 r.resource,
                 r.algorithm,
                 if r.key {
@@ -309,13 +331,14 @@ fn listing(rows: &[ClientRow]) -> String {
                 } else {
                     "demandes non signées"
                 },
+                reached,
                 r.redirect_uris.join(" "),
             );
             continue;
         }
         let _ = writeln!(
             out,
-            "{}\tclient_id {}\t{}\tPKCE {}\t{}\t{}\t{}",
+            "{}\tclient_id {}\t{}\tPKCE {}\t{}\t{}\t{}\t{}",
             r.resource,
             r.id,
             r.algorithm,
@@ -330,6 +353,7 @@ fn listing(rows: &[ClientRow]) -> String {
             } else {
                 "non prévenue de la fin des sessions"
             },
+            reached,
             r.redirect_uris.join(" "),
         );
     }
@@ -406,15 +430,18 @@ mod tests {
             pkce_required: false,
             algorithm: "RS256",
             logout: true,
+            by_agent: false,
         };
         let saml = ClientRow {
             entity_id: Some("urn:forge".into()),
             resource: "forge".into(),
             logout: false,
+            by_agent: true,
             ..row.clone()
         };
         let out = listing(&[saml]);
         assert!(out.starts_with("forge\tSAML urn:forge\tRS256\tdemandes non signées"));
+        assert!(out.contains("\tpar l'agent\t"), "{out}");
         let out = listing(&[row]);
         assert!(out.starts_with("wiki\tclient_id 0b8f4c1e"), "{out}");
         assert!(out.contains("RS256\tPKCE non exigé\tsecret"), "{out}");

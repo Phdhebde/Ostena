@@ -63,9 +63,9 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 |----|-----|-----|---------|-----|-----------|------|
 | 10 | `co-session` | L14 | Session à quatre yeux : le superviseur doit être présent, sa sortie suspend la session. | 0045 | 6 | fusionnée (#232) |
 | 11 | `search` | L14 | Index des commandes SSH, titres de fenêtres et requêtes web ; droits, purge et effacement suivis ; page de recherche et rejeu à l'instant trouvé. Titres de fenêtres avec la ligne 14. | 0046 | 7 | fusionnée (#231) |
-| 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | en relecture (#241) |
-| 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | en relecture |
-| 12c | `agent-assertion` | L17 | L'assertion portée par l'agent, pour les applications ouvertes par le proxy ou le navigateur isolé : elle n'atteint jamais le navigateur (configuration recommandée). | 0047 | 12b | à faire |
+| 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | fusionnée (#241) |
+| 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | fusionnée (#242) |
+| 12c | `agent-assertion` | L17 | L'assertion portée par l'agent, pour les applications ouvertes par le proxy ou le navigateur isolé : elle n'atteint jamais le navigateur (configuration recommandée). | 0047 | 12b | en relecture |
 | 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | fusionnée (#236) |
 | 13b | `isolated-browser-recording` | L17 | Enregistrement de l'écran avec les requêtes, relecture, recherche et surveillance en direct. | 0013 | 13a | fusionnée (#237) |
 | 13c | `isolated-browser-files` | L17 | Presse-papiers, envoi, téléchargement, impression ; preuve que rien ne subsiste. | 0013 | 13b | fusionnée (#238) |

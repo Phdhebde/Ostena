@@ -91,6 +91,16 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             request_id: 8,
             answer: r#"{"type":"done"}"#.into(),
         },
+        CoreMessage::AssertionAnswer {
+            request_id: 9,
+            url: "https://app.example/cb?code=x&state=y".into(),
+            form: None,
+        },
+        CoreMessage::AssertionAnswer {
+            request_id: 10,
+            url: "https://app.example/acs".into(),
+            form: Some("SAMLResponse=PHg%2BPA%3D%3D&RelayState=r".into()),
+        },
     ]
 }
 
@@ -119,6 +129,12 @@ fn every_valid_agent_message_round_trips() {
         AgentMessage::VaultRequest {
             request_id: 2,
             request: r#"{"for":"release"}"#.into(),
+        },
+        AgentMessage::AssertionRequest {
+            request_id: 3,
+            session_id: GROUP.into(),
+            post: false,
+            parameters: "client_id=x&state=y".into(),
         },
         AgentMessage::SessionRequest {
             request_id: 1,
@@ -297,7 +313,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 8);
+    assert_eq!(MESSAGES_VERSION, 9);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -310,6 +326,7 @@ fn the_messages_of_this_version_are_frozen() {
              target_p256_public rdp login_session web vnc vault \
              vault_grant",
             "vault_answer: request_id answer",
+            "assertion_answer: request_id url form",
             "session_refused: request_id code message",
             "certificate: certificate not_before not_after",
             "shutdown: reason",
@@ -342,6 +359,7 @@ fn the_messages_of_this_version_are_frozen() {
              resource client_address",
             "rdp_listener_key: p256_public proof names",
             "vault_request: request_id request",
+            "assertion_request: request_id session_id post parameters",
         ]
     );
     // The tolerant reading of the first message keeps every field we know.
@@ -401,6 +419,42 @@ fn hello_fields_are_checked() {
     for edit in cases {
         assert!(matches!(with(edit), Err(TunnelError::Protocol(_))));
     }
+}
+
+#[test]
+fn assertion_messages_are_checked() {
+    let asked = |session: &str, parameters: String| {
+        let m = AgentMessage::AssertionRequest {
+            request_id: 1,
+            session_id: session.to_owned(),
+            post: true,
+            parameters,
+        };
+        m.validate().is_ok()
+    };
+    assert!(asked(GROUP, "x".repeat(MAX_ASSERTION)));
+    assert!(!asked("not-a-uuid", "x".into()));
+    assert!(!asked(GROUP, "x".repeat(MAX_ASSERTION + 1)));
+    assert!(!asked(GROUP, "a\nb".into()));
+    let answered = |url: &str, form: Option<String>| CoreMessage::AssertionAnswer {
+        request_id: 1,
+        url: url.to_owned(),
+        form,
+    };
+    for bad in [
+        answered("http://app.example/cb", None),
+        answered("https://app.example/\r\n", None),
+        answered(
+            "https://app.example/acs",
+            Some("x".repeat(MAX_ASSERTION + 1)),
+        ),
+    ] {
+        assert!(refused_core(&bad), "{bad:?}");
+    }
+    assert_eq!(
+        answered("https://a.example/", None).since(),
+        ASSERTIONS_SINCE
+    );
 }
 
 #[test]
@@ -944,8 +998,10 @@ fn web_session_params_are_an_object_for_web_only() {
             prefix: String::new(),
         },
         isolated: false,
+        assertion_url: None,
     }
     .to_value();
+    assert!(!object.as_object().unwrap().contains_key("assertion_url"));
     assert!(!object.as_object().unwrap().contains_key("paths"));
     let back: WebTargetParams = serde_json::from_value(object.clone()).unwrap();
     assert_eq!(back.auth.kind(), "header");

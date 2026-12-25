@@ -40,11 +40,14 @@ pub const PROTOCOL_VERSION: u16 = 1;
 ///   `session_message` ([`SUPERVISION_SINCE`]);
 /// - 7: `session_observed` ([`OBSERVATION_SINCE`]);
 /// - 8: no message, `isolated` in the settings of a web application
-///   ([`ISOLATED_SINCE`]).
+///   ([`ISOLATED_SINCE`]);
+/// - 9: the assertions carried by the agent (ADR-0047):
+///   `assertion_request`, `assertion_answer`, and `assertion_url` in the
+///   settings of a web application ([`ASSERTIONS_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 8;
+pub const MESSAGES_VERSION: u16 = 9;
 /// The version of the messages from which an agent verifies the grants in
 /// double signature.
 pub const HYBRID_GRANTS_SINCE: u16 = 5;
@@ -57,6 +60,12 @@ pub const OBSERVATION_SINCE: u16 = 7;
 /// The version of the messages from which an agent opens a web application
 /// in its isolated browser.
 pub const ISOLATED_SINCE: u16 = 8;
+/// The version of the messages from which an agent carries the assertions
+/// to the web applications that trust Ostena.
+pub const ASSERTIONS_SINCE: u16 = 9;
+/// Largest request of an application, or answer to it, in an assertion
+/// message.
+pub const MAX_ASSERTION: usize = 32 * 1024;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core
@@ -207,6 +216,19 @@ pub enum AgentMessage {
         /// The request, JSON of `ostena-vault-proto`.
         request: String,
     },
+    /// The web application of an open session asks who is there (ADR-0047,
+    /// section 5): the agent stopped the request before the browser of the
+    /// person, and takes the answer back itself.
+    AssertionRequest {
+        /// To match the answer.
+        request_id: u64,
+        /// The session.
+        session_id: String,
+        /// Whether it came by `POST`.
+        post: bool,
+        /// Its parameters: the query, or the form.
+        parameters: String,
+    },
 }
 
 /// Most DNS names of a listener certificate.
@@ -349,6 +371,18 @@ pub enum CoreMessage {
         /// The answer, JSON of `ostena-vault-proto`: a secret in it is
         /// encrypted to the agent.
         answer: String,
+    },
+    /// Answer to [`AgentMessage::AssertionRequest`]; a refusal is a
+    /// [`CoreMessage::SessionRefused`], that leaves the session open.
+    AssertionAnswer {
+        /// The request answered.
+        request_id: u64,
+        /// The address of the application that takes it.
+        url: String,
+        /// The form to post there (SAML 2.0); absent: the address is asked
+        /// as it is, the answer in its query.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form: Option<String>,
     },
     /// The session is refused.
     SessionRefused {
@@ -512,6 +546,15 @@ fn text(field: &str, value: &str, max: usize) -> Result<(), TunnelError> {
     if value.len() > max || value.chars().any(char::is_control) {
         return Err(invalid(format!(
             "{field} trop long ou avec des caractères de contrôle"
+        )));
+    }
+    Ok(())
+}
+
+fn signature(field: &str, value: &str) -> Result<(), TunnelError> {
+    if URL_SAFE_NO_PAD.decode(value).map(|s| s.len()) != Ok(p256::SIGNATURE_LEN) {
+        return Err(invalid(format!(
+            "{field} n'est pas une signature P-256 en base64url"
         )));
     }
     Ok(())
@@ -692,13 +735,17 @@ impl AgentMessage {
                 Ok(())
             }
             Self::VaultRequest { request, .. } => vault_message(request),
+            Self::AssertionRequest {
+                session_id,
+                parameters,
+                ..
+            } => {
+                uuid("session_id", session_id)?;
+                text("parameters", parameters, MAX_ASSERTION)
+            }
             Self::SshHostKey { p256_public, proof } => {
                 p256_point("p256_public", p256_public)?;
-                let proof_len = URL_SAFE_NO_PAD.decode(proof).map(|p| p.len());
-                if proof_len != Ok(p256::SIGNATURE_LEN) {
-                    return Err(invalid("proof n'est pas une signature P-256 en base64url"));
-                }
-                Ok(())
+                signature("proof", proof)
             }
             Self::RdpListenerKey {
                 p256_public,
@@ -706,10 +753,7 @@ impl AgentMessage {
                 names,
             } => {
                 p256_point("p256_public", p256_public)?;
-                let proof_len = URL_SAFE_NO_PAD.decode(proof).map(|p| p.len());
-                if proof_len != Ok(p256::SIGNATURE_LEN) {
-                    return Err(invalid("proof n'est pas une signature P-256 en base64url"));
-                }
+                signature("proof", proof)?;
                 if names.is_empty() || names.len() > MAX_LISTENER_NAMES {
                     return Err(invalid("names : de 1 à 8 noms"));
                 }
@@ -937,6 +981,12 @@ pub struct WebTargetParams {
     /// knows it ([`ISOLATED_SINCE`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolated: bool,
+    /// Where the application sends its browser to know who is there, when
+    /// it trusts Ostena (ADR-0047): the agent stops that request, and has
+    /// the core answer it. Only for an agent that knows it
+    /// ([`ASSERTIONS_SINCE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion_url: Option<String>,
 }
 
 impl WebTargetParams {
@@ -1162,6 +1212,7 @@ impl CoreMessage {
                 web_session_fields(*protocol, web.as_ref())
             }
             Self::VaultAnswer { answer, .. } => vault_message(answer),
+            Self::AssertionAnswer { url, form, .. } => assertion(url, form.as_deref()),
             Self::SessionRefused { code, message, .. } => {
                 if !is_code(code) {
                     return Err(invalid("code de refus mal formé"));
@@ -1243,6 +1294,14 @@ fn notice(banner: &str) -> Result<(), TunnelError> {
 }
 
 /// A stable code, `AAA-A000`.
+fn assertion(url: &str, form: Option<&str>) -> Result<(), TunnelError> {
+    if !url.starts_with("https://") {
+        return Err(invalid("url n'est pas en https"));
+    }
+    text("url", url, MAX_ASSERTION)?;
+    text("form", form.unwrap_or_default(), MAX_ASSERTION)
+}
+
 fn is_code(code: &str) -> bool {
     let b = code.as_bytes();
     b.len() == 8
@@ -1413,6 +1472,7 @@ impl Message for AgentMessage {
             | Self::SshGrantRequest { .. }
             | Self::RdpListenerKey { .. } => 0,
             Self::VaultRequest { .. } => 2,
+            Self::AssertionRequest { .. } => ASSERTIONS_SINCE,
         }
     }
     fn validate(&self) -> Result<(), TunnelError> {
@@ -1463,6 +1523,7 @@ impl Message for CoreMessage {
             } => HYBRID_GRANTS_SINCE,
             Self::SessionCut { .. } | Self::SessionMessage { .. } => SUPERVISION_SINCE,
             Self::SessionObserved { .. } => OBSERVATION_SINCE,
+            Self::AssertionAnswer { .. } => ASSERTIONS_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }

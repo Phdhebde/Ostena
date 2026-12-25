@@ -11,7 +11,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-use crate::url::AppOrigin;
+use crate::url::{AppOrigin, UrlRef, classify};
 
 /// Largest message, the authorities of the customer included.
 pub const MAX_MESSAGE: usize = 512 * 1024;
@@ -44,6 +44,10 @@ pub struct Open {
     pub tls12: bool,
     /// Unix socket of the perimeter proxy, owned by the agent.
     pub egress: PathBuf,
+    /// Where the application asks Ostena who is there (ADR-0047): the agent
+    /// answers, nothing goes there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub identity: Option<String>,
     /// Size of the window.
     pub width: u16,
     /// Size of the window.
@@ -82,6 +86,16 @@ impl Open {
         }
         if !self.egress.is_absolute() {
             return Err("socket du proxy de périmètre".into());
+        }
+        let address = |url: &String| {
+            url.len() <= 1024
+                && url
+                    .bytes()
+                    .all(|b| b.is_ascii_graphic() && !b"?#*\"".contains(&b))
+                && matches!(classify(url), Ok(UrlRef::Https { .. }))
+        };
+        if !self.identity.as_ref().is_none_or(address) {
+            return Err("adresse du fournisseur d'identité".into());
         }
         if !SIDE.contains(&self.width) || !SIDE.contains(&self.height) {
             return Err("taille de la fenêtre".into());
@@ -217,6 +231,7 @@ mod tests {
             tls12: false,
             // Absolute on every system.
             egress: std::env::temp_dir().join("1.sock"),
+            identity: Some("https://bastion.example/sso".into()),
             width: 1280,
             height: 800,
         }
@@ -225,7 +240,7 @@ mod tests {
     #[test]
     fn a_request_is_checked_whole() {
         assert_eq!(open().check().unwrap().len(), 1);
-        let wrong: [fn(&mut Open); 11] = [
+        let wrong: [fn(&mut Open); 13] = [
             |o| o.version = 2,
             |o| o.origins.clear(),
             |o| o.origins = vec!["https://a.lan.example".into(); 65],
@@ -235,6 +250,8 @@ mod tests {
             |o| o.pins = vec!["--no-sandbox".into()],
             |o| o.authorities = vec!["\"".into()],
             |o| o.egress = "relative.sock".into(),
+            |o| o.identity = Some("https://*".into()),
+            |o| o.identity = Some("/sso".into()),
             |o| o.width = 0,
             |o| o.height = 5000,
         ];

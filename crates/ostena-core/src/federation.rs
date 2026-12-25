@@ -7,9 +7,12 @@
 //!   code, the tokens. An assertion only comes out of a grant
 //!   ([`crate::access::federated`]);
 //! - [`saml`]: what SAML 2.0 does otherwise;
+//! - [`carried`]: the applications that an agent opens, whose assertion it
+//!   carries itself;
 //! - [`sessions`]: the end of what was opened, told to the application;
 //! - [`listener`]: the routes that the servers of the applications call.
 
+pub mod carried;
 pub mod clients;
 pub mod flow;
 pub mod listener;
@@ -72,11 +75,13 @@ pub enum FedCode {
     NoRsaKey,
     /// Too many requests wait for their person.
     Busy,
+    /// The application is opened by an agent only.
+    ByAgent,
 }
 
 impl FedCode {
     /// Every code, in order.
-    pub const ALL: [Self; 8] = [
+    pub const ALL: [Self; 9] = [
         Self::UnknownClient,
         Self::Request,
         Self::Expired,
@@ -85,6 +90,7 @@ impl FedCode {
         Self::Token,
         Self::NoRsaKey,
         Self::Busy,
+        Self::ByAgent,
     ];
 
     /// The code, e.g. `FED-E001`.
@@ -98,6 +104,7 @@ impl FedCode {
             Self::Token => "FED-E006",
             Self::NoRsaKey => "FED-E007",
             Self::Busy => "FED-E008",
+            Self::ByAgent => "FED-E009",
         }
     }
 
@@ -112,6 +119,7 @@ impl FedCode {
             Self::Token => "jeton refusé",
             Self::NoRsaKey => "application à signature RSA, sans clé RSA configurée",
             Self::Busy => "trop de demandes en attente : réessayez dans un instant",
+            Self::ByAgent => "cette application s'ouvre depuis le portail",
         }
     }
 }

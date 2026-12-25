@@ -18,9 +18,9 @@ use ostena_crypto::assertion::PublicKey;
 use ostena_crypto::assertion_signer::AssertionSigner;
 use ostena_crypto::pki::Validity;
 use ostena_tunnel::Uuid;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 
-use super::flow::{Client, Kept, Refused, attributes, expired, refused};
+use super::flow::{Client, From, Kept, Read, Refused, attributes, expired, refused};
 use super::{FedCode, Federation, FederationKeys, new_id};
 use crate::audit;
 use crate::error::CoreError;
@@ -112,11 +112,23 @@ pub enum Landing {
 }
 
 /// An application of SAML 2.0.
-struct Application {
-    client: Client,
+pub(super) struct Application {
+    pub(super) client: Client,
     entity_id: String,
     acs_url: String,
     start_url: String,
+    /// `name=value`, as declared.
+    attributes: Vec<String>,
+}
+
+/// What an application asked.
+pub(super) struct Asked {
+    pub(super) saml_id: String,
+    pub(super) relay_state: Option<String>,
+    /// Whether the answer must say « unspecified ».
+    pub(super) unspecified: bool,
+    /// When the person authenticated.
+    pub(super) auth_time: u64,
 }
 
 fn document(e: &SamlError) -> Refused {
@@ -179,12 +191,28 @@ impl Federation {
         received: Result<Received, SamlError>,
         peer: SocketAddr,
     ) -> Result<Landing, Refused> {
+        let from = From::Peer(peer);
+        match self.read_saml(received, from).await? {
+            Read::Back(posted) => Ok(Landing::Application(posted)),
+            Read::Kept((app, request)) => {
+                self.direct(&app.client, from)?;
+                Ok(Landing::Portal(self.keep(&request, unix_now()).await?))
+            }
+        }
+    }
+
+    /// Checks the request received.
+    pub(super) async fn read_saml(
+        &self,
+        received: Result<Received, SamlError>,
+        from: From,
+    ) -> Result<Read<(Application, Kept), Posted>, Refused> {
         let now = unix_now();
         let received = received.map_err(|e| document(&e))?;
         let issuer = received.issuer().map_err(|e| document(&e))?;
         let row = sqlx::query!(
             r#"SELECT c.id::text AS "id!", r.name, c.redirect_uris, c.start_url, c.rsa,
-                      c.request_key
+                      c.request_key, c.attributes, r.web_mode IS NOT NULL AS "by_agent!"
                FROM federation_client c JOIN resource r ON r.id = c.resource_id
                WHERE c.entity_id = $1 AND c.protocol = 'saml' AND c.removed_at IS NULL
                  AND r.disabled_at IS NULL"#,
@@ -198,14 +226,16 @@ impl Federation {
                 id: uuid(&row.id)?,
                 resource: row.name,
                 rsa: row.rsa,
+                by_agent: row.by_agent,
             },
             entity_id: issuer,
             acs_url: row.redirect_uris.into_iter().next().unwrap_or_default(),
             start_url: row.start_url,
+            attributes: row.attributes,
         };
         let refuse = |code: FedCode, e: &SamlError| {
             let reason = e.to_string();
-            self.refusal(Some(&app.client), code.as_str(), &reason, peer);
+            self.refusal(Some(&app.client), code.as_str(), &reason, from);
             refused(code, reason)
         };
         if let Some(pem) = &row.request_key {
@@ -220,7 +250,7 @@ impl Federation {
         // Said now rather than once the person has signed in.
         if let Err(e) = self.signing(app.client.rsa) {
             if let Refused::Federation(code, reason) = &e {
-                self.refusal(Some(&app.client), code.as_str(), reason, peer);
+                self.refusal(Some(&app.client), code.as_str(), reason, from);
             }
             return Err(e);
         }
@@ -230,9 +260,9 @@ impl Federation {
                 // A silent renewal: the answer is always to ask the person.
                 if status != Status::NoPassive {
                     let reason = format!("{status:?}");
-                    self.refusal(Some(&app.client), FedCode::Request.as_str(), &reason, peer);
+                    self.refusal(Some(&app.client), FedCode::Request.as_str(), &reason, from);
                 }
-                return Ok(Landing::Application(self.status(
+                return Ok(Read::Back(self.status(
                     &app,
                     &request.id,
                     received.relay_state().map(str::to_owned),
@@ -242,14 +272,14 @@ impl Federation {
         };
         let kept = Kept {
             client: app.client.id,
-            redirect_uri: &app.acs_url,
-            state: received.relay_state(),
+            redirect_uri: app.acs_url.clone(),
+            state: received.relay_state().map(str::to_owned),
             nonce: None,
             challenge: None,
             max_age: request.force_authn.then_some(0),
-            saml: Some((&request.id, context == Context::Unspecified)),
+            saml: Some((request.id, context == Context::Unspecified)),
         };
-        Ok(Landing::Portal(self.keep(&kept, now).await?))
+        Ok(Read::Kept((app, kept)))
     }
 
     fn status(
@@ -340,14 +370,36 @@ impl Federation {
                 id: uuid(&r.client)?,
                 resource: r.name,
                 rsa: r.rsa,
+                by_agent: false,
             },
             entity_id: r.entity_id,
             acs_url: r.redirect_uris.into_iter().next().unwrap_or_default(),
             start_url: r.start_url,
+            attributes: r.attributes,
         };
         let Some(session) = r.session else {
             return self.status(&app, &r.saml_id, r.relay_state, Status::RequestDenied);
         };
+        let asked = Asked {
+            saml_id: r.saml_id,
+            relay_state: r.relay_state,
+            unspecified: r.unspecified,
+            auth_time: u64::try_from(r.auth_time).unwrap_or(0),
+        };
+        let mut connection = self.pool.acquire().await?;
+        self.asserted(&mut connection, app, asked, uuid(&session)?)
+            .await
+    }
+
+    /// Signs the answer to what `app` asked, for the open `session`.
+    pub(super) async fn asserted(
+        &self,
+        connection: &mut PgConnection,
+        app: Application,
+        asked: Asked,
+        session: Uuid,
+    ) -> Result<Posted, Refused> {
+        let now = unix_now();
         let s = sqlx::query!(
             r#"SELECT f.sid::text AS "sid!", g.account, u.name, u.display_name, s.deadline_at AS "deadline_at!"
                FROM federation_session f
@@ -357,20 +409,20 @@ impl Federation {
                JOIN app_user u ON u.id = l.user_id
                WHERE f.session_id = $1::text::uuid AND s.closed_at IS NULL AND s.cut_at IS NULL
                  AND NOT s.deadline_refused AND s.deadline_at > $2"#,
-            session,
+            session.to_string(),
             i64_of(now),
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(connection)
         .await?
         .ok_or_else(expired)?;
         let (id, assertion) = (document_id()?, document_id()?);
-        let given = attributes(&r.attributes, (&s.account, &s.name, &s.display_name));
+        let given = attributes(&app.attributes, (&s.account, &s.name, &s.display_name));
         let response = saml_provider::assertion_response(
             &Answer {
                 idp: &self.entity_id(),
                 sp: &app.entity_id,
                 acs_url: &app.acs_url,
-                request: &r.saml_id,
+                request: &asked.saml_id,
                 id: &id,
                 now,
             },
@@ -378,9 +430,9 @@ impl Federation {
                 id: &assertion,
                 account: &s.account,
                 session_index: &s.sid,
-                authenticated_at: u64::try_from(r.auth_time).unwrap_or(0),
+                authenticated_at: asked.auth_time,
                 ends_at: u64::try_from(s.deadline_at).unwrap_or(0),
-                context: if r.unspecified {
+                context: if asked.unspecified {
                     Context::Unspecified
                 } else {
                     Context::PasswordProtected
@@ -394,7 +446,7 @@ impl Federation {
             acs_url: app.acs_url,
             start_url: app.start_url,
             response,
-            relay_state: r.relay_state,
+            relay_state: asked.relay_state,
         })
     }
 }

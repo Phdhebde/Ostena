@@ -132,8 +132,8 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
 
 | Sens | Messages |
 |---|---|
-| agent → core | `hello`, `ping`, `pong`, `session_request`, `session_closed`, `reports_lost`, `renew`, `ssh_host_key`, `ssh_grant_request`, `vault_request` (ADR-0038) |
-| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack`, `notice`, `vault_answer` (ADR-0038) |
+| agent → core | `hello`, `ping`, `pong`, `session_request`, `session_closed`, `reports_lost`, `renew`, `ssh_host_key`, `ssh_grant_request`, `vault_request` (ADR-0038), `assertion_request` (ADR-0047) |
+| core → agent | `hello_ack`, `ping`, `pong`, `policy`, `key_set`, `session_params`, `session_refused`, `certificate`, `shutdown`, `ssh_trust`, `ssh_grant`, `login_revoked`, `session_deadline`, `report_ack`, `notice`, `vault_answer` (ADR-0038), `assertion_answer` (ADR-0047) |
 
 **Mandat** (`term`, ADR-0041) : l'agent envoie le plus haut qu'il connaisse (0 s'il n'en connaît aucun), le core répond par le sien. L'agent le garde dans `core.term`, à côté de `keyset.version` et écrit de la même façon, avant de se servir de la connexion ; il refuse un core qui en annonce un inférieur, ou plus aucun. Illisible, ce fichier refuse le démarrage (`TUN-E015`). Seule reprise : `ostena agent core-term reset`. Un agent plus ancien n'envoie pas le champ : le core l'omet alors de `hello_ack`, qu'un champ inconnu ferait refuser. Un core plus ancien refuserait le `hello` d'un agent plus récent : le core se met à jour en premier, comme toujours. Un agent qui connaît un mandat supérieur est refusé (`TUN-E031`) : ce core n'est plus l'actif.
 

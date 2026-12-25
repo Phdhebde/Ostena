@@ -10,6 +10,7 @@ use ostena_common::secret::SecretString;
 use ostena_crypto::assertion::{Algorithm, PublicKey};
 use ostena_crypto::p256::VerifyingKey;
 use ostena_tunnel::Uuid;
+use ostena_webproxy::url::AppOrigin;
 use sqlx::PgPool;
 
 use super::saml::request_key;
@@ -27,15 +28,28 @@ const MAX_REQUEST_KEY: usize = 16 * 1024;
 /// What the value of an attribute may name.
 const NAMES: [&str; 3] = ["{account}", "{user.name}", "{user.display_name}"];
 
+/// How the persons reach an application.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reached<'a> {
+    /// Directly, from their browser: a resource is made for it.
+    Directly {
+        /// The gateway group of that resource.
+        group: &'a str,
+        /// Where the portal sends the person.
+        start_url: &'a str,
+    },
+    /// By an agent only: a web application already in the inventory
+    /// (ADR-0030), whose assertion the agent carries.
+    ByAgent,
+}
+
 /// An application to declare.
 #[derive(Debug, Clone, Copy)]
 pub struct NewClient<'a> {
-    /// The resource it becomes.
+    /// Its resource.
     pub resource: &'a str,
-    /// Its gateway group.
-    pub group: &'a str,
-    /// Where the portal sends the person.
-    pub start_url: &'a str,
+    /// How it is reached.
+    pub reached: Reached<'a>,
     /// Where it gets its codes.
     pub redirect_uris: &'a [String],
     /// Where it is told of the end of a session.
@@ -53,12 +67,10 @@ pub struct NewClient<'a> {
 /// An application to declare, by SAML 2.0.
 #[derive(Debug, Clone, Copy)]
 pub struct NewSamlClient<'a> {
-    /// The resource it becomes.
+    /// Its resource.
     pub resource: &'a str,
-    /// Its gateway group.
-    pub group: &'a str,
-    /// Where the portal sends the person.
-    pub start_url: &'a str,
+    /// How it is reached.
+    pub reached: Reached<'a>,
     /// What it calls itself (`entityID`).
     pub entity_id: &'a str,
     /// Where it gets its assertions.
@@ -74,6 +86,7 @@ pub struct NewSamlClient<'a> {
 
 /// One application, for `ostena core federation list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[expect(clippy::struct_excessive_bools, reason = "the columns of a listing")]
 pub struct ClientRow {
     /// Its `client_id`.
     pub id: String,
@@ -92,6 +105,8 @@ pub struct ClientRow {
     pub algorithm: &'static str,
     /// Whether it is told of the end of a session.
     pub logout: bool,
+    /// Whether it is opened by an agent only.
+    pub by_agent: bool,
 }
 
 fn invalid(message: impl Into<String>) -> CoreError {
@@ -134,8 +149,85 @@ pub(super) fn attribute(text: &str) -> Result<(&str, &str), CoreError> {
     Ok((name, value))
 }
 
-fn check(client: &NewClient<'_>) -> Result<(String, u16), CoreError> {
-    let start = https("adresse de départ", client.start_url)?;
+impl Reached<'_> {
+    fn check(&self) -> Result<(), CoreError> {
+        match self {
+            Self::Directly { start_url, .. } => https("adresse de départ", start_url).map(|_| ()),
+            Self::ByAgent => Ok(()),
+        }
+    }
+
+    /// The resource of the application and where it starts; `returns`, the
+    /// addresses the assertions go to, are its own when an agent takes them
+    /// there.
+    async fn resource(
+        &self,
+        tx: &mut Tx<'_>,
+        actor: &str,
+        name: &str,
+        returns: &[&str],
+    ) -> Result<(Uuid, String), CoreError> {
+        let (group, start_url) = match *self {
+            Self::Directly { group, start_url } => (group, start_url),
+            Self::ByAgent => return web_resource(tx, name, returns).await,
+        };
+        let (host, port) = https("adresse de départ", start_url)?;
+        let id =
+            crate::inventory::add_federated_resource(tx, actor, (name, &host, port), group).await?;
+        Ok((id, start_url.to_owned()))
+    }
+}
+
+/// The web application `name` of the inventory, opened by an agent.
+async fn web_resource(
+    tx: &mut Tx<'_>,
+    name: &str,
+    returns: &[&str],
+) -> Result<(Uuid, String), CoreError> {
+    let row = sqlx::query!(
+        r#"SELECT id::text AS "id!", web_origins AS "origins!",
+                  web_auth = 'none' AS "nobody!" FROM resource
+           WHERE name = $1 AND disabled_at IS NULL AND web_mode IS NOT NULL
+             AND web_origins IS NOT NULL
+           FOR UPDATE"#,
+        name,
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or_else(|| CoreError::NotFound(format!("application web {name}, ouverte par un agent")))?;
+    if !row.nobody {
+        return Err(invalid(
+            "l'agent rejoue déjà un compte dans cette application : l'inscrire sans (--web-auth none)",
+        ));
+    }
+    let origins: Vec<AppOrigin> = row
+        .origins
+        .iter()
+        .filter_map(|o| AppOrigin::parse(o).ok())
+        .collect();
+    for url in returns {
+        if !within(&origins, url) {
+            return Err(invalid(format!(
+                "adresse de retour « {} » : hors des origines de l'application",
+                url.escape_debug()
+            )));
+        }
+    }
+    let first = row.origins.first().cloned().unwrap_or_default();
+    Ok((uuid(&row.id)?, format!("{first}/")))
+}
+
+/// Whether `url` is an address of one of `origins`.
+fn within(origins: &[AppOrigin], url: &str) -> bool {
+    let end = url
+        .get("https://".len()..)
+        .and_then(|rest| rest.find(['/', '?']))
+        .map_or(url.len(), |at| at + "https://".len());
+    AppOrigin::parse(&url[..end]).is_ok_and(|origin| origins.contains(&origin))
+}
+
+fn check(client: &NewClient<'_>) -> Result<(), CoreError> {
+    client.reached.check()?;
     if !(1..=MAX_REDIRECT_URIS).contains(&client.redirect_uris.len()) {
         return Err(invalid(format!(
             "de 1 à {MAX_REDIRECT_URIS} adresses de retour attendues"
@@ -147,8 +239,7 @@ fn check(client: &NewClient<'_>) -> Result<(String, u16), CoreError> {
     if let Some(url) = client.logout_url {
         https("adresse de déconnexion", url)?;
     }
-    check_attributes(client.attributes)?;
-    Ok(start)
+    check_attributes(client.attributes)
 }
 
 fn check_attributes(attributes: &[String]) -> Result<(), CoreError> {
@@ -176,8 +267,8 @@ fn check_request_key(pem: &str, rsa: bool) -> Result<(), CoreError> {
     }
 }
 
-fn check_saml(client: &NewSamlClient<'_>) -> Result<(String, u16), CoreError> {
-    let start = https("adresse de départ", client.start_url)?;
+fn check_saml(client: &NewSamlClient<'_>) -> Result<(), CoreError> {
+    client.reached.check()?;
     https("adresse de retour", client.acs_url)?;
     if !is_entity_id(client.entity_id) {
         return Err(invalid(
@@ -187,8 +278,7 @@ fn check_saml(client: &NewSamlClient<'_>) -> Result<(String, u16), CoreError> {
     if let Some(pem) = client.request_key {
         check_request_key(pem, client.rsa)?;
     }
-    check_attributes(client.attributes)?;
-    Ok(start)
+    check_attributes(client.attributes)
 }
 
 fn changed(actor: &str, id: Uuid, resource: &str, change: &'static str) -> Event {
@@ -212,6 +302,19 @@ async fn commit(mut tx: Tx<'_>, event: Event) -> Result<(), CoreError> {
         .map_err(|e| CoreError::AuditWrite(e.to_string()))
 }
 
+/// A resource, or an `entityID`, is that of one application.
+fn taken(e: sqlx::Error) -> CoreError {
+    if !is_unique_violation(&e) {
+        return e.into();
+    }
+    let constraint = e.as_database_error().and_then(|e| e.constraint());
+    invalid(if constraint == Some("federation_client_resource") {
+        "cette ressource fait déjà confiance à Ostena"
+    } else {
+        "une autre application porte déjà cet entityID"
+    })
+}
+
 /// Declares `client`: its resource, its `client_id`, and its secret unless
 /// it has a key.
 ///
@@ -223,7 +326,7 @@ pub async fn add(
     pool: &PgPool,
     client: &NewClient<'_>,
 ) -> Result<(Uuid, Option<SecretString>), CoreError> {
-    let (host, port) = check(client)?;
+    check(client)?;
     let id = new_id()?;
     let secret = match client.key {
         Some(_) => None,
@@ -231,13 +334,11 @@ pub async fn add(
     };
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
-    let resource = crate::inventory::add_federated_resource(
-        &mut tx,
-        &actor,
-        (client.resource, &host, port),
-        client.group,
-    )
-    .await?;
+    let returns: Vec<&str> = client.redirect_uris.iter().map(String::as_str).collect();
+    let (resource, start_url) = client
+        .reached
+        .resource(&mut tx, &actor, client.resource, &returns)
+        .await?;
     sqlx::query!(
         "INSERT INTO federation_client (id, resource_id, start_url, redirect_uris, secret_sha256,
                                         key_p256, pkce_required, rsa, logout_url, attributes,
@@ -245,7 +346,7 @@ pub async fn add(
          VALUES ($1::text::uuid, $2::text::uuid, $3, $4, $5, $6, $7, $8, $9, $10, $11)",
         id.to_string(),
         resource.to_string(),
-        client.start_url,
+        start_url,
         client.redirect_uris,
         secret.as_ref().map(|(_, digest)| digest.to_vec()),
         client.key.map(|k| k.to_bytes().to_vec()),
@@ -256,7 +357,8 @@ pub async fn add(
         actor,
     )
     .execute(&mut *tx)
-    .await?;
+    .await
+    .map_err(taken)?;
     let event = changed(&actor, id, client.resource, "added")
         .uuid(field::RESOURCE_ID, resource.to_bytes())
         .text(
@@ -292,24 +394,21 @@ pub async fn add(
 ///
 /// As [`add`].
 pub async fn add_saml(pool: &PgPool, client: &NewSamlClient<'_>) -> Result<Uuid, CoreError> {
-    let (host, port) = check_saml(client)?;
+    check_saml(client)?;
     let id = new_id()?;
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
-    let resource = crate::inventory::add_federated_resource(
-        &mut tx,
-        &actor,
-        (client.resource, &host, port),
-        client.group,
-    )
-    .await?;
+    let (resource, start_url) = client
+        .reached
+        .resource(&mut tx, &actor, client.resource, &[client.acs_url])
+        .await?;
     sqlx::query!(
         "INSERT INTO federation_client (id, resource_id, protocol, start_url, redirect_uris,
                                         entity_id, request_key, rsa, attributes, created_by)
          VALUES ($1::text::uuid, $2::text::uuid, 'saml', $3, ARRAY[$4::text], $5, $6, $7, $8, $9)",
         id.to_string(),
         resource.to_string(),
-        client.start_url,
+        start_url,
         client.acs_url,
         client.entity_id,
         client.request_key,
@@ -319,13 +418,7 @@ pub async fn add_saml(pool: &PgPool, client: &NewSamlClient<'_>) -> Result<Uuid,
     )
     .execute(&mut *tx)
     .await
-    .map_err(|e| {
-        if is_unique_violation(&e) {
-            invalid("une autre application porte déjà cet entityID")
-        } else {
-            e.into()
-        }
-    })?;
+    .map_err(taken)?;
     let event = changed(&actor, id, client.resource, "added")
         .uuid(field::RESOURCE_ID, resource.to_bytes())
         .text(field::REDIRECT_URIS, truncate(client.acs_url))
@@ -469,7 +562,7 @@ pub async fn list(pool: &PgPool) -> Result<Vec<ClientRow>, CoreError> {
     let rows = sqlx::query!(
         r#"SELECT c.id::text AS "id!", c.entity_id, r.name, c.redirect_uris,
                   c.key_p256 IS NOT NULL OR c.request_key IS NOT NULL AS "key!", c.pkce_required, c.rsa,
-                  c.logout_url IS NOT NULL AS "logout!"
+                  c.logout_url IS NOT NULL AS "logout!", r.web_mode IS NOT NULL AS "by_agent!"
            FROM federation_client c JOIN resource r ON r.id = c.resource_id
            WHERE c.removed_at IS NULL ORDER BY r.name"#
     )
@@ -486,6 +579,7 @@ pub async fn list(pool: &PgPool) -> Result<Vec<ClientRow>, CoreError> {
             pkce_required: r.pkce_required,
             algorithm: algorithm(r.rsa),
             logout: r.logout,
+            by_agent: r.by_agent,
         })
         .collect())
 }
@@ -547,8 +641,10 @@ mod tests {
         ];
         let good = NewClient {
             resource: "app",
-            group: "siege",
-            start_url: "https://app.example:8443/login",
+            reached: Reached::Directly {
+                group: "siege",
+                start_url: "https://app.example:8443/login",
+            },
             redirect_uris: &uris,
             logout_url: Some("https://app.example/logout"),
             key: None,
@@ -556,10 +652,13 @@ mod tests {
             rsa: false,
             attributes: &attributes,
         };
-        assert_eq!(check(&good).unwrap(), ("app.example".to_owned(), 8443));
+        check(&good).unwrap();
         for bad in [
             NewClient {
-                start_url: "http://app.example/",
+                reached: Reached::Directly {
+                    group: "siege",
+                    start_url: "http://app.example/",
+                },
                 ..good
             },
             NewClient {
@@ -584,6 +683,32 @@ mod tests {
     }
 
     #[test]
+    fn an_agent_takes_the_assertions_to_the_application_only() {
+        let origins = [
+            AppOrigin::parse("https://app.example").unwrap(),
+            AppOrigin::parse("https://sso.app.example:8443").unwrap(),
+        ];
+        for url in [
+            "https://app.example/cb",
+            "https://APP.example:443?x",
+            "https://sso.app.example:8443/acs",
+            "https://app.example",
+        ] {
+            assert!(within(&origins, url), "{url}");
+        }
+        for url in [
+            "https://app.example:8443/cb",
+            "https://app.example.evil/cb",
+            "https://app.example@evil/cb",
+            "http://app.example/cb",
+            "https://",
+            "é",
+        ] {
+            assert!(!within(&origins, url), "{url}");
+        }
+    }
+
+    #[test]
     fn a_saml_application_is_checked() {
         use base64::Engine;
         use base64::engine::general_purpose::STANDARD;
@@ -598,8 +723,7 @@ mod tests {
         let (p256, rsa) = (pem(IssuerKey::p256()), pem(IssuerKey::rsa()));
         let good = NewSamlClient {
             resource: "app",
-            group: "siege",
-            start_url: "https://app.example/",
+            reached: Reached::ByAgent,
             entity_id: "urn:app:example",
             acs_url: "https://app.example/acs",
             request_key: Some(&p256),

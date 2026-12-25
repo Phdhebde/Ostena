@@ -30,7 +30,8 @@ use ostena_crypto::pki::{IssuingAuthority, Validity};
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
 use ostena_tunnel::control::{
-    AgentMessage, CoreMessage, HYBRID_GRANTS_SINCE, OBSERVATION_SINCE, PROTOCOL_VERSION,
+    ASSERTIONS_SINCE, AgentMessage, CoreMessage, HYBRID_GRANTS_SINCE, OBSERVATION_SINCE,
+    PROTOCOL_VERSION,
 };
 use ostena_tunnel::enroll::{AgentRegistry, EnrollmentService};
 use ostena_tunnel::{ALPN, CoreListener, CoreTunnel, Limits, TunnelError, Uuid, renewal};
@@ -44,6 +45,7 @@ use crate::authn::PgAuthenticator;
 use crate::cache::AgentCache;
 use crate::credential::TotpKey;
 use crate::error::CoreError;
+use crate::federation::FedCode;
 use crate::forwarding::{Forwarder, Pseudonyms};
 use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
@@ -801,6 +803,12 @@ struct Shared {
     /// Requests of the agents to the vault, and who carries them
     /// (ADR-0038, section 6).
     vault_requests: rate::Limiter,
+    /// Requests of the web applications that trust Ostena, carried by the
+    /// agents (ADR-0047), and who answers them.
+    assertions: rate::Limiter,
+    federation: std::sync::OnceLock<Arc<crate::federation::Federation>>,
+    /// The origin of the portal, if applications trust Ostena.
+    asserting: Option<String>,
     vault: Option<Arc<vault_link::Relay>>,
     /// The public side of the web applications, with `core.web.apps_domain`
     /// (ADR-0030).
@@ -1461,6 +1469,13 @@ impl RunningCore {
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
             vault_requests: rate::Limiter::new(rate::VAULT_REQUESTS),
+            assertions: rate::Limiter::new(rate::ASSERTIONS),
+            federation: std::sync::OnceLock::new(),
+            asserting: config
+                .federation
+                .as_ref()
+                .and(config.web.as_ref())
+                .map(|web| web.origin.clone()),
             vault: vault_link::Relay::new(config).map(Arc::new),
             apps: apps_site(config),
             banner: info.notice.banner(),
@@ -1470,6 +1485,9 @@ impl RunningCore {
         write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
         let federation = start_federation(config, keys, &shared, &recorder).await?;
+        if let Some(running) = &federation {
+            let _ = shared.federation.set(running.federation.clone());
+        }
         let (login, web) = start_login(
             config,
             keys,
@@ -2303,6 +2321,62 @@ async fn carry_to_vault(
     .await;
 }
 
+/// Answers, aside, the request that a web application made to Ostena
+/// through the agent that opened it (ADR-0047).
+async fn answer_assertion(
+    tunnel: &Arc<CoreTunnel>,
+    agent: Uuid,
+    message: AgentMessage,
+    shared: &Shared,
+) {
+    let AgentMessage::AssertionRequest {
+        request_id,
+        session_id,
+        post,
+        parameters,
+    } = message
+    else {
+        return;
+    };
+    let refused = move |code: &str, message: &str| CoreMessage::SessionRefused {
+        request_id,
+        code: code.to_owned(),
+        message: truncate(message),
+    };
+    if !within_limit(&shared.assertions, agent, "assertion_request") {
+        send(tunnel, agent, &refused(access::RATE_LIMITED, "")).await;
+        return;
+    }
+    let (Some(federation), Some(session)) = (shared.federation.get(), Uuid::parse(&session_id))
+    else {
+        let code = FedCode::UnknownClient;
+        send(tunnel, agent, &refused(code.as_str(), code.label())).await;
+        return;
+    };
+    let (federation, tunnel) = (Arc::clone(federation), Arc::clone(tunnel));
+    tokio::spawn(async move {
+        let reply = match federation.carry(agent, session, post, &parameters).await {
+            Ok(carried) => CoreMessage::AssertionAnswer {
+                request_id,
+                url: carried.url,
+                form: carried.form,
+            },
+            Err(e) => {
+                let (code, reason) = e.told();
+                tracing::warn!(
+                    event = "federation.carry_refused",
+                    agent = %agent,
+                    session = %session,
+                    code,
+                    "{e:?}"
+                );
+                refused(code, reason)
+            }
+        };
+        send(&tunnel, agent, &reply).await;
+    });
+}
+
 async fn answer_session(
     tunnel: &CoreTunnel,
     agent: Uuid,
@@ -2320,7 +2394,13 @@ async fn answer_session(
         tunnel.peer_messages() >= HYBRID_GRANTS_SINCE,
         request_id,
         grant,
-        shared.apps.as_ref(),
+        access::Public {
+            apps: shared.apps.as_ref(),
+            assertions: shared
+                .asserting
+                .as_deref()
+                .filter(|_| tunnel.peer_messages() >= ASSERTIONS_SINCE),
+        },
         unix_now(),
     )
     .await;
@@ -2584,6 +2664,9 @@ async fn control(
                 request_id,
                 request,
             } => carry_to_vault(&tunnel, agent, request_id, request, &shared).await,
+            message @ AgentMessage::AssertionRequest { .. } => {
+                answer_assertion(&tunnel, agent, message, &shared).await;
+            }
             AgentMessage::SessionRequest { request_id, grant } => {
                 answer_session(&tunnel, agent, group, request_id, &grant, &shared).await;
             }

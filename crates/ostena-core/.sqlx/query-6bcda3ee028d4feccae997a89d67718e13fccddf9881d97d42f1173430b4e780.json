@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE federation_session f SET logout_at = $1\n             FROM access_session s, access_grant g, federation_client c\n             WHERE s.id = f.session_id AND g.jti = s.jti AND c.id = f.client_id\n               AND g.channel <> 'federation' AND c.logout_url IS NOT NULL\n               AND s.closed_at > $2 AND f.logout_at IS NULL AND f.logout_attempts = 0",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6bcda3ee028d4feccae997a89d67718e13fccddf9881d97d42f1173430b4e780"
+}

@@ -25,6 +25,7 @@ use crate::journal::{Journal, Kind, WebEvent, now_ms};
 use crate::site::{Mapping, SessionSpec};
 use crate::upstream::{BoxError, PooledBody, Upstream, UpstreamBody};
 
+mod assertion;
 mod login;
 
 /// The body of the responses given to the browser.
@@ -46,6 +47,7 @@ pub struct WebSession<P> {
     jar: Jar,
     journal: Arc<dyn Journal>,
     auth: crate::auth::AppAuth,
+    identity: Option<crate::identity::Identity>,
     /// Why the login played by the bastion failed, when the session is then
     /// closed to the browser ([`login`]).
     login_refused: OnceLock<Denial>,
@@ -123,6 +125,7 @@ impl<P: Pinning> WebSession<P> {
             jar: Jar::default(),
             journal,
             auth,
+            identity: spec.identity,
             form_secret,
             login_refused: OnceLock::new(),
             login_over,
@@ -170,7 +173,7 @@ impl<P: Pinning> WebSession<P> {
                 warn_denied(&self.session_id, &trace, &origin, &denial);
                 let (kind, body) = if self.login_refused.get().is_some() {
                     ("text/html; charset=utf-8", login::explain(denial.code))
-                } else if denial.code == Code::FileTooLarge {
+                } else if matches!(denial.code, Code::FileTooLarge | Code::Assertion) {
                     // The user can act on it: they are told why.
                     (
                         "text/plain; charset=utf-8",
@@ -286,11 +289,13 @@ impl<P: Pinning> WebSession<P> {
         // What [`Self::exchange`] may send twice.
         let again =
             (is_safe(&parts.method) && !websocket && body.is_end_stream()).then(|| parts.clone());
+        let method = parts.method.clone();
+        let browser = assertion::of_the_browser(&parts.headers);
         let body = self.limited(body.map_err(Into::into).boxed_unsync(), true, trace);
         let body: UpstreamBody = Counted::new(body, trace.bytes_in.clone()).boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let (mut resp, sender) =
+        let (mut resp, mut sender) =
             self.exchange(upstream, upstream_req, again)
                 .await
                 .map_err(|denial| match self.max_file_bytes {
@@ -300,10 +305,11 @@ impl<P: Pinning> WebSession<P> {
                     _ => denial,
                 })?;
 
-        for value in resp.headers().get_all(header::SET_COOKIE) {
-            if let Ok(v) = value.to_str() {
-                self.jar.store(&host, &cookie_path, v, now);
-            }
+        self.keep_cookies(&resp, &host, &cookie_path, now);
+        let mut from = index;
+        if let Some(asked) = self.asked(&method, &resp) {
+            let signed_in = self.sign_in(asked, browser, index).await?;
+            (from, resp, sender) = (signed_in.index, signed_in.response, signed_in.sender);
         }
         let counted = self.check_response(&resp)?;
         let upgraded = websocket && resp.status() == hyper::StatusCode::SWITCHING_PROTOCOLS;
@@ -329,7 +335,7 @@ impl<P: Pinning> WebSession<P> {
             return Ok(Response::from_parts(parts, empty));
         }
 
-        let upstream = &self.upstreams[index];
+        let upstream = &self.upstreams[from];
         let ended = body.is_end_stream();
         let mut pooled = PooledBody::new(body, sender, upstream);
         if ended {
@@ -337,6 +343,15 @@ impl<P: Pinning> WebSession<P> {
         }
         let body = self.limited(pooled.boxed_unsync(), counted, trace);
         Ok(self.metered(parts, body, index, trace))
+    }
+
+    /// The cookies of `resp`, to a request of `path` on `host`, go to the jar.
+    fn keep_cookies(&self, resp: &Response<Incoming>, host: &str, path: &str, now: i64) {
+        for value in resp.headers().get_all(header::SET_COOKIE) {
+            if let Ok(v) = value.to_str() {
+                self.jar.store(host, path, v, now);
+            }
+        }
     }
 
     /// The checks before the first byte of a request body, under a limit on

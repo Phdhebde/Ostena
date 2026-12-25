@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.id::text AS \"id!\", r.name, c.redirect_uris, c.start_url, c.rsa,\n                      c.request_key\n               FROM federation_client c JOIN resource r ON r.id = c.resource_id\n               WHERE c.entity_id = $1 AND c.protocol = 'saml' AND c.removed_at IS NULL\n                 AND r.disabled_at IS NULL",
+  "query": "SELECT c.id::text AS \"id!\", r.name, c.redirect_uris, c.start_url, c.rsa,\n                      c.request_key, c.attributes, r.web_mode IS NOT NULL AS \"by_agent!\"\n               FROM federation_client c JOIN resource r ON r.id = c.resource_id\n               WHERE c.entity_id = $1 AND c.protocol = 'saml' AND c.removed_at IS NULL\n                 AND r.disabled_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -63,6 +63,23 @@
             "name": "request_key"
           }
         }
+      },
+      {
+        "ordinal": 6,
+        "name": "attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "by_agent!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -76,8 +93,10 @@
       false,
       false,
       false,
-      true
+      true,
+      false,
+      null
     ]
   },
-  "hash": "6419cd255a959d6a0521c8c4613a59acf757dfd59e6a7f8ee45f6604df99223c"
+  "hash": "af0a078d61615f8d8684b760106e667ea6f82dd6be4f192fabe9db7f83ffee7b"
 }

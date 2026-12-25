@@ -26,7 +26,7 @@ use hyper::body::Bytes;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
 use ostena_authn::{Algorithm, saml};
-use ostena_common::api::portal::Catalog;
+use ostena_common::api::portal::{Catalog, ResourceWeb, WebAuth, WebMode};
 use ostena_common::api::web::Role;
 use ostena_common::config::{CoreFederationConfig, CoreLoginConfig};
 use ostena_common::secret::{SecretBytes, SecretString};
@@ -34,7 +34,7 @@ use ostena_core::api::Attempts;
 use ostena_core::audit::{self, Recorder};
 use ostena_core::authn::PgAuthenticator;
 use ostena_core::credential::{self, TotpKey};
-use ostena_core::federation::clients::{self, NewClient, NewSamlClient};
+use ostena_core::federation::clients::{self, NewClient, NewSamlClient, Reached};
 use ostena_core::federation::saml::Certificates;
 use ostena_core::federation::{Federation, FederationKeys, Parts};
 use ostena_core::functions::{Function, Functions};
@@ -93,6 +93,7 @@ impl Agents for NoAgent {
 struct App {
     logouts: Vec<String>,
     refusals: usize,
+    port: Option<u16>,
 }
 
 async fn serve_app(app: Arc<Mutex<App>>) -> (SocketAddr, https::Client) {
@@ -207,12 +208,15 @@ async fn fixture(test: &str) -> Option<Fixture> {
         .unwrap();
     let app = Arc::new(Mutex::new(App::default()));
     let (addr, logout) = serve_app(app.clone()).await;
+    app.lock().unwrap().port = Some(addr.port());
     let (id, secret) = clients::add(
         &pool,
         &NewClient {
             resource: "wiki",
-            group: "apps",
-            start_url: "https://wiki.example/",
+            reached: Reached::Directly {
+                group: "apps",
+                start_url: "https://wiki.example/",
+            },
             redirect_uris: &[APP.to_owned()],
             logout_url: Some(&format!("https://127.0.0.1:{}/logout", addr.port())),
             key: None,
@@ -726,6 +730,18 @@ struct Forge {
 
 impl Forge {
     async fn declare(f: &Fixture) -> Self {
+        let directly = Reached::Directly {
+            group: "apps",
+            start_url: "https://forge.example/",
+        };
+        let forge = Self::trusting(f, directly).await;
+        inventory::add_account(&f.pool, "forge", "dev")
+            .await
+            .unwrap();
+        forge
+    }
+
+    async fn trusting(f: &Fixture, reached: Reached<'_>) -> Self {
         let (key, pkcs8) = SigningKey::generate().unwrap();
         let same = SigningKey::from_pkcs8(&pkcs8).unwrap();
         let signer = AssertionSigner::from_p256(same).unwrap();
@@ -742,8 +758,7 @@ impl Forge {
             &f.pool,
             &NewSamlClient {
                 resource: "forge",
-                group: "apps",
-                start_url: "https://forge.example/",
+                reached,
                 entity_id: ENTITY,
                 acs_url: ACS,
                 request_key: Some(&pem),
@@ -753,9 +768,6 @@ impl Forge {
         )
         .await
         .unwrap();
-        inventory::add_account(&f.pool, "forge", "dev")
-            .await
-            .unwrap();
         let path = "/api/v1/federation/saml/metadata";
         let reply = f.send(bare("GET", path, None)).await;
         assert_eq!(reply.status, StatusCode::OK);
@@ -795,7 +807,10 @@ impl Forge {
         let page = std::str::from_utf8(&reply.body).unwrap();
         assert!(page.contains(&format!(r#"action="{ACS}""#)));
         assert_eq!(hidden(page, "RelayState").as_deref(), Some("to=/a&b"));
-        let response = hidden(page, "SAMLResponse").unwrap();
+        self.response(&hidden(page, "SAMLResponse").unwrap())
+    }
+
+    fn response(&self, response: &str) -> Result<saml::Assertion, saml::SamlError> {
         let keys = [self.ostena.clone()];
         let rules = saml::Rules {
             idp_entity_id: IDP,
@@ -809,7 +824,7 @@ impl Forge {
             display_attribute: Some("name"),
             groups_attribute: None,
         };
-        saml::validate_response(&saml::decode_field(&response).unwrap(), &rules, now())
+        saml::validate_response(&saml::decode_field(response).unwrap(), &rules, now())
     }
 }
 
@@ -943,6 +958,285 @@ fn a_saml_request_that_does_not_fit_stays_at_ostena() {
             forge.read(&reply),
             Err(saml::SamlError::Status(_))
         ));
+        f.end().await;
+    });
+}
+
+/// An application that an agent opens, and that trusts Ostena.
+struct Carried {
+    agent: Uuid,
+    login: Uuid,
+    n: u8,
+}
+
+impl Carried {
+    /// The web applications `names`, each at `https://<name>.example`, with
+    /// the account `ops`, and an agent.
+    async fn declare(f: &Fixture, names: &[&str]) -> Self {
+        let agent = Uuid::from_bytes([0xa9; 16]);
+        f.db.execute(&format!(
+            "INSERT INTO agent (id, gateway_group)
+                 SELECT '{agent}', id FROM gateway_group WHERE name = 'apps'"
+        ))
+        .await;
+        for name in names {
+            let web = inventory::WebSettings::of(&ResourceWeb {
+                origins: vec![format!("https://{name}.example")],
+                spki_sha256: vec![],
+                mode: WebMode::Proxy,
+                tls12: false,
+                paths: vec![],
+                auth: WebAuth::None {},
+            })
+            .unwrap();
+            let target = inventory::NewTarget {
+                name,
+                host: &format!("{name}.example"),
+                port: 443,
+                group: "apps",
+                ssh_host_key: None,
+                rdp: None,
+                vnc: None,
+                web: Some(&web),
+            };
+            inventory::add_resource_by(&f.pool, inventory::Admin::Database, &target)
+                .await
+                .unwrap();
+            inventory::add_account(&f.pool, name, "ops").await.unwrap();
+        }
+        f.login().await;
+        let login: String = sqlx::query_scalar("SELECT id::text FROM login_session")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        Self {
+            agent,
+            login: Uuid::parse(&login).unwrap(),
+            n: 0,
+        }
+    }
+
+    /// A session opened by the agent on `resource`.
+    async fn open(&mut self, f: &Fixture, right: Uuid, resource: &str) -> Uuid {
+        self.n += 1;
+        let (id, n, at) = (Uuid::from_bytes([self.n; 16]), self.n, now());
+        f.db.execute(&format!(
+            "INSERT INTO access_grant (jti, login_session_id, rule_id, agent_id, gateway_group,
+                     resource_id, account, protocol, channel, max_session_secs, issued_at,
+                     expires_at)
+                 SELECT decode(repeat('{n:02x}', 16), 'hex'), '{login}', '{right}', '{agent}',
+                        r.gateway_group, r.id, 'ops', 'web', 'web', 3600, {at}, {at} + 60
+                   FROM resource r WHERE r.name = '{resource}';
+             INSERT INTO access_session (id, jti, agent_id, opened_at, deadline_at)
+                 VALUES ('{id}', decode(repeat('{n:02x}', 16), 'hex'), '{agent}', {at},
+                         {at} + 3600)",
+            login = self.login,
+            agent = self.agent,
+        ))
+        .await;
+        id
+    }
+}
+
+/// The code of a refusal.
+fn refusal<T>(result: Result<T, ostena_core::federation::flow::Refused>) -> &'static str {
+    use ostena_core::federation::flow::Refused;
+    match result {
+        Ok(_) => "",
+        Err(Refused::Federation(code, _)) => code.as_str(),
+        Err(Refused::TooOld) => "too old",
+        Err(e) => panic!("{e:?}"),
+    }
+}
+
+#[test]
+fn an_agent_carries_the_assertion_of_its_session() {
+    const CALLBACK: &str = "https://grafana.example/login";
+    block_on(async {
+        let Some(f) = fixture("federation_carried").await else {
+            return;
+        };
+        let mut by_agent = Carried::declare(&f, &["grafana", "other"]).await;
+        let uris = [CALLBACK.to_owned()];
+        let logout = format!(
+            "https://127.0.0.1:{}/logout",
+            f.app.lock().unwrap().port.unwrap()
+        );
+        let new = NewClient {
+            resource: "grafana",
+            reached: Reached::ByAgent,
+            redirect_uris: &uris,
+            logout_url: Some(&logout),
+            key: None,
+            pkce_required: false,
+            rsa: false,
+            attributes: &[],
+        };
+        // Its own addresses only, and a web application only.
+        let abroad = ["https://wiki.example/login".to_owned()];
+        for bad in [
+            NewClient {
+                redirect_uris: &abroad,
+                ..new
+            },
+            NewClient {
+                resource: "wiki",
+                ..new
+            },
+        ] {
+            assert!(clients::add(&f.pool, &bad).await.is_err(), "{bad:?}");
+        }
+        // Nor one where the agent plays an account already.
+        let plays =
+            |auth| format!("UPDATE resource SET web_auth = '{auth}' WHERE name = 'grafana'");
+        f.db.execute(&plays("basic")).await;
+        let twice = clients::add(&f.pool, &new).await.err().unwrap();
+        assert!(twice.to_string().contains("--web-auth none"), "{twice}");
+        f.db.execute(&plays("none")).await;
+        let (client, secret) = clients::add(&f.pool, &new).await.unwrap();
+        // SECRET-EXPOSURE: the test plays the application.
+        #[expect(clippy::disallowed_methods)]
+        let secret = secret.unwrap().expose_secret().to_owned();
+        assert!(clients::add(&f.pool, &new).await.is_err(), "twice");
+        assert!(
+            clients::list(&f.pool)
+                .await
+                .unwrap()
+                .iter()
+                .any(|c| c.resource == "grafana" && c.by_agent)
+        );
+        let right = f.right_on("grafana", "ops", everything()).await;
+        let session = by_agent.open(&f, right, "grafana").await;
+        let elsewhere = by_agent.open(&f, right, "other").await;
+        let query = |more: &str| {
+            format!(
+                "client_id={client}&redirect_uri=https%3A%2F%2Fgrafana.example%2Flogin\
+                 &response_type=code&scope=openid&state=s1&nonce=n1{more}"
+            )
+        };
+
+        // Brought by the browser of the person: refused.
+        let path = format!("/api/v1/federation/oidc/authorize?{}", query(""));
+        let reply = f.send(bare("GET", &path, None)).await;
+        assert_eq!(reply.headers["location"], "/#federation_error=FED-E009");
+
+        let agent = by_agent.agent;
+        let carry = async |agent: Uuid, session: Uuid, query: String| {
+            f.federation.carry(agent, session, false, &query).await
+        };
+        // Another agent, another application, one that trusts nobody, a
+        // recent authentication wanted.
+        let stranger = Uuid::from_bytes([1; 16]);
+        assert_eq!(
+            refusal(carry(stranger, session, query("")).await),
+            "FED-E001"
+        );
+        assert_eq!(
+            refusal(carry(agent, elsewhere, query("")).await),
+            "FED-E001"
+        );
+        let wiki = query("").replace(&client.to_string(), &f.client_id);
+        let wiki = wiki.replace("grafana.example%2Flogin", "wiki.example%2Fcallback");
+        let wiki = wiki
+            + &format!(
+                "&code_challenge={}&code_challenge_method=S256",
+                "A".repeat(43)
+            );
+        assert_eq!(refusal(carry(agent, session, wiki).await), "FED-E001");
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 100")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let old = carry(agent, session, query("&max_age=10")).await;
+        assert_eq!(refusal(old), "too old");
+        assert_eq!(f.events("federation.asserted").await, 0);
+
+        let carried = carry(agent, session, query("&max_age=1000")).await.unwrap();
+        assert_eq!(carried.form, None);
+        assert!(carried.url.starts_with(CALLBACK), "{}", carried.url);
+        assert_eq!(param(&carried.url, "state").as_deref(), Some("s1"));
+        assert_eq!(f.events("federation.asserted").await, 1);
+        let exchange = async |url: &str| {
+            let body = ostena_authn::form::body(&[
+                ("grant_type", "authorization_code"),
+                ("code", &param(url, "code").unwrap()),
+                ("redirect_uri", CALLBACK),
+                ("client_id", &client.to_string()),
+                ("client_secret", &secret),
+            ]);
+            let from = "127.0.0.1:9".parse().unwrap();
+            let tokens = f.federation.token(&body, None, from).await;
+            tokens.map(|t| claims(t.body()["id_token"].as_str().unwrap()))
+        };
+        let first = exchange(&carried.url).await.unwrap();
+        assert_eq!(first["sub"], "ops");
+        // Asked again: the same session for the application.
+        let again = carry(agent, session, query("")).await.unwrap();
+        assert_eq!(exchange(&again.url).await.unwrap()["sid"], first["sid"]);
+
+        // The sweep leaves it to its agent; once over, the application is
+        // told, and nothing is given any more.
+        let late = carry(agent, session, query("")).await.unwrap();
+        f.db.execute(&format!(
+            "UPDATE access_session SET cut_at = opened_at WHERE id = '{session}'"
+        ))
+        .await;
+        f.federation.sweep(now()).await.unwrap();
+        assert_eq!(f.ends().await, ["open", "open"]);
+        assert_eq!(f.app.lock().unwrap().logouts.len(), 0);
+        f.db.execute(&format!(
+            "UPDATE access_session SET closed_at = opened_at, close_reason = 'cut'
+             WHERE id = '{session}'"
+        ))
+        .await;
+        for _ in 0..2 {
+            f.federation.sweep(now()).await.unwrap();
+        }
+        let logouts = std::mem::take(&mut f.app.lock().unwrap().logouts);
+        assert_eq!(logouts.len(), 1);
+        let token = logouts[0].strip_prefix("logout_token=").unwrap();
+        assert_eq!(claims(token)["sid"], first["sid"]);
+        assert!(exchange(&late.url).await.is_err());
+        assert_eq!(refusal(carry(agent, session, query("")).await), "FED-E001");
+        f.end().await;
+    });
+}
+
+#[test]
+fn an_agent_carries_a_saml_assertion() {
+    block_on(async {
+        let Some(f) = fixture("federation_carried_saml").await else {
+            return;
+        };
+        let mut by_agent = Carried::declare(&f, &["forge"]).await;
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 100")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let forge = Forge::trusting(&f, Reached::ByAgent).await;
+        let right = f.right_on("forge", "ops", everything()).await;
+        let session = by_agent.open(&f, right, "forge").await;
+        let asked = |id: &str, force: bool| {
+            let request = forge.request(id, force);
+            request.split_once('?').unwrap().1.to_owned()
+        };
+        let direct = Forge::ask(&f, &forge.request("_r0", false)).await;
+        assert_eq!(direct, "/#federation_error=FED-E009");
+        let carry = async |query: String| {
+            f.federation
+                .carry(by_agent.agent, session, false, &query)
+                .await
+        };
+        assert_eq!(refusal(carry(asked("_r1", true)).await), "too old");
+        let carried = carry(asked("_r2", false)).await.unwrap();
+        assert_eq!(carried.url, ACS);
+        let form = ostena_authn::form::parse(carried.form.as_deref().unwrap(), 65_536).unwrap();
+        let field = |name: &str| ostena_authn::form::get(&form, name).unwrap();
+        assert_eq!(field("RelayState"), "to=/a&b");
+        let assertion = forge.response(field("SAMLResponse")).unwrap();
+        assert_eq!(assertion.name_id, "ops");
+        assert_eq!(assertion.in_response_to.as_deref(), Some("_r2"));
+        assert_eq!(f.events("federation.asserted").await, 1);
         f.end().await;
     });
 }

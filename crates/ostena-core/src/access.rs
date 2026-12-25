@@ -313,6 +313,9 @@ pub struct Allowed {
     /// Nothing typed reaches the target without a supervisor (ADR-0045,
     /// section 7); never for an emergency access.
     pub supervised: bool,
+    /// Where on the portal a web application opened by an agent asks who is
+    /// there, when it trusts Ostena (ADR-0047).
+    pub assertion: Option<&'static str>,
 }
 
 impl Allowed {
@@ -484,9 +487,8 @@ async fn allowed(
                   rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                   web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
                   vnc_legacy, vnc_credentials,
-                  EXISTS (SELECT 1 FROM federation_client f
-                          WHERE f.resource_id = resource.id AND f.removed_at IS NULL)
-                      AS "federated!"
+                  (SELECT f.protocol FROM federation_client f
+                   WHERE f.resource_id = resource.id AND f.removed_at IS NULL) AS federated
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
         resource,
     )
@@ -527,7 +529,11 @@ async fn allowed(
         r.web_paths,
         (&r.web_auth, &r.web_auth_params),
     );
-    let federated = r.federated && web.is_none() && protocol == AccessProtocol::Web;
+    let federated = r.federated.is_some() && web.is_none() && protocol == AccessProtocol::Web;
+    let assertion = r
+        .federated
+        .filter(|_| web.is_some())
+        .map(|by| crate::federation::carried::path(&by));
     let (port, target) = if federated {
         (r.port, Target::Federated)
     } else {
@@ -700,6 +706,7 @@ async fn allowed(
         custody,
         emergency: right.emergency,
         supervised,
+        assertion,
     })
 }
 
@@ -1726,6 +1733,25 @@ async fn issue_web<P: Into<Picked>>(
     })
 }
 
+/// What the core shows of itself to a web application (ADR-0030).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Public<'a> {
+    /// The public side of the applications of the proxy.
+    pub apps: Option<&'a AppsSite>,
+    /// The origin of the portal, where the applications that trust Ostena
+    /// ask who is there, for an agent that carries the answer (ADR-0047).
+    pub assertions: Option<&'a str>,
+}
+
+impl<'a> From<Option<&'a AppsSite>> for Public<'a> {
+    fn from(apps: Option<&'a AppsSite>) -> Self {
+        Self {
+            apps,
+            assertions: None,
+        }
+    }
+}
+
 /// A grant of the portal presented by its browser session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Presented {
@@ -2190,9 +2216,10 @@ pub async fn open_session(
     hybrid: bool,
     request_id: u64,
     grant: &str,
-    apps: Option<&AppsSite>,
+    public: impl Into<Public<'_>>,
     now: u64,
 ) -> Result<Opened, Refusal> {
+    let Public { apps, assertions } = public.into();
     let checked = verify(authority, group, grant, now)?;
     let jti = checked.jti.to_bytes();
     let mut tx = pool.begin().await?;
@@ -2333,7 +2360,7 @@ pub async fn open_session(
         max_session_secs,
         row.account,
         opening,
-        web,
+        (web, assertions),
     );
     if let CoreMessage::SessionParams {
         vault: true,
@@ -2397,7 +2424,7 @@ fn session_params(
     max_session_secs: u32,
     account: String,
     opening: Opening,
-    web: Option<(String, AppsSite)>,
+    (web, assertions): (Option<(String, AppsSite)>, Option<&str>),
 ) -> CoreMessage {
     match allowed.target {
         // Never here: refused by `by_an_agent`.
@@ -2449,6 +2476,10 @@ fn session_params(
                         paths: w.paths,
                         auth: w.auth,
                         isolated: w.mode == WebMode::Isolated,
+                        assertion_url: allowed
+                            .assertion
+                            .zip(assertions)
+                            .map(|(path, portal)| format!("{portal}{path}")),
                     }
                     .to_value(),
                 ),

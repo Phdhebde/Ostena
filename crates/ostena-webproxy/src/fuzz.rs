@@ -37,12 +37,22 @@ pub fn connect(data: &[u8]) {
     }
 }
 
+/// Never asked: the answers are made here.
+struct NoProvider;
+
+impl crate::identity::Provider for NoProvider {
+    fn ask(&self, _: bool, _: String) -> crate::identity::Asking<'_> {
+        Box::pin(std::future::ready(Err(String::new())))
+    }
+}
+
 /// The messages of an isolated browser, that a hostile page may control:
 /// a first byte for the rights, then one message by line.
 ///
 /// Properties: a request that goes on is for an allowed origin and a method
 /// the session has; the size read in an image is never zero.
 pub fn browser(data: &[u8]) {
+    use crate::error::{Code, Denial};
     use crate::isolated::{cdp, control, files, keys};
     static ORIGINS: OnceLock<Vec<AppOrigin>> = OnceLock::new();
     let origins = ORIGINS.get_or_init(|| {
@@ -61,6 +71,10 @@ pub fn browser(data: &[u8]) {
         paths: Vec::new(),
         upload: rights & 2 != 0,
         download: rights & 4 != 0,
+        identity: Some(crate::identity::Identity {
+            url: "https://bastion.example/sso".into(),
+            provider: std::sync::Arc::new(NoProvider),
+        }),
     };
     let journal = std::sync::Arc::new(crate::journal::MemoryJournal::default());
     let mut control = control::Control::new(rules, journal);
@@ -87,6 +101,13 @@ pub fn browser(data: &[u8]) {
         let command = match control.decide(&params) {
             control::Outcome::Go((command, _)) | control::Outcome::Denied((command, _), _) => {
                 command
+            }
+            control::Outcome::Assert(asked) => {
+                let refused = Denial::new(Code::Assertion, asked.parameters.as_str());
+                let (command, _) = control.answer(&asked, Err(refused));
+                assert_eq!(command, "Fetch.fulfillRequest");
+                let _ = crate::identity::posting_page("https://app/", &asked.parameters);
+                continue;
             }
             control::Outcome::File(taken) => {
                 assert!(rights & 4 != 0);

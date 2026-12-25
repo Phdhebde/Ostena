@@ -11,6 +11,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Instant;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use hyper::Method;
 use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use serde_json::{Value, json};
@@ -18,6 +20,7 @@ use serde_json::{Value, json};
 use super::files;
 use crate::error::{Code, Denial};
 use crate::headers::is_safe;
+use crate::identity::{Assertion, Identity, posting_page};
 use crate::journal::{Journal, Kind, WebEvent, now_ms};
 use crate::rights::{is_download, is_upload, path_allowed};
 use crate::url::{AppOrigin, UrlRef, classify};
@@ -43,6 +46,8 @@ pub struct Rules {
     pub upload: bool,
     /// A response may be a file.
     pub download: bool,
+    /// The application trusts Ostena as its identity provider.
+    pub identity: Option<Identity>,
 }
 
 /// Follows the requests of a session.
@@ -51,6 +56,9 @@ pub struct Control {
     journal: Arc<dyn Journal>,
     /// When the requests in progress left.
     left: HashMap<String, Instant>,
+    /// The address that takes the assertion just given: asked once, whatever
+    /// the paths and the methods of the session.
+    returning: Option<String>,
 }
 
 impl std::fmt::Debug for Control {
@@ -87,6 +95,18 @@ pub enum Outcome {
     Denied(Decision, String),
     /// Take the file, then stop the request.
     File(Taken),
+    /// Have Ostena answer the application, then [`Control::answer`].
+    Assert(Asked),
+}
+
+/// A request of the application to Ostena, stopped in the browser.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Asked {
+    request: Value,
+    /// By `POST`.
+    pub post: bool,
+    /// Its query, or its form.
+    pub parameters: String,
 }
 
 fn text<'a>(value: &'a Value, name: &str) -> &'a str {
@@ -127,6 +147,7 @@ impl Control {
             rules,
             journal,
             left: HashMap::new(),
+            returning: None,
         }
     }
 
@@ -210,9 +231,17 @@ impl Control {
         };
         let key = params["networkId"].as_str().unwrap_or_default();
         if status.is_none() && error.is_none() {
-            let refused = self.refuse_request(origin.is_some(), method, &event.path, request);
-            if let Err(denial) = refused {
-                return Outcome::Go(self.refuse(event, &denial, &id));
+            if let Some(asked) = self.asked(method, url, params) {
+                return Outcome::Assert(asked);
+            }
+            let own = self
+                .returning
+                .take_if(|returning| Some(returning.as_str()) == url.split('#').next());
+            if own.is_none() || origin.is_none() {
+                let refused = self.refuse_request(origin.is_some(), method, &event.path, request);
+                if let Err(denial) = refused {
+                    return Outcome::Go(self.refuse(event, &denial, &id));
+                }
             }
             if !key.is_empty() && self.left.len() < MAX_FOLLOWED {
                 self.left.insert(key.to_owned(), Instant::now());
@@ -223,6 +252,107 @@ impl Control {
             u64::try_from(left.elapsed().as_millis()).unwrap_or(u64::MAX)
         });
         self.answered(event, params)
+    }
+
+    fn asked(&self, method: &str, url: &str, params: &Value) -> Option<Asked> {
+        let query = self.rules.identity.as_ref()?.query(url)?;
+        let post = method == "POST";
+        Some(Asked {
+            request: params["requestId"].clone(),
+            post,
+            parameters: if post {
+                text(&params["request"], "postData").to_owned()
+            } else {
+                query.to_owned()
+            },
+        })
+    }
+
+    /// Who answers the applications.
+    pub fn identity(&self) -> Option<Identity> {
+        self.rules.identity.clone()
+    }
+
+    /// Gives the browser the answer of Ostena to `asked`.
+    pub fn answer(&mut self, asked: &Asked, given: Result<Assertion, Denial>) -> Decision {
+        let taken = given.and_then(|assertion| {
+            let known = matches!(
+                classify(&assertion.url),
+                Ok(UrlRef::Https { host, port, .. })
+                    if self.rules.origins.iter().any(|o| o.matches(&host, port))
+            );
+            if known {
+                Ok(assertion)
+            } else {
+                Err(Denial::new(
+                    Code::Assertion,
+                    "adresse de retour hors des origines de l'application",
+                ))
+            }
+        });
+        let url = self.rules.identity.as_ref().map_or("", |i| i.url.as_str());
+        let host = url.split('/').nth(2).unwrap_or_default();
+        let (status, kind, location, page) = match &taken {
+            Ok(Assertion { url, form: None }) => (302, "text/plain", Some(url), String::new()),
+            Ok(Assertion {
+                url,
+                form: Some(form),
+            }) => (200, "text/html", None, posting_page(url, form)),
+            Err(denial) => (
+                denial.code.status().as_u16(),
+                "text/plain",
+                None,
+                format!("{} {}\n", denial.code, denial.reason),
+            ),
+        };
+        let denial = taken.as_ref().err();
+        if let Some(denial) = denial {
+            tracing::warn!(
+                event = "web.assertion_refused",
+                session = %self.rules.session,
+                code = denial.code.as_str(),
+                "{}", denial.reason
+            );
+        }
+        self.journal.record(&WebEvent {
+            ts_ms: now_ms(),
+            session: self.rules.session.clone(),
+            kind: if denial.is_some() {
+                Kind::Denied
+            } else {
+                Kind::Login
+            },
+            origin: format!("https://{host}"),
+            method: if asked.post { "POST" } else { "GET" }.into(),
+            path: url.split(host).nth(1).unwrap_or_default().to_owned(),
+            status,
+            bytes_in: 0,
+            bytes_out: 0,
+            duration_ms: 0,
+            code: denial.map(|d| d.code.as_str()),
+            scope_code: None,
+            sha256: None,
+        });
+        let mut headers = vec![
+            json!({ "name": "Content-Type", "value": format!("{kind}; charset=utf-8") }),
+            json!({ "name": "Cache-Control", "value": "no-store" }),
+            json!({ "name": "Referrer-Policy", "value": "origin" }),
+        ];
+        if let Some(location) = location {
+            headers.push(json!({ "name": "Location", "value": location }));
+        }
+        self.returning = taken
+            .ok()
+            .and_then(|a| a.url.split('#').next().map(ToOwned::to_owned));
+        (
+            "Fetch.fulfillRequest",
+            json!({
+                "requestId": asked.request,
+                "responseCode": status,
+                "responseHeaders": headers,
+                "body": STANDARD.encode(page),
+            }),
+        )
     }
 
     /// Decides on the response to a request.
@@ -332,6 +462,7 @@ mod tests {
             paths: paths.iter().map(|p| (*p).to_owned()).collect(),
             upload: false,
             download: false,
+            identity: None,
         };
         (Control::new(rules, journal.clone()), journal)
     }
@@ -355,7 +486,7 @@ mod tests {
     fn told(control: &mut Control, params: &Value) -> Decision {
         match control.decide(params) {
             Outcome::Go(decision) | Outcome::Denied(decision, _) => decision,
-            Outcome::File(taken) => panic!("{taken:?}"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -508,5 +639,72 @@ mod tests {
         assert_eq!(params["responseHeaders"][1]["value"], READ_ONLY_POLICY);
         let inside = asked("GET", "data:text/plain,x");
         assert_eq!(told(&mut control, &inside).0, "Fetch.continueRequest");
+    }
+    #[test]
+    fn ostena_answers_the_application_once() {
+        struct Nobody;
+        impl crate::identity::Provider for Nobody {
+            fn ask(&self, _: bool, _: String) -> crate::identity::Asking<'_> {
+                Box::pin(std::future::ready(Err(String::new())))
+            }
+        }
+        let (mut control, journal) = control(true, &["/ui"]);
+        let ask =
+            |method: &str, more: &str| asked(method, &format!("https://bastion.example/sso{more}"));
+        // An application that does not trust Ostena.
+        let refused = told(&mut control, &ask("GET", "?a=b"));
+        assert_eq!(refused.0, "Fetch.failRequest");
+        control.rules.identity = Some(Identity {
+            url: "https://bastion.example/sso".into(),
+            provider: Arc::new(Nobody),
+        });
+        let mut asking = |params: &Value| match control.decide(params) {
+            Outcome::Assert(asked) => asked,
+            other => panic!("{other:?}"),
+        };
+        let mut posted = ask("POST", "");
+        posted["request"]["postData"] = "SAMLRequest=x".into();
+        let by_post = asking(&posted);
+        assert!(by_post.post && by_post.parameters == "SAMLRequest=x");
+        let by_get = asking(&ask("GET", "?a=b#c"));
+        assert!(!by_get.post && by_get.parameters == "a=b");
+
+        let given = |url: &str, form: Option<&str>| {
+            Ok(Assertion {
+                url: url.into(),
+                form: form.map(Into::into),
+            })
+        };
+        let elsewhere = given("https://other.example/cb", None);
+        let (method, params) = control.answer(&by_get, elsewhere);
+        assert_eq!(method, "Fetch.fulfillRequest");
+        assert_eq!(params["responseCode"], 502);
+        let (_, params) = control.answer(&by_get, given("https://app.lan.example/cb?code=1", None));
+        assert_eq!(params["responseCode"], 302);
+        assert_eq!(
+            params["responseHeaders"][3]["value"],
+            "https://app.lan.example/cb?code=1"
+        );
+        // Out of the paths of the session, once.
+        let back = asked("GET", "https://app.lan.example/cb?code=1");
+        assert_eq!(told(&mut control, &back).0, "Fetch.continueRequest");
+        assert_eq!(told(&mut control, &back).0, "Fetch.failRequest");
+        // Read-only: this form only.
+        let form = given("https://app.lan.example/acs", Some("SAMLResponse=y"));
+        let (_, params) = control.answer(&by_post, form);
+        assert_eq!(params["responseCode"], 200);
+        let page = STANDARD.decode(params["body"].as_str().unwrap()).unwrap();
+        assert!(String::from_utf8(page).unwrap().contains("SAMLResponse"));
+        let other = asked("POST", "https://app.lan.example/other");
+        assert_eq!(told(&mut control, &other).0, "Fetch.failRequest");
+        let back = asked("POST", "https://app.lan.example/acs");
+        assert_eq!(told(&mut control, &back).0, "Fetch.continueRequest");
+        let lines = lines(&journal);
+        let logins: Vec<_> = lines.iter().filter(|l| l["kind"] == "login").collect();
+        assert_eq!(logins.len(), 2);
+        assert_eq!(logins[0]["path"], "/sso");
+        assert_eq!(logins[0]["origin"], "https://bastion.example");
+        assert!(lines.iter().any(|l| l["code"] == "WPX-E020"));
+        assert!(!journal.lines().concat().contains("code=1"));
     }
 }
