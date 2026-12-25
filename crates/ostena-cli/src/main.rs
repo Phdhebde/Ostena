@@ -33,6 +33,8 @@ mod directory_tls;
 mod enroll;
 #[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
 mod entra;
+#[cfg(target_os = "linux")]
+mod federation;
 mod keyset_state;
 #[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
 mod laps;
@@ -369,6 +371,12 @@ enum CoreCommand {
     Scim {
         #[command(subcommand)]
         command: scim::ScimCommand,
+    },
+    /// The web applications that trust Ostena as their identity provider
+    /// (`[core.federation]`): declare, list, new secret, remove.
+    Federation {
+        #[command(subcommand)]
+        command: federation::FederationCommand,
     },
     /// The audit chain: export, last head, online verification, break
     /// acknowledgement.
@@ -2583,6 +2591,7 @@ fn run_core(command: CoreCommand) -> ExitCode {
             command: CoreDbCommand::Init { config, superuser },
         } => core::db_init(&config, &superuser),
         CoreCommand::Scim { command } => scim::run(command),
+        CoreCommand::Federation { command } => federation::run(&command),
         CoreCommand::Review { command } => review::run(command),
         CoreCommand::SuspendedRight { command } => review::run_suspended(command),
         CoreCommand::Agent { command } => match command {
@@ -2975,6 +2984,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         | CoreCommand::Vault { .. }
         | CoreCommand::Agent { .. }
         | CoreCommand::Scim { .. }
+        | CoreCommand::Federation { .. }
         | CoreCommand::Review { .. }
         | CoreCommand::SuspendedRight { .. }
         | CoreCommand::Audit { .. }
