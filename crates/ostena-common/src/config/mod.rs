@@ -15,6 +15,7 @@
 pub mod agent;
 pub mod core;
 pub mod emergency;
+pub mod federation;
 pub mod identity;
 pub mod metrics;
 pub mod notice;
@@ -46,6 +47,7 @@ pub use agent::{
     SessionBounds, SshPaths, TunnelTransport, UpstreamTargetBy,
 };
 pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
+pub use federation::CoreFederationConfig;
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
     GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer,

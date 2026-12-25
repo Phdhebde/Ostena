@@ -119,6 +119,10 @@ pub struct CoreConfig {
     /// Inbound SCIM 2.0 (ADR-0040, section 9): absent, nothing listens.
     #[serde(default)]
     pub scim: Option<super::scim::CoreScimConfig>,
+    /// Ostena as the identity provider of web applications (ADR-0047):
+    /// absent, it is not one.
+    #[serde(default)]
+    pub federation: Option<super::federation::CoreFederationConfig>,
     /// The review of the rights (ADR-0040, section 10).
     #[serde(default)]
     pub rights_review: super::rights_review::CoreRightsReviewConfig,
@@ -970,6 +974,15 @@ impl CoreConfig {
             .and_then(|i| i.saml_signing_key.as_ref())
         {
             keys.push(("core.identity.saml_signing_key", key));
+        }
+        if let Some(federation) = &self.federation {
+            keys.push(("core.federation.signing_key", &federation.signing_key));
+            if let Some(key) = &federation.rsa_key {
+                keys.push(("core.federation.rsa_key", key));
+            }
+            for key in &federation.published_keys {
+                keys.push(("core.federation.published_keys", key));
+            }
         }
         if let Some(webhook) = &self.approval.ticket_webhook {
             if let Some(key) = &webhook.hmac_key {
