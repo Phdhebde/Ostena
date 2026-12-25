@@ -36,6 +36,7 @@
 - **Révisé** : 2026-12-25 — `CFG-V022` couvre `[[agent.rdp.gateways]]` : `server` autre que nom:port, `account` hors d'un domaine de `[[agent.rdp.kerberos]]`, `networks` vide, de plus de 64 entrées ou invalide, plus de 16 passerelles ; `CFG-P021` s'applique aussi à leur `tls_min_version` (ADR-0049, section 2)
 - **Révisé** : 2026-12-24 — bornes de `[core.rights_review]` sous `CFG-V012` (ADR-0040, section 10)
 - **Révisé** : 2026-12-24 — `core.audit.siem_names` ; avec `siem_pseudonym_key`, refusé sous `CFG-V012` (ADR-0036)
+- **Révisé** : 2026-12-25 — `CFG-V031` et `CFG-P041`, sections `[webiso]` et `[agent.web.isolated]` du navigateur isolé (ADR-0013)
 
 ## Contexte
 
@@ -135,6 +136,8 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P039` | production | `pair.private_key` ou `witness.private_key` lue dans un fichier : un credential systemd chiffré est exigé (ADR-0041) |
 | `CFG-P040` | production | `[core.approval.emergency]` sans collecteur syslog TLS dans `[[audit.outputs]]` (personne ne serait alerté), ou sans `[core.ssh]` (ni enregistrement, ni empreinte des motifs) (ADR-0039) |
 | `CFG-V030` | cohérence | section `[core.scim]` (ADR-0040) : `listen` déjà pris par un autre écouteur du core, `url` qui n'est pas une origine `https://`, aucune source OIDC ni SAML, `requests_per_minute` hors de 60 à 6 000, `max_users` hors de 1 à 100 000, `departures_percent` hors de 1 à 50, `departures_floor` hors de 1 à 100 |
+| `CFG-V031` | cohérence | section `[webiso]` (ADR-0013) : sous Windows, à côté d'un autre rôle, `agent_account` vide, `max_browser_age_days` hors de 1 à 365, `max_sessions` hors de 1 à 64, `memory_max_mib` hors de 512 à 16 384, `cpu_max_percent` hors de 10 à 1 600 ; section `[agent.web.isolated]` : sous Windows, ou `service_dir` et `egress_dir` identiques |
+| `CFG-P041` | production | `webiso.allow_jit = true` : JavaScript compilé à la volée dans le navigateur isolé (ADR-0013) |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
 | `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |

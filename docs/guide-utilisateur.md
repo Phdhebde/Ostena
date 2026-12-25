@@ -79,6 +79,8 @@ Le copier-coller suit les habitudes du navigateur. Les transferts de fichiers, r
 
 Dans les deux cas, l'écran est enregistré, ni le clavier ni la souris.
 
+Certaines applications web s'ouvrent aussi dans cette page, dans un **navigateur isolé** : vous les utilisez comme un bureau distant. Leurs requêtes sont journalisées, pas l'écran. Copier, coller et télécharger n'y sont pas possibles.
+
 **Disposition du clavier (RDP)** : le portail annonce au serveur la disposition de votre clavier, pour que chaque touche donne son caractère. Il la reconnaît par le navigateur (Chrome, Edge) ou, à défaut, par sa langue. Si les caractères affichés ne sont pas ceux de vos touches, choisissez la vôtre dans votre compte, **Clavier des bureaux Windows**, puis ouvrez le bureau à nouveau. **Celle du serveur** n'annonce rien. Le choix reste dans ce navigateur.
 
 ### 2.6 Application web

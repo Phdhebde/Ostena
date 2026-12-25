@@ -65,9 +65,9 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 11 | `search` | L14 | Index des commandes SSH, titres de fenêtres et requêtes web ; droits, purge et effacement suivis ; page de recherche et rejeu à l'instant trouvé. Titres de fenêtres avec la ligne 14. | 0046 | 7 | fusionnée (#231) |
 | 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | à faire |
 | 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | à faire |
-| 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | à faire |
+| 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | en relecture |
 | 13b | `isolated-browser-files` | L17 | Presse-papiers, téléchargements, impression, enregistrement vidéo ; preuve que rien ne subsiste. | 0013 | 13a | à faire |
-| 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | en relecture |
+| 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | fusionnée (#235) |
 | 15a | `laps` | L13 | Lecture d'un mot de passe Windows LAPS dans l'annuaire, à la place du secret local. | 0049 | — | fusionnée (#233) |
 | 15b | `upstream-gateway` | L13 | Client RD Gateway vers une passerelle existante du client. | 0049 | — | fusionnée (#234) |
 | 15c | `rds-aad-auth` | L13 | Authentification RDS AAD vers un poste Entra ID. | 0049 | 15a | à faire |

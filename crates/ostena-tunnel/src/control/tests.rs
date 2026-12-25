@@ -297,7 +297,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 7);
+    assert_eq!(MESSAGES_VERSION, 8);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -943,6 +943,7 @@ fn web_session_params_are_an_object_for_web_only() {
             name: "X-Api-Key".into(),
             prefix: String::new(),
         },
+        isolated: false,
     }
     .to_value();
     assert!(!object.as_object().unwrap().contains_key("paths"));

@@ -558,7 +558,8 @@ async fn accounts_named(
                   r.ssh_host_p256_public IS NOT NULL AS "ssh!",
                   r.rdp_port IS NOT NULL AS "rdp!",
                   r.vnc_port IS NOT NULL AS "vnc!",
-                  r.web_mode = 'proxy' AS web
+                  CASE WHEN r.web_mode IS NOT NULL
+                       THEN r.web_mode = 'proxy' OR r.web_auth = 'none' END AS web
            FROM target_account a JOIN resource r ON r.id = a.resource_id
            WHERE a.id = ANY($1::text[]::uuid[])
            ORDER BY r.name, a.name"#,

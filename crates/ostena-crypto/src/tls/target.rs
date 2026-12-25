@@ -391,6 +391,22 @@ pub fn anchors_from_pem(pem: &[u8]) -> Result<Vec<TrustAnchor>, TlsError> {
     Ok(anchors)
 }
 
+/// The certificates of a PEM bundle, in DER: for the browser of the isolated
+/// web applications, which checks them itself.
+///
+/// # Errors
+///
+/// [`TlsError::Pem`] if the bundle holds no readable certificate.
+pub fn authorities_from_pem(pem: &[u8]) -> Result<Vec<Vec<u8>>, TlsError> {
+    use rustls::pki_types::pem::PemObject;
+    // The same ones, so that both modes trust the same bundle.
+    anchors_from_pem(pem)?;
+    CertificateDer::pem_slice_iter(pem)
+        .map(|c| c.map(|der| der.as_ref().to_vec()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|_| TlsError::Pem("lot d'autorités PEM illisible"))
+}
+
 /// The content of `subjectPublicKeyInfo.subjectPublicKey` (after the
 /// unused-bits octet, which must be zero), with a strict DER walk.
 pub fn subject_public_key(der: &[u8]) -> Option<&[u8]> {

@@ -15,6 +15,23 @@ import ssl
 import sys
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+# An application without account, in the isolated browser (ADR-0013): what
+# is typed and clicked comes back as requests, that the test reads here.
+OPEN = """<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Application isolée</title></head>
+<body style="margin:0;background:#fff">
+<input id="field" autofocus style="position:absolute;left:0;top:0;width:200px;height:60px">
+<button id="button" style="position:absolute;left:0;top:100px;width:200px;height:100px;background:#00f">Valider</button>
+<script>
+const field = document.getElementById("field");
+field.oninput = () => fetch("/open/typed/" + field.value);
+document.getElementById("button").onclick = () => fetch("/open/clicked");
+</script>
+</body>
+</html>
+"""
+
 PAGE = """<!doctype html>
 <html lang="fr">
 <head><meta charset="utf-8"><title>Console E2E</title></head>
@@ -55,6 +72,9 @@ def main() -> None:
             return False
 
         def do_GET(self) -> None:  # noqa: N802 (http.server)
+            if self.path.startswith("/open/"):
+                self.send(200, OPEN if self.path == "/open/" else "ok\n")
+                return
             if not self.authorized():
                 return
             if self.path.split("?")[0] in ("/", "/ui", "/ui/"):

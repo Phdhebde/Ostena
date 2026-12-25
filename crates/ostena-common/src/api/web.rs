@@ -839,6 +839,10 @@ pub struct AccessGrant {
     /// session (ADR-0045, section 7). Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervised: bool,
+    /// Web in an isolated browser (ADR-0013): no `launch`, the page presents
+    /// the grant and receives images, as for a desktop. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
 }
 
 impl AccessGrant {
@@ -869,7 +873,11 @@ impl AccessGrant {
                 "échéance et durée non nulles",
             ));
         }
-        if (grant.protocol == AccessProtocol::Web) != grant.launch.is_some()
+        if grant.isolated && grant.protocol != AccessProtocol::Web {
+            return Err(WireError::Field("isolated", "pour le web seulement"));
+        }
+        let launched = grant.protocol == AccessProtocol::Web && !grant.isolated;
+        if launched != grant.launch.is_some()
             || grant.launch.as_deref().is_some_and(|l| {
                 !l.starts_with("https://")
                     || l.len() > 512
@@ -878,7 +886,7 @@ impl AccessGrant {
         {
             return Err(WireError::Field(
                 "launch",
-                "URL de lancement https pour le web seulement",
+                "URL de lancement https pour le web du proxy seulement",
             ));
         }
         Ok(grant)
@@ -1209,6 +1217,7 @@ mod tests {
             launch: None,
             rdp_file: None,
             supervised: false,
+            isolated: false,
         };
         let body = serde_json::to_vec(&grant).unwrap();
         assert_eq!(AccessGrant::parse(&body).unwrap(), grant);

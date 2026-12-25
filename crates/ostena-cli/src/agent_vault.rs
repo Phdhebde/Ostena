@@ -975,6 +975,7 @@ mod web_tests {
             tls12: false,
             paths: vec![],
             auth: ostena_common::api::portal::WebAuth::Basic {},
+            isolated: false,
         };
         let sheet: Vec<_> = sheet
             .iter()

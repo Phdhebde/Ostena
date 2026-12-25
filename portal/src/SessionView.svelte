@@ -1,6 +1,7 @@
 <script lang="ts">
   // A session of the portal: a terminal (ADR-0020), an RDP desktop
-  // (ADR-0019) or a VNC desktop (ADR-0029). The module of the protocol is
+  // (ADR-0019), a VNC desktop (ADR-0029) or the isolated browser of a web
+  // application (ADR-0013). The module of the protocol is
   // loaded here, on demand. The view stays in the page while the user is
   // elsewhere in the portal (`front` false): the session goes on.
   import { onDestroy, onMount, tick } from "svelte";
@@ -13,7 +14,7 @@
   import Ring from "./Ring.svelte";
   import SessionPill from "./SessionPill.svelte";
   import type { Target } from "./targets";
-  import { techOf } from "./targets";
+  import { desktopSize, techOf } from "./targets";
 
   interface Handle {
     close: () => void;
@@ -53,6 +54,12 @@
   let held = $derived(grant.supervised === true && observers === 0 && phase === "open");
   let size = $state<{ width: number; height: number } | null>(null);
   let deadline = $state(0);
+  const opened: Record<Target["protocol"], Key> = {
+    ssh: "terminal.open",
+    rdp: "desktop.open",
+    vnc: "desktop.open",
+    web: "isolated.open",
+  };
   let destroyed = false;
   let quitting = false;
 
@@ -106,10 +113,11 @@
       const { openTerminal } = await import("./terminal");
       return openTerminal(screen!, grant.grant, { ...events, screenReader: screenReader() });
     }
-    if (target.protocol === "vnc") {
+    if (target.protocol === "vnc" || target.protocol === "web") {
       const { openVnc } = await import("./vnc/desktop");
       return openVnc(canvas!, grant.grant, {
         ...events,
+        ...(target.protocol === "web" ? { fit: desktopSize } : {}),
         onSize: (width, height) => {
           size = { width, height };
         },
@@ -165,7 +173,7 @@
     {#if away}
       {t("session.away")} {t("session.awayHint")}
     {:else if phase === "open"}
-      {t(target.protocol === "ssh" ? "terminal.open" : "desktop.open")}
+      {t(opened[target.protocol])}
     {:else if ending}
       {endingMessage(ending.reason)}
     {/if}
@@ -220,7 +228,7 @@
         height={desktop?.height ?? 480}
         data-width={size?.width}
         data-height={size?.height}
-        aria-label={t("desktop.label", { label: techOf(target) })}
+        aria-label={t(target.protocol === "web" ? "isolated.label" : "desktop.label", { label: techOf(target) })}
       ></canvas>
     </div>
   {/if}

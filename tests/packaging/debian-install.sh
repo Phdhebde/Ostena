@@ -12,7 +12,7 @@
 # root fingerprint, the service active and connected to the core, no
 # listening port of the agent (dial-back only), the control socket refused
 # to a non-root user, setup run again changes nothing, reinstallation
-# (upgrade path), removal (service gone, configuration kept), purge.
+# (upgrade path), the isolated browser with the chromium of Debian, removal (service gone, configuration kept), purge.
 set -euo pipefail
 
 IMAGE=${1:?Debian image, e.g. debian:12}
@@ -155,6 +155,12 @@ for _ in $(seq 1 30); do [ "$(dx systemctl is-active $UNIT || true)" = active ] 
 [ "$(dx systemctl is-active $UNIT || true)" = active ] || fail "the service is not active after reinstallation"
 dx grep -q '^ExecStart=/usr/bin/ostena agent run' /etc/systemd/system/$UNIT || fail "unit ExecStart"
 
+echo "=== [$IMAGE] isolated browser (ADR-0013), with the chromium of Debian"
+dx sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+    chromium python3 procps >/dev/null'
+bash "$(dirname "$0")/webiso-service.sh" "$NAME" /usr/lib/chromium/chromium \
+    || fail "isolated browser"
+
 echo "=== [$IMAGE] removal: service gone, configuration and identity kept"
 dx dpkg -r ostena-agent
 dx test ! -e /etc/systemd/system/$UNIT || fail "unit left behind"
@@ -162,11 +168,13 @@ dx test -x /usr/bin/ostena || fail "binary of the package ostena removed with th
 dx test -f /etc/ostena/ostena.toml || fail "configuration removed by dpkg -r"
 dx test -f /var/lib/ostena/agent.key || fail "identity removed by dpkg -r"
 [ "$(dx systemctl is-active $UNIT || true)" != active ] || fail "the service still runs"
+[ "$(dx systemctl is-active ostena-webiso || true)" != active ] || fail "the isolated browser still runs"
 
 echo "=== [$IMAGE] purge"
 dx dpkg -P ostena-agent
 dx dpkg -P ostena
 dx test ! -e /usr/bin/ostena || fail "binary left behind"
 dx test ! -e /etc/ostena/ostena.toml || fail "configuration left after purge"
+dx test ! -e /etc/ostena/webiso.toml || fail "configuration of the isolated browser left after purge"
 dx test ! -e /var/lib/ostena || fail "state left after purge"
 echo "OK ($IMAGE)"

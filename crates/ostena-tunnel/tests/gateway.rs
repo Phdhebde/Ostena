@@ -933,7 +933,7 @@ mod held {
             protocol == Protocol::Ssh
         }
 
-        fn grace(&self, _: Protocol) -> Duration {
+        fn grace(&self, _: &Session) -> Duration {
             self.grace
         }
 

@@ -139,6 +139,7 @@
           account: item.account,
           protocol: access.protocol as AccessProtocol,
           name: nameOf(item),
+          isolated: access.isolated === true,
         },
         centreOf(event),
       );

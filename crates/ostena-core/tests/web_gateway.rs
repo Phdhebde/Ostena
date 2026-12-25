@@ -27,7 +27,8 @@ use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use ostena_common::api::portal::{
-    AccessSessionList, Catalog, Protocol as PortalProtocol, SessionChannel,
+    AccessSessionList, Catalog, Protocol as PortalProtocol, ResourceWeb, SessionChannel, WebAuth,
+    WebMode,
 };
 use ostena_common::api::web::{AccessGrant, SessionInfo};
 use ostena_common::config::scope::{AllowRuleSpec, PolicySpec};
@@ -36,7 +37,9 @@ use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_core::cache::AgentCache;
 use ostena_core::credential::{self, TotpKey};
 use ostena_core::functions::Functions;
-use ostena_core::inventory;
+use ostena_core::inventory::{
+    self, Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, WebSettings,
+};
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
@@ -171,7 +174,7 @@ fn allow_lab() -> PolicySpec {
         allow: vec![AllowRuleSpec {
             label: None,
             networks: vec!["10.20.0.0/16".into()],
-            ports: vec!["22".into()],
+            ports: vec!["22".into(), "443".into()],
         }],
         ..PolicySpec::default()
     }
@@ -233,10 +236,10 @@ struct Pinger;
 
 impl BrowserDriver for Pinger {
     fn serves(&self, protocol: Protocol) -> bool {
-        protocol == Protocol::Ssh
+        matches!(protocol, Protocol::Ssh | Protocol::Web)
     }
 
-    fn grace(&self, _: Protocol) -> Duration {
+    fn grace(&self, _: &Session) -> Duration {
         Duration::from_secs(60)
     }
 
@@ -1007,6 +1010,10 @@ impl Bench {
 
     async fn open(&self, cookie: &str) -> Page {
         let body = r#"{"resource":"srv-lab01","account":"root","protocol":"ssh"}"#;
+        self.open_as(cookie, body).await.1
+    }
+
+    async fn open_as(&self, cookie: &str, body: &str) -> (AccessGrant, Page) {
         let deadline = Instant::now() + WAIT;
         let reply = loop {
             let reply = self
@@ -1019,9 +1026,9 @@ impl Bench {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
-        let grant = AccessGrant::parse(&reply.body).unwrap().grant;
+        let grant = AccessGrant::parse(&reply.body).unwrap();
         let ticket = ticket();
-        let protocols = format!("ostena-grant.{grant}, ostena-ticket.{ticket}");
+        let protocols = format!("ostena-grant.{}, ostena-ticket.{ticket}", grant.grant);
         let Upgrade::Open(ws) = self.ws(cookie, &protocols).await else {
             panic!("WebSocket refusée");
         };
@@ -1040,7 +1047,7 @@ impl Bench {
         assert!(matches!(page.next().await, Received::Other(_)), "HelloAck");
         assert_eq!(page.next().await, Received::Ack(0), "reprise annoncée");
         page.ping(1).await;
-        page
+        (grant, page)
     }
 
     /// The answer to a resumption with `ticket`: a WebSocket that goes on,
@@ -1744,5 +1751,101 @@ fn a_supervisor_watches_a_session_whose_user_is_told() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         b.end().await;
+    });
+}
+
+/// ADR-0013: an application in the isolated browser is a session that the
+/// page of the portal shows itself, as a desktop, without the domain of the
+/// web applications; no launch address leads to it.
+#[test]
+fn an_isolated_application_is_shown_by_the_page() {
+    block_on(async {
+        let Some(bench) = Bench::start("an_isolated_application_is_shown_by_the_page").await else {
+            return;
+        };
+        let web = |mode, auth| ResourceWeb {
+            origins: vec!["https://10.20.0.7".into()],
+            spki_sha256: vec!["ab".repeat(32)],
+            mode,
+            tls12: false,
+            paths: vec![],
+            auth,
+        };
+        // No secret enters this browser.
+        let basic = web(WebMode::Isolated, WebAuth::Basic {});
+        assert!(WebSettings::of(&basic).is_err());
+        for (name, mode) in [("console", WebMode::Isolated), ("proxied", WebMode::Proxy)] {
+            let web = WebSettings::of(&web(mode, WebAuth::None {})).unwrap();
+            let target = NewTarget {
+                name,
+                host: "10.20.0.7",
+                port: 443,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: None,
+                web: Some(&web),
+                vnc: None,
+            };
+            inventory::add_resource_by(&bench.pool, Admin::Database, &target)
+                .await
+                .unwrap();
+            inventory::add_account(&bench.pool, name, "admin")
+                .await
+                .unwrap();
+            let rule = NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: name,
+                    account: "admin",
+                },
+                protocols: vec![ostena_policy::Protocol::Web],
+                effect: RuleEffect::Allow {
+                    functions: Functions::parse(&["write"]).unwrap(),
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            };
+            inventory::create_rule(&bench.pool, &rule).await.unwrap();
+        }
+        let cookie = bench.login("alice").await;
+        let body = |name: &str| {
+            format!(r#"{{"resource":"{name}","account":"admin","protocol":"web","desktop":null}}"#)
+        };
+        let (grant, mut page) = bench.open_as(&cookie, &body("console")).await;
+        assert!(grant.isolated);
+        assert_eq!(grant.launch, None);
+        page.ping(2).await;
+        assert_eq!(bench.count("gateway.opened").await, 1);
+        // It goes on after a cut, as a desktop does.
+        page.cut().await;
+        bench.go_on(&mut page).await;
+        page.ping(3).await;
+
+        // The catalogue tells the portal which one it shows.
+        let reply = bench
+            .send("GET", "/api/v1/catalog", Some(&cookie), "")
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let mut shown = Vec::new();
+        for item in Catalog::parse(&reply.body).unwrap().items {
+            let mut accesses = item.accesses.iter();
+            if let Some(web) = accesses.find(|a| a.protocol == PortalProtocol::Web) {
+                shown.push((item.resource.clone(), web.isolated));
+            }
+        }
+        shown.sort();
+        assert_eq!(
+            shown,
+            [("console".to_owned(), true), ("proxied".to_owned(), false)]
+        );
+        // The proxy still needs its domain.
+        let reply = bench
+            .send("POST", "/api/v1/access", Some(&cookie), &body("proxied"))
+            .await;
+        assert_eq!(reply.code(), "GTW-E007");
+        bench.end().await;
     });
 }

@@ -1,0 +1,65 @@
+# Unit of the ostena-agent package: the isolated browser of the web
+# applications (ADR-0013). Never enabled by the package: it needs a browser
+# and /etc/ostena/webiso.toml (docs/exploitation/navigateur-isole.md).
+#
+# It holds no secret and has no network: each session is a sandbox whose
+# only way out is a socket of the agent, which decides.
+[Unit]
+Description=Ostena isolated browser
+Documentation=https://github.com/Phdhebde/Ostena
+StartLimitIntervalSec=600
+StartLimitBurst=3
+
+[Service]
+Type=notify
+NotifyAccess=main
+ExecStart=/usr/bin/ostena webiso run --config /etc/ostena/webiso.toml
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=20
+User=ostena-web
+Group=ostena-web
+UMask=0077
+RuntimeDirectory=ostena-webiso
+RuntimeDirectoryMode=0711
+LimitCORE=0
+
+# One cgroup for each session, with its limits (cgroup v2). A session killed
+# for its memory does not stop the others.
+Delegate=cpu memory pids
+OOMPolicy=continue
+
+# The sandbox of a session is made of namespaces, by an ordinary account
+# without any capability. It mounts its own /proc, which the kernel refuses
+# if anything of the /proc of the service is hidden: hence, against the unit
+# of the agent, no ProtectKernelTunables, ProtectKernelLogs, ProtectProc nor
+# ProcSubset (an ordinary account writes nothing there); no
+# ProtectControlGroups, for the cgroups above; no ProtectHostname, since a
+# sandbox has its own name.
+RestrictNamespaces=user net mnt pid ipc uts
+SystemCallFilter=@system-service @mount seccomp capset sethostname
+SystemCallErrorNumber=EPERM
+SystemCallArchitectures=native
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+AmbientCapabilities=
+PrivateNetwork=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelModules=yes
+ProtectClock=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+# The JavaScript of the pages is never compiled on the fly.
+MemoryDenyWriteExecute=yes
+RemoveIPC=yes
+PrivateIPC=yes
+KeyringMode=private
+
+[Install]
+WantedBy=multi-user.target

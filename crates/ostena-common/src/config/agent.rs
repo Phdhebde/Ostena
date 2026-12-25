@@ -132,6 +132,36 @@ pub struct AgentWebConfig {
     /// `plain` (`CFG-P028`, refused in production).
     #[serde(default)]
     pub secret_storage: SecretStorage,
+    /// Isolated browser (ADR-0013), Debian agent only; absent: the
+    /// applications that ask for it are refused.
+    #[serde(default)]
+    pub isolated: Option<AgentIsolatedConfig>,
+}
+
+/// Default directory of the isolated browser service.
+pub const DEFAULT_WEBISO_DIR: &str = "/run/ostena-webiso";
+/// Default directory of the perimeter proxies of the isolated browsers.
+pub const DEFAULT_EGRESS_DIR: &str = "/run/ostena-egress";
+
+fn default_webiso_dir() -> PathBuf {
+    PathBuf::from(DEFAULT_WEBISO_DIR)
+}
+fn default_egress_dir() -> PathBuf {
+    PathBuf::from(DEFAULT_EGRESS_DIR)
+}
+
+/// `[agent.web.isolated]`: the service `ostena-webiso` of this machine
+/// (`[webiso]`, ADR-0013).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentIsolatedConfig {
+    /// Its directory (`webiso.socket_dir`).
+    #[serde(default = "default_webiso_dir")]
+    pub service_dir: PathBuf,
+    /// Directory of this agent alone, which the browsers may go through
+    /// (0711): the socket of the perimeter proxy of each session.
+    #[serde(default = "default_egress_dir")]
+    pub egress_dir: PathBuf,
 }
 
 /// Default bound of the native RDP connections not yet authenticated.
@@ -1127,13 +1157,16 @@ fn infrastructure_consistency(infrastructure: &[InfrastructureEndpoint], out: &m
     }
 }
 
-/// Rules of `[agent.web]` (`CFG-V008` for a relative path).
+/// Rules of `[agent.web]` (`CFG-V008` for a relative path, `CFG-V031`).
 fn web_consistency(web: &AgentWebConfig, out: &mut Vec<Violation>) {
     if let Some(bundle) = &web.ca_bundle {
         path_rule(out, "agent.web.ca_bundle", bundle);
     }
     if let Some(dir) = &web.accounts_dir {
         path_rule(out, "agent.web.accounts_dir", dir);
+    }
+    if let Some(isolated) = &web.isolated {
+        super::webiso::agent_consistency(isolated, out);
     }
 }
 

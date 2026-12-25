@@ -150,6 +150,7 @@ fn params(tls12: bool) -> WebTargetParams {
         tls12,
         paths: vec!["/ui".into()],
         auth: ostena_common::api::portal::WebAuth::default(),
+        isolated: false,
     }
 }
 

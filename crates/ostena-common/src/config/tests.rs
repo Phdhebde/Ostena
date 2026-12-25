@@ -150,7 +150,7 @@ fn codes_are_stable_and_unique() {
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
         "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039", "CFG-V030",
-        "CFG-P040",
+        "CFG-P040", "CFG-V031", "CFG-P041",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -609,6 +609,7 @@ fn config() -> impl Strategy<Value = Config> {
                 vault: None,
                 pair: None,
                 witness: None,
+                webiso: None,
             },
         )
 }
@@ -4161,4 +4162,63 @@ fn the_search_is_on_unless_it_is_cut() {
     assert!(search(""));
     assert!(search("[core.search]"));
     assert!(!search("[core.search]\nenabled = false"));
+}
+
+// ---------------------------------------------------------------- [webiso]
+
+#[test]
+#[cfg(target_os = "linux")]
+fn v031_isolated_browser_of_the_agent() {
+    let with = |text: &str| {
+        parse(&format!(
+            "{AGENT}\n[agent.web]\n[agent.web.isolated]\n{text}"
+        ))
+    };
+    let config = with("");
+    assert_eq!(agent_codes(&config), Vec::<Code>::new());
+    let isolated = config.agent.unwrap().web.unwrap().isolated.unwrap();
+    assert_eq!(isolated.service_dir, Path::new("/run/ostena-webiso"));
+    assert_eq!(isolated.egress_dir, Path::new("/run/ostena-egress"));
+    assert_eq!(
+        agent_codes(&with("egress_dir = \"run\"\n")),
+        vec![Code::RelativePath]
+    );
+    assert_eq!(
+        agent_codes(&with("egress_dir = \"/run/ostena-webiso\"\n")),
+        vec![Code::Webiso]
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn v031_and_p041_isolated_browser() {
+    let config = parse("[webiso]\n");
+    assert!(config.validate_for_production().is_ok());
+    let webiso = config.webiso.unwrap();
+    assert!(!webiso.allow_jit);
+    assert_eq!(webiso.memory_max_mib, 1536);
+    for refused in [
+        "agent_account = \"\"",
+        "agent_account = \"a:b\"",
+        "max_browser_age_days = 0",
+        "max_sessions = 65",
+        "memory_max_mib = 511",
+        "cpu_max_percent = 9",
+    ] {
+        let config = parse(&format!("[webiso]\n{refused}\n"));
+        assert_eq!(core_codes(&config), vec![Code::Webiso], "{refused}");
+    }
+    for relative in ["socket_dir = \"run\"", "browser_path = \"chromium\""] {
+        let config = parse(&format!("[webiso]\n{relative}\n"));
+        assert_eq!(core_codes(&config), vec![Code::RelativePath], "{relative}");
+    }
+    assert_eq!(core_codes(&core_with("[webiso]\n")), vec![Code::Webiso]);
+    let jit = parse("[webiso]\nallow_jit = true\n");
+    assert!(jit.validate().is_ok());
+    assert_eq!(
+        jit.validate_for_production().unwrap_err().codes(),
+        vec![Code::WebisoJit]
+    );
+    // Never a way to remove the sandbox of the browser itself.
+    assert!(Config::from_toml_str("[webiso]\nno_sandbox = true\n").is_err());
 }

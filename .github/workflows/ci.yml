@@ -153,6 +153,31 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The isolated browser (ADR-0013): a real Chromium in its sandbox, made
+      # by an ordinary account, which Ubuntu forbids by default and Debian
+      # does not. As root too, for the application of the real agent, in a
+      # network namespace of its own. Never skipped here.
+      - name: Isolated browser
+        env:
+          OSTENA_TEST_SANDBOX: "1"
+          PLAYWRIGHT_BROWSERS_PATH: /opt/ostena-browsers
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo install -d -o "$USER" "$PLAYWRIGHT_BROWSERS_PATH"
+          cd portal/e2e
+          npm ci --ignore-scripts --no-audit --no-fund
+          # Its libraries are those of the browsers of the image.
+          npx --no-install playwright install chromium
+          OSTENA_TEST_BROWSER="$(node -p 'require("@playwright/test").chromium.executablePath()')"
+          export OSTENA_TEST_BROWSER
+          cd ../..
+          # As installed by a package: the service refuses a browser that
+          # another account than root or its own may change.
+          sudo chown -R root:root "$PLAYWRIGHT_BROWSERS_PATH"
+          # The whole workspace: the features, so the binaries, of the tests above.
+          cargo test --locked --workspace --test webiso --test webiso_browser
+          test="$(find target/debug/deps -name 'webiso_browser-*' -type f -perm -u+x)"
+          sudo --preserve-env=OSTENA_TEST_SANDBOX,OSTENA_TEST_BROWSER "$test" agent::
       # The patched copy of sspi (third_party/sspi/OSTENA-PATCH.md, ADR-0019
       # section 13): its regression tests, outside the workspace.
       - run: cargo test --locked --manifest-path third_party/sspi/Cargo.toml --lib ostena_patch
@@ -651,8 +676,13 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('portal/e2e/package-lock.json') }}
       - working-directory: portal/e2e
         run: npx --no-install playwright install --with-deps chromium firefox
+      # The isolated browser of the agent (ADR-0013) makes its sandbox as an
+      # ordinary account: Ubuntu forbids it by default, Debian does not.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: |
           chmod +x bin/ostena
+          OSTENA_TEST_BROWSER="$(cd portal/e2e && node -p 'require("@playwright/test").chromium.executablePath()')"
+          export OSTENA_TEST_BROWSER
           OSTENA_BIN="$PWD/bin/ostena" bash tests/portal/e2e.sh
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1026,6 +1056,9 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           chmod +x core/test_core
+          # The container shares the kernel of the runner: Ubuntu forbids by
+          # default the sandboxes that Debian lets an ordinary account make.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bash tests/packaging/debian-install.sh "$IMAGE" deb core/test_core
 
   # All-in-one node (ADR-0032): the offline bundle built twice and compared

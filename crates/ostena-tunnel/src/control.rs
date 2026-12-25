@@ -38,11 +38,13 @@ pub const PROTOCOL_VERSION: u16 = 1;
 ///   sent grants v2 ([`HYBRID_GRANTS_SINCE`]);
 /// - 6: the orders of a supervisor (ADR-0045): `session_cut` and
 ///   `session_message` ([`SUPERVISION_SINCE`]);
-/// - 7: `session_observed` ([`OBSERVATION_SINCE`]).
+/// - 7: `session_observed` ([`OBSERVATION_SINCE`]);
+/// - 8: no message, `isolated` in the settings of a web application
+///   ([`ISOLATED_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 7;
+pub const MESSAGES_VERSION: u16 = 8;
 /// The version of the messages from which an agent verifies the grants in
 /// double signature.
 pub const HYBRID_GRANTS_SINCE: u16 = 5;
@@ -52,6 +54,9 @@ pub const SUPERVISION_SINCE: u16 = 6;
 /// The version of the messages from which an agent tells the user of a
 /// session that a supervisor watches it.
 pub const OBSERVATION_SINCE: u16 = 7;
+/// The version of the messages from which an agent opens a web application
+/// in its isolated browser.
+pub const ISOLATED_SINCE: u16 = 8;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core
@@ -922,6 +927,11 @@ pub struct WebTargetParams {
     /// on the agent (PR 7b2); never the secret itself.
     #[serde(default)]
     pub auth: ostena_common::api::portal::WebAuth,
+    /// Opened in the isolated browser of the agent (ADR-0013): `site`,
+    /// `apps_domain` and `public_port` say nothing. Only for an agent that
+    /// knows it ([`ISOLATED_SINCE`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
 }
 
 impl WebTargetParams {

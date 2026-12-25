@@ -24,6 +24,7 @@ pub mod scim;
 pub mod scope;
 mod validation;
 pub mod vault;
+pub mod webiso;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -38,10 +39,10 @@ pub use self::core::{
     is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentLapsConfig, AgentRdGatewayConfig, AgentRdpConfig, AgentSessionsConfig,
-    AgentSshConfig, AgentUpstreamGateway, AgentVncConfig, AgentVncNativeConfig, AgentWebConfig,
-    InfrastructureEndpoint, RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths,
-    TunnelTransport, UpstreamTargetBy,
+    AgentConfig, AgentIsolatedConfig, AgentLapsConfig, AgentRdGatewayConfig, AgentRdpConfig,
+    AgentSessionsConfig, AgentSshConfig, AgentUpstreamGateway, AgentVncConfig,
+    AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm, SecretStorage,
+    SessionBounds, SshPaths, TunnelTransport, UpstreamTargetBy,
 };
 pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
 pub use identity::{
@@ -65,6 +66,7 @@ pub use vault::{
     CoreVaultConfig, VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig,
     VaultLimitsConfig, VaultLinkConfig, VaultPath, VaultRotationConfig,
 };
+pub use webiso::{WEBISO_ACCOUNT, WebisoConfig};
 
 /// The whole configuration file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -92,6 +94,8 @@ pub struct Config {
     pub pair: Option<PairConfig>,
     /// The witness of a pair (only on its own machine).
     pub witness: Option<WitnessConfig>,
+    /// The isolated browser (only in its own file, beside an agent).
+    pub webiso: Option<WebisoConfig>,
 }
 
 /// Run mode. Production refuses every weakening option.

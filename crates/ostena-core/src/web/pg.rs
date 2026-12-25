@@ -48,6 +48,7 @@ use ostena_common::api::webauthn::{
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::browser::{Opening as AgentOpening, RESUMABLE_SINCE};
 use ostena_tunnel::control::HYBRID_GRANTS_SINCE;
+use ostena_tunnel::control::ISOLATED_SINCE;
 use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
@@ -499,6 +500,28 @@ fn not_kept(session: Uuid, result: Result<(), CoreError>) {
             code = e.code(),
             "{e}"
         );
+    }
+}
+
+/// The agent refused the grant.
+fn refused_by_agent(agent: Uuid, code: &str) -> Refusal {
+    Refusal {
+        code: if code == "GTW-E006" {
+            "GTW-E006"
+        } else {
+            access::GATEWAY_GRANT
+        },
+        reason: format!("refus de l'agent {agent} : {code}"),
+        pdp_version: None,
+    }
+}
+
+/// The agent knows nothing of the isolated browser.
+fn too_old_for_a_browser(agent: Uuid) -> Refusal {
+    Refusal {
+        code: access::WEB_ISOLATED,
+        reason: format!("agent {agent} sans navigateur isolé : à mettre à jour"),
+        pdp_version: None,
     }
 }
 
@@ -1067,6 +1090,9 @@ impl WebBackend for PgWebBackend {
                 pdp_version: None,
             }));
         };
+        if presented.isolated && tunnel.peer_messages() < ISOLATED_SINCE {
+            return Err(refuse(too_old_for_a_browser(agent)));
+        }
         // An agent that cannot hold a session is not asked to.
         let holds = tunnel.peer_messages() >= RESUMABLE_SINCE;
         let ticket = ticket.filter(|_| holds);
@@ -1102,18 +1128,7 @@ impl WebBackend for PgWebBackend {
                     },
                 })
             }
-            Ok(StreamOpening::Refused(code)) => {
-                let known = if code == "GTW-E006" {
-                    "GTW-E006"
-                } else {
-                    access::GATEWAY_GRANT
-                };
-                Err(refuse(Refusal {
-                    code: known,
-                    reason: format!("refus de l'agent {agent} : {code}"),
-                    pdp_version: None,
-                }))
-            }
+            Ok(StreamOpening::Refused(code)) => Err(refuse(refused_by_agent(agent, &code))),
             Err(e) => Err(refuse(Refusal {
                 code: access::NO_AGENT,
                 reason: format!("flux navigateur vers l'agent {agent} : {e}"),
@@ -1671,6 +1686,7 @@ impl WebBackend for PgWebBackend {
                     expires_at: issued.content.expires_at,
                     max_session_secs: issued.content.claims.max_session_secs,
                     launch: None,
+                    isolated: request.protocol == AccessProtocol::Web && issued.site.is_none(),
                     rdp_file: issued.rdp_file,
                     supervised: issued
                         .content

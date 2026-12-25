@@ -392,6 +392,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "webproxy_browser"
+path = "fuzz_targets/webproxy_browser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_connect"
+path = "fuzz_targets/webproxy_connect.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "webproxy_url"
 path = "fuzz_targets/webproxy_url.rs"
 test = false
