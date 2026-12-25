@@ -6,6 +6,10 @@
 # size and SHA-256 as the signed archives give them.
 #
 #   packaging/bundle/resolve.sh > packaging/bundle/debian12-amd64.lock
+# The system of the appliance (ADR-0050), Debian itself included: what APT
+# would install on an empty disk, and what builds its boot files.
+#
+#   SYSTEM=1 packaging/bundle/resolve.sh > packaging/appliance/appliance-debian12-amd64.lock
 #
 # Connected machine with Docker and gpg; run by a maintainer when the
 # bundle must follow a PostgreSQL or Debian security update, then reviewed
@@ -18,6 +22,15 @@ IMAGE=${IMAGE:-debian:12}
 PGDG_KEY_URL=https://www.postgresql.org/media/keys/ACCC4CF8.asc
 PGDG_FINGERPRINT=B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 PACKAGES=${PACKAGES:-postgresql-16}
+SYSTEM=${SYSTEM:-}
+if [ -n "$SYSTEM" ]; then
+    # What the package ostena-appliance depends on, besides Ostena itself, and
+    # what packaging/appliance/build-debs.sh runs.
+    appliance=$(cd "$(dirname "$0")/../appliance" && pwd)
+    PACKAGES="postgresql-16 $(sed -n 's/^Depends: //p' "$appliance/debian/control" \
+        | tr ',' '\n' | sed 's/^ *//; s/ .*//' | grep -v '^ostena' | tr '\n' ' ') \
+linux-image-amd64 $(sed -n 's/^BUILDER=//p' "$appliance/build-debs.sh" | tr ',' ' ')"
+fi
 
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -49,9 +62,16 @@ apt-get update -qq >/dev/null
 apt-get install -qq -y --no-install-recommends ca-certificates >/dev/null
 mv /tmp/pgdg.sources /etc/apt/sources.list.d/
 apt-get update -qq >/dev/null
+if [ -n "$SYSTEM" ]; then
+    : >/tmp/empty
+    # shellcheck disable=SC2086
+    closure=$(apt-get -s -o Dir::State::status=/tmp/empty -o APT::Install-Recommends=false \
+        install '?essential' $PACKAGES | awk '$1 == "Inst" {print $2}' | sort -u)
+else
 # shellcheck disable=SC2086
 closure=$(apt-cache depends --recurse --no-recommends --no-suggests --no-conflicts \
     --no-breaks --no-replaces --no-enhances $PACKAGES | grep -E '^[a-z0-9][a-z0-9.+-]*$' | sort -u)
+fi
 # Virtual names have no candidate: keep the real packages only.
 # (sed reads the whole output: grep -q would stop apt-cache with SIGPIPE,
 # which pipefail turns into a failure.)
@@ -66,7 +86,7 @@ for p in $real; do
         END { print v, f, s, h }'
 done
 IN
-docker run --rm -v "$work:/work:ro" -e PACKAGES="$PACKAGES" "$digest" bash /work/inner.sh </dev/null >"$work/uris"
+docker run --rm -v "$work:/work:ro" -e PACKAGES="$PACKAGES" -e SYSTEM="$SYSTEM" "$digest" bash /work/inner.sh </dev/null >"$work/uris"
 
 {
     echo "# Paquets Debian 12 et PostgreSQL (PGDG) du bundle hors ligne (ADR-0032)."

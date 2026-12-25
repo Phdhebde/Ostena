@@ -27,8 +27,9 @@ use crate::{Result, workspace_root};
 
 /// Default lock file, relative to the workspace root.
 const DEFAULT_LOCK: &str = "packaging/bundle/debian12-amd64.lock";
-/// Name of the bundle after `ostena-bundle-<version>-`.
-const FLAVOUR: &str = "debian12-amd64";
+/// The locks of the appliance (ADR-0050) start so: its bundle also takes its
+/// own two packages.
+const APPLIANCE: &str = "appliance-";
 
 /// The guides of the bundle: under `docs/`, then their name in it.
 const GUIDES: [(&str, &str); 4] = [
@@ -216,7 +217,12 @@ pub(crate) fn ostena_deb(name: &str) -> Option<(&str, &str)> {
     let (package, version) = stem.split_once('_')?;
     matches!(
         package,
-        "ostena" | "ostena-core" | "ostena-agent" | "ostena-vault"
+        "ostena"
+            | "ostena-core"
+            | "ostena-agent"
+            | "ostena-vault"
+            | "ostena-appliance"
+            | "ostena-appliance-boot"
     )
     .then_some((package, version))
 }
@@ -374,7 +380,17 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     )?;
     let epoch = source_date_epoch()?;
 
-    let (ours, version) = ostena_packages(&o.debs)?;
+    // Name of the bundle after `ostena-bundle-<version>-`.
+    let flavour = o
+        .lock
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .ok_or("--lock: name expected")?;
+
+    let (mut ours, version) = ostena_packages(&o.debs)?;
+    if !flavour.starts_with(APPLIANCE) {
+        ours.retain(|(name, _)| !name.starts_with("ostena-appliance"));
+    }
 
     fs::create_dir_all(&o.cache)?;
     let binary = ours
@@ -393,7 +409,7 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
     all.sort();
 
     // A signed manifest takes no "~" in a name.
-    let name = format!("ostena-bundle-{}-{FLAVOUR}", version.replace('~', "-"));
+    let name = format!("ostena-bundle-{}-{flavour}", version.replace('~', "-"));
     let sums = stage(&o.out.join(&name), &all)?;
     let tar = o.out.join(format!("{name}.tar"));
     archive(&o.out, &name, &tar, &epoch)?;
@@ -417,7 +433,8 @@ pub(crate) fn offline_bundle(args: &[String]) -> Result<()> {
 }
 
 /// The Ostena packages of `dir`, of one version. The vault is absent from the
-/// versions that had none. The witness of a pair (ADR-0041) is for a third
+/// versions that had none, and those of the appliance from a first bundle, from
+/// which they are built (packaging/appliance/build-debs.sh). The witness of a pair (ADR-0041) is for a third
 /// machine and needs packages that the lock does not hold.
 fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
     let mut ours: Vec<(String, PathBuf)> = Vec::new();
@@ -443,7 +460,7 @@ fn ostena_packages(dir: &Path) -> Result<(Vec<(String, PathBuf)>, String)> {
     let mut names: Vec<&str> = ours
         .iter()
         .filter_map(|(n, _)| ostena_deb(n).map(|(p, _)| p))
-        .filter(|p| *p != "ostena-vault")
+        .filter(|p| *p != "ostena-vault" && !p.starts_with("ostena-appliance"))
         .collect();
     names.sort_unstable();
     if names != ["ostena", "ostena-agent", "ostena-core"] {
@@ -652,6 +669,10 @@ mod tests {
         assert_eq!(
             ostena_deb("ostena-vault_0.0.0_amd64.deb"),
             Some(("ostena-vault", "0.0.0"))
+        );
+        assert_eq!(
+            ostena_deb("ostena-appliance-boot_0.0.0_amd64.deb"),
+            Some(("ostena-appliance-boot", "0.0.0"))
         );
         assert_eq!(ostena_deb("ostena-witness_0.0.0_amd64.deb"), None);
         assert_eq!(ostena_deb("postgresql-16_16.1_amd64.deb"), None);
