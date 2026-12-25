@@ -265,6 +265,8 @@ async function hardened(m) {
     const line = mounts.split("\n").find((l) => l.startsWith(`${path} `)) ?? "";
     check(options.every((o) => line.includes(o)), `${path} is mounted ${options}`);
   }
+  const open = await m.sh("find / /home /var /var/log /var/log/audit -xdev \\( -type d -perm -0002 ! -perm -1000 -o -type f -perm -0002 -o -nouser -o -nogroup \\) -print");
+  check(open.trim() === "", `nobody else writes in the system: ${open}`);
   const settings = readFileSync(join(repo, "packaging/appliance/files/usr/lib/sysctl.d/99-z-ostena-appliance.conf"), "utf8");
   for (const line of settings.split("\n").filter((l) => /^[a-z]/.test(l))) {
     const [key, value] = line.split(" = ");
