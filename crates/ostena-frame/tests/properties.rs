@@ -9,7 +9,7 @@
 
 use ostena_frame::payload::{
     ClipboardFormat, ClipboardFormats, Codec, FileName, KeyInput, KeyKind, NoticeText, Opaque,
-    PointerInput, Rect, Size, TerminalSize, TouchInput, TouchPhase,
+    PointerInput, Rect, SignInText, Size, TerminalSize, TouchInput, TouchPhase,
 };
 use ostena_frame::{
     Class, DecoderCapabilities, Direction, Flags, GraphicsAck, GraphicsKind, MAX_FRAGMENT,
@@ -170,6 +170,8 @@ impl Owned {
                 request: b,
                 count: c,
             },
+            30 => Payload::SignIn(SignInText::address("https://login.example/a?s=1").unwrap()),
+            31 => Payload::SignInAnswer(SignInText::answer("code=c&state=s").unwrap()),
             _ => Payload::TerminalSize(TerminalSize {
                 cols: c % 10_000 + 1,
                 rows: d % 10_000 + 1,

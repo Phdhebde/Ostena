@@ -819,6 +819,11 @@ pub struct RdpTargetParams {
     /// (`RDP-E017`), never opening the desktop instead.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_app: Option<RdpRemoteAppParams>,
+    /// The target ends its Windows sessions itself, by its own policy, and
+    /// the agent does not (ADR-0026, section 8): absent when the agent does,
+    /// and an agent older than it refuses the session (`RDP-E017`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_ends_sessions: bool,
 }
 
 /// The application of an RDP target (ADR-0048).

@@ -75,6 +75,7 @@ async fn play(target: &Target, program: &str, native: bool) -> Result<Ended, Rdp
                 program: program.into(),
                 arguments: Some("/s srv-01".into()),
             }),
+            target_ends_sessions: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: "admin@srv01".into(),
@@ -95,6 +96,7 @@ async fn play(target: &Target, program: &str, native: bool) -> Result<Ended, Rdp
                 pointer_cache: 32,
             }),
         }),
+        entra: None,
     };
     let pinned = loopback(target.addr.port()).await;
     let connection = driver()

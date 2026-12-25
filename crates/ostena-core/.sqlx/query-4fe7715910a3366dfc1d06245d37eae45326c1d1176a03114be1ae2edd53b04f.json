@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", rdp_port, rdp_target_ends_sessions,\n                  coalesce(rdp_mode = 'entra', false) AS \"entra!\",\n                  EXISTS (SELECT 1 FROM rdp_farm_member m WHERE m.resource_id = r.id) AS \"farm!\"\n           FROM resource r WHERE name = $1 AND disabled_at IS NULL FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "rdp_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_port"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rdp_target_ends_sessions",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_target_ends_sessions"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "entra!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "farm!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "4fe7715910a3366dfc1d06245d37eae45326c1d1176a03114be1ae2edd53b04f"
+}

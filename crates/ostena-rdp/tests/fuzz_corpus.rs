@@ -537,7 +537,8 @@ async fn write_server_seed_corpus() {
                 mechanism: Mechanism::Ntlm,
                 restricted_admin: false,
                 workstation: "ADMIN-WS".into(),
-            },
+            }
+            .into(),
             desktop: DesktopSize {
                 width: 1600,
                 height: 900,
@@ -666,7 +667,8 @@ async fn write_seed_corpus() {
                 mechanism: Mechanism::Ntlm,
                 restricted_admin,
                 workstation: "OST-AGENT".into(),
-            },
+            }
+            .into(),
             desktop: DesktopSize {
                 width: 1280,
                 height: 720,

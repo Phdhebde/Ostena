@@ -209,10 +209,12 @@ fn params(target: &Target, account: &str) -> TargetParams {
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: format!("{account}@target"),
         graphics: None,
+        entra: None,
     }
 }
 
@@ -371,6 +373,35 @@ async fn no_mechanism_refuses_and_keep_is_development_only() {
             .all(|p| p.phase != "sessions")
     );
     connection.close().await;
+    assert!(target.join().accepted);
+}
+
+/// ADR-0026, section 8: a target that ends its sessions itself is opened in
+/// production without the management channel, which is never asked.
+#[tokio::test]
+async fn a_target_that_ends_its_sessions_needs_no_mechanism() {
+    let target = Target::start(Options {
+        restricted_admin: true,
+        script: Script::LogonThenWait,
+        ..Options::default()
+    });
+    let pinned = loopback(target.addr.port()).await;
+    let control = FakeControl::with(vec![session(4, SessionState::Active, USER)]);
+    let mut by_target = params(&target, USER);
+    by_target.session.target_ends_sessions = true;
+    let connection = driver_with(true, true, DisconnectedSessions::Logoff)
+        .with_session_control(Arc::new(control.clone()))
+        .connect(&pinned, by_target, Duration::from_secs(20))
+        .await
+        .unwrap();
+    connection.close().await;
+    assert!(connection.is_closed());
+    assert_eq!(control.logged_off(), Vec::<u32>::new());
+    {
+        let state = control.0.lock().unwrap();
+        assert_eq!(state.probed, Vec::new());
+        assert_eq!(state.opened_with, Vec::new());
+    }
     assert!(target.join().accepted);
 }
 

@@ -114,6 +114,8 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
         Payload::ClipboardText(Opaque::new("copié".as_bytes())),
         Payload::KeyboardLayout { layout: 0x040c },
         Payload::Notice(NoticeText::new("Coupure à 18 h.").unwrap()),
+        Payload::SignIn(SignInText::address("https://login.example/a?state=s").unwrap()),
+        Payload::SignInAnswer(SignInText::answer("code=c&state=s").unwrap()),
         Payload::FileRequest {
             request: 3,
             multiple: true,
@@ -227,7 +229,7 @@ fn e003_versions() {
 #[test]
 fn e004_unknown_type() {
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
-    for t in [0x00, 0x09, 0x16, 0x26, 0x60, 0xff] {
+    for t in [0x00, 0x09, 0x17, 0x26, 0x60, 0xff] {
         b[1] = t;
         assert_eq!(code(&b, Direction::ToBrowser), Code::UnknownType, "{t:#x}");
     }
@@ -376,7 +378,7 @@ fn stream_decoding() {
         .iter()
         .filter(|t| t.allowed(Direction::ToBrowser))
         .count();
-    assert_eq!((count, expected), (21, 21));
+    assert_eq!((count, expected), (22, 22));
     // An oversized header is refused before its payload arrives.
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
     b[6..8].copy_from_slice(&u16::MAX.to_be_bytes());

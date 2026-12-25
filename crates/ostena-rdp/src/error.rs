@@ -160,6 +160,10 @@ pub enum RdpError {
     /// The target did not open the application asked for (ADR-0048).
     #[error("[RDP-E040] application publiée non ouverte : {0}")]
     RemoteApp(String),
+    /// The sign-in of the user to Entra ID, in front of a machine joined to
+    /// it, failed (ADR-0049, section 3).
+    #[error("[RDP-E041] connexion à Entra ID impossible : {0}")]
+    Entra(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -208,6 +212,7 @@ impl RdpError {
             Self::RedirectionLoop(_) => "RDP-E038",
             Self::UpstreamGateway(_) => "RDP-E039",
             Self::RemoteApp(_) => "RDP-E040",
+            Self::Entra(_) => "RDP-E041",
             Self::Internal => "RDP-E099",
         }
     }
@@ -252,6 +257,7 @@ impl RdpError {
             }
             Self::UpstreamGateway(_) => "rdp.upstream_gateway_failed",
             Self::RemoteApp(_) => "rdp.remote_app_failed",
+            Self::Entra(_) => "rdp.entra_failed",
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -306,6 +312,7 @@ mod tests {
             RdpError::RedirectionLoop("x".into()),
             RdpError::UpstreamGateway("x".into()),
             RdpError::RemoteApp("x".into()),
+            RdpError::Entra("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();

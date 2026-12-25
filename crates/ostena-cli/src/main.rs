@@ -31,6 +31,8 @@ mod core_vault;
 #[cfg(any(target_os = "linux", all(windows, feature = "rdp")))]
 mod directory_tls;
 mod enroll;
+#[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
+mod entra;
 mod keyset_state;
 #[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
 mod laps;
@@ -763,7 +765,8 @@ enum CoreResourceCommand {
         #[arg(long, requires = "rdp_port")]
         rdp_certificate_sha256: Option<String>,
         /// RDP authentication: `restricted_admin` (no password reaches the
-        /// target) or `delegation`.
+        /// target), `delegation`, or `entra` for a machine joined to Entra ID
+        /// (the user signs in, in the portal only; ADR-0049).
         #[arg(long, requires = "rdp_port", default_value = "restricted_admin")]
         rdp_mode: String,
         /// The settings of a web application (ADR-0030).
@@ -815,6 +818,18 @@ enum CoreResourceCommand {
         /// Its arguments, as one text; never a secret.
         #[arg(long, requires = "program", allow_hyphen_values = true)]
         arguments: Option<String>,
+    },
+    /// Say who ends the Windows sessions of an RDP resource (ADR-0026,
+    /// section 8): `ostena`, the default, or `windows`, by the policy of the
+    /// target, where the agent cannot.
+    SessionEnd {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        resource: String,
+        /// `ostena` or `windows`.
+        by: SessionEnder,
     },
     /// The RDS farm behind an RDP resource (ADR-0042): the hosts its
     /// Connection Broker may send the sessions to.
@@ -906,6 +921,16 @@ enum CoreAccountCommand {
         /// `local`, `vault` or `laps`.
         source: SecretSourceArg,
     },
+}
+
+/// Who ends the Windows sessions of an RDP resource.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SessionEnder {
+    /// The agent, at the end of each session and before the next one.
+    Ostena,
+    /// The target, by its own policy.
+    Windows,
 }
 
 /// Who keeps the password of a target account.
@@ -2719,6 +2744,11 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             program,
             arguments,
         } => inv::resource_remote_app(&config, &resource, program, arguments),
+        CoreResourceCommand::SessionEnd {
+            config,
+            resource,
+            by,
+        } => inv::resource_session_end(&config, &resource, matches!(by, SessionEnder::Windows)),
         CoreResourceCommand::Farm { command } => run_farm(command),
     }
 }

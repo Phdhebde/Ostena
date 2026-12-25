@@ -82,7 +82,8 @@ fn target_params(target: &Target, desktop: (u16, u16), keyboard: KeyboardLayout)
             mechanism: Mechanism::Ntlm,
             restricted_admin: false,
             workstation: "OST-AGENT".into(),
-        },
+        }
+        .into(),
         desktop: DesktopSize {
             width: desktop.0,
             height: desktop.1,
@@ -229,7 +230,8 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
                 mechanism: Mechanism::Ntlm,
                 restricted_admin: false,
                 workstation: "ADMIN-WS".into(),
-            },
+            }
+            .into(),
             desktop: DesktopSize {
                 width: 1600,
                 height: 900,

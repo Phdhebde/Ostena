@@ -1926,6 +1926,14 @@ kbd {
   --focus: var(--accent);
 }
 
+/* Over the screen of the session, under its pill. */
+.end.sign-in {
+  position: absolute;
+  inset: 4rem 0 0;
+  z-index: 1;
+  height: auto;
+}
+
 .end .ring {
   width: 7.5rem;
   height: 7.5rem;

@@ -40,8 +40,8 @@ pub use self::core::{
     is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentIsolatedConfig, AgentLapsConfig, AgentRdGatewayConfig, AgentRdpConfig,
-    AgentSessionsConfig, AgentSshConfig, AgentUpstreamGateway, AgentVncConfig,
+    AgentConfig, AgentEntraConfig, AgentIsolatedConfig, AgentLapsConfig, AgentRdGatewayConfig,
+    AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentUpstreamGateway, AgentVncConfig,
     AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm, SecretStorage,
     SessionBounds, SshPaths, TunnelTransport, UpstreamTargetBy,
 };

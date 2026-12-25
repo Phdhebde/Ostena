@@ -15,8 +15,9 @@
 //! - [`resume`] — what is kept and sent again when a session goes on over
 //!   another connection.
 //!
-//! No frame carries a secret: authentication happens in the WebSocket
-//! handshake, before the first frame.
+//! No frame carries a lasting secret: authentication happens in the WebSocket
+//! handshake, before the first frame. The code of a `SignInAnswer` serves
+//! once, and only the agent that asked for it can use it (PKCE).
 
 #![no_std]
 #![forbid(unsafe_code)]
@@ -41,7 +42,7 @@ pub use codec::{Decoded, Frame, decode_message, decode_stream, encode};
 pub use error::{Code, FrameError};
 pub use header::{
     CURRENT_VERSION, Class, Direction, Flags, FrameType, HEADER_LEN, Header, MAX_FRAGMENT,
-    MAX_NOTICE, MAX_TERMINAL_INPUT,
+    MAX_NOTICE, MAX_SIGN_IN, MAX_TERMINAL_INPUT,
 };
 pub use payload::{DecoderCapabilities, GraphicsAck, GraphicsKind, Payload, SessionFunctions};
 pub use reassembly::{Message, Reassembler};

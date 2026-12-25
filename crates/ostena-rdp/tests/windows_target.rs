@@ -153,10 +153,12 @@ fn params(lab: &Lab, mode: RdpMode, sha256: &str) -> TargetParams {
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: format!("{}@windows", lab.user),
         graphics: None,
+        entra: None,
     }
 }
 

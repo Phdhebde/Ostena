@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_session SET closed_at = GREATEST(opened_at, $3), close_reason = $4,\n                bytes_to_target = $5, bytes_from_target = $6,\n                target_free_at = (SELECT $7::bigint FROM access_grant g\n                                  JOIN resource r ON r.id = g.resource_id\n                                  WHERE g.jti = access_session.jti AND g.protocol = 'rdp'\n                                    AND r.rdp_target_ends_sessions)\n         WHERE id = $1::text::uuid AND agent_id = $2::text::uuid AND closed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ebbbb1adebd06eaa53946371570344ea536d9c18c2a3fd50c734bfdb405b97dc"
+}

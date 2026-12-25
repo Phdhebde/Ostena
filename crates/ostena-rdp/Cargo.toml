@@ -29,6 +29,8 @@ ironrdp-dvc.workspace = true
 ironrdp-egfx.workspace = true
 ironrdp-pdu.workspace = true
 ironrdp-svc.workspace = true
+# URL forms and PKCE of the sign-in to Entra ID (ADR-0049 section 3).
+ostena-authn.workspace = true
 ostena-common.workspace = true
 ostena-crypto.workspace = true
 ostena-frame.workspace = true

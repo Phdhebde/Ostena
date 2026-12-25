@@ -32,7 +32,7 @@
 #![forbid(unsafe_code)]
 
 use ostena_frame::payload::{
-    Codec, FileName, MAX_TERMINAL_CELLS, Opaque, Size, TerminalSize, UNKNOWN_SIZE,
+    Codec, FileName, MAX_TERMINAL_CELLS, Opaque, SignInText, Size, TerminalSize, UNKNOWN_SIZE,
 };
 use ostena_frame::resume::{self, Acks, BROWSER_WINDOW, Window};
 use ostena_frame::{
@@ -408,6 +408,7 @@ impl Session {
             Payload::Error { code, .. } => received.code = code,
             Payload::TerminalOutput(data) => received.data = data.as_bytes().to_vec(),
             Payload::Notice(text) => received.data = text.as_str().as_bytes().to_vec(),
+            Payload::SignIn(address) => received.data = address.as_str().as_bytes().to_vec(),
             Payload::DisplaySize(size) => received.size = (size.width, size.height),
             Payload::GraphicsPdu { kind, data } => {
                 self.graphics_fragment(kind as u8, data.as_bytes(), frame.header.flags.more())?;
@@ -699,6 +700,18 @@ impl Session {
         self.push(&Payload::KeyboardLayout { layout })
     }
 
+    /// Queues what the provider answered to the sign-in the gateway asked
+    /// for (ADR-0049, section 3): the fields of the address it sent back.
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`); an answer the frame does not
+    /// carry; the scheduler is full (`FRM-E012`).
+    pub fn sign_in_answer(&mut self, answer: &str) -> Result<(), FrameError> {
+        self.negotiated("réponse de connexion avant la négociation")?;
+        self.push(&Payload::SignInAnswer(SignInText::answer(answer)?))
+    }
+
     /// Queues the acknowledgement of graphics frame `frame_id`, decoded
     /// and drawn (the target paces itself on it).
     ///
@@ -838,6 +851,13 @@ pub fn terminal_output_type() -> u8 {
 #[wasm_bindgen(js_name = noticeType)]
 pub fn notice_type() -> u8 {
     FrameType::Notice as u8
+}
+
+/// The code of the `SignIn` frame type (v5): where the user signs in before
+/// the target is joined.
+#[wasm_bindgen(js_name = signInType)]
+pub fn sign_in_type() -> u8 {
+    FrameType::SignIn as u8
 }
 
 /// The code of the `ObserverPresence` frame type.
@@ -1090,6 +1110,16 @@ impl Client {
     #[wasm_bindgen(js_name = keyboardLayout)]
     pub fn keyboard_layout(&mut self, layout: u32) -> Result<(), String> {
         self.session.keyboard_layout(layout).map_err(code)
+    }
+
+    /// Queues what the provider answered to a sign-in.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = signInAnswer)]
+    pub fn sign_in_answer(&mut self, answer: &str) -> Result<(), String> {
+        self.session.sign_in_answer(answer).map_err(code)
     }
 
     /// Queues the acknowledgement of a graphics frame drawn.

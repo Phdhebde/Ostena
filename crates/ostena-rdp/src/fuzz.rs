@@ -18,11 +18,16 @@ use crate::session::Demux;
 use crate::{credssp, guard, profile};
 
 /// X.224 Connection Confirm, negotiation response or failure, through the
-/// guard in both modes.
+/// guard in every mode.
 pub fn x224(data: &[u8]) {
     let _ = decode::<X224<ConnectionConfirm>>(data);
-    let _ = guard::check_connection_confirm(data, false);
-    let _ = guard::check_connection_confirm(data, true);
+    for required in [
+        guard::Required::Nla,
+        guard::Required::RestrictedAdmin,
+        guard::Required::Entra,
+    ] {
+        let _ = guard::check_connection_confirm(data, required);
+    }
 }
 
 /// MCS Connect Response with the server GCC blocks, channel join confirms

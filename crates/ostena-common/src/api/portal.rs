@@ -75,6 +75,7 @@ impl Protocol {
 /// One protocol of a catalogue entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "flags of the JSON document")]
 pub struct CatalogAccess {
     /// The protocol.
     pub protocol: Protocol,
@@ -99,6 +100,10 @@ pub struct CatalogAccess {
     /// portal as a desktop (ADR-0013). Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolated: bool,
+    /// RDP: a machine joined to Entra ID (ADR-0049, section 3). The user
+    /// signs in at each session, in the portal only. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entra: bool,
 }
 
 /// One account of a resource in the catalogue.
@@ -569,7 +574,8 @@ pub fn is_host(s: &str) -> bool {
 }
 
 /// How the agent authenticates on an RDP target (ADR-0019): it delegates
-/// the password of the account, or uses Restricted Admin.
+/// the password of the account, uses Restricted Admin, or has the user sign
+/// in to Entra ID (ADR-0049, section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RdpMode {
@@ -577,6 +583,9 @@ pub enum RdpMode {
     Delegation,
     /// Restricted Admin: no password reaches the target.
     RestrictedAdmin,
+    /// A machine joined to Entra ID: the user signs in at each session, in
+    /// the portal only.
+    Entra,
 }
 
 impl RdpMode {
@@ -585,12 +594,13 @@ impl RdpMode {
         match self {
             Self::Delegation => "delegation",
             Self::RestrictedAdmin => "restricted_admin",
+            Self::Entra => "entra",
         }
     }
 
     /// The mode of `name`.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Delegation, Self::RestrictedAdmin]
+        [Self::Delegation, Self::RestrictedAdmin, Self::Entra]
             .into_iter()
             .find(|m| m.as_str() == name)
     }
@@ -644,6 +654,12 @@ impl ResourceRdp {
         }
         if self.target_name.as_deref().is_some_and(|n| !is_dns_name(n)) {
             return Err(WireError::Field("rdp.target_name", "nom DNS attendu"));
+        }
+        if self.mode == RdpMode::Entra && self.target_name.is_none() {
+            return Err(WireError::Field(
+                "rdp.target_name",
+                "obligatoire en mode entra : le nom de la machine dans Entra ID",
+            ));
         }
         if self
             .certificate_sha256
@@ -1551,6 +1567,7 @@ mod tests {
             window_closed: false,
             emergency_secs: None,
             isolated: false,
+            entra: false,
         }
     }
 
@@ -1891,7 +1908,11 @@ mod tests {
         ] {
             assert!(NewResource::parse(bad.as_bytes()).is_err(), "{bad}");
         }
-        for m in [RdpMode::Delegation, RdpMode::RestrictedAdmin] {
+        for m in [
+            RdpMode::Delegation,
+            RdpMode::RestrictedAdmin,
+            RdpMode::Entra,
+        ] {
             assert_eq!(RdpMode::parse(m.as_str()), Some(m));
         }
         for bad in [
@@ -1923,6 +1944,10 @@ mod tests {
         );
         assert!(Created::parse(format!(r#"{{"id":"{ID}"}}"#).as_bytes()).is_ok());
         assert!(Created::parse(br#"{"id":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn the_inventory_is_checked() {
         let view = InventoryView {
             gateway_groups: vec!["lab".into()],
             resources: vec![ResourceItem {

@@ -1109,6 +1109,7 @@ fn rdp_target_params_round_trip() {
         farm: None,
         laps: false,
         remote_app: None,
+        target_ends_sessions: false,
     };
     let value = params.to_value();
     assert_eq!(
@@ -1138,6 +1139,7 @@ fn rdp_target_params_round_trip() {
     };
     let with_app = RdpTargetParams {
         remote_app: Some(app("||mmc", Some("/s"))),
+        target_ends_sessions: false,
         ..params
     };
     assert_eq!(
@@ -1188,6 +1190,7 @@ fn the_farm_travels_with_the_rdp_parameters() {
         }),
         laps: false,
         remote_app: None,
+        target_ends_sessions: false,
     };
     assert_eq!(serde_json::to_string(&params).unwrap(), json);
     assert_eq!(

@@ -2367,6 +2367,7 @@ dependencies = [
  "ironrdp-graphics",
  "ironrdp-pdu",
  "ironrdp-svc",
+ "ostena-authn",
  "ostena-common",
  "ostena-crypto",
  "ostena-frame",

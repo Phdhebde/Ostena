@@ -16,6 +16,7 @@ pub mod credssp;
 pub mod drdynvc;
 pub mod driver;
 pub mod egfx;
+pub mod entra;
 pub mod error;
 pub mod farm;
 pub mod fuzz;

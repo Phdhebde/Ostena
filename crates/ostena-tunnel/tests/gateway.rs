@@ -281,6 +281,7 @@ fn rdp_sessions_carry_the_parameters_of_their_resource() {
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         };
         let grant = core
             .issue_rdp_grant(group(), "10.20.0.7", 3389, &params)

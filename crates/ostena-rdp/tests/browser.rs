@@ -249,6 +249,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard,
         label: "admin@target".into(),
@@ -265,6 +266,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             clipboard: ClipboardPolicy::DENIED,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))
@@ -429,6 +431,7 @@ async fn clipboard_session(
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard: KeyboardLayout::UNSPECIFIED,
         label: "admin@target".into(),
@@ -448,6 +451,7 @@ async fn clipboard_session(
             clipboard: policy,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))

@@ -56,6 +56,8 @@ struct Named {
     pinned: bool,
     /// The resource has RDP settings: the desktop can open (ADR-0019).
     rdp: bool,
+    /// The machine is joined to Entra ID (ADR-0049, section 3).
+    entra: bool,
     /// The resource is a web application the portal can open (ADR-0030).
     web: bool,
     /// It opens in the isolated browser (ADR-0013).
@@ -134,6 +136,7 @@ impl PgWebBackend {
                                 .copied()
                                 .filter(|_| e.window_closed),
                             isolated: protocol == Protocol::Web && n.isolated,
+                            entra: protocol == Protocol::Rdp && n.entra,
                         }
                     })
                     .collect();
@@ -182,6 +185,7 @@ impl PgWebBackend {
             r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                       r.rdp_port IS NOT NULL AS "rdp!",
+                      coalesce(r.rdp_mode = 'entra', false) AS "entra!",
                       r.web_mode IS NOT NULL
                           AND (r.web_mode = 'proxy' OR r.web_auth = 'none') AS "web!",
                       coalesce(r.web_mode = 'isolated', false) AS "isolated!",
@@ -215,6 +219,7 @@ impl PgWebBackend {
                         account: r.account,
                         pinned: r.pinned,
                         rdp: r.rdp,
+                        entra: r.entra,
                         web: r.web,
                         isolated: r.isolated,
                         vnc: r.vnc,

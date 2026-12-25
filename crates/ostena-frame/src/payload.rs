@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::error::{Code, FrameError};
-use crate::header::{FrameType, MAX_FRAGMENT, MAX_NOTICE, MAX_TERMINAL_INPUT};
+use crate::header::{FrameType, MAX_FRAGMENT, MAX_NOTICE, MAX_SIGN_IN, MAX_TERMINAL_INPUT};
 
 /// Largest terminal side, in characters (as the transcripts, ADR-0016).
 pub const MAX_TERMINAL_CELLS: u16 = 10_000;
@@ -147,6 +147,51 @@ impl<'a> NoticeText<'a> {
         }
         if text.chars().any(char::is_control) {
             return Err(invalid("caractère de contrôle dans un message"));
+        }
+        Ok(Self(text))
+    }
+
+    /// The text.
+    pub const fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// What goes round a sign-in, validated: 1 to [`MAX_SIGN_IN`] printable
+/// ASCII characters, without space.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SignInText<'a>(&'a str);
+
+impl fmt::Debug for SignInText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SignInText({} bytes)", self.0.len())
+    }
+}
+
+impl<'a> SignInText<'a> {
+    /// The address of an identity provider.
+    ///
+    /// # Errors
+    ///
+    /// `FRM-E008` for anything but an `https` address.
+    pub fn address(text: &'a str) -> Result<Self, FrameError> {
+        if !text.starts_with("https://") {
+            return Err(invalid("adresse de connexion sans https"));
+        }
+        Self::answer(text)
+    }
+
+    /// The answer of an identity provider.
+    ///
+    /// # Errors
+    ///
+    /// `FRM-E008` for an empty or overlong text, or another character.
+    pub fn answer(text: &'a str) -> Result<Self, FrameError> {
+        if text.is_empty() || text.len() > MAX_SIGN_IN {
+            return Err(invalid("connexion vide ou de plus de 8 Kio"));
+        }
+        if !text.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid("caractère inattendu dans une connexion"));
         }
         Ok(Self(text))
     }
@@ -617,6 +662,10 @@ pub enum Payload<'a> {
     },
     /// Message of a supervisor to the user (v4, ADR-0045).
     Notice(NoticeText<'a>),
+    /// Where the user signs in (v5).
+    SignIn(SignInText<'a>),
+    /// What the identity provider answered (v5).
+    SignInAnswer(SignInText<'a>),
 }
 
 /// Bounds-checked big-endian reader over a payload.
@@ -684,7 +733,9 @@ const fn fixed_len(t: FrameType) -> usize {
         FrameType::TerminalInput
         | FrameType::TerminalOutput
         | FrameType::ClipboardText
-        | FrameType::Notice => 0,
+        | FrameType::Notice
+        | FrameType::SignIn
+        | FrameType::SignInAnswer => 0,
         FrameType::FileOffer => 13,
         FrameType::FileChunk => 12,
         FrameType::FileEnd => 36,
@@ -739,6 +790,8 @@ impl<'a> Payload<'a> {
             Self::KeyboardLayout { .. } => FrameType::KeyboardLayout,
             Self::ClipboardText(_) => FrameType::ClipboardText,
             Self::Notice(_) => FrameType::Notice,
+            Self::SignIn(_) => FrameType::SignIn,
+            Self::SignInAnswer(_) => FrameType::SignInAnswer,
         }
     }
 
@@ -766,6 +819,8 @@ impl<'a> Payload<'a> {
                 | FrameType::TerminalOutput
                 | FrameType::ClipboardText
                 | FrameType::Notice
+                | FrameType::SignIn
+                | FrameType::SignInAnswer
         );
         if buf.len() < fixed || (!variable && buf.len() != fixed) {
             return Err(length("longueur de charge utile incorrecte pour le type"));
@@ -1051,6 +1106,15 @@ impl<'a> Payload<'a> {
                     core::str::from_utf8(r.rest()).map_err(|_| invalid("message hors UTF-8"))?;
                 Self::Notice(NoticeText::new(text)?)
             }
+            FrameType::SignIn | FrameType::SignInAnswer => {
+                let text =
+                    core::str::from_utf8(r.rest()).map_err(|_| invalid("connexion hors UTF-8"))?;
+                if t == FrameType::SignIn {
+                    Self::SignIn(SignInText::address(text)?)
+                } else {
+                    Self::SignInAnswer(SignInText::answer(text)?)
+                }
+            }
             FrameType::ClipboardText => {
                 let data = r.rest();
                 if data.len() > MAX_FRAGMENT {
@@ -1075,6 +1139,7 @@ impl<'a> Payload<'a> {
                 | Self::ClipboardText(data) => data.len(),
                 Self::FileOffer { name, .. } => name.as_str().len(),
                 Self::Notice(text) => text.as_str().len(),
+                Self::SignIn(text) | Self::SignInAnswer(text) => text.as_str().len(),
                 _ => 0,
             }
     }
@@ -1227,6 +1292,9 @@ impl<'a> Payload<'a> {
             }
             Self::KeyboardLayout { layout } => out.extend_from_slice(&layout.to_be_bytes()),
             Self::Notice(text) => out.extend_from_slice(text.as_str().as_bytes()),
+            Self::SignIn(text) | Self::SignInAnswer(text) => {
+                out.extend_from_slice(text.as_str().as_bytes());
+            }
         }
     }
 }
@@ -1369,6 +1437,28 @@ mod tests {
         assert!(NoticeText::new("").is_err());
         assert!(NoticeText::new(&"a".repeat(MAX_NOTICE)).is_ok());
         assert!(NoticeText::new(&"a".repeat(MAX_NOTICE + 1)).is_err());
+    }
+
+    #[test]
+    fn a_sign_in_is_an_https_address_and_its_answer() {
+        let address = "https://login.example/authorize?state=a";
+        let parsed = Payload::parse(FrameType::SignIn, address.as_bytes()).unwrap();
+        assert_eq!(parsed.frame_type(), FrameType::SignIn);
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, address.as_bytes());
+        for bad in ["", "http://login.example/", "javascript:alert(1)"] {
+            assert!(SignInText::address(bad).is_err(), "{bad}");
+        }
+        let answer = Payload::parse(FrameType::SignInAnswer, b"code=c&state=a").unwrap();
+        // The code never reaches a log.
+        assert!(!alloc::format!("{answer:?}").contains("code="));
+        for bad in [&b"a b"[..], b"a\n", b"\xff", "\u{e9}".as_bytes()] {
+            let e = Payload::parse(FrameType::SignInAnswer, bad).unwrap_err();
+            assert_eq!(e.code, Code::InvalidField, "{bad:?}");
+        }
+        assert!(SignInText::answer(&"a".repeat(MAX_SIGN_IN)).is_ok());
+        assert!(SignInText::answer(&"a".repeat(MAX_SIGN_IN + 1)).is_err());
     }
 
     #[test]

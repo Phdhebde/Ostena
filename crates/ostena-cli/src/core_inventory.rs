@@ -301,7 +301,7 @@ pub(crate) fn resource_add(path: &Path, args: &NewResourceArgs) -> ExitCode {
         },
     };
     if RdpMode::parse(&args.rdp_mode).is_none() {
-        return fail("--rdp-mode : restricted_admin ou delegation");
+        return fail("--rdp-mode : restricted_admin, delegation ou entra");
     }
     let rdp = match args
         .rdp
@@ -383,7 +383,7 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                     || "-".to_owned(),
                     |rdp| {
                         format!(
-                            "{}:{} {}{}{}",
+                            "{}:{} {}{}{}{}",
                             rdp.target_name.as_deref().unwrap_or(&r.host),
                             rdp.port,
                             rdp.mode.as_str(),
@@ -394,7 +394,12 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                             },
                             r.remote_app
                                 .as_ref()
-                                .map_or_else(String::new, |app| format!(" application={app}"))
+                                .map_or_else(String::new, |app| format!(" application={app}")),
+                            if r.target_ends_sessions {
+                                " fermeture=windows"
+                            } else {
+                                ""
+                            }
                         )
                     },
                 );
@@ -1109,6 +1114,21 @@ pub(crate) fn resource_remote_app(
             String::new()
         } else {
             "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource session-end`.
+pub(crate) fn resource_session_end(path: &Path, resource: &str, by_target: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let changed = inventory::set_target_ends_sessions(&pool, resource, by_target).await?;
+        Ok(match (changed, by_target) {
+            (false, _) => "inchangé".into(),
+            (true, false) => String::new(),
+            (true, true) => "la stratégie de la cible doit fermer les sessions déconnectées \
+                             après 1 minute : docs/exploitation/agent-installation.md"
+                .into(),
         })
     }))
 }

@@ -33,6 +33,7 @@ mod remote_app;
 mod requirements;
 mod rules;
 mod schedules;
+mod session_end;
 mod supervision;
 
 pub use farms::{
@@ -56,6 +57,7 @@ pub use schedules::{
     NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
     set_resource_time_zone,
 };
+pub use session_end::set_target_ends_sessions;
 pub(crate) use supervision::supervision_required;
 pub use supervision::{SupervisionRow, list_supervision, remove_supervision, require_supervision};
 
@@ -682,6 +684,8 @@ pub struct ResourceRow {
     pub rdp: Option<ResourceRdp>,
     /// The program it opens instead of the desktop (ADR-0048).
     pub remote_app: Option<String>,
+    /// The target ends its Windows sessions itself (ADR-0026, section 8).
+    pub target_ends_sessions: bool,
     /// Its settings of web application (ADR-0030).
     pub web: Option<ResourceWeb>,
     /// Its VNC settings, when it is served by VNC (ADR-0029).
@@ -1278,13 +1282,20 @@ pub async fn add_account_by(
     let id = new_id()?;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
-    let resource_id = sqlx::query_scalar!(
-        r#"SELECT id::text AS "id!" FROM resource WHERE name = $1 AND disabled_at IS NULL"#,
+    let row = sqlx::query!(
+        r#"SELECT id::text AS "id!", coalesce(rdp_mode = 'entra', false) AS "entra!"
+           FROM resource WHERE name = $1 AND disabled_at IS NULL"#,
         resource
     )
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| CoreError::NotFound(format!("ressource {resource}")))?;
+    if row.entra && !is_entra_account(account) {
+        return Err(invalid(format!(
+            "« {resource} » est jointe à Entra ID : compte attendu, nom@domaine"
+        )));
+    }
+    let resource_id = row.id;
     sqlx::query!(
         "INSERT INTO target_account (id, resource_id, name)
          VALUES ($1::text::uuid, $2::text::uuid, $3)",
@@ -1346,6 +1357,40 @@ pub fn laps_admits(account: &str, mode: RdpMode, target_name: Option<&str>, in_f
         && !account.contains(['\\', '@'])
 }
 
+/// Why `account` cannot open a machine joined to Entra ID with these
+/// settings, `None` when it can (ADR-0049, section 3): the user signs in as
+/// this account, so no secret is kept, and the agent has no way to log the
+/// session off.
+#[must_use]
+pub fn entra_refusal(
+    account: &str,
+    custody: Custody,
+    in_farm: bool,
+    target_ends_sessions: bool,
+) -> Option<&'static str> {
+    if !is_entra_account(account) {
+        Some("compte Entra ID attendu, nom@domaine")
+    } else if custody != Custody::Local {
+        Some("la personne se connecte elle-même : aucun mot de passe au coffre ni dans LAPS")
+    } else if in_farm {
+        Some("une ferme demande un domaine")
+    } else if !target_ends_sessions {
+        Some(
+            "Windows doit fermer lui-même les sessions : appliquez la stratégie, puis `ostena core \
+             resource session-end <ressource> windows`",
+        )
+    } else {
+        None
+    }
+}
+
+/// `account` is written as Entra ID names a user, `name@domain`.
+fn is_entra_account(account: &str) -> bool {
+    account.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && !account.contains(['\\', ' '])
+}
+
 /// Has `custody` keep the password of `account` on `resource`: from the next
 /// session on. Returns whether it changed. There is no fallback from one to
 /// the other.
@@ -1380,6 +1425,12 @@ pub async fn set_account_custody(
     if row.secret_source == source {
         tx.rollback().await?;
         return Ok(false);
+    }
+    if row.rdp_mode.as_deref() == Some(RdpMode::Entra.as_str()) && custody != Custody::Local {
+        return Err(invalid(
+            "machine jointe à Entra ID : la personne se connecte elle-même, aucun mot de passe \
+             n'est gardé",
+        ));
     }
     if custody == Custody::Laps {
         let in_farm = !members_of(&mut tx, &row.resource)
@@ -1428,7 +1479,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
-                  r.rdp_remote_app, r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
+                  r.rdp_remote_app, r.rdp_target_ends_sessions, r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
                   r.web_auth, r.web_auth_params,
                   r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
                   r.vnc_legacy, r.vnc_credentials, r.display_name,
@@ -1467,6 +1518,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     _ => None,
                 },
                 remote_app: r.rdp_remote_app,
+                target_ends_sessions: r.rdp_target_ends_sessions,
                 web: WebSettings::stored(
                     r.web_origins,
                     r.web_spki_sha256,

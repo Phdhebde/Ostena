@@ -1,6 +1,6 @@
 #![allow(clippy::unwrap_used, reason = "test")]
 
-use ostena_frame::payload::{NoticeText, Opaque};
+use ostena_frame::payload::{NoticeText, Opaque, SignInText};
 use ostena_frame::{
     CURRENT_VERSION, Code, Direction, Flags, Outgoing, Payload, Sender, SessionFunctions,
     decode_message,
@@ -126,6 +126,23 @@ fn a_message_of_a_supervisor_is_given_whole() {
     let received = client.receive(&presence).unwrap();
     assert_eq!(received.frame_type, FrameType::ObserverPresence as u8);
     assert_eq!(received.code, 2);
+}
+
+#[test]
+fn a_sign_in_is_shown_and_its_answer_sent_back() {
+    let (mut client, mut gateway) = negotiated(CURRENT_VERSION);
+    let address = "https://login.example/authorize?state=s";
+    let asked = gateway.send(&Payload::SignIn(SignInText::address(address).unwrap()));
+    let received = client.receive(&asked).unwrap();
+    assert_eq!(received.frame_type, FrameType::SignIn as u8);
+    assert_eq!(received.data, address.as_bytes());
+    client.sign_in_answer("code=c&state=s").unwrap();
+    let frame = client.next_frame().unwrap().unwrap();
+    let answer = Payload::SignInAnswer(SignInText::answer("code=c&state=s").unwrap());
+    let sent = decode_message(&frame, Direction::ToGateway).unwrap();
+    assert_eq!(sent.payload, answer);
+    assert!(client.sign_in_answer(&"a".repeat(9000)).is_err());
+    assert!(Session::new().sign_in_answer("code=c").is_err());
 }
 
 /// A client and its gateway after the negotiation of `version`.

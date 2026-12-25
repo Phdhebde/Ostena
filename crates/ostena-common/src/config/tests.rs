@@ -3147,6 +3147,50 @@ fn upstream_gateways_are_joined_with_kerberos_only() {
 }
 
 #[test]
+fn entra_id_is_an_application_of_the_tenant() {
+    let entra = |edit: fn(&mut AgentEntraConfig)| {
+        let mut c = agent_rdp(
+            "[agent.rdp.entra]\ntenant = \"11111111-2222-3333-4444-555555555555\"\n\
+             client_id = \"AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee\"\n\
+             redirect_uri = \"https://bastion.example.test/signin.html\"\n\
+             ca_bundle = \"/etc/ostena/entra-ca.pem\"\n",
+        );
+        let rdp = c.agent.as_mut().unwrap().rdp.as_mut().unwrap();
+        edit(rdp.entra.as_mut().unwrap());
+        c
+    };
+    let c = entra(|e| {
+        assert_eq!(e.authority, "https://login.microsoftonline.com");
+        assert_eq!(e.timeout_secs, 10);
+    });
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), []);
+    assert_eq!(
+        agent_codes(&entra(|e| e.authority = "https://login.example:8443".into())),
+        []
+    );
+    let c = entra(|e| e.tls_min_version = DirectoryTlsVersion::Tls12);
+    assert!(c.validate_for_production().is_ok());
+    assert!(tolerated_codes(&c).contains(&Code::DirectoryTls12));
+    let refused: [fn(&mut AgentEntraConfig); 8] = [
+        // Any tenant could sign in.
+        |e| e.tenant = "common".into(),
+        |e| e.client_id = "11111111-2222-3333-4444-55555555555g".into(),
+        |e| e.redirect_uri = "http://bastion.example.test/signin.html".into(),
+        |e| e.redirect_uri = "https://bastion.example.test/".into(),
+        |e| e.authority = "https://login.example/tenant".into(),
+        |e| e.authority = "https://login.example/".into(),
+        |e| e.authority = "http://login.example".into(),
+        |e| e.timeout_secs = 31,
+    ];
+    for edit in refused {
+        assert_eq!(agent_codes(&entra(edit)), vec![Code::AgentRdp]);
+    }
+    let c = entra(|e| e.ca_bundle = "ca.pem".into());
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+}
+
+#[test]
 fn p028_secrets_in_clear() {
     let c = agent_rdp("secret_storage = \"plain\"\n");
     assert!(c.validate().is_ok());

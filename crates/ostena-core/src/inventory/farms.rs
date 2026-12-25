@@ -55,6 +55,7 @@ struct Entry {
 async fn entry(tx: &mut Tx<'_>, resource: &str) -> Result<Entry, CoreError> {
     let row = sqlx::query!(
         r#"SELECT r.id::text AS "id!", r.rdp_port,
+                  coalesce(r.rdp_mode = 'entra', false) AS "entra!",
                   r.rdp_certificate_sha256 IS NOT NULL AS "pinned!",
                   r.rdp_load_balance_info, g.policy
            FROM resource r JOIN gateway_group g ON g.id = r.gateway_group
@@ -67,6 +68,11 @@ async fn entry(tx: &mut Tx<'_>, resource: &str) -> Result<Entry, CoreError> {
     if row.rdp_port.is_none() {
         return Err(invalid(format!(
             "« {resource} » n'est pas servie par RDP : une ferme demande des réglages RDP"
+        )));
+    }
+    if row.entra {
+        return Err(invalid(format!(
+            "« {resource} » est jointe à Entra ID : une ferme demande un domaine"
         )));
     }
     Ok(Entry {

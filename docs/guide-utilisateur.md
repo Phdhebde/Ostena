@@ -355,6 +355,8 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `TSG-E004` | jeton absent, expiré ou déjà utilisé | téléchargez un nouveau fichier `.rdp` |
 | `TSG-E005` | serveur demandé différent de la ressource du jeton, ou session du portail révoquée pendant la lecture de la mention | ne modifiez pas le fichier `.rdp` ; reconnectez-vous au portail et téléchargez-en un nouveau |
 | VNC : « acces refuse » | grant refusé, ou nom d'une autre ressource | demandez un nouveau grant ; vérifiez le nom d'utilisateur |
+| `ACC-E014` | quelqu'un d'autre utilise ce compte, ou vient de le quitter : la machine doit d'abord fermer sa session | réessayez dans quelques minutes |
+| `ACC-E015` | cette machine demande une connexion à Microsoft à chaque session | ouvrez-la dans le portail |
 | `ACC-E012` | un superviseur doit suivre ces sessions | ouvrez-la dans le portail ; une application web de ce type n'est pas accessible |
 | `ACC-E011` | fichiers `.rdp` non activés sur le bastion | utilisez **Mot de passe unique**, ou ouvrez le **Bureau Windows** dans le portail |
 
