@@ -942,6 +942,7 @@ pub fn fuzz(data: &[u8]) {
     super::webauthn::fuzz(data);
     super::supervision::fuzz(data);
     super::search::fuzz(data);
+    super::federation::fuzz(data);
     if let Ok(r) = SessionInfo::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(again.and_then(|b| SessionInfo::parse(&b).ok()), Some(r));

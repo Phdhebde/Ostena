@@ -39,6 +39,7 @@
 - **Révisé** : 2026-12-24 — `core.audit.siem_names` ; avec `siem_pseudonym_key`, refusé sous `CFG-V012` (ADR-0036)
 - **Révisé** : 2026-12-25 — `CFG-V031` et `CFG-P041`, sections `[webiso]` et `[agent.web.isolated]` du navigateur isolé (ADR-0013)
 - **Révisé** : 2026-12-25 — `CFG-V032`, section `[metrics]` (ADR-0051)
+- **Révisé** : 2026-12-25 — `CFG-V033`, section `[core.federation]` (ADR-0047)
 
 ## Contexte
 
@@ -141,6 +142,7 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-V031` | cohérence | section `[webiso]` (ADR-0013) : sous Windows, à côté d'un autre rôle, `agent_account` vide, `max_browser_age_days` hors de 1 à 365, `max_sessions` hors de 1 à 64, `memory_max_mib` hors de 512 à 16 384, `cpu_max_percent` hors de 10 à 1 600 ; section `[agent.web.isolated]` : sous Windows, ou `service_dir` et `egress_dir` identiques |
 | `CFG-P041` | production | `webiso.allow_jit = true` : JavaScript compilé à la volée dans le navigateur isolé (ADR-0013) |
 | `CFG-V032` | cohérence | section `[metrics]` (ADR-0051) : adresse hors de la boucle locale, port 0, ou à côté de `[webiso]` ou `[witness]`, qui n'ont pas de métriques |
+| `CFG-V033` | cohérence | section `[core.federation]` (ADR-0047) : pas de portail, `listen` sans `issuer` ou l'inverse, `listen` déjà pris par un autre écouteur du core, `issuer` qui n'est pas une origine `https://` ou qui est celle du portail, plus de 4 `published_keys`, chemin de `logout_ca_bundle` relatif |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
 | `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |

@@ -150,7 +150,7 @@ fn codes_are_stable_and_unique() {
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
         "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039", "CFG-V030",
-        "CFG-P040", "CFG-V031", "CFG-P041", "CFG-V032",
+        "CFG-P040", "CFG-V031", "CFG-P041", "CFG-V032", "CFG-V033",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -4020,6 +4020,64 @@ fn v030_scim_rules() {
     }
     // Without a federated source, a client could be bound to nothing.
     assert_eq!(core_codes(&core_with(SCIM)), vec![Code::CoreScim]);
+}
+
+// ---------------------------------------------------------------- federation
+
+const FEDERATION: &str = r#"
+[core.federation]
+signing_key = { credential = "federation.key" }
+listen = "10.0.0.5:8448"
+issuer = "https://sso.corp.example:8448"
+"#;
+
+#[test]
+fn federation_is_off_by_default_and_has_its_own_keys() {
+    assert!(core_with("").core.unwrap().federation.is_none());
+    let config = core_with(&format!(
+        "{LOGIN}{WEB}{FEDERATION}rsa_key = {{ credential = \"federation-rsa.key\" }}\n\
+         published_keys = [{{ credential = \"federation-next.key\" }}]\n"
+    ));
+    assert_eq!(core_codes(&config), Vec::new());
+    let core = config.core.unwrap();
+    let fields: Vec<_> = core.keys().into_iter().map(|(field, _)| field).collect();
+    for field in ["signing_key", "rsa_key", "published_keys"] {
+        assert!(fields.contains(&format!("core.federation.{field}").as_str()));
+    }
+}
+
+#[test]
+fn v033_federation_rules() {
+    let codes = |federation: &str| core_codes(&core_with(&format!("{LOGIN}{WEB}{federation}")));
+    assert_eq!(codes(FEDERATION), Vec::new());
+    let alone = |line: &str| {
+        let kept: Vec<&str> = FEDERATION
+            .lines()
+            .filter(|l| !l.starts_with(line))
+            .collect();
+        kept.join("\n") + "\n"
+    };
+    // The two go together, and may both be absent.
+    assert_eq!(codes(&alone("listen")), vec![Code::CoreFederation]);
+    assert_eq!(codes(&alone("issuer")), vec![Code::CoreFederation]);
+    let neither = alone("listen").replace("issuer = \"https://sso.corp.example:8448\"", "");
+    assert_eq!(codes(&neither), Vec::new());
+    for (from, to) in [
+        ("10.0.0.5:8448", "0.0.0.0:443"),
+        ("10.0.0.5:8448", "0.0.0.0:8443"),
+        ("https://sso.corp.example:8448", "https://sso.corp.example/"),
+        ("https://sso.corp.example:8448", "http://sso.corp.example"),
+    ] {
+        assert_eq!(
+            codes(&FEDERATION.replace(from, to)),
+            vec![Code::CoreFederation],
+            "{to}"
+        );
+    }
+    assert!(core_codes(&core_with(FEDERATION)).contains(&Code::CoreFederation));
+    // One key, one use.
+    let twice = format!("{FEDERATION}rsa_key = {{ credential = \"federation.key\" }}\n");
+    assert_ne!(codes(&twice), []);
 }
 
 // ---------------------------------------------------------------- pair

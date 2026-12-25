@@ -135,6 +135,7 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
         )),
         listener: None,
         rdp_files: None,
+        federation: None,
         totp: None,
         transcripts: Some(Arc::new(
             Transcripts::open(

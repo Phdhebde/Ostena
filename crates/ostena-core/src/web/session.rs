@@ -8,6 +8,7 @@
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -241,6 +242,11 @@ pub fn decide(
     }
 }
 
+/// The reason of the login sessions revoked for lack of activity. It closes
+/// the sessions relayed by Ostena, not those of the applications that trust
+/// it (ADR-0047).
+pub const IDLE_REASON: &str = "inactivité du portail";
+
 /// Why the core ends a browser session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionEnd {
@@ -284,6 +290,11 @@ pub trait WebBackend: Send + Sync + 'static {
     /// while its writes wait for the other node of the pair (ADR-0041).
     fn serving(&self) -> bool {
         true
+    }
+
+    /// The identity provider of the applications (ADR-0047), if it is one.
+    fn federation(&self) -> Option<&Arc<crate::federation::Federation>> {
+        None
     }
 
     /// Checks the two factors of `request` and opens a browser session of

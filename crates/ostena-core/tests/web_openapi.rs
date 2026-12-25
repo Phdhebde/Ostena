@@ -199,7 +199,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| review_round_trip(name, bytes))
                 .or_else(|| vault_round_trip(name, bytes))
                 .or_else(|| supervision_round_trip(name, bytes))
-                .or_else(|| search_round_trip(name, bytes));
+                .or_else(|| search_round_trip(name, bytes))
+                .or_else(|| federation_round_trip(name, bytes));
         }
     })
 }
@@ -233,6 +234,25 @@ fn emergency_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "EmergencyState" => strict::<EmergencyState>(bytes),
         "TicketCheck" => strict::<TicketCheck>(bytes),
         "Verdict" => strict::<Verdict>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the applications that trust Ostena (ADR-0047).
+fn federation_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::federation::{
+        FederatedAccount, FederationAnswer, FederationRedirect, PendingFederation,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "FederatedAccount" => strict::<FederatedAccount>(bytes),
+        "FederationAnswer" => {
+            serde_json::to_value(FederationAnswer::parse(bytes).unwrap()).unwrap()
+        }
+        "FederationRedirect" => strict::<FederationRedirect>(bytes),
+        "PendingFederation" => strict::<PendingFederation>(bytes),
         _ => return None,
     })
 }

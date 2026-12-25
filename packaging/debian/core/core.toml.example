@@ -46,6 +46,9 @@ origin = "https://bastion.exemple.lan:8446"
 # listen = "192.0.2.10:8448"
 # url = "https://bastion.exemple.lan:8448"
 
+# [core.federation]                     # Ostena as the provider of web applications (docs/exploitation/applications-federees.md)
+# signing_key = { credential = "federation.key" }
+
 # [core.notice]                         # information of the recorded persons (CFG-W001 until set)
 # fr_file = "/etc/ostena/notice.fr.txt"
 # en_file = "/etc/ostena/notice.en.txt"

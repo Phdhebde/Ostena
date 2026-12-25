@@ -122,6 +122,8 @@ pub struct Keys {
     /// The signed `.rdp` files of the portal, if `[core.rdp_files]` is set
     /// (ADR-0028).
     pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
+    /// The keys of the assertions, if `[core.federation]` is set (ADR-0047).
+    pub federation: Option<Arc<crate::federation::FederationKeys>>,
 }
 
 /// Writes `core.started`, with the version and the tunnel address.
@@ -455,7 +457,15 @@ impl Keys {
         {
             publics.push(("core.rdp_files.publisher_private_key", public));
         }
+        let federation = crate::federation::start::load_keys(config, |field, source| {
+            read_key(field, source, credentials)
+        })?;
+        if let Some(federation) = &federation {
+            publics.extend(&federation.publics);
+        }
         distinct_keys(&publics)?;
+        let (federation, federation_scalar) =
+            federation.map(|f| (Arc::new(f.keys), f.scalar)).unzip();
         let totp = match &config.login {
             Some(login) => {
                 // A key of its own: never the bytes of another key.
@@ -480,6 +490,7 @@ impl Keys {
                 {
                     others.push(("core.grant_hybrid_key", scalar));
                 }
+                others.extend(federation_scalar.map(|s| ("core.federation.signing_key", s)));
                 let bytes = read_key("core.login.totp_key", &login.totp_key, credentials)?;
                 Some(Arc::new(TotpKey::from_bytes(&bytes, &others)?))
             }
@@ -503,6 +514,7 @@ impl Keys {
             saml: saml.map(Arc::new),
             listener: listener.map(|(authority, _, days)| (Arc::new(authority), days)),
             rdp_files: rdp_files.map(Arc::new),
+            federation,
         })
     }
 }
@@ -1155,6 +1167,7 @@ async fn start_login(
     shared: &Arc<Shared>,
     recorder: &Arc<Recorder>,
     identity: Option<Arc<crate::identity::Identity>>,
+    federation: Option<Arc<crate::federation::Federation>>,
     notice: &ostena_common::config::Notice,
 ) -> Result<(Option<LoginListener>, Option<WebListener>), CoreError> {
     let store = &shared.store;
@@ -1248,7 +1261,8 @@ async fn start_login(
                 .with_search(config.search.enabled)
                 .with_observations(shared.observations.clone())
                 .with_oidc(oidc)
-                .with_saml(saml),
+                .with_saml(saml)
+                .with_federation(federation),
         ),
         attempts,
     )
@@ -1260,6 +1274,27 @@ async fn start_login(
         "groupes TLS de l'écouteur web (X25519MLKEM768 : écart admis, ADR-0009)"
     );
     Ok((Some(login), Some(listener)))
+}
+
+/// Ostena as an identity provider (ADR-0047), if `[core.federation]` is set.
+async fn start_federation(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+) -> Result<Option<crate::federation::start::Running>, CoreError> {
+    let Some(signing) = &keys.federation else {
+        return Ok(None);
+    };
+    let parts = crate::federation::Parts {
+        pool: shared.store.pool().clone(),
+        recorder: recorder.clone(),
+        policies: shared.policies.clone(),
+        grants: shared.grants.clone(),
+        keys: signing.clone(),
+        logout: crate::federation::start::logout_client(config)?,
+    };
+    crate::federation::start::start(config, &keys.server, parts).await
 }
 
 /// The listener of `[core.scim]` (ADR-0040, section 9).
@@ -1294,6 +1329,7 @@ pub struct RunningCore {
     login: Option<LoginListener>,
     web: Option<WebListener>,
     scim: Option<ScimListener>,
+    federation: Option<crate::federation::start::Running>,
     /// The activation of this core: its lock, watched (ADR-0041).
     lease: crate::node::Lease,
 }
@@ -1431,12 +1467,14 @@ impl RunningCore {
         });
         write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
+        let federation = start_federation(config, keys, &shared, &recorder).await?;
         let (login, web) = start_login(
             config,
             keys,
             &shared,
             &recorder,
             identity.clone(),
+            federation.as_ref().map(|f| f.federation.clone()),
             &info.notice,
         )
         .await?;
@@ -1469,6 +1507,7 @@ impl RunningCore {
             login = ?login.as_ref().map(LoginListener::local_addr),
             web = ?web.as_ref().map(WebListener::local_addr),
             scim = ?scim.as_ref().map(ScimListener::local_addr),
+            federation = ?federation.as_ref().map(crate::federation::start::Running::local_addr),
             "core démarré"
         );
         Ok(Self {
@@ -1481,6 +1520,7 @@ impl RunningCore {
             login,
             web,
             scim,
+            federation,
             lease,
         })
     }
@@ -1544,6 +1584,9 @@ impl RunningCore {
         if let Some(scim) = &self.scim {
             scim.close();
         }
+        if let Some(federation) = &self.federation {
+            federation.close();
+        }
         self.listener.close();
         self.shared.enrollment.close();
         self.shared
@@ -1554,6 +1597,12 @@ impl RunningCore {
     /// The bound address of the web listener, if `[core.web]` is set.
     pub fn web_addr(&self) -> Option<SocketAddr> {
         self.web.as_ref().map(WebListener::local_addr)
+    }
+
+    /// The bound address of the listener for the servers of the applications
+    /// that trust Ostena, if `core.federation.listen` is set.
+    pub fn federation_addr(&self) -> Option<SocketAddr> {
+        self.federation.as_ref()?.local_addr()
     }
 
     /// The bound address of the SCIM listener, if `[core.scim]` is set.
@@ -2930,7 +2979,8 @@ async fn reevaluate_sessions(shared: &Shared) -> Result<(), CoreError> {
         shared.recorder.critical(&appended);
     }
     for change in changed {
-        if let Some((agent, _, tunnel)) = tunnels.iter().find(|(a, _, _)| *a == change.agent) {
+        if let Some((agent, _, tunnel)) = tunnels.iter().find(|(a, _, _)| Some(*a) == change.agent)
+        {
             send(tunnel, *agent, &change.message).await;
         }
     }

@@ -1201,6 +1201,53 @@ pub async fn add_resource_by(
     Ok(id)
 }
 
+/// Adds, in `tx`, the resource of an application that trusts Ostena
+/// (ADR-0047): no agent opens it, its settings are those of its client.
+///
+/// # Errors
+///
+/// As [`add_resource`].
+pub(crate) async fn add_federated_resource(
+    tx: &mut Tx<'_>,
+    actor: &str,
+    (name, host, port): (&str, &str, u16),
+    group: &str,
+) -> Result<Uuid, CoreError> {
+    if !is_resource_name(name) {
+        return Err(invalid(
+            "nom de ressource : [a-z0-9][a-z0-9.-]{0,62} attendu",
+        ));
+    }
+    let id = new_id()?;
+    let group_id = group_id(tx, group).await?;
+    sqlx::query!(
+        "INSERT INTO resource (id, name, host, port, gateway_group)
+         VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid)",
+        id.to_string(),
+        name,
+        host,
+        i32::from(port),
+        group_id.to_string(),
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(unique("cette ressource"))?;
+    let event = Event::new(
+        EventKind::ResourceCreated,
+        Outcome::Success,
+        ActorKind::Admin,
+        actor,
+    )
+    .uuid(field::RESOURCE_ID, id.to_bytes())
+    .text(field::NAME, name)
+    .text(field::HOST, truncate(host))
+    .u64(field::PORT, u64::from(port))
+    .uuid(field::GROUP_ID, group_id.to_bytes());
+    // Granting: the caller commits after it.
+    audit::append(tx, event).await?;
+    Ok(id)
+}
+
 /// Sets the display name of the resource `resource` (`None` clears it):
 /// what the portal shows in place of its name, never what the core decides
 /// on. Returns whether it changed.

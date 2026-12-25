@@ -1,11 +1,11 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.agent_id::text AS \"agent!\", l.user_id::text AS \"user!\",\n                  g.protocol, g.channel, g.rights, s.cut_at IS NOT NULL AS \"cut!\",\n                  (g.protocol = 'web' AND g.web_token IS NULL) AS \"isolated!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           WHERE s.id = $1::text::uuid AND s.closed_at IS NULL AND s.opened_at > $2\n           FOR UPDATE OF s",
+  "query": "SELECT s.agent_id::text AS \"agent?\", l.user_id::text AS \"user!\",\n                  g.protocol, g.channel, g.rights, s.cut_at IS NOT NULL AS \"cut!\",\n                  (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS \"isolated!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           WHERE s.id = $1::text::uuid AND s.closed_at IS NULL AND s.opened_at > $2\n           FOR UPDATE OF s",
   "describe": {
     "columns": [
       {
         "ordinal": 0,
-        "name": "agent!",
+        "name": "agent?",
         "type_info": "Text",
         "origin": "Expression"
       },
@@ -77,5 +77,5 @@
       null
     ]
   },
-  "hash": "4e7881b8937fdb7be4272bf4848d31c7ba7d2c6e93ae7ca8c649f49ac0fc7196"
+  "hash": "8d1000c05bf6e7b2dea5e062c4dbe606f2f981080b1ef6f4e8ec2213917fffd8"
 }

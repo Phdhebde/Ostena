@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, rdp_load_balance_info, rdp_remote_app,\n                  rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, rdp_load_balance_info, rdp_remote_app,\n                  rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials,\n                  EXISTS (SELECT 1 FROM federation_client f\n                          WHERE f.resource_id = resource.id AND f.removed_at IS NULL)\n                      AS \"federated!\"\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -278,6 +278,12 @@
             "name": "vnc_credentials"
           }
         }
+      },
+      {
+        "ordinal": 26,
+        "name": "federated!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -311,8 +317,9 @@
       true,
       true,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "44015b11dd0feb4895f2d542ad80313266cd1d10a2d0fdfcf888722f55f068a4"
+  "hash": "7f603ffc60039143df95badd47207c52bb7438763abb9cbfbb0e1ae55cd0e3b4"
 }

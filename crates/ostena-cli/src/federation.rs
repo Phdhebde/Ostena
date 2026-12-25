@@ -1,0 +1,300 @@
+//! `ostena core federation add|list|secret|remove`: the web applications
+//! that trust Ostena as their identity provider (ADR-0047).
+
+use std::fmt::Write as _;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Args, Subcommand};
+use ostena_common::config::CoreConfig;
+use ostena_common::secret::SecretString;
+use ostena_core::CoreError;
+use ostena_core::federation::DISCOVERY_PATH;
+use ostena_core::federation::clients::{self, ClientRow, NewClient};
+use ostena_crypto::assertion::PublicKey;
+use ostena_crypto::p256::VerifyingKey;
+use ostena_platform::private_file::{self, Reader};
+
+use crate::core::{admin, admin_core, fail, init_admin_logging};
+
+/// What every command takes.
+#[derive(Debug, Args)]
+pub(crate) struct Common {
+    /// Configuration file.
+    #[arg(long, default_value_os_t = crate::core_config())]
+    config: PathBuf,
+}
+
+/// How the application proves who it is.
+#[derive(Debug, Args)]
+#[group(required = true, multiple = false)]
+pub(crate) struct Proof {
+    /// File to create for its secret (mode 0600, never overwritten), or `-`
+    /// for standard output. It is shown nowhere else, nor again.
+    #[arg(long)]
+    secret_out: Option<PathBuf>,
+    /// Its public key (PEM, ECDSA P-256) instead of a secret: it signs
+    /// `private_key_jwt`.
+    #[arg(long)]
+    client_key: Option<PathBuf>,
+}
+
+/// An application to declare.
+#[derive(Debug, Args)]
+pub(crate) struct Add {
+    #[command(flatten)]
+    common: Common,
+    /// Name of the resource it becomes in the inventory.
+    resource: String,
+    /// Its gateway group.
+    #[arg(long)]
+    group: String,
+    /// Where the portal sends the person (`https://wiki.example.org/`).
+    #[arg(long)]
+    start_url: String,
+    /// Address it gets its codes at, compared character by character;
+    /// repeated.
+    #[arg(long = "redirect-uri", required = true)]
+    redirect_uris: Vec<String>,
+    /// Where it is told of the end of a session (OpenID Connect
+    /// Back-Channel Logout). Needs `core.federation.logout_ca_bundle`.
+    #[arg(long)]
+    logout_url: Option<String>,
+    #[command(flatten)]
+    proof: Proof,
+    /// The application does not know PKCE: a deviation, logged at every
+    /// start and written in the audit chain.
+    #[arg(long)]
+    no_pkce: bool,
+    /// The application only verifies RSA: a deviation, logged and audited
+    /// likewise. Needs `core.federation.rsa_key`.
+    #[arg(long)]
+    rsa: bool,
+    /// Attribute of the assertion, `name=value`; the value may hold
+    /// `{account}`, `{user.name}` and `{user.display_name}`. Repeated.
+    #[arg(long = "attribute")]
+    attributes: Vec<String>,
+}
+
+/// `ostena core federation`.
+#[derive(Debug, Subcommand)]
+pub(crate) enum FederationCommand {
+    /// Declare an application: its resource, its `client_id` and how it
+    /// proves who it is. Its accounts and rules are those of any resource.
+    Add(Box<Add>),
+    /// List the applications.
+    List {
+        #[command(flatten)]
+        common: Common,
+    },
+    /// Give an application a new secret, or a new key; the former one stops
+    /// at once.
+    Secret {
+        #[command(flatten)]
+        common: Common,
+        /// Name of its resource.
+        resource: String,
+        #[command(flatten)]
+        proof: Proof,
+    },
+    /// Trust an application no more: its open sessions end. Its resource
+    /// stays, with its history.
+    Remove {
+        #[command(flatten)]
+        common: Common,
+        /// Name of its resource.
+        resource: String,
+    },
+}
+
+fn read_key(path: &Path) -> Result<VerifyingKey, String> {
+    let at = |e: &dyn std::fmt::Display| format!("{} : {e}", path.display());
+    let pem = std::fs::read(path).map_err(|e| at(&e))?;
+    let keys = PublicKey::all_from_pem(&pem).map_err(|e| at(&e))?;
+    match keys.as_slice() {
+        [PublicKey::P256(point)] => VerifyingKey::from_bytes(point).map_err(|e| at(&e)),
+        _ => Err(at(&"une seule clé publique ECDSA P-256 attendue (PEM)")),
+    }
+}
+
+impl Proof {
+    /// The key, if any; refuses a file that exists before anything is
+    /// written.
+    fn check(&self) -> Result<Option<VerifyingKey>, String> {
+        if let Some(out) = &self.secret_out
+            && out != Path::new("-")
+            && out.exists()
+        {
+            return Err(format!("{} existe déjà : jamais écrasé", out.display()));
+        }
+        self.client_key.as_deref().map(read_key).transpose()
+    }
+
+    fn write(&self, secret: Option<&SecretString>) -> Result<(), String> {
+        let (Some(out), Some(secret)) = (&self.secret_out, secret) else {
+            return Ok(());
+        };
+        // SECRET-EXPOSURE: the secret is handed to the operator once, to a private file or a pipe.
+        #[expect(clippy::disallowed_methods)]
+        let bytes = secret.expose_secret().as_bytes();
+        if out == Path::new("-") {
+            let mut stdout = io::stdout();
+            return stdout
+                .write_all(bytes)
+                .and_then(|()| stdout.write_all(b"\n"))
+                .map_err(|e| e.to_string());
+        }
+        private_file::create(out, bytes, Reader::CurrentProcess)
+            .map_err(|e| format!("{} : {e}", out.display()))
+    }
+}
+
+/// What the configuration must hold for `add`; the issuer.
+fn issuer(core: &CoreConfig, add: &Add) -> Result<String, CoreError> {
+    let refuse = |message: &str| Err(CoreError::Invalid(message.into()));
+    let (Some(settings), Some(web)) = (&core.federation, &core.web) else {
+        return refuse("[core.federation] absent : Ostena n'est pas fournisseur d'identité");
+    };
+    if add.rsa && settings.rsa_key.is_none() {
+        return refuse("--rsa exige core.federation.rsa_key");
+    }
+    if add.logout_url.is_some() && settings.logout_ca_bundle.is_none() {
+        return refuse("--logout-url exige core.federation.logout_ca_bundle");
+    }
+    Ok(settings.issuer.as_ref().unwrap_or(&web.origin).clone())
+}
+
+fn add(add: &Add) -> Result<(), String> {
+    let key = add.proof.check()?;
+    let (issuer, id, secret) = admin_core(&add.common.config, async |pool, core| {
+        let issuer = issuer(&core, add)?;
+        let client = NewClient {
+            resource: &add.resource,
+            group: &add.group,
+            start_url: &add.start_url,
+            redirect_uris: &add.redirect_uris,
+            logout_url: add.logout_url.as_deref(),
+            key: key.as_ref(),
+            pkce_required: !add.no_pkce,
+            rsa: add.rsa,
+            attributes: &add.attributes,
+        };
+        let (id, secret) = clients::add(&pool, &client).await?;
+        Ok((issuer, id, secret))
+    })?;
+    // The secret first: the rest can be read again.
+    add.proof.write(secret.as_ref())?;
+    let text = format!("client_id\t{id}\nissuer\t{issuer}\ndiscovery\t{issuer}{DISCOVERY_PATH}\n");
+    // Apart from a secret on standard output.
+    let written = if add.proof.secret_out.as_deref() == Some(Path::new("-")) {
+        io::stderr().write_all(text.as_bytes())
+    } else {
+        io::stdout().write_all(text.as_bytes())
+    };
+    written.map_err(|e| e.to_string())
+}
+
+fn listing(rows: &[ClientRow]) -> String {
+    let mut out = String::new();
+    for r in rows {
+        let _ = writeln!(
+            out,
+            "{}\tclient_id {}\t{}\tPKCE {}\t{}\t{}\t{}",
+            r.resource,
+            r.id,
+            r.algorithm,
+            if r.pkce_required {
+                "exigé"
+            } else {
+                "non exigé"
+            },
+            if r.key { "clé" } else { "secret" },
+            if r.logout {
+                "prévenue de la fin des sessions"
+            } else {
+                "non prévenue de la fin des sessions"
+            },
+            r.redirect_uris.join(" "),
+        );
+    }
+    out
+}
+
+fn execute(command: &FederationCommand) -> Result<(), String> {
+    match command {
+        FederationCommand::Add(options) => add(options),
+        FederationCommand::List { common } => {
+            let rows = admin(&common.config, async |pool| clients::list(&pool).await)?;
+            io::stdout()
+                .write_all(listing(&rows).as_bytes())
+                .map_err(|e| e.to_string())
+        }
+        FederationCommand::Secret {
+            common,
+            resource,
+            proof,
+        } => {
+            let key = proof.check()?;
+            let secret = admin(&common.config, async |pool| {
+                clients::renew(&pool, resource, key.as_ref()).await
+            })?;
+            proof.write(secret.as_ref())
+        }
+        FederationCommand::Remove { common, resource } => admin(&common.config, async |pool| {
+            clients::remove(&pool, resource).await
+        }),
+    }
+}
+
+/// Runs `command`.
+pub(crate) fn run(command: &FederationCommand) -> ExitCode {
+    let common = match command {
+        FederationCommand::Add(add) => &add.common,
+        FederationCommand::List { common }
+        | FederationCommand::Secret { common, .. }
+        | FederationCommand::Remove { common, .. } => common,
+    };
+    init_admin_logging(&common.config);
+    match execute(command) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => fail(&e),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_listing_tells_the_deviations() {
+        let row = ClientRow {
+            id: "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70".into(),
+            resource: "wiki".into(),
+            redirect_uris: vec!["https://wiki.example/cb".into()],
+            key: false,
+            pkce_required: false,
+            algorithm: "RS256",
+            logout: true,
+        };
+        let out = listing(&[row]);
+        assert!(out.starts_with("wiki\tclient_id 0b8f4c1e"), "{out}");
+        assert!(out.contains("RS256\tPKCE non exigé\tsecret"), "{out}");
+    }
+
+    #[test]
+    fn a_secret_never_overwrites_a_file() {
+        let dir = std::env::temp_dir().join(format!("ostena-federation-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("secret");
+        std::fs::write(&file, "kept").unwrap();
+        let proof = Proof {
+            secret_out: Some(file.clone()),
+            client_key: None,
+        };
+        assert!(proof.check().unwrap_err().contains("jamais écrasé"));
+        // Not a key.
+        assert!(read_key(&file).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

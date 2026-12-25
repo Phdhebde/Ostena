@@ -1,0 +1,166 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT k.session_id::text AS \"session!\", k.redirect_uri, k.challenge, k.nonce,\n                      k.auth_time, k.expires_at, k.used_at IS NOT NULL AS \"used!\",\n                      f.sid::text AS \"sid!\", s.jti, g.account, c.attributes, u.name, u.display_name,\n                      (s.closed_at IS NULL AND s.cut_at IS NULL AND NOT s.deadline_refused\n                       AND s.deadline_at > $3) AS \"open!\"\n               FROM federation_code k\n               JOIN federation_session f ON f.session_id = k.session_id\n               JOIN federation_client c ON c.id = f.client_id\n               JOIN access_session s ON s.id = k.session_id\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id\n               WHERE k.code_sha256 = $1 AND f.client_id = $2::text::uuid\n               FOR UPDATE OF k",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "redirect_uri",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_code",
+            "name": "redirect_uri"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "challenge",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_code",
+            "name": "challenge"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "nonce",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_code",
+            "name": "nonce"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "auth_time",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_code",
+            "name": "auth_time"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_code",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "used!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "sid!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "jti",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "jti"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "open!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      false,
+      false,
+      null,
+      null,
+      false,
+      false,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "df626714bb3409650fcac3abefc842496211fca8b1598fe685c7cc7a2412771b"
+}

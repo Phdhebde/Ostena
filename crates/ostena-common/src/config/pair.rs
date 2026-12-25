@@ -537,6 +537,7 @@ fn beside_core(pair: &PairConfig, core: &CoreConfig, refuse: &mut impl FnMut(Str
         core.login.as_ref().map(|l| l.listen),
         core.web.as_ref().map(|w| w.listen),
         core.scim.as_ref().map(|s| s.listen),
+        core.federation.as_ref().and_then(|f| f.listen),
     ];
     if taken
         .into_iter()

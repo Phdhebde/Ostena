@@ -5,6 +5,8 @@
 //!   algorithms of [`ostena_crypto::assertion`] only;
 //! - [`oidc`]: the ID tokens and back-channel logout tokens of `OpenID`
 //!   Connect, the token response, PKCE (RFC 7636);
+//! - [`provider`]: the other side of `OpenID` Connect, for the applications
+//!   that trust Ostena (ADR-0047);
 //! - [`form`]: the URL encoding of the redirections and of the form bodies;
 //! - [`xml`]: a minimal XML parser (no DTD, no entity but the five
 //!   predefined ones) and exclusive canonicalization (exc-c14n);
@@ -26,6 +28,7 @@ pub mod form;
 pub mod jose;
 mod json;
 pub mod oidc;
+pub mod provider;
 pub mod saml;
 pub mod webauthn;
 pub mod xml;
@@ -33,7 +36,7 @@ pub mod xml;
 /// Entry points of the fuzz targets (`fuzz/fuzz_targets/`), also replayed
 /// on the corpora by the tests.
 pub mod fuzz {
-    use crate::{Algorithm, cbor, form, jose, oidc, saml, webauthn, xml};
+    use crate::{Algorithm, cbor, form, jose, oidc, provider, saml, webauthn, xml};
 
     /// A compact JWS: parsed, then checked as an ID token and as a logout
     /// token against an empty key set; and as a form body.
@@ -65,6 +68,37 @@ pub mod fuzz {
         let _ = jose::JwkSet::parse(data);
         let _ = oidc::id_token_of_response(data);
         let _ = oidc::token_error(data);
+    }
+
+    /// What an application sends to its provider: an authorization request,
+    /// a token request with its first line as `Authorization`, and a client
+    /// assertion.
+    pub fn provider(data: &[u8]) {
+        const POINT: [u8; 65] = [
+            0x04, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63,
+            0xa4, 0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39,
+            0x45, 0xd8, 0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e,
+            0xe7, 0xeb, 0x4a, 0x7c, 0x0f, 0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e,
+            0xce, 0xcb, 0xb6, 0x40, 0x68, 0x37, 0xbf, 0x51, 0xf5,
+        ];
+        let Ok(text) = std::str::from_utf8(data) else {
+            return;
+        };
+        if let Ok(head) = provider::Head::parse(text) {
+            let _ = head.state();
+            for pkce in [false, true] {
+                let _ = head.request(pkce);
+            }
+        }
+        let (header, body) = match text.split_once('\n') {
+            Some((header, body)) => (Some(header), body),
+            None => (None, text),
+        };
+        if let Ok(request) = provider::TokenRequest::parse(body, header) {
+            let _ = provider::verifier_fits(None, request.verifier.as_deref());
+        }
+        let key = ostena_crypto::assertion::PublicKey::P256(POINT);
+        let _ = provider::check_client_assertion(text, &key, "app", &["https://b"], 1_800_000_000);
     }
 
     /// A SAML message: parsed and canonicalized, checked as a response

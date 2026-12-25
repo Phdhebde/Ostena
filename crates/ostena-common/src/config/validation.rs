@@ -225,11 +225,14 @@ pub enum Code {
     /// Invalid `[metrics]` (address that others reach, port, role without
     /// metrics; ADR-0051).
     Metrics,
+    /// Core: invalid `[core.federation]` (no portal, address, issuer, number
+    /// of keys; ADR-0047).
+    CoreFederation,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 74] = [
+    pub const ALL: [Self; 75] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -304,6 +307,7 @@ impl Code {
         Self::Webiso,
         Self::WebisoJit,
         Self::Metrics,
+        Self::CoreFederation,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -385,6 +389,7 @@ impl Code {
             Self::Webiso => "CFG-V031",
             Self::WebisoJit => "CFG-P041",
             Self::Metrics => "CFG-V032",
+            Self::CoreFederation => "CFG-V033",
         }
     }
 
@@ -543,6 +548,7 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     }
     if let Some(core) = &config.core {
         super::core::consistency(core, &mut out);
+        super::federation::consistency(core, &mut out);
         if let Some(notice) = &core.notice {
             super::notice::rules(notice, &mut out);
         }

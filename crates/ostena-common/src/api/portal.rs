@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::login::{is_account, is_resource, is_username, is_uuid};
 use super::web::WireError;
+use crate::config::identity::parse_https_url;
 
 /// Most entries of a catalogue: beyond, the core sets `truncated` and the
 /// user narrows the list with a filter.
@@ -79,8 +80,8 @@ impl Protocol {
 pub struct CatalogAccess {
     /// The protocol.
     pub protocol: Protocol,
-    /// The portal can open it in the browser now (`POST /api/v1/access`);
-    /// otherwise only a native client can.
+    /// The portal can open it in the browser now (`POST /api/v1/access`, or
+    /// the `start_url` of the item for its protocol `web`); otherwise only a native client can.
     pub browser: bool,
     /// Longest session now, seconds.
     pub max_session_secs: u32,
@@ -123,6 +124,11 @@ pub struct CatalogItem {
     /// portal only, except under an emergency access. Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub supervised: bool,
+    /// The application trusts Ostena (ADR-0047): the portal opens this
+    /// address, `https`, and the application sends the browser back for an
+    /// assertion. Absent for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_url: Option<String>,
 }
 
 /// Core → browser: `GET /api/v1/catalog`, the accounts the user may open
@@ -155,6 +161,13 @@ impl Catalog {
                 return Err(WireError::Field("items", "ressource ou compte invalide"));
             }
             check_display_name(item.display_name.as_deref())?;
+            if item
+                .start_url
+                .as_deref()
+                .is_some_and(|u| u.len() > 1024 || parse_https_url(u).is_err())
+            {
+                return Err(WireError::Field("start_url", "adresse https:// attendue"));
+            }
             if item.accesses.is_empty()
                 || item
                     .accesses
@@ -358,6 +371,9 @@ pub enum SessionChannel {
     Cli,
     /// The portal, in the browser.
     Web,
+    /// An application that trusts Ostena, opened by the browser itself
+    /// (ADR-0047).
+    Federation,
 }
 
 /// Why a session ended, as the agent reported it.
@@ -395,7 +411,7 @@ impl SessionEnd {
             .and_then(|r| r.strip_suffix(')'))
             .unwrap_or(reason);
         match reason {
-            "closed" | "fermée" | "session fermée" => Self::Closed,
+            "closed" | "renewed" | "fermée" | "session fermée" => Self::Closed,
             "expired" | "expirée" | "durée maximale atteinte" => Self::Expired,
             "idle" | "inactive" | "inactivité" => Self::Idle,
             "revoked" | "révoquée" | "session révoquée" => Self::Revoked,
@@ -1740,6 +1756,7 @@ mod tests {
                 accesses: vec![access(Protocol::Ssh), access(Protocol::Rdp)],
                 display_name: Some("Serveur du laboratoire".into()),
                 supervised: false,
+                start_url: None,
             }],
             truncated: false,
             policy_version: 7,
@@ -2079,6 +2096,7 @@ mod tests {
                         accesses: vec![access],
                         display_name: None,
                         supervised: false,
+                        start_url: None,
                     }],
                     truncated: false,
                     policy_version: 1,

@@ -93,11 +93,17 @@ impl PgWebBackend {
         .map_err(|e| broken(&e))?
         .ok_or_else(access_session_unknown)?;
         // The order first: signing the record can wait.
-        let delivered = self
-            .send_to(cut.on.agent, |version| {
-                supervision::cut_message(id, version)
-            })
-            .await;
+        let delivered = match cut.on.agent {
+            Some(agent) => {
+                self.send_to(agent, |version| supervision::cut_message(id, version))
+                    .await
+            }
+            // Closed by the core itself, within seconds; the application is
+            // told if it asked to be.
+            None => supervision::application_is_told(self.auth.pool(), id)
+                .await
+                .map_err(|e| broken(&e))?,
+        };
         if let Some(appended) = cut.appended {
             self.auth.recorder().critical(&[appended]);
         }
@@ -129,8 +135,11 @@ impl PgWebBackend {
         .await;
         let (on, appended) = told.map_err(not_sent)?;
         self.auth.recorder().critical(&[appended]);
+        let Some(agent) = on.agent else {
+            return Err(refused(NO_AGENT));
+        };
         let sent = self
-            .send_to(on.agent, |_| CoreMessage::SessionMessage {
+            .send_to(agent, |_| CoreMessage::SessionMessage {
                 session_id: id.to_string(),
                 text: request.text.clone(),
             })
@@ -168,8 +177,11 @@ impl PgWebBackend {
         .await
         .map_err(not_sent)?;
         self.auth.recorder().critical(&[appended]);
+        let Some(agent) = on.agent else {
+            return Err(refused(NO_AGENT));
+        };
         let observation = Observation {
-            agent: on.agent,
+            agent,
             user: on.user,
             supervisor: session.user,
             address,
@@ -179,7 +191,7 @@ impl PgWebBackend {
             return Err(WebCode::ReplayBusy.into());
         };
         let told = self
-            .send_to(on.agent, |_| observation::message(id, observers))
+            .send_to(agent, |_| observation::message(id, observers))
             .await;
         if told {
             return Ok(());

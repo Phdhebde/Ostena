@@ -10,6 +10,9 @@ export interface Target {
   name: string;
   /** Web in an isolated browser (ADR-0013): a session of this page. */
   isolated?: boolean;
+  /** An application that trusts Ostena: opened at its own address, which
+   *  sends the browser back (ADR-0047). */
+  startUrl?: string;
 }
 
 /** Where the passage starts from, in the window. */

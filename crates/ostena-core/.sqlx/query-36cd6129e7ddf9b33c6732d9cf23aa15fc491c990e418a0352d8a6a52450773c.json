@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  deadline_at, deadline_code, deadline_refused, cut_at IS NOT NULL AS \"cut!\"\n           FROM access_session\n           WHERE closed_at IS NULL AND (deadline_code IS NOT NULL OR cut_at IS NOT NULL)\n                 AND opened_at > $1\n                 AND ($2::text IS NULL OR agent_id = $2::text::uuid)",
+  "query": "SELECT id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  deadline_at, deadline_code, deadline_refused, cut_at IS NOT NULL AS \"cut!\"\n           FROM access_session\n           WHERE closed_at IS NULL AND agent_id IS NOT NULL AND (deadline_code IS NOT NULL OR cut_at IS NOT NULL)\n                 AND opened_at > $1\n                 AND ($2::text IS NULL OR agent_id = $2::text::uuid)",
   "describe": {
     "columns": [
       {
@@ -70,5 +70,5 @@
       null
     ]
   },
-  "hash": "7aa80b71cf5c665a5f9ae01ae16701bf6f78591112e8999710d648eab8fa63b3"
+  "hash": "36cd6129e7ddf9b33c6732d9cf23aa15fc491c990e418a0352d8a6a52450773c"
 }

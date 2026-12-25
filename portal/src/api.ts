@@ -346,6 +346,51 @@ export interface CatalogItem {
   supervised?: boolean;
   /** What the portal shows in place of the name (ADR-0037). */
   display_name?: string;
+  /** An application that trusts Ostena: where it starts (ADR-0047). */
+  start_url?: string;
+}
+
+/** What an application that trusts Ostena asks (ADR-0047). */
+export interface PendingFederation {
+  resource: string;
+  display_name?: string;
+  /** The accounts the user may enter with now. */
+  accounts: { account: string }[];
+  /** The application wants a new authentication first. */
+  reauthenticate: boolean;
+}
+
+const federationPath = (id: string) => `/api/v1/federation/requests/${encodeURIComponent(id)}`;
+
+/** The request `id`, brought by the browser. */
+export async function federationRequest(id: string): Promise<PendingFederation> {
+  const response = await call("GET", federationPath(id));
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as PendingFederation;
+}
+
+/** The address of the application the core answers with. */
+async function backTo(response: Response): Promise<string> {
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const { redirect_url } = (await response.json()) as { redirect_url: string };
+  if (!redirect_url.startsWith("https://")) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return redirect_url;
+}
+
+/** Enters with `account`: where the browser goes. */
+export async function answerFederation(id: string, account: string): Promise<string> {
+  return backTo(await call("POST", federationPath(id), { account }));
+}
+
+/** Gives the request up: the application is told. */
+export async function declineFederation(id: string): Promise<string> {
+  return backTo(await call("DELETE", federationPath(id)));
 }
 
 /** `GET /api/v1/catalog`. */
@@ -374,7 +419,7 @@ export interface AccessSession {
   resource: string;
   account: string;
   protocol: Protocol;
-  channel: "cli" | "web";
+  channel: "cli" | "web" | "federation";
   opened_at: number;
   closed_at: number | null;
   end: SessionEnd | null;
@@ -459,7 +504,7 @@ export interface LiveSession {
   display_name?: string;
   account: string;
   protocol: Protocol;
-  channel: "cli" | "web";
+  channel: "cli" | "web" | "federation";
   opened_at: number;
   /** When it ends at the latest, if the core knows it. */
   ends_at: number | null;

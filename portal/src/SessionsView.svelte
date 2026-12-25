@@ -132,7 +132,7 @@
   /** When, how long, what, and how it ended when that is worth a word. */
   function describe(s: AccessSession): string {
     const kind = t(`kind.${s.protocol}` as Key);
-    const channel = s.channel === "cli" ? ` ${t("sessions.native")}` : "";
+    const channel = s.channel === "web" ? "" : ` ${t(s.channel === "cli" ? "sessions.native" : "sessions.federated")}`;
     if (s.closed_at === null || s.end === null) {
       return `${t("sessions.since", { time: formatTime(s.opened_at) })} ${kind}${channel}.`;
     }

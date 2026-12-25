@@ -25,6 +25,9 @@
   import EmergencyDialog from "./EmergencyDialog.svelte";
   import type { Urgent } from "./EmergencyDialog.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import FederationView from "./FederationView.svelte";
+  import { asked as askedBy } from "./federation";
+  import type { Asked } from "./federation";
   import Gate from "./Gate.svelte";
   import HomeView from "./HomeView.svelte";
   import Icon from "./Icon.svelte";
@@ -64,6 +67,7 @@
     "audit",
     "account",
     "device",
+    "federation",
     "admin",
     "groups",
     "campaigns",
@@ -75,6 +79,8 @@
   const ALIASES: Record<string, View> = { catalog: "home", keys: "account" };
 
   let session = $state<SessionInfo | null>(null);
+  /** The application that sent the browser here (ADR-0047). */
+  let application = $state<Asked | null>(null);
   /** Returns to the home page, which reads its catalogue again. */
   let visits = $state(0);
   let ready = $state(false);
@@ -149,7 +155,7 @@
   // requests of the user and of the pending approvals.
   interface Flash {
     text: string;
-    link?: { href: string; label: string };
+    link?: { href: string; label: string; /** Valid for one minute, once. */ once: boolean };
     again?: Target;
     alert?: boolean;
   }
@@ -193,8 +199,13 @@
   }
 
   function viewOfHash(): View {
+    const federated = askedBy(window.location.hash);
+    if (federated !== null) {
+      application = federated;
+      return "federation";
+    }
     const wanted = window.location.hash.replace(/^#/, "");
-    return ALIASES[wanted] ?? VIEWS.find((v) => v === wanted) ?? "home";
+    return ALIASES[wanted] ?? VIEWS.find((v) => v === wanted && v !== "federation") ?? "home";
   }
 
   // A hint that a session may be open (never the session itself, which is
@@ -406,6 +417,17 @@
   // The return of an identity provider: `?sso=ok` (a session may be open)
   // or `?sso_error=<code>`. The query is removed from the address at once.
   const SSO_CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
+  function keepReturn(hash: string | null) {
+    try {
+      if (hash === null) {
+        window.sessionStorage.removeItem("ostena.return");
+      } else {
+        window.sessionStorage.setItem("ostena.return", hash);
+      }
+    } catch {
+      // Storage refused: back on the home page.
+    }
+  }
   function ssoReturn(): { back: boolean; code: string | null } {
     const query = new URLSearchParams(window.location.search);
     const code = query.get("sso_error");
@@ -419,7 +441,7 @@
       } catch {
         hash = "";
       }
-      window.history.replaceState(null, "", /^#[a-z]+$/.test(hash) ? `/${hash}` : "/");
+      window.history.replaceState(null, "", /^#[a-z]+$/.test(hash) || askedBy(hash) !== null ? `/${hash}` : "/");
     }
     return { back, code: code !== null && SSO_CODE.test(code) ? code : null };
   }
@@ -442,9 +464,13 @@
       })
       .catch(() => {});
     try {
-      const current = hinted() || returned.back ? await currentSession() : null;
+      const current = hinted() || returned.back || view === "federation" ? await currentSession() : null;
       if (current === null) {
         sources = await providers();
+        if (view === "federation") {
+          // Through an identity provider, the page is left and comes back.
+          keepReturn(window.location.hash);
+        }
       }
       session = current;
       hint(session !== null);
@@ -466,6 +492,7 @@
     session = next;
     error = null;
     hint(true);
+    keepReturn(null);
     if (open) {
       void poll();
       await navigate(viewOfHash());
@@ -538,24 +565,35 @@
   }
 
   async function goWeb(target: Target) {
+    if (target.startUrl !== undefined) {
+      if (target.startUrl.startsWith("https://")) {
+        // The application asks Ostena who comes: nothing is granted here.
+        openTab(target.startUrl, target.name, false);
+      }
+      return;
+    }
     try {
       const { launch } = await requestAccess(target.resource, target.account, "web");
       if (launch === undefined || !launch.startsWith("https://")) {
         throw new ApiError(UNREACHABLE);
       }
-      // Another origin, no link back to the portal (noopener) and no
-      // referrer: the application cannot reach this window.
-      window.open(launch, "_blank", "noopener,noreferrer");
-      flash = {
-        text: t("web.opened", { name: target.name }),
-        link: { href: launch, label: t("web.link") },
-      };
+      openTab(launch, target.name, true);
     } catch (e) {
       const code = failed(e);
       if (code !== null) {
         flash = { text: `${refusalMessage(code)} (${code})`, alert: true };
       }
     }
+  }
+
+  /** Another origin, no link back to the portal (noopener) and no
+   *  referrer: the application cannot reach this window. */
+  function openTab(href: string, name: string, once: boolean) {
+    window.open(href, "_blank", "noopener,noreferrer");
+    flash = {
+      text: t("web.opened", { name }),
+      link: { href, label: t("web.link"), once },
+    };
   }
 
   function sessionOpened(id: number) {
@@ -696,7 +734,7 @@
           <p>
             {flash.text}
             {#if flash.link}
-              {t("web.nothing")}
+              {t(flash.link.once ? "web.nothing" : "web.nothing.start")}
               <a href={flash.link.href} target="_blank" rel="noopener noreferrer">{flash.link.label}</a>
             {/if}
           </p>
@@ -767,6 +805,15 @@
         <SessionsView audit me={session.username} onFailure={failed} />
       {:else if shown === "device"}
         <DeviceView onFailure={failed} />
+      {:else if shown === "federation" && application !== null}
+        {#key application}
+          <FederationView
+            asked={application}
+            {session}
+            onRequest={(resource) => askFor(resource, "", "web")}
+            onFailure={failed}
+          />
+        {/key}
       {:else if shown === "account"}
         <AccountView {session} admin={has("admin")} audit={has("audit")} onSignOut={signOut} onFailure={failed} />
       {:else}

@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO federation_code (code_sha256, session_id, redirect_uri, challenge, nonce,\n                                          auth_time, expires_at)\n             VALUES ($1, $2::text::uuid, $3, $4, $5, $6, $7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a8dc0105d8824c73ba30ffb1a4d3589c91eebfb57dbcaebcebaf5f88f24807cd"
+}

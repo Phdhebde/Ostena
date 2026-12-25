@@ -42,6 +42,7 @@
 
 pub mod aead;
 pub mod assertion;
+pub mod assertion_signer;
 pub mod backup;
 pub mod browser_envelope;
 pub mod hkdf;
