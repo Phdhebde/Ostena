@@ -897,6 +897,37 @@ impl Gateway {
         }
     }
 
+    /// Has the core answer the request that the application of `session`
+    /// made to Ostena, its identity provider (ADR-0047): the address that
+    /// takes the answer, and the form to post there, if any.
+    ///
+    /// # Errors
+    ///
+    /// [`SessionError::Core`] for a refusal, which leaves the session open;
+    /// [`SessionError::Tunnel`]: no answer.
+    pub async fn assertion(
+        &self,
+        session: Uuid,
+        post: bool,
+        parameters: String,
+    ) -> Result<(String, Option<String>), SessionError> {
+        let answer = self
+            .ask(|request_id| AgentMessage::AssertionRequest {
+                request_id,
+                session_id: session.to_string(),
+                post,
+                parameters,
+            })
+            .await?;
+        match answer {
+            CoreMessage::AssertionAnswer { url, form, .. } => Ok((url, form)),
+            CoreMessage::SessionRefused { code, message, .. } => {
+                Err(SessionError::Core { code, message })
+            }
+            _ => Err(SessionError::Mismatch("type de réponse")),
+        }
+    }
+
     fn refused(code: String, message: String) -> SessionError {
         tracing::warn!(event = "agent.session_refused", code = %code, "{message}");
         SessionError::Core { code, message }
@@ -1429,6 +1460,7 @@ async fn dispatch(
             CoreMessage::SessionParams { request_id, .. }
             | CoreMessage::SshGrant { request_id, .. }
             | CoreMessage::VaultAnswer { request_id, .. }
+            | CoreMessage::AssertionAnswer { request_id, .. }
             | CoreMessage::SessionRefused { request_id, .. } => {
                 let waiter = pending.lock().ok().and_then(|mut p| p.remove(&request_id));
                 if let Some(waiter) = waiter {
