@@ -36,6 +36,7 @@ Objectifs : réduire le risque d'intrusion et d'abus de droits ; détecter et an
 - Le dispositif n'est pas un outil de mesure de la productivité ou d'évaluation individuelle `[[engagement à confirmer]]`.
 - Les enregistrements sont consultés `[[uniquement en cas d'incident de sécurité, de contrôle de sécurité ou à la demande du salarié]]`.
 - Seules les personnes habilitées au rôle « audit » `[[fonctions, nombre]]` peuvent consulter les sessions d'autrui ; chaque consultation exige un motif écrit, enregistré dans le journal scellé. Le rôle d'audit ne peut pas être cumulé avec les rôles qui accordent des droits, sauf dérogation justifiée et tracée.
+- Les personnes habilitées au rôle « supervisor » `[[fonctions, nombre]]` peuvent observer une session en cours, avec un motif enregistré dans le journal scellé. **La personne en est avertie à l'écran tant que l'observation dure** ; l'observation à son insu n'est pas possible dans le produit.
 - Chaque salarié peut revoir ses propres sessions depuis le portail et obtenir l'export des données qui le concernent.
 - `[[Une copie pseudonymisée du journal est transmise à l'outil de supervision de sécurité.]]`
 

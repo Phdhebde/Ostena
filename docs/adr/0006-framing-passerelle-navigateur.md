@@ -62,7 +62,7 @@ Tout est en big-endian. **Cet en-tête est figé pour toutes les versions** ; se
 | `0x41` | Fichier : morceau (identifiant, offset, données) | les deux | 12 o + 16 Kio |
 | `0x42` | Fichier : fin (empreinte de 32 octets calculée hors de ce crate) | les deux | 36 o |
 | `0x43` | Fichier : annulation | les deux | 6 o |
-| `0x50` | Présence d'observateurs et enregistrement en cours | passerelle → navigateur | 4 o |
+| `0x50` | Présence d'observateurs et enregistrement en cours ([ADR-0045](0045-supervision-des-sessions-en-direct.md), section 5) | passerelle → navigateur | 4 o |
 
 - **Sens** : chaque type indique les sens où il est permis. Le décodeur refuse un type reçu dans un sens interdit (`FRM-E005`), et l'encodeur refuse de le produire.
 - **Canaux** : le contrôle et l'audit sont toujours sur le canal 0.
