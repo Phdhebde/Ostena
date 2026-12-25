@@ -178,7 +178,9 @@
       {/if}
       <details>
         <summary>{t("replay.requests", { count: seen })}</summary>
-        <ol class="transcript-markers">
+        <!-- It scrolls: the keyboard must reach it. -->
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+        <ol class="transcript-markers" tabindex="0" aria-label={t("journal.caption", { count: requests.length })}>
           {#each requests as r (r.id)}
             <li><span class="mono">{clock(r.at)}</span> <span class="mono">{describe(r.request)}</span></li>
           {/each}
