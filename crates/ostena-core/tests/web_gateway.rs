@@ -654,7 +654,9 @@ fn browser_gateway_end_to_end() {
             refused(open_ws(web, "AAAA", &protocols(&grant), ORIGIN, &root).await).0,
             StatusCode::UNAUTHORIZED
         );
-        let forged = format!("{}B", &grant[..grant.len() - 1]);
+        // Not the same one: the last character of a signature is any.
+        let (kept, last) = grant.split_at(grant.len() - 1);
+        let forged = format!("{kept}{}", if last == "B" { "C" } else { "B" });
         assert_eq!(
             refused(open_ws(web, &cookie, &protocols(&forged), ORIGIN, &root).await),
             (StatusCode::FORBIDDEN, "GTW-E001".into())
