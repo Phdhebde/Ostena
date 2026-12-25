@@ -171,6 +171,13 @@ Si vous avez le rôle `policy`, les demandes des autres sont en haut de cet écr
 
 Commandes : **Lecture**, **Pause**, **Recommencer** et **Vitesse** (1×, 2×, 4×, 8×) ; **Revenir à la liste** ferme le lecteur. Le lecteur lit l'enregistrement par morceaux de 4 Mio, au fil de la lecture : un enregistrement de plusieurs gigaoctets se relit sans charger tout le fichier dans le navigateur. L'empreinte de l'enregistrement est comparée à son sceau avant la première image ; un enregistrement modifié est refusé (`WEB-E012`).
 
+**Chercher dans le contenu** retrouve ce qui s'est affiché dans une session SSH terminée, ou une adresse demandée dans une application web :
+
+- Tapez des mots entiers : `iptables`, `10.1.2.3`, `sshd_config`. Tous doivent être présents. Entre guillemets, le texte doit se suivre exactement : `"rm -rf /srv"`. Un début de mot ne suffit pas.
+- Chaque résultat montre la ligne trouvée et ses voisines. **Revoir** ouvre la relecture juste avant ce moment.
+- Une session en cours ne se trouve pas, ni le contenu d'un bureau Windows ou d'un écran distant, qui n'est qu'une image. Une session qui vient de finir se trouve au bout de quelques secondes.
+- Avec le rôle `audit`, **Dans les sessions de tout le monde** cherche partout, avec une raison. Le journal d'audit garde la raison et chaque session montrée, pas les mots cherchés. La relecture reprend la même raison.
+
 **Audit** (rôle `audit` seulement, depuis votre compte) ouvre **Toutes les sessions** : les dernières sessions de tout le monde, avec une recherche par personne, compte ou machine. Revoir la session d'une autre personne demande une **raison** de 10 à 256 caractères (référence d'incident, de demande ou de contrôle), puis **Revoir avec cette raison**. La raison est écrite en clair dans le journal d'audit, comme chaque relecture, et elle est visible de la personne concernée.
 
 **En cours** (rôle `supervisor` seulement) liste les sessions ouvertes en ce moment, pour tout le monde. **Écrire** affiche une ligne dans la session de la personne ; **Observer** montre son écran ou son terminal en direct, avec une raison, et la personne en est avertie ; **Couper** y met fin aussitôt, avec une raison gardée dans le journal d'audit. La personne garde son droit d'accès : elle peut ouvrir une autre session.
@@ -316,6 +323,9 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | « La ressource est injoignable. » | cible éteinte, hors réseau ou hors du périmètre autorisé de la passerelle | vérifiez la cible ; prévenez l'exploitation |
 | `WEB-E012` | enregistrement différent de son sceau | prévenez l'exploitation : l'outil `ostena-verify` contrôle la chaîne |
 | `WEB-E013` | relecture de la session d'autrui sans raison valable | saisissez une raison de 10 à 256 caractères |
+| `SCH-E001` | la recherche dans les sessions n'est pas activée sur ce bastion | demandez à un administrateur |
+| `SCH-E002` | recherche trop longue | précisez les mots, la machine ou la période |
+| `SCH-E003` | trop de recherches en cours | réessayez dans quelques instants |
 | `WEB-E014` | trop de relectures en cours, sur le bastion ou de votre part | fermez les autres relectures ou réessayez dans quelques instants |
 | `REC-E005` (« L'enregistrement s'arrête ici ») | enregistrement incomplet | normal pour une session coupée ; le reste n'existe pas |
 

@@ -54,7 +54,7 @@ Finalité : sécurité du système d'information, traçabilité et preuve des op
 Base légale : [[base légale du traitement, par exemple l'intérêt légitime de l'organisme]].
 Responsable du traitement : [[nom et adresse de l'organisme]].
 Durée de conservation : [[par exemple 6 mois pour les enregistrements et 1 an pour le journal d'audit]].
-Destinataires : les seules personnes habilitées au rôle d'audit du bastion [[et, le cas échéant, les autres destinataires]]. Toute consultation de vos enregistrements par un tiers est motivée et tracée. Un superviseur habilité peut observer une session en cours : vous en êtes averti pendant qu'il regarde, et c'est motivé et tracé.
+Destinataires : les seules personnes habilitées au rôle d'audit du bastion [[et, le cas échéant, les autres destinataires]]. Toute consultation de vos enregistrements par un tiers est motivée et tracée, y compris une recherche par mots dans ce qu'ils montrent. Un superviseur habilité peut observer une session en cours : vous en êtes averti pendant qu'il regarde, et c'est motivé et tracé.
 Vos droits : vous pouvez accéder aux données qui vous concernent, en demander la rectification, la limitation ou vous opposer au traitement, en écrivant au délégué à la protection des données : [[adresse de contact du DPO]]. Vous pouvez adresser une réclamation à la CNIL.
 ```
 

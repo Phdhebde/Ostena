@@ -49,5 +49,5 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0043](0043-sauvegarde-et-restauration.md) | Sauvegarde et restauration | Proposé |
 | [0044](0044-signatures-durables-hybrides.md) | Signatures durables en double signature | Proposé |
 | [0045](0045-supervision-des-sessions-en-direct.md) | Supervision des sessions en direct | Proposé |
-| [0046](0046-recherche-dans-l-historique.md) | Recherche dans l'historique des sessions | Proposé |
+| [0046](0046-recherche-dans-l-historique.md) | Recherche dans l'historique des sessions | Accepté |
 | [0047](0047-ostena-fournisseur-d-identite.md) | Ostena fournisseur d'identité pour les applications web | Proposé |
