@@ -21,6 +21,8 @@ use ostena_core::search::{Found, Indexer, MAX_HITS, Search, find};
 use ostena_core::transcripts::{Format, RecordingKey, RecordingKeys, Transcripts};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::recording::{EncryptWriter, MasterKey};
+use ostena_recorder::EndReason;
+use ostena_recorder::graphics::{GraphicsWriter, Header, Profile};
 use ostena_recorder::search::Query;
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -96,8 +98,15 @@ impl Fixture {
     }
 
     /// Session `n` of `user`, opened `age` seconds ago, its recording sealed
-    /// with `text` as clear text.
-    async fn session(&self, n: u8, user: &str, age: u64, format: Format, text: &str) {
+    /// with `clear` in it.
+    async fn session(
+        &self,
+        n: u8,
+        user: &str,
+        age: u64,
+        format: Format,
+        clear: &(impl AsRef<[u8]> + ?Sized),
+    ) {
         let id = session(n);
         let opened = self.now - age;
         self.db
@@ -122,7 +131,7 @@ impl Fixture {
         let mut file = Vec::new();
         let mut writer =
             EncryptWriter::new(&mut file, key, id.to_bytes(), format.content()).unwrap();
-        writer.write_all(text.as_bytes()).unwrap();
+        writer.write_all(clear.as_ref()).unwrap();
         writer.finish().unwrap();
         std::fs::write(self.transcripts.path(id, format), &file).unwrap();
         sqlx::query(
@@ -213,11 +222,31 @@ fn what_the_sessions_showed_is_found() {
             session(3)
         );
         f.session(3, ALICE, DAY, Format::WebJsonl, &journal).await;
+        // An isolated browser: its requests, at their time in the recording.
+        let line = journal.trim_end().replace("/power/off", "/firmware/reset");
+        let line = line.replace(&session(3).to_string(), &session(4).to_string());
+        let header = Header {
+            profile: Profile::Web,
+            session: session(4).to_bytes(),
+            started_ms: (f.now - DAY) * 1000,
+            width: 640,
+            height: 480,
+        };
+        let mut screen = Vec::new();
+        let mut writer = GraphicsWriter::new(&header, &mut screen);
+        writer.request(90_000, line.as_bytes(), &mut screen);
+        writer.end(91_000, EndReason::Closed, &mut screen);
+        f.session(4, ALICE, DAY, Format::MkvWeb, &screen).await;
         // Before the index: nothing, and it is said.
         let before = f.ask(&Fixture::search("iptables")).await;
-        assert_eq!((before.hits.len(), before.pending), (0, 3));
-        assert_eq!(f.index().await, 3);
+        assert_eq!((before.hits.len(), before.pending), (0, 4));
+        assert_eq!(f.index().await, 4);
         assert_eq!(f.index().await, 0);
+        let found = f.ask(&Fixture::search("firmware reset")).await;
+        assert_eq!(found.hits.len(), 1);
+        assert_eq!(found.hits[0].session, session(4));
+        assert_eq!(found.hits[0].offset_ms, 90_005);
+        assert_eq!(found.hits[0].at, f.now - DAY + 90);
 
         // Most recent first, over the years.
         let found = f.ask(&Fixture::search("iptables -f")).await;

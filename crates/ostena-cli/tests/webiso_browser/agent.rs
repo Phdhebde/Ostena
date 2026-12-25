@@ -19,6 +19,10 @@ use ostena_common::config::scope::{AllowRuleSpec, PolicySpec};
 use ostena_crypto::pki::pem_certificate;
 use ostena_frame::payload::{Payload, Size};
 use ostena_grant::Rights;
+use ostena_recorder::EndReason;
+use ostena_recorder::graphics::{
+    Content, GraphicsReader, Limits as RecordingLimits, Message, Profile,
+};
 use ostena_tunnel::browser::Answer;
 use ostena_tunnel::control::{CoreMessage, WebTargetParams};
 use ostena_tunnel::testing::{Behaviour, TestCore, valid};
@@ -243,7 +247,7 @@ async fn open(core: &TestCore, host: &str, port: u16, pin: &str) -> (Uuid, Porta
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_agent_opens_an_application_and_journals_it() {
+async fn the_agent_opens_an_application_and_records_it() {
     let Some(service) = service("agent").await else {
         return;
     };
@@ -281,15 +285,48 @@ async fn the_agent_opens_an_application_and_journals_it() {
     assert!(portal.closed.is_some());
     agent.event("web.isolated_closed").await;
     assert!(!way.exists());
-    let (journal, finished) = core
+    let (recording, finished) = core
         .finished_recording(session, Duration::from_secs(10))
         .await
-        .expect("a journal");
-    let journal = String::from_utf8(journal).unwrap();
-    assert!(finished, "{journal}");
+        .expect("a recording");
+    assert!(finished);
+    let mut reader = GraphicsReader::new(RecordingLimits::default());
+    reader.feed(&recording);
+    let (mut images, mut journal, mut end) = (Vec::new(), String::new(), None);
+    let mut last = 0;
+    while let Some(unit) = reader.next_unit().unwrap() {
+        match unit.content {
+            Content::Header(header) => {
+                assert_eq!(header.profile, Profile::Web);
+                assert_eq!(header.session, session.to_bytes());
+            }
+            Content::Message {
+                time_ms, message, ..
+            } => {
+                assert!(time_ms >= last);
+                last = time_ms;
+                match message {
+                    Message::Image {
+                        width,
+                        height,
+                        jpeg,
+                    } => images.push((width, height, jpeg)),
+                    Message::Request(line) => {
+                        journal += std::str::from_utf8(&line).unwrap();
+                        journal.push('\n');
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            Content::End { reason, .. } => end = Some(reason),
+        }
+    }
+    // The last image is the last that the person saw.
+    let shown = images.last().expect("an image");
+    assert_eq!((shown.0, shown.1), (900, 500));
+    assert_eq!(end, Some(EndReason::Closed));
     assert!(journal.contains("/say/typed-a"), "{journal}");
     assert!(journal.contains("\"code\":\"WPX-E002\""), "{journal}");
-    assert!(journal.contains("\"reason\":\"closed\""), "{journal}");
 }
 
 /// An agent without this service says so to the person.

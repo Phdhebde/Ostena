@@ -472,3 +472,23 @@ fn an_altered_recording_is_not_taken_over() {
     assert!(segments.standing().is_err());
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// The core knows from the grant whose recording it takes: the one of a
+/// desktop is not taken for an isolated browser, nor the other way round.
+#[test]
+fn a_recording_of_another_kind_of_session_is_refused() {
+    let root = dir("kind");
+    let segments = Segments::new(&root, Format::Mkv);
+    for (sent, format, taken) in [
+        (Format::Mkv, Format::Mkv, true),
+        (Format::MkvWeb, Format::MkvWeb, true),
+        (Format::Mkv, Format::MkvWeb, false),
+        (Format::MkvWeb, Format::Mkv, false),
+    ] {
+        let mut reader = StreamReader::new(format, &segments.store, SESSION);
+        reader.feed(&stream(sent, &[vec![7; 40]]));
+        let first = reader.next_unit(&mut Received::default());
+        assert_eq!(first.is_ok(), taken, "{sent:?} {format:?}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}

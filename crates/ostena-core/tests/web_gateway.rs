@@ -1760,6 +1760,12 @@ fn a_supervisor_watches_a_session_whose_user_is_told() {
 #[test]
 fn an_isolated_application_is_shown_by_the_page() {
     block_on(async {
+        use ostena_common::api::supervision::LiveSessionList;
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::graphics::{GraphicsWriter, Header, Profile};
+
+        const LIST: &str = "/api/v1/supervision/sessions";
         let Some(bench) = Bench::start("an_isolated_application_is_shown_by_the_page").await else {
             return;
         };
@@ -1819,6 +1825,88 @@ fn an_isolated_application_is_shown_by_the_page() {
         assert_eq!(grant.launch, None);
         page.ping(2).await;
         assert_eq!(bench.count("gateway.opened").await, 1);
+        // Its screen and its requests are recorded in one file, that a
+        // supervisor sees being written (ADR-0045).
+        let gateway = bench.gateway.clone().unwrap();
+        let id: String =
+            sqlx::query_scalar("SELECT id::text FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&bench.pool)
+                .await
+                .unwrap();
+        let session = Uuid::parse(&id).unwrap();
+        // The header of a JPEG of 640 × 480.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 1, 0xe0, 2, 0x80, 1, 1, 0x11, 0,
+        ];
+        let recorded = |profile| {
+            let header = Header {
+                profile,
+                session: session.to_bytes(),
+                started_ms: 1_800_000_000_000,
+                width: 640,
+                height: 480,
+            };
+            let mut bytes = Vec::new();
+            let writer = GraphicsWriter::new(&header, &mut bytes);
+            (bytes, writer)
+        };
+        let send = async |bytes: Vec<u8>| {
+            let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+            let stream = gateway.open_recording(session).await.unwrap();
+            let pumped = tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+            frames.send(bytes).await.unwrap();
+            (frames, pumped)
+        };
+        let (mut bytes, mut writer) = recorded(Profile::Web);
+        writer.image(40, (640, 480), &jpeg, &mut bytes);
+        let (frames, pumped) = send(bytes).await;
+        inventory::grant_role(&bench.pool, "bob", Role::Supervisor, Separation::Strict)
+            .await
+            .unwrap();
+        let bob = bench.login("bob").await;
+        let list = bench.send("GET", LIST, Some(&bob), "").await;
+        let list = LiveSessionList::parse(&list.body).unwrap().sessions;
+        assert_eq!(list.len(), 1);
+        assert!(list[0].isolated && list[0].messages);
+        let watch = format!("{LIST}/{id}/watch");
+        let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = bench.send("POST", &watch, Some(&bob), reason).await;
+            if reply.status == StatusCode::NO_CONTENT {
+                break;
+            }
+            assert_eq!(reply.code(), "SUP-E003");
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let window = bench
+            .send("GET", &format!("{watch}?from=0.0"), Some(&bob), "")
+            .await;
+        assert_eq!(window.status, StatusCode::OK, "{}", window.code());
+        assert!(window.body.windows(jpeg.len()).any(|w| w == jpeg));
+        let mut end = Vec::new();
+        writer.end(50, ostena_recorder::EndReason::Closed, &mut end);
+        frames.send(end).await.unwrap();
+        drop(frames);
+        pumped.await.unwrap().unwrap();
+        let deadline = Instant::now() + WAIT;
+        let kept: (String, String, i64, i64) = loop {
+            let kept = sqlx::query_as(
+                "SELECT format, state, events, output_bytes FROM session_transcript
+                  WHERE state <> 'recording'",
+            )
+            .fetch_optional(&bench.pool)
+            .await
+            .unwrap();
+            if let Some(kept) = kept {
+                break kept;
+            }
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let size = i64::try_from(jpeg.len()).unwrap();
+        assert_eq!(kept, ("mkv-web".into(), "sealed".into(), 1, size));
         // It goes on after a cut, as a desktop does.
         page.cut().await;
         bench.go_on(&mut page).await;
@@ -1846,6 +1934,22 @@ fn an_isolated_application_is_shown_by_the_page() {
             .send("POST", "/api/v1/access", Some(&cookie), &body("proxied"))
             .await;
         assert_eq!(reply.code(), "GTW-E007");
+        // One of them can be watched: the only one offered where a
+        // supervisor must watch.
+        inventory::require_supervision(&bench.pool, inventory::RequirementScope::Everything)
+            .await
+            .unwrap();
+        let reply = bench
+            .send("GET", "/api/v1/catalog", Some(&cookie), "")
+            .await;
+        let mut offered = Vec::new();
+        for item in Catalog::parse(&reply.body).unwrap().items {
+            let mut accesses = item.accesses.iter();
+            if accesses.any(|a| a.protocol == PortalProtocol::Web && a.browser) {
+                offered.push(item.resource.clone());
+            }
+        }
+        assert_eq!(offered, ["console"]);
         bench.end().await;
     });
 }
