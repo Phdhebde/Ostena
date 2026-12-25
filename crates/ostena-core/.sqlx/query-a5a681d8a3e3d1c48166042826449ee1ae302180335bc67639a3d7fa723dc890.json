@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.protocol, count(*) AS \"count!\"\n             FROM access_session s JOIN access_grant g ON g.jti = s.jti\n            WHERE s.closed_at IS NULL GROUP BY g.protocol",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "count!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "a5a681d8a3e3d1c48166042826449ee1ae302180335bc67639a3d7fa723dc890"
+}

@@ -37,6 +37,7 @@ mod laps;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
 mod listener_cert;
 mod login;
+mod metrics;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
 mod native_grace;
 #[cfg(all(windows, feature = "rdp"))]

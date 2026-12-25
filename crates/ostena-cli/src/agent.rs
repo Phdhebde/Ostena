@@ -7,6 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ostena_common::config::{self, AgentConfig, Config, LoggingConfig};
+use ostena_common::metrics::{Kind, Text};
 use ostena_grant::FileReplayStore;
 use ostena_platform::control::{ControlListener, DEFAULT_ENDPOINT, ExpectedServer};
 use ostena_platform::service::{InstallOptions, ServiceManager, ServiceState, service_manager};
@@ -743,6 +744,61 @@ async fn start_ssh(
     }
 }
 
+/// The metrics of the agent.
+struct AgentSource {
+    info: Arc<control::AgentInfo>,
+    #[cfg(feature = "ssh")]
+    sessions: ostena_session::SessionManager,
+}
+
+impl crate::metrics::Source for AgentSource {
+    fn write(&self, text: &mut Text) -> impl Future<Output = ()> + Send {
+        self.measure(text);
+        std::future::ready(())
+    }
+}
+
+impl AgentSource {
+    fn measure(&self, text: &mut Text) {
+        let link = self.info.link.get().map(|link| link.status());
+        let up = link
+            .as_ref()
+            .is_some_and(|l| matches!(l.state, ostena_tunnel::link::LinkState::Connected { .. }));
+        text.single(
+            "ostena_core_link_up",
+            Kind::Gauge,
+            "1 si l'agent est relié au core.",
+            u8::from(up),
+        );
+        if let Some(rtt) = link.as_ref().and_then(|l| l.rtt_micros) {
+            text.single(
+                "ostena_core_link_rtt_seconds",
+                Kind::Gauge,
+                "Aller et retour entre l'agent et le core, lissé, en secondes.",
+                ostena_common::metrics::seconds(rtt),
+            );
+        }
+        if let Some(end) = link.as_ref().and_then(|l| l.certificate_not_after) {
+            text.single(
+                "ostena_agent_certificate_not_after_seconds",
+                Kind::Gauge,
+                "Fin de validité du certificat de l'agent, en secondes Unix.",
+                end,
+            );
+        }
+        #[cfg(feature = "ssh")]
+        {
+            use ostena_session::Protocol;
+            let name = "ostena_sessions_open";
+            text.family(name, Kind::Gauge, "Sessions ouvertes, par protocole.");
+            for protocol in [Protocol::Ssh, Protocol::Rdp, Protocol::Vnc, Protocol::Web] {
+                let count = self.sessions.count(|s| s.claim.protocol == protocol);
+                text.sample(name, &[("protocol", protocol.as_str())], count);
+            }
+        }
+    }
+}
+
 /// Control plane and idle footprint until the stop request, then the bounded
 /// shutdown of the sessions. Returns `false` when the control plane cannot
 /// start (`AGT-E006`: another agent or a squat).
@@ -1008,7 +1064,14 @@ async fn serve_until_stopped(
         pid = std::process::id(),
     );
     let vault = crate::agent_vault::keep(agent, &info.gateway);
+    let source = AgentSource {
+        info: Arc::clone(&info),
+        #[cfg(feature = "ssh")]
+        sessions: shared_sessions.clone(),
+    };
+    let metrics = crate::metrics::start(loaded.metrics.as_ref(), "agent", source).await;
     stopped.await;
+    drop(metrics);
     if let Some(vault) = vault {
         vault.abort();
     }

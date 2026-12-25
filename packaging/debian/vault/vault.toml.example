@@ -21,3 +21,8 @@ listen = "192.0.2.20:7443"
 # agent_per_hour = 600
 # total_per_minute = 300
 # total_per_hour = 3000
+
+# Counts for Prometheus, without any name, read on this machine only
+# (docs/exploitation/metriques.md).
+# [metrics]
+# listen = "127.0.0.1:9464"

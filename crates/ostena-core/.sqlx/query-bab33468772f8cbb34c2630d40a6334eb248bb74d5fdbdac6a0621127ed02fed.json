@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT\n             (SELECT count(*) FROM access_request\n               WHERE state = 'pending' AND expires_at > $1) AS \"requests!\",\n             (SELECT coalesce(max(seq), 0) FROM audit_record)\n               - (SELECT coalesce(max(record_seq), 0) FROM audit_head) AS \"unsigned!\",\n             (SELECT count(*) FROM agent WHERE revoked_at IS NULL) AS \"agents!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "requests!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "unsigned!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "agents!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "bab33468772f8cbb34c2630d40a6334eb248bb74d5fdbdac6a0621127ed02fed"
+}

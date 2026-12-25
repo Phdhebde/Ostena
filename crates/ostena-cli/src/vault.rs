@@ -389,9 +389,20 @@ pub(crate) fn load(path: &Path) -> Result<(Mode, VaultConfig), String> {
     Ok((loaded.config.mode, vault))
 }
 
+/// The vault adds its audit records.
+struct VaultSource;
+
+impl crate::metrics::Source for VaultSource {
+    fn write(&self, text: &mut ostena_common::metrics::Text) -> impl Future<Output = ()> + Send {
+        text.audit();
+        std::future::ready(())
+    }
+}
+
 /// `ostena vault run`.
 fn run(path: &Path) -> ExitCode {
-    let logging = crate::agent::read(path).map_or_else(|_| LoggingConfig::default(), |c| c.logging);
+    let (logging, metrics) =
+        crate::agent::read(path).map_or_else(|_| Default::default(), |c| (c.logging, c.metrics));
     if ostena_common::logging::init(&logging).is_err() {
         let _ = ostena_common::logging::init(&LoggingConfig::default());
     }
@@ -415,6 +426,7 @@ fn run(path: &Path) -> ExitCode {
     };
     let ready = || ostena_platform::service::notify("READY=1");
     let outcome = rt.block_on(async {
+        let _metrics = crate::metrics::start(metrics.as_ref(), "vault", VaultSource).await;
         let stop = crate::agent::wait_for_signals();
         service::run(&vault, mode, targets, ready, stop).await
     });

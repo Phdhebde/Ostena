@@ -33,6 +33,7 @@ pub mod history;
 pub mod identity;
 pub mod inventory;
 pub mod login;
+pub mod metrics;
 pub mod name_mac;
 pub mod node;
 pub mod observation;

@@ -315,6 +315,7 @@ pub(crate) async fn insert(
     .execute(conn)
     .await
     .map_err(refused)?;
+    ostena_common::metrics::audited(name);
     Ok(())
 }
 
