@@ -101,12 +101,12 @@ fn post_page(posted: &Posted) -> Response<Full<Bytes>> {
         )
     });
     let page = format!(
-        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Ostena</title></head><body><form method="post" action="{}"><input type="hidden" name="SAMLResponse" value="{}">{relay}<button>Continuer / Continue</button></form><script>{POST_SCRIPT}</script></body></html>"#,
+        r#"<!doctype html><html lang="fr"><head><meta charset="utf-8"><title>Ostena</title><link rel="icon" href="/favicon.svg" type="image/svg+xml"></head><body><form method="post" action="{}"><input type="hidden" name="SAMLResponse" value="{}">{relay}<button>Continuer / Continue</button></form><script>{POST_SCRIPT}</script></body></html>"#,
         escape(&posted.acs_url),
         STANDARD.encode(&posted.response),
     );
     let policy = format!(
-        "default-src 'none'; script-src 'sha256-{}'; base-uri 'none'; form-action {} {}; \
+        "default-src 'none'; script-src 'sha256-{}'; img-src 'self'; base-uri 'none'; form-action {} {}; \
          frame-ancestors 'none'",
         STANDARD.encode(sha256::digest(POST_SCRIPT.as_bytes())),
         origin(&posted.acs_url),
