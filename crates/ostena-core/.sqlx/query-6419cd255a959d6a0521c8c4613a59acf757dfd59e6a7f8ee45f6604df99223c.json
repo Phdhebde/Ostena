@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"id!\", r.name, c.redirect_uris, c.start_url, c.rsa,\n                      c.request_key\n               FROM federation_client c JOIN resource r ON r.id = c.resource_id\n               WHERE c.entity_id = $1 AND c.protocol = 'saml' AND c.removed_at IS NULL\n                 AND r.disabled_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "redirect_uris",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "redirect_uris"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "start_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "start_url"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "request_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "request_key"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "6419cd255a959d6a0521c8c4613a59acf757dfd59e6a7f8ee45f6604df99223c"
+}

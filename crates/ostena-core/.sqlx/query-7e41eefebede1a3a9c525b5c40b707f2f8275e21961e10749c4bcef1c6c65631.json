@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO federation_request (id, client_id, redirect_uri, state, nonce, challenge,\n                                             max_age, created_at, expires_at, saml_id,\n                                             saml_unspecified)\n             SELECT $1::text::uuid, $2::text::uuid, $3, $4, $5, $6, $7, $8, $9, $11, $12\n             WHERE (SELECT count(*) FROM federation_request WHERE expires_at > $8) < $10",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7e41eefebede1a3a9c525b5c40b707f2f8275e21961e10749c4bcef1c6c65631"
+}

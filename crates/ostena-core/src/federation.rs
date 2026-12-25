@@ -1,17 +1,19 @@
 //! Ostena as the identity provider of web applications (ADR-0047):
-//! `OpenID` Connect, the authorization code flow.
+//! `OpenID` Connect, the authorization code flow, and SAML 2.0.
 //!
 //! - [`clients`]: the applications that trust it, declared in the inventory
 //!   (`ostena core federation`);
 //! - [`flow`]: a request of an application, the choice of its account, the
 //!   code, the tokens. An assertion only comes out of a grant
 //!   ([`crate::access::federated`]);
+//! - [`saml`]: what SAML 2.0 does otherwise;
 //! - [`sessions`]: the end of what was opened, told to the application;
 //! - [`listener`]: the routes that the servers of the applications call.
 
 pub mod clients;
 pub mod flow;
 pub mod listener;
+pub mod saml;
 pub mod sessions;
 pub(crate) mod start;
 
@@ -34,6 +36,7 @@ use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::https;
 use crate::policy::Policies;
+use saml::Certificates;
 
 /// The authorization endpoint, on the listener of the portal.
 pub const AUTHORIZE_PATH: &str = "/api/v1/federation/oidc/authorize";
@@ -141,6 +144,8 @@ pub struct Federation {
     policies: Arc<Policies>,
     grants: Arc<GrantAuthority>,
     keys: Arc<FederationKeys>,
+    /// What the SAML applications know them by.
+    certificates: Certificates,
     /// What the applications know Ostena by.
     issuer: String,
     /// The origin of the portal.
@@ -169,6 +174,8 @@ pub struct Parts {
     pub grants: Arc<GrantAuthority>,
     /// Sign the assertions.
     pub keys: Arc<FederationKeys>,
+    /// The certificates of these keys.
+    pub certificates: Certificates,
     /// Calls the applications.
     pub logout: Option<https::Client>,
 }
@@ -195,6 +202,7 @@ impl Federation {
             policies: parts.policies,
             grants: parts.grants,
             keys: parts.keys,
+            certificates: parts.certificates,
             issuer,
             portal: portal.to_owned(),
             separate: settings.listen.is_some(),

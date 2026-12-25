@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE federation_client SET request_key = $2 WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6afd512bd7d8d9c78f4954257df043ebe78ff2ad71908eeeb9dc72bb4ca06500"
+}

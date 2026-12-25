@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"id!\" FROM federation_client c\n           JOIN resource r ON r.id = c.resource_id\n           WHERE r.name = $1 AND c.removed_at IS NULL AND $2 IN ('', c.protocol)\n           FOR UPDATE OF c",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "9de9498c843b5cd8580bb7737898ac27ba2c3a6a216f362a5b592777b8bc5363"
+}

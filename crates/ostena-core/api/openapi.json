@@ -1550,6 +1550,52 @@
         }
       }
     },
+    "/api/v1/federation/requests/{id}/response": {
+      "get": {
+        "operationId": "federationSamlResponse",
+        "summary": "La réponse décidée, pour une application SAML.",
+        "description": "Une seule fois, dans la minute, pour la session qui a répondu. 303 vers le portail avec le code du refus sinon (FED-E003).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page qui poste d'elle-même la réponse signée à l'application (un bouton sans script), avec une politique de contenu qui n'admet que cette adresse.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/v1/federation/oidc/userinfo": {
       "get": {
         "operationId": "federationUserInfo",
@@ -1648,6 +1694,178 @@
           },
           "429": {
             "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/saml/sso": {
+      "get": {
+        "operationId": "federationSamlRedirect",
+        "summary": "Demande SAML d'une application (liaison HTTP-Redirect).",
+        "description": "Demande d'authentification SAML 2.0 d'une application déclarée (ADR-0047, section 4). Avec une clé déclarée pour elle, la signature est exigée. 303 vers le portail, qui montre la demande (`/#federation=<id>`) ou le code de son refus (`/#federation_error=<code>`) ; 200 quand l'application attend un refus de son protocole (IsPassive, format de nom). Rien n'est ouvert à cette étape. Absente (404) sans [core.federation].",
+        "security": [],
+        "parameters": [
+          {
+            "name": "SAMLRequest",
+            "in": "query",
+            "required": true,
+            "description": "La demande, DEFLATE puis base64.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "RelayState",
+            "in": "query",
+            "required": false,
+            "description": "Rendu avec la réponse, 2 048 octets au plus.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "SigAlg",
+            "in": "query",
+            "required": false,
+            "description": "ecdsa-sha256, ou rsa-sha256 pour une application admise en RSA.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Signature",
+            "in": "query",
+            "required": false,
+            "description": "La signature des paramètres, base64.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page qui poste d'elle-même la réponse signée à l'application (un bouton sans script), avec une politique de contenu qui n'admet que cette adresse.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "federationSamlPost",
+        "summary": "Demande SAML d'une application (liaison HTTP-POST).",
+        "description": "Demande d'authentification SAML 2.0 d'une application déclarée (ADR-0047, section 4). Avec une clé déclarée pour elle, la signature est exigée. 303 vers le portail, qui montre la demande (`/#federation=<id>`) ou le code de son refus (`/#federation_error=<code>`) ; 200 quand l'application attend un refus de son protocole (IsPassive, format de nom). Rien n'est ouvert à cette étape. Absente (404) sans [core.federation]. Exemptée des contrôles CSRF : postée par la page de l'application, elle n'ouvre rien.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "SAMLRequest"
+                ],
+                "properties": {
+                  "SAMLRequest": {
+                    "type": "string"
+                  },
+                  "RelayState": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Page qui poste d'elle-même la réponse signée à l'application (un bouton sans script), avec une politique de contenu qui n'admet que cette adresse.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/BadBody"
+          }
+        }
+      }
+    },
+    "/api/v1/federation/saml/metadata": {
+      "get": {
+        "operationId": "federationSamlMetadata",
+        "summary": "Les métadonnées SAML d'Ostena.",
+        "description": "Adresse de demande et certificats des clés qui signent. Absente (404) sans [core.federation].",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "EntityDescriptor.",
+            "content": {
+              "application/samlmetadata+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/federation/saml/metadata-rsa": {
+      "get": {
+        "operationId": "federationSamlMetadataRsa",
+        "summary": "Les métadonnées SAML pour les applications admises en RSA.",
+        "description": "Adresse de demande et certificats des clés qui signent. Absente (404) sans [core.federation].",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "EntityDescriptor.",
+            "content": {
+              "application/samlmetadata+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           }
         }
       }

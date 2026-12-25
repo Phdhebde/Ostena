@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT certificate FROM federation_certificate WHERE kid = $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "certificate",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "federation_certificate",
+            "name": "certificate"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "e7a093b10b3f70d5b0496cb50f626522745e9ac59d63e4c4512814beecb1cb3f"
+}

@@ -1291,6 +1291,8 @@ async fn start_federation(
         recorder: recorder.clone(),
         policies: shared.policies.clone(),
         grants: shared.grants.clone(),
+        certificates: crate::federation::saml::Certificates::load(shared.store.pool(), signing)
+            .await?,
         keys: signing.clone(),
         logout: crate::federation::start::logout_client(config)?,
     };

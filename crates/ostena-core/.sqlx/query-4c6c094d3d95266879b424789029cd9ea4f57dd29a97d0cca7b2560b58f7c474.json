@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.name, c.redirect_uris, c.pkce_required, c.rsa\n               FROM federation_client c JOIN resource r ON r.id = c.resource_id\n               WHERE c.id = $1::text::uuid AND c.removed_at IS NULL AND r.disabled_at IS NULL",
+  "query": "SELECT r.name, c.redirect_uris, c.pkce_required, c.rsa\n               FROM federation_client c JOIN resource r ON r.id = c.resource_id\n               WHERE c.id = $1::text::uuid AND c.protocol = 'oidc' AND c.removed_at IS NULL\n                 AND r.disabled_at IS NULL",
   "describe": {
     "columns": [
       {
@@ -60,5 +60,5 @@
       false
     ]
   },
-  "hash": "1f8032d6f6ed4ccebbf0c05e9365467bdcccfc07ab74ae2bbb6466845fc909cd"
+  "hash": "4c6c094d3d95266879b424789029cd9ea4f57dd29a97d0cca7b2560b58f7c474"
 }

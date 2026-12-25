@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.id::text AS \"id!\", r.name, c.redirect_uris,\n                  c.key_p256 IS NOT NULL AS \"key!\", c.pkce_required, c.rsa,\n                  c.logout_url IS NOT NULL AS \"logout!\"\n           FROM federation_client c JOIN resource r ON r.id = c.resource_id\n           WHERE c.removed_at IS NULL ORDER BY r.name",
+  "query": "SELECT c.id::text AS \"id!\", c.entity_id, r.name, c.redirect_uris,\n                  c.key_p256 IS NOT NULL OR c.request_key IS NOT NULL AS \"key!\", c.pkce_required, c.rsa,\n                  c.logout_url IS NOT NULL AS \"logout!\"\n           FROM federation_client c JOIN resource r ON r.id = c.resource_id\n           WHERE c.removed_at IS NULL ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -11,6 +11,17 @@
       },
       {
         "ordinal": 1,
+        "name": "entity_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "entity_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
         "name": "name",
         "type_info": "Text",
         "origin": {
@@ -21,7 +32,7 @@
         }
       },
       {
-        "ordinal": 2,
+        "ordinal": 3,
         "name": "redirect_uris",
         "type_info": "TextArray",
         "origin": {
@@ -32,13 +43,13 @@
         }
       },
       {
-        "ordinal": 3,
+        "ordinal": 4,
         "name": "key!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "pkce_required",
         "type_info": "Bool",
         "origin": {
@@ -49,7 +60,7 @@
         }
       },
       {
-        "ordinal": 5,
+        "ordinal": 6,
         "name": "rsa",
         "type_info": "Bool",
         "origin": {
@@ -60,7 +71,7 @@
         }
       },
       {
-        "ordinal": 6,
+        "ordinal": 7,
         "name": "logout!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -71,6 +82,7 @@
     },
     "nullable": [
       null,
+      true,
       false,
       false,
       null,
@@ -79,5 +91,5 @@
       null
     ]
   },
-  "hash": "d7d64a9994823a4ca30f1981884deaedc3fa2f95ee0a7d235b6911c3fbfd9e29"
+  "hash": "c006c2761279144bd327dfcd71bb7af2e891cf1eb8a369ccb8173e44f8cb5d88"
 }

@@ -4,12 +4,15 @@
 
 use ostena_audit::{Event, EventKind, Outcome, field};
 use ostena_authn::provider::{MAX_REDIRECT_URI, RESERVED_CLAIMS};
+use ostena_authn::saml_provider::is_entity_id;
 use ostena_common::config::parse_https_url;
 use ostena_common::secret::SecretString;
+use ostena_crypto::assertion::{Algorithm, PublicKey};
 use ostena_crypto::p256::VerifyingKey;
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
+use super::saml::request_key;
 use super::{new_id, new_token};
 use crate::audit::{self, Tx};
 use crate::error::CoreError;
@@ -20,6 +23,7 @@ use crate::store::{notify_audit, truncate, uuid};
 const SECRET_PREFIX: &str = "ostena-app-";
 const MAX_REDIRECT_URIS: usize = 8;
 const MAX_ATTRIBUTES: usize = 16;
+const MAX_REQUEST_KEY: usize = 16 * 1024;
 /// What the value of an attribute may name.
 const NAMES: [&str; 3] = ["{account}", "{user.name}", "{user.display_name}"];
 
@@ -46,16 +50,41 @@ pub struct NewClient<'a> {
     pub attributes: &'a [String],
 }
 
+/// An application to declare, by SAML 2.0.
+#[derive(Debug, Clone, Copy)]
+pub struct NewSamlClient<'a> {
+    /// The resource it becomes.
+    pub resource: &'a str,
+    /// Its gateway group.
+    pub group: &'a str,
+    /// Where the portal sends the person.
+    pub start_url: &'a str,
+    /// What it calls itself (`entityID`).
+    pub entity_id: &'a str,
+    /// Where it gets its assertions.
+    pub acs_url: &'a str,
+    /// The certificate or the key (PEM) that signs its requests: an
+    /// unsigned one is then refused.
+    pub request_key: Option<&'a str>,
+    /// Whether it only knows RSA.
+    pub rsa: bool,
+    /// `name=value`.
+    pub attributes: &'a [String],
+}
+
 /// One application, for `ostena core federation list`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClientRow {
     /// Its `client_id`.
     pub id: String,
+    /// Its `entityID`, by SAML; `None`: by `OpenID` Connect.
+    pub entity_id: Option<String>,
     /// Its resource.
     pub resource: String,
-    /// Where it gets its codes.
+    /// Where it gets its codes, or its assertions.
     pub redirect_uris: Vec<String>,
-    /// Whether it signs `private_key_jwt`, rather than show a secret.
+    /// Whether it signs: `private_key_jwt` rather than a secret, or its
+    /// SAML requests.
     pub key: bool,
     /// Whether it must use PKCE.
     pub pkce_required: bool,
@@ -118,12 +147,47 @@ fn check(client: &NewClient<'_>) -> Result<(String, u16), CoreError> {
     if let Some(url) = client.logout_url {
         https("adresse de déconnexion", url)?;
     }
-    if client.attributes.len() > MAX_ATTRIBUTES {
+    check_attributes(client.attributes)?;
+    Ok(start)
+}
+
+fn check_attributes(attributes: &[String]) -> Result<(), CoreError> {
+    if attributes.len() > MAX_ATTRIBUTES {
         return Err(invalid(format!("{MAX_ATTRIBUTES} attributs au plus")));
     }
-    for text in client.attributes {
+    for text in attributes {
         attribute(text)?;
     }
+    Ok(())
+}
+
+/// The key that signs the requests: RSA only for an application admitted
+/// to it (ADR-0009).
+fn check_request_key(pem: &str, rsa: bool) -> Result<(), CoreError> {
+    if pem.len() > MAX_REQUEST_KEY {
+        return Err(invalid("clé des demandes : 16 Kio au plus"));
+    }
+    match request_key(pem)? {
+        PublicKey::P256(_) => Ok(()),
+        ref key if rsa && key.fits(Algorithm::Rs256) => Ok(()),
+        PublicKey::Rsa { .. } => Err(invalid(
+            "clé des demandes : ECDSA P-256 attendue, ou RSA pour une application admise en RSA",
+        )),
+    }
+}
+
+fn check_saml(client: &NewSamlClient<'_>) -> Result<(String, u16), CoreError> {
+    let start = https("adresse de départ", client.start_url)?;
+    https("adresse de retour", client.acs_url)?;
+    if !is_entity_id(client.entity_id) {
+        return Err(invalid(
+            "entityID : 1 à 1 024 caractères ASCII visibles attendus",
+        ));
+    }
+    if let Some(pem) = client.request_key {
+        check_request_key(pem, client.rsa)?;
+    }
+    check_attributes(client.attributes)?;
     Ok(start)
 }
 
@@ -207,10 +271,7 @@ pub async fn add(
                 "client_secret"
             },
         )
-        .text(
-            field::SIGNATURE_ALGORITHM,
-            if client.rsa { "RS256" } else { "ES256" },
-        )
+        .text(field::SIGNATURE_ALGORITHM, algorithm(client.rsa))
         .bool(field::PKCE_REQUIRED, client.pkce_required);
     commit(tx, event).await?;
     if client.rsa || !client.pkce_required {
@@ -225,13 +286,123 @@ pub async fn add(
     Ok((id, secret.map(|(text, _)| text)))
 }
 
-/// The declared application of `resource`, locked.
-async fn of_resource(tx: &mut Tx<'_>, resource: &str) -> Result<Uuid, CoreError> {
+/// Declares `client`, an application of SAML 2.0: its resource.
+///
+/// # Errors
+///
+/// As [`add`].
+pub async fn add_saml(pool: &PgPool, client: &NewSamlClient<'_>) -> Result<Uuid, CoreError> {
+    let (host, port) = check_saml(client)?;
+    let id = new_id()?;
+    let mut tx = pool.begin().await?;
+    let actor = audit::admin_actor(&mut tx).await?;
+    let resource = crate::inventory::add_federated_resource(
+        &mut tx,
+        &actor,
+        (client.resource, &host, port),
+        client.group,
+    )
+    .await?;
+    sqlx::query!(
+        "INSERT INTO federation_client (id, resource_id, protocol, start_url, redirect_uris,
+                                        entity_id, request_key, rsa, attributes, created_by)
+         VALUES ($1::text::uuid, $2::text::uuid, 'saml', $3, ARRAY[$4::text], $5, $6, $7, $8, $9)",
+        id.to_string(),
+        resource.to_string(),
+        client.start_url,
+        client.acs_url,
+        client.entity_id,
+        client.request_key,
+        client.rsa,
+        client.attributes,
+        actor,
+    )
+    .execute(&mut *tx)
+    .await
+    .map_err(|e| {
+        if is_unique_violation(&e) {
+            invalid("une autre application porte déjà cet entityID")
+        } else {
+            e.into()
+        }
+    })?;
+    let event = changed(&actor, id, client.resource, "added")
+        .uuid(field::RESOURCE_ID, resource.to_bytes())
+        .text(field::REDIRECT_URIS, truncate(client.acs_url))
+        .text(
+            field::AUTH_METHOD,
+            if client.request_key.is_some() {
+                "saml_signed_request"
+            } else {
+                "saml"
+            },
+        )
+        .text(field::SIGNATURE_ALGORITHM, algorithm(client.rsa));
+    commit(tx, event).await?;
+    if client.rsa {
+        tracing::warn!(
+            event = "federation.client_weakened",
+            client = %id,
+            rsa = true,
+            "application fédérée avec un écart admis (ADR-0047)"
+        );
+    }
+    Ok(id)
+}
+
+/// Gives the SAML application of `resource` another key for its requests;
+/// `None`: they are no longer signed.
+///
+/// # Errors
+///
+/// As [`add`].
+pub async fn renew_request_key(
+    pool: &PgPool,
+    resource: &str,
+    pem: Option<&str>,
+) -> Result<(), CoreError> {
+    let mut tx = pool.begin().await?;
+    let actor = audit::admin_actor(&mut tx).await?;
+    let id = of_resource(&mut tx, resource, "saml").await?;
+    let rsa = sqlx::query_scalar!(
+        "SELECT rsa FROM federation_client WHERE id = $1::text::uuid",
+        id.to_string(),
+    )
+    .fetch_one(&mut *tx)
+    .await?;
+    if let Some(pem) = pem {
+        check_request_key(pem, rsa)?;
+    }
+    sqlx::query!(
+        "UPDATE federation_client SET request_key = $2 WHERE id = $1::text::uuid",
+        id.to_string(),
+        pem,
+    )
+    .execute(&mut *tx)
+    .await?;
+    let change = if pem.is_some() {
+        "request_certificate"
+    } else {
+        "unsigned_requests"
+    };
+    commit(tx, changed(&actor, id, resource, change)).await
+}
+
+/// The name of the algorithm that signs for an application.
+const fn algorithm(rsa: bool) -> &'static str {
+    if rsa { "RS256" } else { "ES256" }
+}
+
+/// The application of `resource` declared by `protocol` (any, if empty),
+/// locked.
+async fn of_resource(tx: &mut Tx<'_>, resource: &str, protocol: &str) -> Result<Uuid, CoreError> {
     let id = sqlx::query_scalar!(
         r#"SELECT c.id::text AS "id!" FROM federation_client c
            JOIN resource r ON r.id = c.resource_id
-           WHERE r.name = $1 AND c.removed_at IS NULL FOR UPDATE OF c"#,
+           WHERE r.name = $1 AND c.removed_at IS NULL AND $2 IN ('', c.protocol)
+           FOR UPDATE OF c"#,
         resource,
+        protocol,
     )
     .fetch_optional(&mut **tx)
     .await?
@@ -256,7 +427,7 @@ pub async fn renew(
     };
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
-    let id = of_resource(&mut tx, resource).await?;
+    let id = of_resource(&mut tx, resource, "oidc").await?;
     sqlx::query!(
         "UPDATE federation_client SET secret_sha256 = $2, key_p256 = $3 WHERE id = $1::text::uuid",
         id.to_string(),
@@ -279,7 +450,7 @@ pub async fn renew(
 pub async fn remove(pool: &PgPool, resource: &str) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
     let actor = audit::admin_actor(&mut tx).await?;
-    let id = of_resource(&mut tx, resource).await?;
+    let id = of_resource(&mut tx, resource, "").await?;
     sqlx::query!(
         "UPDATE federation_client SET removed_at = now() WHERE id = $1::text::uuid",
         id.to_string(),
@@ -296,8 +467,8 @@ pub async fn remove(pool: &PgPool, resource: &str) -> Result<(), CoreError> {
 /// [`CoreError::Database`].
 pub async fn list(pool: &PgPool) -> Result<Vec<ClientRow>, CoreError> {
     let rows = sqlx::query!(
-        r#"SELECT c.id::text AS "id!", r.name, c.redirect_uris,
-                  c.key_p256 IS NOT NULL AS "key!", c.pkce_required, c.rsa,
+        r#"SELECT c.id::text AS "id!", c.entity_id, r.name, c.redirect_uris,
+                  c.key_p256 IS NOT NULL OR c.request_key IS NOT NULL AS "key!", c.pkce_required, c.rsa,
                   c.logout_url IS NOT NULL AS "logout!"
            FROM federation_client c JOIN resource r ON r.id = c.resource_id
            WHERE c.removed_at IS NULL ORDER BY r.name"#
@@ -308,11 +479,12 @@ pub async fn list(pool: &PgPool) -> Result<Vec<ClientRow>, CoreError> {
         .into_iter()
         .map(|r| ClientRow {
             id: r.id,
+            entity_id: r.entity_id,
             resource: r.name,
             redirect_uris: r.redirect_uris,
             key: r.key,
             pkce_required: r.pkce_required,
-            algorithm: if r.rsa { "RS256" } else { "ES256" },
+            algorithm: algorithm(r.rsa),
             logout: r.logout,
         })
         .collect())
@@ -408,6 +580,64 @@ mod tests {
             },
         ] {
             assert!(check(&bad).is_err(), "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn a_saml_application_is_checked() {
+        use base64::Engine;
+        use base64::engine::general_purpose::STANDARD;
+        use ostena_crypto::assertion::testing::IssuerKey;
+
+        let pem = |key: IssuerKey| {
+            format!(
+                "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+                STANDARD.encode(key.spki())
+            )
+        };
+        let (p256, rsa) = (pem(IssuerKey::p256()), pem(IssuerKey::rsa()));
+        let good = NewSamlClient {
+            resource: "app",
+            group: "siege",
+            start_url: "https://app.example/",
+            entity_id: "urn:app:example",
+            acs_url: "https://app.example/acs",
+            request_key: Some(&p256),
+            rsa: false,
+            attributes: &[],
+        };
+        check_saml(&good).unwrap();
+        // RSA, for its requests too, only where it is admitted.
+        let admitted = NewSamlClient {
+            request_key: Some(&rsa),
+            rsa: true,
+            ..good
+        };
+        check_saml(&admitted).unwrap();
+        let two = format!("{p256}{p256}");
+        for bad in [
+            NewSamlClient {
+                rsa: false,
+                ..admitted
+            },
+            NewSamlClient {
+                request_key: Some(&two),
+                ..good
+            },
+            NewSamlClient {
+                request_key: Some("no key"),
+                ..good
+            },
+            NewSamlClient {
+                entity_id: "an app",
+                ..good
+            },
+            NewSamlClient {
+                acs_url: "http://app.example/acs",
+                ..good
+            },
+        ] {
+            assert!(check_saml(&bad).is_err(), "{bad:?}");
         }
     }
 
