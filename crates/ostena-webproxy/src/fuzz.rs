@@ -64,7 +64,7 @@ pub fn browser(data: &[u8]) {
     let mut control = control::Control::new(rules, journal);
     let mut keyboard = keys::Keyboard::default();
     for line in data.split(|b| *b == b'\n').take(16) {
-        if let Some((width, height)) = cdp::jpeg_size(line) {
+        if let Some((width, height)) = ostena_recorder::jpeg::size(line) {
             assert!(width > 0 && height > 0);
         }
         if let [a, b, c, d, pressed, ..] = line {

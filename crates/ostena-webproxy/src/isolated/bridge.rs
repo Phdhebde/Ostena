@@ -38,6 +38,7 @@ use super::cdp::{Commands, Events, Message, image};
 use super::control::{Control, Rules};
 use super::keys::{Action, Keyboard, Shortcut};
 use super::link::{Cause as BrowserCause, ENDED, Ended};
+use super::recording::Recording;
 use crate::journal::Journal;
 
 /// Delay for the `Hello` of the portal.
@@ -56,9 +57,11 @@ const MAX_TABS: usize = 8;
 const QUALITY: u8 = 80;
 
 /// Makes the lists of choices part of the page: a browser without window
-/// draws them outside the image otherwise.
+/// draws them outside the image otherwise. The caret does not blink: a page
+/// where nothing happens makes no image.
 const PAGE_STYLE: &str = "(() => { const s = new CSSStyleSheet(); \
-    s.replaceSync('select, ::picker(select) { appearance: base-select }'); \
+    s.replaceSync(':root { caret-animation: manual } \
+    select, ::picker(select) { appearance: base-select }'); \
     document.adoptedStyleSheets.push(s) })()";
 
 /// Read-only: a WebSocket does not stop at [`Control`], so that a page finds
@@ -188,6 +191,7 @@ pub struct Bridge<R, W> {
     out: Out<W>,
     words: Option<mpsc::Receiver<Word>>,
     gate: Gate,
+    recording: Option<Arc<Recording>>,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -227,6 +231,7 @@ struct State {
 
 struct Shared<W, C> {
     out: Mutex<Out<W>>,
+    recording: Option<Arc<Recording>>,
     commands: Mutex<Commands<C>>,
     state: SyncMutex<State>,
 }
@@ -234,6 +239,13 @@ struct Shared<W, C> {
 impl<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin> Shared<W, C> {
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Waits while the core does not take what is recorded.
+    async fn room(&self) {
+        if let Some(recording) = &self.recording {
+            recording.room().await;
+        }
     }
 
     async fn command(&self, session: Option<&str>, method: &str, params: Value) -> io::Result<u64> {
@@ -297,7 +309,16 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             },
             words: None,
             gate: Gate::OPEN,
+            recording: None,
         }
+    }
+
+    /// The same bridge, whose images go to `recording`: nothing is shown,
+    /// and nothing the person does goes on, while the core does not take it.
+    #[must_use]
+    pub fn with_recording(mut self, recording: Arc<Recording>) -> Self {
+        self.recording = Some(recording);
+        self
     }
 
     /// The same bridge, which shows the person what comes in `words`, and
@@ -387,6 +408,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
     ) -> BridgeEnd {
         let shared = Shared {
             out: Mutex::new(self.out),
+            recording: self.recording,
             commands: Mutex::new(Commands::new(commands)),
             state: SyncMutex::new(State {
                 tabs: Vec::new(),
@@ -421,6 +443,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             cause = portal.run(&shared, &activity) => cause,
             cause = browser.run(&shared) => cause,
             cause = tell(&shared.out, self.words) => cause,
+            never = catch_up(shared.recording.as_deref()) => match never {},
         };
         let mut out = shared.out.into_inner();
         if cause != Cause::PortalLost {
@@ -444,6 +467,13 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             inputs: portal.inputs,
             bytes_to_portal: out.bytes,
         }
+    }
+}
+
+async fn catch_up(recording: Option<&Recording>) -> std::convert::Infallible {
+    match recording {
+        Some(recording) => recording.catch_up().await,
+        None => std::future::pending().await,
     }
 }
 
@@ -522,6 +552,9 @@ impl<R: AsyncRead + Unpin> Portal<R> {
                     return Cause::PortalLost;
                 }
             };
+            if matches!(input, Input::Key { .. } | Input::Pointer(_)) {
+                shared.room().await;
+            }
             let done = match input {
                 Input::Close => return Cause::PersonClosed,
                 Input::Ignored => Ok(()),
@@ -957,6 +990,7 @@ impl<E: AsyncRead + Unpin> Browser<E> {
         // The window is first drawn before it has its size.
         let ready = self.images > 0 || (width, height) == shared.state().size;
         if displayed && ready {
+            shared.room().await;
             let mut out = shared.out.lock().await;
             if self.shown.replace((width, height)) != Some((width, height)) {
                 let size = Payload::DisplaySize(Size {
@@ -977,7 +1011,11 @@ impl<E: AsyncRead + Unpin> Browser<E> {
                 data: Opaque::new(&data),
             };
             out.write(&update).await.map_err(|_| Stop::Portal)?;
+            drop(out);
             self.images += 1;
+            if let Some(recording) = &shared.recording {
+                recording.image(data, (width, height));
+            }
         }
         let seen = json!({ "sessionId": params["sessionId"] });
         shared
