@@ -85,6 +85,8 @@ mod web_rdp;
 mod web_ssh;
 #[cfg(feature = "vnc")]
 mod web_vnc;
+#[cfg(all(target_os = "linux", feature = "web"))]
+mod webiso;
 #[cfg(target_os = "linux")]
 mod witness;
 
@@ -158,6 +160,12 @@ enum Command {
     Pair {
         #[command(subcommand)]
         command: pair::PairCommand,
+    },
+    /// Isolated browser of the web applications, beside an agent (Linux).
+    #[cfg(all(target_os = "linux", feature = "web"))]
+    Webiso {
+        #[command(subcommand)]
+        command: webiso::WebisoCommand,
     },
     /// Automatic failover of a pair, decided by a third machine (Linux).
     #[cfg(target_os = "linux")]
@@ -2290,6 +2298,8 @@ fn main() -> ExitCode {
         Some(Command::Vault { command }) => vault::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Pair { command }) => pair::main(command),
+        #[cfg(all(target_os = "linux", feature = "web"))]
+        Some(Command::Webiso { command }) => webiso::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Witness { command }) => witness::main(command),
         Some(Command::Backup { command }) => backup::main(command),

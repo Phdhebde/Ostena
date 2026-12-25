@@ -2568,6 +2568,7 @@ dependencies = [
  "ostena-recorder",
  "ostena-scope",
  "proptest",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",
