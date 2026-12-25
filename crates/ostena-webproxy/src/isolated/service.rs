@@ -20,7 +20,7 @@ use std::time::{Duration, SystemTime};
 use ostena_common::config::WebisoConfig;
 use ostena_scope::Host;
 use serde_json::json;
-use tokio::io::{AsyncWriteExt as _, copy_bidirectional};
+use tokio::io::AsyncWriteExt as _;
 use tokio::net::{UnixListener, UnixStream};
 use tokio::process::{Child, Command};
 use tokio::sync::Semaphore;
@@ -216,14 +216,15 @@ impl Service {
             },
         )
         .await?;
-        let (Some(input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
+        let (Some(mut input), Some(mut output)) = (child.stdin.take(), child.stdout.take()) else {
             return Ok(Cause::Stopped);
         };
-        let mut pipes = tokio::io::join(output, input);
+        let (mut asked, mut told) = stream.split();
         tokio::select! {
-            // The agent closed its side: the browser reads its end, and
-            // stops by itself or is stopped by the caller.
-            carried = copy_bidirectional(stream, &mut pipes) => carried.map(|_| Cause::Closed),
+            // The agent closed its side. The browser is stopped at once: a
+            // quiet page would never notice, and keep its place.
+            carried = tokio::io::copy(&mut asked, &mut input) => carried.map(|_| Cause::Closed),
+            carried = tokio::io::copy(&mut output, &mut told) => carried.map(|_| Cause::Stopped),
             _ = child.wait() => Ok(Cause::Stopped),
         }
     }
