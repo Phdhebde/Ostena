@@ -87,6 +87,7 @@ Tous corrigés.
 - **Des rapports de fin de session pouvaient se perdre** quand beaucoup de sessions finissaient ensemble. `crates/ostena-tunnel/src/reports/tests.rs::thousands_of_sessions_end_at_once`.
 - **La racine de l'appliance était accessible en écriture à tous**, dans la première image construite. Trouvé par la mise à jour, qui refuse de s'installer dans ce cas (`UPD-E009`) ; aucune image n'a été publiée.
 - **Un long collage dans le portail coupait la session**, défaut présent depuis M3.
+- **Une requête abandonnée avant sa réponse manquait au journal des applications web**, défaut présent depuis M3 : la personne pouvait lancer une action et fermer aussitôt, sans trace de la requête. `crates/ostena-webproxy/tests/proxy.rs::a_request_left_without_its_response_is_written`, `crates/ostena-webproxy/src/isolated/control.rs::a_request_without_response_is_written_at_the_end`.
 - PT-M5-01 à PT-M5-03, gravité faible ([rapport](securite/rapport-test-intrusion-m5.md)).
 
 ## 5. Ce qui n'est pas prouvé

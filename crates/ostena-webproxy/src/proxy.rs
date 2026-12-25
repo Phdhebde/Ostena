@@ -71,6 +71,28 @@ struct Trace {
     over: Arc<AtomicBool>,
 }
 
+/// A request sent to the application, until its response begins. If the
+/// browser leaves before that, the application may have acted on it: it is
+/// written, without a response.
+struct Pending<'a, P>(Option<(&'a WebSession<P>, &'a Trace)>);
+
+impl<P> Drop for Pending<'_, P> {
+    fn drop(&mut self) {
+        if let Some((session, trace)) = self.0.take() {
+            let origin = trace.index.and_then(|i| session.mapping.origin(i));
+            session.journal.record(&event(
+                &session.session_id,
+                origin.map(ToString::to_string).unwrap_or_default(),
+                trace,
+                Kind::Request,
+                Code::Upstream.status().as_u16(),
+                0,
+                Some(&Denial::new(Code::Upstream, "réponse non attendue")),
+            ));
+        }
+    }
+}
+
 impl<P> std::fmt::Debug for WebSession<P> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WebSession")
@@ -275,12 +297,7 @@ impl<P: Pinning> WebSession<P> {
             parts.headers.insert(header::COOKIE, value);
         }
         if websocket {
-            parts
-                .headers
-                .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-            parts
-                .headers
-                .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            to_websocket(&mut parts.headers);
         }
         let cookie_path = parts.uri.path().to_owned();
         parts.uri =
@@ -295,22 +312,30 @@ impl<P: Pinning> WebSession<P> {
         let body: UpstreamBody = Counted::new(body, trace.bytes_in.clone()).boxed_unsync();
         let upstream_req = Request::from_parts(parts, body);
 
-        let (mut resp, mut sender) =
-            self.exchange(upstream, upstream_req, again)
-                .await
-                .map_err(|denial| match self.max_file_bytes {
-                    Some(limit) if trace.over.load(Ordering::Relaxed) => {
-                        crate::limit::too_large(limit)
-                    }
-                    _ => denial,
-                })?;
-
-        self.keep_cookies(&resp, &host, &cookie_path, now);
-        let mut from = index;
-        if let Some(asked) = self.asked(&method, &resp) {
-            let signed_in = self.sign_in(asked, browser, index).await?;
-            (from, resp, sender) = (signed_in.index, signed_in.response, signed_in.sender);
+        let mut pending = Pending(Some((self, trace)));
+        let answered = async {
+            let (resp, sender) =
+                self.exchange(upstream, upstream_req, again)
+                    .await
+                    .map_err(|denial| match self.max_file_bytes {
+                        Some(limit) if trace.over.load(Ordering::Relaxed) => {
+                            crate::limit::too_large(limit)
+                        }
+                        _ => denial,
+                    })?;
+            self.keep_cookies(&resp, &host, &cookie_path, now);
+            Ok(match self.asked(&method, &resp) {
+                Some(asked) => {
+                    let signed_in = self.sign_in(asked, browser, index).await?;
+                    (signed_in.index, signed_in.response, signed_in.sender)
+                }
+                None => (index, resp, sender),
+            })
         }
+        .await;
+        // From here, what answers the browser writes the request.
+        pending.0 = None;
+        let (from, mut resp, sender) = answered?;
         let counted = self.check_response(&resp)?;
         let upgraded = websocket && resp.status() == hyper::StatusCode::SWITCHING_PROTOCOLS;
         let upstream_upgrade = upgraded.then(|| hyper::upgrade::on(&mut resp));
@@ -320,12 +345,7 @@ impl<P: Pinning> WebSession<P> {
         self.secure(&mut parts.headers, index);
 
         if let (Some(client), Some(app)) = (client_upgrade, upstream_upgrade) {
-            parts
-                .headers
-                .insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
-            parts
-                .headers
-                .insert(header::UPGRADE, HeaderValue::from_static("websocket"));
+            to_websocket(&mut parts.headers);
             self.journal
                 .record(&self.event(trace, Kind::WsOpen, 101, 0, None));
             self.relay(client, app, trace);
@@ -618,6 +638,11 @@ fn event(
         scope_code: denial.and_then(|d| d.scope_code),
         sha256: None,
     }
+}
+
+fn to_websocket(headers: &mut hyper::HeaderMap) {
+    headers.insert(header::CONNECTION, HeaderValue::from_static("Upgrade"));
+    headers.insert(header::UPGRADE, HeaderValue::from_static("websocket"));
 }
 
 /// Whether the request asks for a WebSocket. Any other upgrade is refused.

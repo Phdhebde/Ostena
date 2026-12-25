@@ -355,6 +355,8 @@ async fn app(
                 .header("content-disposition", "attachment")
                 .body(full("x".repeat(n * 16 * 1024)))
         }
+        // Taken by the application, never answered.
+        "/silent" => std::future::pending().await,
         "/part" => Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
             .header("content-type", "application/zip")
@@ -607,6 +609,37 @@ fn cookies_of_the_application_never_reach_the_browser() {
         assert!(!names.contains(&"x-forwarded-for"));
         let host = &seen.iter().find(|(k, _)| k == "host").unwrap().1;
         assert_eq!(host, &format!("{APP}:{}", f.port));
+    });
+}
+
+/// The browser leaves before the response: the application took the request,
+/// the journal says so.
+#[test]
+fn a_request_left_without_its_response_is_written() {
+    rt().block_on(async {
+        let f = fixture(false, None, &[], 4).await;
+        let req = Request::delete("/silent?id=1")
+            .header("host", format!("{TOKEN}.{DOMAIN}"))
+            .header("origin", format!("https://{TOKEN}.{DOMAIN}"))
+            .body(empty())
+            .unwrap();
+        tokio::select! {
+            _ = f.session.handle(req) => panic!("answered"),
+            () = async {
+                while f.seen.requests.load(Ordering::SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        let lines = f.journal.lines();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        for part in [
+            "\"kind\":\"request\"",
+            "\"method\":\"DELETE\",\"path\":\"/silent\",\"status\":502",
+            "\"code\":\"WPX-E008\"",
+        ] {
+            assert!(lines[0].contains(part), "{part}: {}", lines[0]);
+        }
     });
 }
 
