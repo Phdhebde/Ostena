@@ -29,7 +29,9 @@ use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
-use ostena_tunnel::control::{AgentMessage, CoreMessage, HYBRID_GRANTS_SINCE, PROTOCOL_VERSION};
+use ostena_tunnel::control::{
+    AgentMessage, CoreMessage, HYBRID_GRANTS_SINCE, OBSERVATION_SINCE, PROTOCOL_VERSION,
+};
 use ostena_tunnel::enroll::{AgentRegistry, EnrollmentService};
 use ostena_tunnel::{ALPN, CoreListener, CoreTunnel, Limits, TunnelError, Uuid, renewal};
 use sqlx::postgres::PgListener;
@@ -774,6 +776,8 @@ struct Shared {
     /// The signed `.rdp` files (ADR-0028).
     rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
     transcripts: Option<Arc<Transcripts>>,
+    /// Who watches which session (ADR-0045).
+    observations: Arc<crate::observation::Observations>,
     /// The decision point of the accesses (ADR-0022).
     policies: Arc<Policies>,
     /// Asks for a replay of what lost notices would have applied.
@@ -1025,6 +1029,7 @@ fn background(
         tokio::spawn(renew_host_certificates(shared.clone())),
         tokio::spawn(follow_policy_changes(shared.clone())),
         tokio::spawn(repeat_deadlines(shared.clone())),
+        tokio::spawn(follow_observations(shared.clone())),
     ];
     // The synchronisation of the identity sources (ADR-0021).
     if let Some(identity) = identity {
@@ -1229,6 +1234,7 @@ async fn start_login(
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
+                .with_observations(shared.observations.clone())
                 .with_oidc(oidc)
                 .with_saml(saml),
         ),
@@ -1377,6 +1383,7 @@ impl RunningCore {
             listener: keys.listener.clone(),
             rdp_files: keys.rdp_files.clone(),
             transcripts: keys.transcripts.clone(),
+            observations: Arc::default(),
             policies,
             resync: tokio::sync::Notify::new(),
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
@@ -2934,6 +2941,33 @@ async fn repeat_deadlines(shared: Arc<Shared>) {
     loop {
         tokio::time::sleep(crate::deadlines::REPEAT_INTERVAL).await;
         send_pending_deadlines(None, &shared).await;
+    }
+}
+
+/// Every [`crate::deadlines::REPEAT_INTERVAL`], ends the observations left
+/// by their page and tells the agents who still watches (ADR-0045).
+async fn follow_observations(shared: Arc<Shared>) {
+    loop {
+        tokio::time::sleep(crate::deadlines::REPEAT_INTERVAL).await;
+        let over = shared.observations.expired();
+        let mut told = shared.observations.watched();
+        for over in over {
+            shared.recorder.emit(over.event());
+            if over.left == 0 {
+                told.push((over.observation.agent, over.key.1, 0));
+            }
+        }
+        if told.is_empty() {
+            continue;
+        }
+        for (agent, _, tunnel) in connected(&shared) {
+            for (_, session, observers) in told.iter().filter(|(a, _, _)| *a == agent) {
+                let message = crate::observation::message(*session, *observers);
+                if tunnel.peer_messages() >= OBSERVATION_SINCE {
+                    send(&tunnel, agent, &message).await;
+                }
+            }
+        }
     }
 }
 

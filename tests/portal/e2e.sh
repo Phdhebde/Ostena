@@ -277,11 +277,11 @@ for project in chromium firefox; do
   # its reviewer and the person reviewed; 29 and 30: emergency access and
   # its reviewer; 31 to 33: password of the vault asked for, its approver,
   # the administrator who follows the vault; 34 and 35: session supervised
-  # and its supervisor
+  # and its supervisor; 36 and 37: desktop watched and its supervisor
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 35); do
+  for slot in $(seq 1 37); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -317,6 +317,7 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-33" admin > /dev/null
   # The supervisor of the sessions in progress (ADR-0045).
   core user role-grant "e2e-$project-35" supervisor > /dev/null
+  core user role-grant "e2e-$project-37" supervisor > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -490,8 +491,10 @@ EOF
       --vnc-security legacy --vnc-legacy none --vnc-credentials none > /dev/null
     core account add --resource kvm-e2e console > /dev/null
     for project in chromium firefox; do
-      core rule create --user "e2e-$project-17" --account console@kvm-e2e --protocol vnc \
-        --days 1 --max-session-mins 30 > /dev/null
+      for slot in 17 36; do
+        core rule create --user "e2e-$project-$slot" --account console@kvm-e2e --protocol vnc \
+          --days 1 --max-session-mins 30 > /dev/null
+      done
     done
     vnc_env=(OSTENA_E2E_VNC_RESOURCE=kvm-e2e)
   fi

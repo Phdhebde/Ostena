@@ -1380,7 +1380,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/CutRequest"
+                "$ref": "#/components/schemas/ReasonRequest"
               }
             }
           }
@@ -1459,6 +1459,187 @@
           },
           "503": {
             "$ref": "#/components/responses/LiveAgentAbsent"
+          }
+        }
+      }
+    },
+    "/api/v1/supervision/sessions/{id}/watch": {
+      "post": {
+        "operationId": "watchSession",
+        "summary": "Commence l'observation d'une session en cours.",
+        "description": "L'observation est écrite dans access.session_observed (accordant), puis annoncée à la personne par l'agent, avant que rien ne soit montré. Elle dure tant que la page lit ce qui suit, au plus 25 s sans demande. Une observation déjà en cours pour cette session de connexion réussit sans rien écrire. Quatre observations au plus par session de connexion, trente-deux pour tout le core (ADR-0045, section 5).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "La personne est prévenue, l'observation est ouverte."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          },
+          "409": {
+            "description": "Rien ne peut prévenir la personne dans ce type de session (`SUP-E002`), ou aucun enregistrement en cours à observer (`SUP-E003`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Agent de la session non connecté, ou trop ancien pour prévenir la personne (`SUP-E001`) ; trop d'observations en cours (`WEB-E014`) ; base indisponible (`AUTH-E006`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getWatchedWindow",
+        "summary": "Ce que montre une session observée, depuis une position.",
+        "description": "L'enregistrement en cours d'écriture, déchiffré, depuis from (le début sans ce paramètre) : 4 Mio au plus. S'il n'y a rien de nouveau, la réponse attend 10 s au plus, puis part vide avec la même position. L'en-tête Ostena-Recording-Next donne la position suivante ; il est absent une fois la session finie et tout lu, ce qui termine l'observation. Chaque demande la prolonge.",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "0.0 pour le début, puis la valeur de l'en-tête Ostena-Recording-Next de la réponse précédente.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La suite de l'enregistrement : asciicast v2 pour un terminal, Matroska pour un bureau.",
+            "content": {
+              "video/x-matroska": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "video/x-matroska"
+                }
+              },
+              "application/x-asciicast": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/x-asciicast"
+                }
+              }
+            },
+            "headers": {
+              "Ostena-Recording-Next": {
+                "description": "Position de la suite, absente après la fin.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          },
+          "422": {
+            "description": "WEB-E012 : enregistrement illisible à cette position.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WEB-E014 : trop de lectures d'enregistrements en cours, à réessayer ; base indisponible (`AUTH-E006`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unwatchSession",
+        "summary": "Termine l'observation d'une session.",
+        "description": "La fin est écrite dans access.session_observation_ended, et la personne est prévenue. Une observation déjà terminée réussit sans rien écrire.",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "L'observation est terminée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -8320,7 +8501,7 @@
           }
         ]
       },
-      "CutRequest": {
+      "ReasonRequest": {
         "type": "object",
         "additionalProperties": false,
         "required": [
@@ -8331,7 +8512,7 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 200,
-            "description": "Motif, pour la chaîne d'audit ; jamais montré à l'utilisateur. 1 à 200 caractères, 256 octets au plus, sur une ligne, sans caractère de contrôle, bidirectionnel ou invisible."
+            "description": "Motif d'une coupure ou d'une observation, pour la chaîne d'audit ; jamais montré à l'utilisateur. 1 à 200 caractères, 256 octets au plus, sur une ligne, sans caractère de contrôle, bidirectionnel ou invisible."
           }
         },
         "examples": [

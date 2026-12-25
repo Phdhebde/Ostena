@@ -119,6 +119,13 @@ fn a_message_of_a_supervisor_is_given_whole() {
     let received = client.receive(&notice).unwrap();
     assert_eq!(received.frame_type, FrameType::Notice as u8);
     assert_eq!(received.data, text.as_bytes());
+    let presence = gateway.send(&Payload::ObserverPresence {
+        observers: 2,
+        recording: true,
+    });
+    let received = client.receive(&presence).unwrap();
+    assert_eq!(received.frame_type, FrameType::ObserverPresence as u8);
+    assert_eq!(received.code, 2);
 }
 
 /// A client and its gateway after the negotiation of `version`.

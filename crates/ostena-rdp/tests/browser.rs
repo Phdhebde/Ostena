@@ -130,6 +130,16 @@ impl Browser {
                         ),
                         Payload::Close { reason } => (Payload::Close { reason }, Vec::new()),
                         Payload::Pong { token } => (Payload::Pong { token }, Vec::new()),
+                        Payload::ObserverPresence {
+                            observers,
+                            recording,
+                        } => (
+                            Payload::ObserverPresence {
+                                observers,
+                                recording,
+                            },
+                            Vec::new(),
+                        ),
                         Payload::Notice(text) => (
                             Payload::ClipboardText(Opaque::new(&[])),
                             text.as_str().as_bytes().to_vec(),
@@ -757,11 +767,17 @@ async fn the_words_of_a_supervisor_reach_the_browser() {
         let bridged = tokio::spawn(bridge.with_words(heard).run(link, 1280, 720));
         let text = "Coupure à 18 h.";
         words.send(Word::Message(text.into())).await.unwrap();
+        words.send(Word::Observed(1)).await.unwrap();
         words.send(Word::End(EndReason::Cut)).await.unwrap();
         if shown {
             let (_, _, data) = browser.next().await.unwrap();
             assert_eq!(data, text.as_bytes());
         }
+        // Every browser knows who watches.
+        assert!(matches!(
+            browser.next().await,
+            Some((Payload::ObserverPresence { observers: 1, .. }, _, _))
+        ));
         let (Payload::Close { reason }, _, _) = browser.next().await.unwrap() else {
             panic!("Close expected");
         };

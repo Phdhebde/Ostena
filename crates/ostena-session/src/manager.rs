@@ -183,6 +183,9 @@ pub enum SessionEvent {
     /// A supervisor writes to the user ([`SessionManager::tell`]): show
     /// this text.
     Message(Arc<str>),
+    /// This many supervisors now watch the session
+    /// ([`SessionManager::observed`]): tell the user. Given at each change.
+    Observed(u16),
     /// The session must end, for this reason.
     Ended(EndReason),
 }
@@ -202,6 +205,8 @@ pub struct Warning {
 pub enum Word {
     /// A message of a supervisor.
     Message(Arc<str>),
+    /// This many supervisors now watch the session.
+    Observed(u16),
     /// The session ends now, for this reason: say it, then stop.
     End(EndReason),
 }
@@ -238,6 +243,8 @@ struct SlotShared {
     /// The messages of a supervisor not yet given to the driver, oldest
     /// first, at most [`MAX_MESSAGES`].
     messages: watch::Sender<VecDeque<Arc<str>>>,
+    /// Supervisors who watch the session (ADR-0045).
+    observers: watch::Sender<u16>,
 }
 
 impl SlotShared {
@@ -351,6 +358,7 @@ impl SessionManager {
                     deadline,
                     active: AtomicBool::new(false),
                     messages: watch::channel(VecDeque::new()).0,
+                    observers: watch::channel(0).0,
                 });
                 let key = state.next;
                 state.next += 1;
@@ -499,6 +507,22 @@ impl SessionManager {
             .count()
     }
 
+    /// Says how many supervisors watch the session `session_id`
+    /// ([`SessionEvent::Observed`]); `None` if there is none, otherwise
+    /// whether the number changed.
+    pub fn observed(&self, session_id: [u8; 16], observers: u16) -> Option<bool> {
+        let state = self.inner.state();
+        let slot = state
+            .slots
+            .values()
+            .find(|s| s.info.session_id == Some(session_id))?;
+        Some(slot.shared.observers.send_if_modified(|current| {
+            let changed = *current != observers;
+            *current = observers;
+            changed
+        }))
+    }
+
     /// Slots, reserved or open.
     pub fn len(&self) -> usize {
         self.inner.state().slots.len()
@@ -641,12 +665,15 @@ impl Reservation {
         let cut = self.shared.cut.subscribe();
         let deadline = self.shared.deadline.subscribe();
         let messages = self.shared.messages.subscribe();
+        let observers = self.shared.observers.subscribe();
         Ok(Session {
             guard: self.guard,
             shared: self.shared,
             cut,
             deadline,
             messages,
+            observers,
+            shown: 0,
             info,
             opened: now,
             idle: limits.idle_timeout,
@@ -659,19 +686,22 @@ impl Reservation {
 }
 
 /// Waits until one of the receivers sees a change.
-async fn any_changed<A, B, C>(
+async fn any_changed<A, B, C, D>(
     a: &mut watch::Receiver<A>,
     b: &mut watch::Receiver<B>,
     c: &mut watch::Receiver<C>,
+    d: &mut watch::Receiver<D>,
 ) {
     use std::future::Future as _;
     let mut a = std::pin::pin!(a.changed());
     let mut b = std::pin::pin!(b.changed());
     let mut c = std::pin::pin!(c.changed());
+    let mut d = std::pin::pin!(d.changed());
     std::future::poll_fn(|cx| {
         if a.as_mut().poll(cx).is_ready()
             || b.as_mut().poll(cx).is_ready()
             || c.as_mut().poll(cx).is_ready()
+            || d.as_mut().poll(cx).is_ready()
         {
             std::task::Poll::Ready(())
         } else {
@@ -712,6 +742,9 @@ pub struct Session {
     cut: watch::Receiver<Option<EndReason>>,
     deadline: watch::Receiver<Option<Deadline>>,
     messages: watch::Receiver<VecDeque<Arc<str>>>,
+    observers: watch::Receiver<u16>,
+    /// The number of observers last given to the driver.
+    shown: u16,
     info: SessionInfo,
     opened: Instant,
     idle: Option<Duration>,
@@ -771,10 +804,23 @@ impl Session {
 
     /// As [`Session::ended`], passing to `words` what the user must be
     /// told meanwhile, then the end itself. A full or closed queue loses a
-    /// message, never delays the end. Cancel safe.
+    /// message, never delays the end; the number of observers waits for
+    /// room. Cancel safe.
     pub async fn follow(&mut self, words: &mpsc::Sender<Word>) -> EndReason {
+        let mut observed = None;
         loop {
-            match self.next().await {
+            let event = tokio::select! {
+                biased;
+                Ok(room) = words.reserve(), if observed.is_some() => {
+                    if let Some(observers) = observed.take() {
+                        room.send(Word::Observed(observers));
+                    }
+                    continue;
+                }
+                event = self.next() => event,
+            };
+            match event {
+                SessionEvent::Observed(observers) => observed = Some(observers),
                 SessionEvent::Message(text) => {
                     let _ = words.try_send(Word::Message(text));
                 }
@@ -789,7 +835,8 @@ impl Session {
 
     /// Waits for the next event of the session: a warning before its
     /// deadline ([`Limits::end_warning`] before it, once per deadline), a
-    /// message of a supervisor, or its end, as [`Session::ended`]. Cancel safe.
+    /// message of a supervisor, a change of the number of observers, or its
+    /// end, as [`Session::ended`]. Cancel safe.
     pub async fn next(&mut self) -> SessionEvent {
         let period = self
             .idle
@@ -831,8 +878,18 @@ impl Session {
             if let Some(text) = self.message() {
                 return SessionEvent::Message(text);
             }
+            let observers = *self.observers.borrow_and_update();
+            if observers != self.shown {
+                self.shown = observers;
+                return SessionEvent::Observed(observers);
+            }
             // The senders live in `shared`, held here: `changed` fails never.
-            let changed = any_changed(&mut self.cut, &mut self.deadline, &mut self.messages);
+            let changed = any_changed(
+                &mut self.cut,
+                &mut self.deadline,
+                &mut self.messages,
+                &mut self.observers,
+            );
             let _ = tokio::time::timeout_at(wake, changed).await;
         }
     }
@@ -1259,6 +1316,37 @@ mod tests {
             assert_eq!(s.next().await, SessionEvent::Ended(EndReason::Cut));
             assert_eq!(s.ended().await, EndReason::Cut);
             assert_eq!(Instant::now(), start + SECOND);
+        });
+    }
+
+    #[test]
+    fn the_driver_is_told_each_change_of_the_observers() {
+        paused().block_on(async {
+            let m = SessionManager::new(Limits::new(8), Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), 60 * SECOND).unwrap();
+            assert_eq!(m.observed(id(2), 1), None);
+            assert_eq!(m.observed(id(1), 0), Some(false));
+            assert_eq!(m.observed(id(1), 1), Some(true));
+            // Repeated by the core.
+            assert_eq!(m.observed(id(1), 1), Some(false));
+            assert_eq!(s.next().await, SessionEvent::Observed(1));
+            // Only the last number counts.
+            m.observed(id(1), 2);
+            m.observed(id(1), 0);
+            assert_eq!(s.next().await, SessionEvent::Observed(0));
+            // A full queue delays the number, it does not lose it.
+            let (words, mut heard) = mpsc::channel(1);
+            m.tell(id(1), "un".into());
+            m.observed(id(1), 3);
+            let hearing = tokio::spawn(async move {
+                tokio::time::sleep(SECOND).await;
+                [heard.recv().await, heard.recv().await]
+            });
+            assert_eq!(s.follow(&words).await, EndReason::Expired);
+            assert_eq!(
+                hearing.await.unwrap(),
+                [Some(Word::Message("un".into())), Some(Word::Observed(3))]
+            );
         });
     }
 

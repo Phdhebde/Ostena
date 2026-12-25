@@ -239,10 +239,10 @@ fn emergency_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the supervision (ADR-0045).
 fn supervision_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::supervision::{
-        CutAnswer, CutRequest, LiveSession, LiveSessionList, MessageRequest,
+        CutAnswer, LiveSession, LiveSessionList, MessageRequest, ReasonRequest,
     };
     Some(match name {
-        "CutRequest" => serde_json::to_value(CutRequest::parse(bytes).unwrap()).unwrap(),
+        "ReasonRequest" => serde_json::to_value(ReasonRequest::parse(bytes).unwrap()).unwrap(),
         "CutAnswer" => serde_json::to_value(CutAnswer::parse(bytes).unwrap()).unwrap(),
         "MessageRequest" => serde_json::to_value(MessageRequest::parse(bytes).unwrap()).unwrap(),
         "LiveSessionList" => serde_json::to_value(LiveSessionList::parse(bytes).unwrap()).unwrap(),

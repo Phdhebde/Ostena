@@ -28,6 +28,7 @@ use crate::api::ApiError;
 use crate::audit;
 use crate::error::CoreError;
 use crate::inventory::{self, Admin};
+use crate::observation::WAIT;
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
 use crate::transcripts::{Cursor, Format, Transcripts, Unreadable, WindowRead};
@@ -393,11 +394,6 @@ impl PgWebBackend {
             return Err(recording_unknown());
         }
         let size: u64 = files.iter().map(|f| f.size).sum();
-        let content_type = match format {
-            Format::Mkv => "video/x-matroska",
-            Format::Asciicast => "application/x-asciicast",
-            Format::WebJsonl => "application/jsonl",
-        };
         if from.is_none() && size > WINDOW as u64 {
             tracing::warn!(
                 event = "web.recording_too_large",
@@ -427,7 +423,7 @@ impl PgWebBackend {
         }
         let (bytes, next) = read_window(transcripts, id, format, files, from, slot).await?;
         Ok(RecordingFile {
-            content_type,
+            content_type: content_type(format),
             bytes,
             next: next.map(|c| (c.offset, c.index)),
             by_audit: !owner,
@@ -456,6 +452,82 @@ impl PgWebBackend {
                 )
             })
             .collect())
+    }
+
+    /// What the recording of the session `id`, in progress, has from `from`
+    /// on, for a supervisor who watches it (ADR-0045): waits for something to
+    /// show, at most [`WAIT`], then answers with nothing. No position
+    /// follows once the recording is sealed and read to its end.
+    pub(super) async fn growing_window(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        from: Cursor,
+    ) -> Result<RecordingFile, WebError> {
+        let Some(transcripts) = self.transcripts.clone() else {
+            return Err(recording_unknown());
+        };
+        let deadline = tokio::time::Instant::now() + WAIT;
+        loop {
+            // Before the read: what is written after it wakes the wait.
+            let mut growing = transcripts.growing(id);
+            if let Some(growing) = &mut growing {
+                growing.borrow_and_update();
+            }
+            let (format, files) = self.files_so_far(id).await?;
+            let slot = self.reads.acquire(session.user).await?;
+            let (bytes, next) =
+                read_window(transcripts.clone(), id, format, files, Some(from), slot).await?;
+            let now = tokio::time::Instant::now();
+            if !bytes.is_empty() || next.is_none() || now >= deadline {
+                return Ok(RecordingFile {
+                    content_type: content_type(format),
+                    bytes,
+                    next: next.map(|c| (c.offset, c.index)),
+                    by_audit: false,
+                });
+            }
+            // Under a steady stream, the writer tells nothing before its
+            // queue is empty, and nothing is told between the end of the
+            // file and its seal.
+            let step = (now + GROWING_STEP).min(deadline);
+            match growing {
+                Some(mut growing) => {
+                    if let Ok(Err(_)) = tokio::time::timeout_at(step, growing.changed()).await {
+                        tokio::time::sleep(SEAL_STEP).await;
+                    }
+                }
+                None => tokio::time::sleep_until(step.min(now + SEAL_STEP)).await,
+            }
+        }
+    }
+
+    /// The files of the recording of `id`, the one being written included.
+    async fn files_so_far(&self, id: Uuid) -> Result<(Format, Vec<StoredFile>), WebError> {
+        let row = sqlx::query!(
+            "SELECT format, sha256, size, state, wrapped_key, key_kid, segment
+             FROM session_transcript
+             WHERE session_id = $1::text::uuid AND purged_at IS NULL",
+            id.to_string(),
+        )
+        .fetch_optional(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?
+        .ok_or_else(recording_unknown)?;
+        let format = Format::parse(&row.format).ok_or_else(recording_unknown)?;
+        let mut files = if row.segment > 1 {
+            self.closed_files(id).await?
+        } else {
+            Vec::new()
+        };
+        let key = (row.wrapped_key, row.key_kid);
+        files.extend(if row.state == "recording" {
+            StoredFile::growing(row.segment, key)
+        } else {
+            let complete = row.state == "sealed";
+            StoredFile::of(row.segment, (row.sha256, row.size), key, complete)
+        });
+        Ok((format, files))
     }
 
     /// Writes `recording.viewed`, granting: nothing is served if the
@@ -635,6 +707,20 @@ impl ReadSlots {
     }
 }
 
+/// How often a file being written is looked at again, when nothing is told.
+const GROWING_STEP: Duration = Duration::from_millis(500);
+/// The same for a file written but not sealed yet.
+const SEAL_STEP: Duration = Duration::from_millis(100);
+
+/// The media type of the recordings of `format`.
+const fn content_type(format: Format) -> &'static str {
+    match format {
+        Format::Mkv => "video/x-matroska",
+        Format::Asciicast => "application/x-asciicast",
+        Format::WebJsonl => "application/jsonl",
+    }
+}
+
 /// The bytes of a window with the slot of their read: the slot is released
 /// when the server drops the body, once sent or once the connection ends.
 struct HeldWindow {
@@ -685,6 +771,8 @@ struct StoredFile {
     key: Option<(Vec<u8>, String)>,
     /// Sealed complete: with its final chunk.
     complete: bool,
+    /// Being written, the last one: its digest and its size mean nothing.
+    growing: bool,
 }
 
 impl StoredFile {
@@ -701,6 +789,15 @@ impl StoredFile {
             size: u64::try_from(size?).ok()?,
             key: key.0.zip(key.1),
             complete,
+            growing: false,
+        })
+    }
+
+    /// The file being written.
+    fn growing(segment: i32, key: (Option<Vec<u8>>, Option<String>)) -> Option<Self> {
+        Some(Self {
+            growing: true,
+            ..Self::of(segment, (Some(vec![0; 32]), Some(0)), key, false)?
         })
     }
 }
@@ -728,17 +825,18 @@ fn read_files(
         let Some((file, base)) = found else {
             return Ok(WindowRead::BadCursor);
         };
-        let window = transcripts.read_window(
-            (id, file.segment),
-            format,
-            (file.size, file.complete),
-            file.key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str())),
-            Cursor {
-                offset: at.offset - base,
-                index: at.index,
-            },
-            WINDOW,
-        )?;
+        let key = file.key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str()));
+        let part = (id, file.segment);
+        let cursor = Cursor {
+            offset: at.offset - base,
+            index: at.index,
+        };
+        let window = if file.growing {
+            transcripts.read_growing(part, format, key, cursor, WINDOW)?
+        } else {
+            let stored = (file.size, file.complete);
+            transcripts.read_window(part, format, stored, key, cursor, WINDOW)?
+        };
         let WindowRead::Bytes { plain, next } = window else {
             return Ok(window);
         };
@@ -761,8 +859,9 @@ fn read_files(
                 }),
         };
         match next {
-            // A window is never empty, but the last one.
-            Some(next) if from.is_none() || read.is_empty() => at = next,
+            // A window is never empty, but the last one, or where the file
+            // being written stands.
+            Some(next) if !file.growing && (from.is_none() || read.is_empty()) => at = next,
             next => return Ok(WindowRead::Bytes { plain: read, next }),
         }
     }

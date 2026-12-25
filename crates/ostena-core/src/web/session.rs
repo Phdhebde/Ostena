@@ -40,7 +40,7 @@ use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
-use ostena_common::api::supervision::{CutAnswer, CutRequest, LiveSessionList, MessageRequest};
+use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
@@ -438,7 +438,7 @@ pub trait WebBackend: Send + Sync + 'static {
         &self,
         session: &SessionRecord,
         id: Uuid,
-        request: CutRequest,
+        request: ReasonRequest,
         peer: SocketAddr,
     ) -> impl Future<Output = Result<CutAnswer, WebError>> + Send {
         let _ = (session, id, request, peer);
@@ -456,6 +456,41 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<(), WebError>> + Send {
         let _ = (session, id, request, peer);
         std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// Starts the observation of the session `id` by the supervisor of
+    /// `session`, asked from `peer` (ADR-0045): its user is told.
+    fn watch_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ReasonRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, request, peer);
+        std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// What the session `id` shows from the position `from` on, in an
+    /// observation in progress: waits a few seconds for something to show.
+    fn watched_window(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        from: (u64, u64),
+    ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
+        let _ = (session, id, from);
+        std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// Ends the observation of the session `id`, if it is in progress.
+    fn unwatch_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Ok(()))
     }
 
     /// The sealed recording of session `id` (`GET

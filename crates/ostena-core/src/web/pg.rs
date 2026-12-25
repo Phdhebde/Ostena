@@ -33,7 +33,7 @@ use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryV
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
-use ostena_common::api::supervision::{CutAnswer, CutRequest, LiveSessionList, MessageRequest};
+use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
     LoginSessionList, MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest,
@@ -61,6 +61,7 @@ use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::oidc::OidcProviders;
 use crate::identity::saml::SamlProviders;
+use crate::observation::Observations;
 use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
@@ -171,6 +172,9 @@ pub struct PgWebBackend {
     openings: views::Openings,
     /// The bound of the reads of recordings (PT-M3-03).
     reads: views::ReadSlots,
+    /// Who watches which session (ADR-0045), shared with the core, which
+    /// ends those left by their page.
+    observations: Arc<Observations>,
     /// Whether the writes wait for the other node of the pair (ADR-0041).
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -195,6 +199,7 @@ impl PgWebBackend {
             suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
+            observations: Arc::default(),
             stalled: None,
         }
     }
@@ -233,6 +238,14 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_suspend_after_days(mut self, days: Option<u32>) -> Self {
         self.suspend_after_days = days;
+        self
+    }
+
+    /// The same store, with the observations of `observations`, which the
+    /// core ends when their page leaves them.
+    #[must_use]
+    pub fn with_observations(mut self, observations: Arc<Observations>) -> Self {
+        self.observations = observations;
         self
     }
 
@@ -1304,7 +1317,7 @@ impl WebBackend for PgWebBackend {
         &self,
         session: &SessionRecord,
         id: Uuid,
-        request: CutRequest,
+        request: ReasonRequest,
         peer: SocketAddr,
     ) -> Result<CutAnswer, WebError> {
         self.session_cut(session, id, &request, peer).await
@@ -1318,6 +1331,31 @@ impl WebBackend for PgWebBackend {
         peer: SocketAddr,
     ) -> Result<(), WebError> {
         self.session_told(session, id, &request, peer).await
+    }
+
+    async fn watch_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ReasonRequest,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
+        self.observation_started(session, id, &request, peer).await
+    }
+
+    async fn watched_window(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        (offset, index): (u64, u64),
+    ) -> Result<RecordingFile, WebError> {
+        let from = crate::transcripts::Cursor { offset, index };
+        self.observation_window(session, id, from).await
+    }
+
+    async fn unwatch_session(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        self.observation_stopped(session, id).await;
+        Ok(())
     }
 
     async fn audit_sessions(

@@ -4,23 +4,33 @@
 use std::net::SocketAddr;
 
 use hyper::StatusCode;
-use ostena_common::api::supervision::{CutAnswer, CutRequest, LiveSessionList, MessageRequest};
+use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 use ostena_tunnel::Uuid;
-use ostena_tunnel::control::{CoreMessage, SUPERVISION_SINCE};
+use ostena_tunnel::control::{CoreMessage, OBSERVATION_SINCE, SUPERVISION_SINCE};
 
 use super::{PgWebBackend, broken};
+use crate::observation::{self, Observation, Over};
 use crate::store::unix_now;
-use crate::supervision::{self, NO_AGENT, NOT_SHOWN, NotSent, Supervisor};
-use crate::web::session::SessionRecord;
-use crate::web::{WebError, access_session_unknown};
+use crate::supervision::{self, NO_AGENT, NotSent, Supervisor};
+use crate::transcripts::Cursor;
+use crate::web::session::{RecordingFile, SessionRecord};
+use crate::web::{WebCode, WebError, access_session_unknown};
 
 fn refused(code: &'static str) -> WebError {
-    let status = if code == NOT_SHOWN {
-        StatusCode::CONFLICT
-    } else {
+    let status = if code == NO_AGENT {
         StatusCode::SERVICE_UNAVAILABLE
+    } else {
+        StatusCode::CONFLICT
     };
     WebError::refused(status, code, supervision::label(code))
+}
+
+fn not_sent(e: NotSent) -> WebError {
+    match e {
+        NotSent::Unknown => access_session_unknown(),
+        NotSent::Refused(code) => refused(code),
+        NotSent::Core(e) => broken(&e).into(),
+    }
 }
 
 impl PgWebBackend {
@@ -60,7 +70,7 @@ impl PgWebBackend {
         &self,
         session: &SessionRecord,
         id: Uuid,
-        request: &CutRequest,
+        request: &ReasonRequest,
         peer: SocketAddr,
     ) -> Result<CutAnswer, WebError> {
         let address = peer.to_string();
@@ -112,11 +122,7 @@ impl PgWebBackend {
             reachable,
         )
         .await;
-        let (on, appended) = told.map_err(|e| match e {
-            NotSent::Unknown => access_session_unknown(),
-            NotSent::Refused(code) => refused(code),
-            NotSent::Core(e) => broken(&e).into(),
-        })?;
+        let (on, appended) = told.map_err(not_sent)?;
         self.auth.recorder().critical(&[appended]);
         let sent = self
             .send_to(on.agent, |_| CoreMessage::SessionMessage {
@@ -125,6 +131,93 @@ impl PgWebBackend {
             })
             .await;
         if sent { Ok(()) } else { Err(refused(NO_AGENT)) }
+    }
+
+    /// `POST /api/v1/supervision/sessions/{id}/watch`: recorded, then told
+    /// to the user, before anything is shown.
+    pub(super) async fn observation_started(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: &ReasonRequest,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
+        let key = (session.login_session, id);
+        if self.observations.renew(key) {
+            // Another page of the same supervisor.
+            return Ok(());
+        }
+        let address = peer.to_string();
+        let reachable = |agent| {
+            self.messages_of(agent)
+                .is_some_and(|version| version >= OBSERVATION_SINCE)
+        };
+        let (on, appended) = supervision::observe(
+            self.auth.pool(),
+            &supervisor(session, &address),
+            id,
+            &request.reason,
+            unix_now(),
+            reachable,
+        )
+        .await
+        .map_err(not_sent)?;
+        self.auth.recorder().critical(&[appended]);
+        let observation = Observation {
+            agent: on.agent,
+            user: on.user,
+            supervisor: session.user,
+            address,
+        };
+        let Some(observers) = self.observations.start(key, observation) else {
+            return Err(WebCode::ReplayBusy.into());
+        };
+        let told = self
+            .send_to(on.agent, |_| observation::message(id, observers))
+            .await;
+        if told {
+            return Ok(());
+        }
+        if let Some(over) = self.observations.stop(key) {
+            self.auth.recorder().emit(over.event());
+        }
+        Err(refused(NO_AGENT))
+    }
+
+    /// `GET /api/v1/supervision/sessions/{id}/watch`: what follows `from`.
+    pub(super) async fn observation_window(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        from: Cursor,
+    ) -> Result<RecordingFile, WebError> {
+        let key = (session.login_session, id);
+        if !self.observations.renew(key) {
+            return Err(access_session_unknown());
+        }
+        let window = self.growing_window(session, id, from).await?;
+        if window.next.is_none() {
+            self.observation_over(self.observations.stop(key)).await;
+        }
+        Ok(window)
+    }
+
+    /// `DELETE /api/v1/supervision/sessions/{id}/watch`; nothing to do for
+    /// an observation already over.
+    pub(super) async fn observation_stopped(&self, session: &SessionRecord, id: Uuid) {
+        let over = self.observations.stop((session.login_session, id));
+        self.observation_over(over).await;
+    }
+
+    async fn observation_over(&self, over: Option<Over>) {
+        let Some(over) = over else {
+            return;
+        };
+        self.auth.recorder().emit(over.event());
+        self.send_to(over.observation.agent, |_| {
+            observation::message(over.key.1, over.left)
+        })
+        .await;
     }
 }
 

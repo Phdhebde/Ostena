@@ -1776,6 +1776,17 @@ h4:has(+ .notice-box) {
   fill: #e0688c;
 }
 
+/* Someone watches (ADR-0045): always shown, whatever the width. */
+.observed {
+  flex: none;
+  padding: 0.25rem 0.75rem;
+  border-radius: 99px;
+  background: #e0688c;
+  color: #150d10;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
 .pill-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2212,6 +2223,10 @@ kbd {
   display: block;
   max-width: 100%;
   max-height: 100%;
+}
+
+.unseen {
+  visibility: hidden;
 }
 
 .replay-notes {

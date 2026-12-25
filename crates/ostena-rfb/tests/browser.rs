@@ -180,6 +180,7 @@ enum Got {
     Pong(u64),
     Error(u16),
     Notice(String),
+    Observed(u16),
     Close(u16),
 }
 
@@ -219,6 +220,9 @@ impl Browser {
                         Payload::Pong { token } => Some(Got::Pong(token)),
                         Payload::Error { code, .. } => Some(Got::Error(code)),
                         Payload::Notice(text) => Some(Got::Notice(text.as_str().into())),
+                        Payload::ObserverPresence { observers, .. } => {
+                            Some(Got::Observed(observers))
+                        }
                         Payload::Close { reason } => Some(Got::Close(reason)),
                         other => panic!("trame inattendue : {other:?}"),
                     };
@@ -460,19 +464,24 @@ async fn the_words_of_a_supervisor_reach_the_browser() {
         assert_eq!(b.next().await, Some(Got::HelloAck(0)));
         let text = "Coupure à 18 h.";
         words.send(Word::Message(text.into())).await.unwrap();
+        words.send(Word::Observed(1)).await.unwrap();
         words
             .send(Word::End(ostena_session::EndReason::Cut))
             .await
             .unwrap();
         let mut notices = Vec::new();
+        let mut observed = Vec::new();
         let reason = loop {
             match b.next().await {
                 Some(Got::Notice(text)) => notices.push(text),
+                Some(Got::Observed(observers)) => observed.push(observers),
                 Some(Got::Close(reason)) => break reason,
                 Some(_) => {}
                 None => panic!("flux fermé"),
             }
         };
+        // Every browser knows who watches.
+        assert_eq!(observed, [1]);
         assert_eq!(notices, if shown { vec![text.to_owned()] } else { vec![] });
         assert_eq!(reason, ostena_frame::payload::close_reason::CUT);
         let end = bridge.await.unwrap();

@@ -56,27 +56,57 @@ Le critère de sortie de M5 est une coupure en moins de 1 s.
 | --- | --- | --- |
 | `access.session_cut` | protecteur | session, utilisateur de la session, agent, rôle, motif, agent joint ou non |
 | `access.session_message_sent` | accordant | session, utilisateur de la session, agent, rôle, texte |
+| `access.session_observed` | accordant | session, utilisateur de la session, agent, rôle, motif |
+| `access.session_observation_ended` | au mieux | session, utilisateur de la session, agent, durée |
 
-L'acteur est le superviseur. Le motif et le texte du message peuvent nommer une personne : la chaîne en garde une référence, comme pour les autres textes libres (ADR-0036). Lire la liste des sessions en cours n'écrit rien dans la chaîne, comme la liste du rôle `audit`.
+L'acteur est le superviseur. Une observation finie par l'arrêt du core n'a pas d'événement de fin. Le motif et le texte du message peuvent nommer une personne : la chaîne en garde une référence, comme pour les autres textes libres (ADR-0036). Lire la liste des sessions en cours n'écrit rien dans la chaîne, comme la liste du rôle `audit`.
 
-### 5. L'observation (ligne 6)
+### 5. L'observation
 
-L'observation lira le flux de l'enregistrement que le core reçoit déjà : ni second flux depuis l'agent, ni charge sur la cible. La personne observée est prévenue par la trame `ObserverPresence`, déjà réservée. Le détail (mise en mémoire de l'image courante, délai pour rejoindre, clients natifs) s'écrit ici avec la PR 6.
+Le superviseur regarde une session en cours ; il ne peut pas y agir. **La personne observée le sait tant que cela dure.**
+
+**Ce qui est lu.** Le core lit le fichier d'enregistrement à mesure qu'il s'écrit. L'agent n'envoie pas de second flux, la cible ne voit rien, et une observation ne garde rien en mémoire entre deux lectures. Rien n'est montré qui ne soit enregistré.
+
+**Les routes** (rôle `supervisor`) :
+
+| Route | Effet |
+| --- | --- |
+| `POST …/sessions/{id}/watch`, motif de 1 à 200 caractères | ouvre l'observation : événement d'audit écrit **avant** tout envoi, puis agent prévenu |
+| `GET …/sessions/{id}/watch?from=` | la suite de l'enregistrement, 4 Mio au plus ; attend 10 s au plus s'il n'y a rien de neuf, puis répond vide. L'en-tête `Ostena-Recording-Next` donne la position suivante ; il manque une fois l'enregistrement scellé et lu en entier |
+| `DELETE …/sessions/{id}/watch` | ferme l'observation ; réussit aussi si elle était finie |
+
+**Un bail de 25 s.** Chaque lecture le renouvelle. Une page fermée, cachée ou hors ligne arrête donc d'observer, et la personne cesse de voir l'avertissement. Quatre observations au plus par session de connexion, 32 pour le core (`WEB-E014`). Les lectures ne comptent pas comme une activité du superviseur, sauf s'il a touché la souris ou le clavier depuis la précédente : sa propre session expire comme d'habitude.
+
+**L'avertissement.** Message `CoreMessage::SessionObserved { session_id, observers }`, version 7 des messages, envoyé à chaque changement et toutes les 5 s. L'agent revient à zéro après 20 s de silence : un core arrêté ne laisse pas un avertissement faux.
+
+| Session | Ce que voit la personne |
+| --- | --- |
+| Terminal, RDP et VNC du portail | « Observée en direct » dans le bandeau de la session, sans pouvoir le masquer ; trame `ObserverPresence` (0x50, toutes les versions du framing) |
+| SSH natif | une ligne au début et à la fin de l'observation, sur la sortie d'erreur du canal |
+| RDP et VNC natifs, application web | aucun affichage possible : **l'observation est refusée** (`SUP-E002`) |
+
+Observer à l'insu de la personne n'est pas offert, même en option : ce serait une surveillance cachée, que l'information préalable des personnes ([information-des-personnes.md](../conformite/information-des-personnes.md)) exclut. Le nom du superviseur n'est pas montré, comme pour un message. Il est dans la chaîne d'audit.
+
+**Rejoindre une session.** Le superviseur voit la session **depuis son début** : un terminal ou un flux vidéo ne se lit pas à partir du milieu. La page affiche tout au plus vite, dit « Rattrapage » tant que le passé défile, puis « En direct ». Elle ne lit la suite que lorsque le terminal ou le décodeur a absorbé ce qui précède.
 
 ### 6. Codes
 
-- `SUP-E001` : agent de la session non connecté, ou trop ancien pour les messages ; rien n'est envoyé.
-- `SUP-E002` : ce type de session ne peut pas afficher de message.
+- `SUP-E001` : agent de la session non connecté, ou trop ancien pour prévenir la personne ; rien n'est envoyé ni montré.
+- `SUP-E002` : ce type de session ne peut afficher ni message ni avertissement.
+- `SUP-E003` : rien n'est enregistré pour cette session en ce moment.
+- `WEB-E005` : observation inconnue, finie ou dont le bail est passé.
 
 Une coupure demandée pendant que l'agent est absent n'est pas une erreur : la réponse dit `delivered: false`, et l'ordre part à la reconnexion.
 
 ## Mesures
 
-Sur une machine de développement (core, agent et base au même endroit) : l'agent reçoit l'ordre 9 ms après la demande (`web_gateway.rs`) ; dans Chromium, la page de l'utilisateur annonce la coupure 79 à 81 ms après le clic du superviseur (`supervision.spec.ts`, qui échoue au-delà de 1 s).
+Sur une machine de développement (core, agent et base au même endroit) : l'agent reçoit l'ordre 9 ms après la demande (`web_gateway.rs`) ; dans Chromium, la page de l'utilisateur annonce la coupure 79 à 81 ms après le clic du superviseur (`supervision.spec.ts`, qui échoue au-delà de 1 s). Un bureau VNC ouvert depuis quelques secondes s'affiche chez le superviseur 516 ms après son clic (même fichier, échoue au-delà de 2 s).
 
 ## Conséquences
 
 - Migration 0049 du core : rôle admis, colonne `cut_at`. Le retour arrière retire les rôles `supervisor` donnés.
 - Ordre de mise à jour inchangé (agents, puis core) : un core récent parle aux anciens agents.
 - La base ne garde pas l'auteur d'une coupure : il est dans la chaîne d'audit, avec les règles de conservation et de pseudonymes qui s'y appliquent.
-- **Limites connues** : pas de périmètre par groupe ; pas de message vers un client natif RDP ou VNC ; pas d'accusé de lecture.
+- L'agent doit parler la version 7 des messages pour que ses sessions s'observent ; l'ordre de mise à jour ne change pas.
+- Le rôle `supervisor` donne accès au **contenu** des sessions en cours, plus seulement à leur liste : les textes d'information des personnes le disent.
+- **Limites connues** : le délai pour rejoindre une longue session RDP croît avec ce qui y a été enregistré (non mesuré sur une vraie session de plusieurs heures) ; pas de périmètre par groupe ; pas de message vers un client natif RDP ou VNC ; pas d'accusé de lecture.

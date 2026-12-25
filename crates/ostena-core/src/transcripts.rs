@@ -302,6 +302,9 @@ pub struct Transcripts {
     /// The transcripts being recorded, by session: their agent, and where
     /// a stream that resumes one is handed over.
     recording: Mutex<HashMap<Uuid, (Uuid, mpsc::Sender<Channel>)>>,
+    /// How far each file being written goes, by session, for those who
+    /// watch it (ADR-0045).
+    growing: Mutex<HashMap<Uuid, watch::Receiver<Progress>>>,
     /// The copy to the other node, with a pair, once this core is active.
     copies: OnceLock<Arc<Copies>>,
     /// Recordings read again at once, before they go on.
@@ -369,6 +372,31 @@ impl Drop for Recording<'_> {
                 .is_some_and(|(_, to)| to.same_channel(&self.resume_to))
         {
             recording.remove(&self.session);
+        }
+    }
+}
+
+/// The file being written for a session, seen by those who watch it until
+/// dropped.
+struct Growing<'a> {
+    store: &'a Transcripts,
+    session: Uuid,
+}
+
+impl<'a> Growing<'a> {
+    fn new(store: &'a Transcripts, session: Uuid, progress: watch::Receiver<Progress>) -> Self {
+        if let Ok(mut growing) = store.growing.lock() {
+            growing.insert(session, progress);
+        }
+        Self { store, session }
+    }
+}
+
+impl Drop for Growing<'_> {
+    fn drop(&mut self) {
+        // One recorder at a time writes the recording of a session.
+        if let Ok(mut growing) = self.store.growing.lock() {
+            growing.remove(&self.session);
         }
     }
 }
@@ -543,6 +571,7 @@ impl Transcripts {
             worm,
             keys: None,
             recording: Mutex::default(),
+            growing: Mutex::default(),
             copies: OnceLock::new(),
             takeovers: Semaphore::new(TAKEOVERS),
         })
@@ -776,6 +805,13 @@ impl Transcripts {
         if cursor.offset > size || (cursor.offset == 0 && cursor.index != 0) {
             return Ok(WindowRead::BadCursor);
         }
+        if cursor.offset == size {
+            // All was read while the file was written ([`Self::read_growing`]).
+            return Ok(WindowRead::Bytes {
+                plain: Vec::new(),
+                next: None,
+            });
+        }
         file.seek(SeekFrom::Start(cursor.offset))
             .map_err(Unreadable::Io)?;
         let Some(key) = key else {
@@ -814,6 +850,84 @@ impl Transcripts {
             plain: window.plain,
             next,
         })
+    }
+
+    /// What the file being written for `session` has from `cursor` on, at
+    /// most about `want` bytes of plaintext, for a supervisor who watches the
+    /// session (ADR-0045): the position of what follows is always given, the
+    /// end is told by the seal. Nothing is checked against a seal, there is
+    /// none yet; each chunk of an encrypted file authenticates.
+    ///
+    /// # Errors
+    ///
+    /// The file cannot be read, or its key cannot be unwrapped.
+    pub fn read_growing(
+        &self,
+        (session, segment): (Uuid, u16),
+        format: Format,
+        key: Option<(&[u8], &str)>,
+        cursor: Cursor,
+        want: usize,
+    ) -> Result<WindowRead, Unreadable> {
+        use std::io::{Seek, SeekFrom};
+        let path = self.segment_path(session, segment, format);
+        let mut file = match File::open(path) {
+            Ok(file) => file,
+            // Its row comes first.
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound && cursor == Cursor::START => {
+                return Ok(WindowRead::Bytes {
+                    plain: Vec::new(),
+                    next: Some(cursor),
+                });
+            }
+            Err(e) => return Err(Unreadable::Io(e)),
+        };
+        let size = file.metadata().map_err(Unreadable::Io)?.len();
+        if cursor.offset > size || (cursor.offset == 0 && cursor.index != 0) {
+            return Ok(WindowRead::BadCursor);
+        }
+        file.seek(SeekFrom::Start(cursor.offset))
+            .map_err(Unreadable::Io)?;
+        let Some(key) = key else {
+            if cursor.index != 0 {
+                return Ok(WindowRead::BadCursor);
+            }
+            let mut plain = Vec::new();
+            file.take(want as u64)
+                .read_to_end(&mut plain)
+                .map_err(Unreadable::Io)?;
+            let offset = cursor.offset + plain.len() as u64;
+            return Ok(WindowRead::Bytes {
+                plain,
+                next: Some(Cursor { offset, index: 0 }),
+            });
+        };
+        let data_key = self.data_key(session, format, key)?;
+        let window = ostena_crypto::recording::read_window(
+            &mut file,
+            &data_key,
+            (session.to_bytes(), format.content()),
+            (cursor.offset == 0, cursor.index),
+            want,
+        )
+        .map_err(Unreadable::Io)?;
+        match window.end {
+            // Cut in a chunk being written: read whole the next time.
+            None | Some(Ok(()) | Err(OpenError::Truncated)) => Ok(WindowRead::Bytes {
+                plain: window.plain,
+                next: Some(Cursor {
+                    offset: cursor.offset + window.consumed,
+                    index: window.next_index,
+                }),
+            }),
+            Some(Err(_)) => Ok(WindowRead::Altered),
+        }
+    }
+
+    /// Changes each time the file being written for `session` grows; `None`
+    /// if there is none.
+    pub(crate) fn growing(&self, session: Uuid) -> Option<watch::Receiver<Progress>> {
+        self.growing.lock().ok()?.get(&session).cloned()
     }
 
     /// Removes the sealed files of `session`, those of its `segments` and
@@ -1826,6 +1940,7 @@ async fn record(
     } = at;
     let (items, queued) = mpsc::channel(WRITE_QUEUE);
     let (local, mut written) = watch::channel(Progress::default());
+    let _growing = Growing::new(store, session, written.clone());
     // With a pair, the agent is told what both nodes have.
     let following = match (store.copies(), &created.key, store.recording_kid()) {
         (Some(copies), Some((_, wrapped)), Some(kid)) => {
@@ -2566,6 +2681,76 @@ pub(crate) mod tests {
             assert_eq!(mode & 0o777, 0o400);
         }
         (path, sealed)
+    }
+
+    /// ADR-0045, section 5: a file still written is read up to its last
+    /// byte, in clear as encrypted, whatever the place it is cut at.
+    #[test]
+    fn a_growing_file_is_read_as_it_comes() {
+        let dir = dir("growing");
+        let store = Transcripts::open(
+            &dir,
+            HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
+            WormSetting::Disabled,
+        )
+        .unwrap()
+        .with_recording_keys(RecordingKeys::new(recording_key(1), vec![]));
+        let master = master(1);
+        let plain: Vec<u8> = (0..300_000u32).map(|i| (i % 253) as u8).collect();
+        for encrypted in [false, true] {
+            let session = Uuid::from_bytes([if encrypted { 7 } else { 6 }; 16]);
+            let (file, key) = if encrypted {
+                let (key, wrapped) = master
+                    .new_data_key(session.to_bytes(), Contents::Matroska)
+                    .unwrap();
+                let mut writer =
+                    EncryptWriter::new(Vec::new(), key, session.to_bytes(), Contents::Matroska)
+                        .unwrap();
+                writer.write_all(&plain).unwrap();
+                (writer.finish().unwrap().0, Some(wrapped))
+            } else {
+                (plain.clone(), None)
+            };
+            let key = key.as_deref().map(|w| (w, master.kid()));
+            let read = |cursor| {
+                let window = store
+                    .read_growing((session, 1), Format::Mkv, key, cursor, 100_000)
+                    .unwrap();
+                match window {
+                    WindowRead::Bytes { plain, next } => (plain, next.unwrap()),
+                    _ => panic!("not readable at {cursor:?}"),
+                }
+            };
+            // Its row comes before the file: nothing yet.
+            assert_eq!(read(Cursor::START), (Vec::new(), Cursor::START));
+            let (mut got, mut cursor) = (Vec::new(), Cursor::START);
+            for cut in [0, 1, 50, 70_000, 70_001, 200_000, file.len()] {
+                std::fs::write(store.path(session, Format::Mkv), &file[..cut]).unwrap();
+                loop {
+                    let (bytes, next) = read(cursor);
+                    let still = bytes.is_empty();
+                    got.extend(bytes);
+                    cursor = next;
+                    if still {
+                        break;
+                    }
+                }
+                assert!(plain.starts_with(&got));
+            }
+            assert_eq!(got, plain, "encrypted: {encrypted}");
+            // A position past the end was never given.
+            let past = Cursor {
+                offset: file.len() as u64 + 1,
+                index: 0,
+            };
+            assert!(matches!(
+                store
+                    .read_growing((session, 1), Format::Mkv, key, past, 100)
+                    .unwrap(),
+                WindowRead::BadCursor
+            ));
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The file writer runs off the async workers, fed by a bounded queue:

@@ -375,6 +375,11 @@ export class RdpViewer {
     return this.surfaces.skipped();
   }
 
+  /** What waits for the video decoder: pictures, and the steps after. */
+  get backlog(): number {
+    return this.pending.length + this.waiting.length;
+  }
+
   close(): void {
     this.closed = true;
     this.decoder?.close();

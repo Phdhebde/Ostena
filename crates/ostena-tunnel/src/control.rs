@@ -37,17 +37,21 @@ pub const PROTOCOL_VERSION: u16 = 1;
 ///   `key_set` and `vault_grant` of `session_params`. An older agent is
 ///   sent grants v2 ([`HYBRID_GRANTS_SINCE`]);
 /// - 6: the orders of a supervisor (ADR-0045): `session_cut` and
-///   `session_message` ([`SUPERVISION_SINCE`]).
+///   `session_message` ([`SUPERVISION_SINCE`]);
+/// - 7: `session_observed` ([`OBSERVATION_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 6;
+pub const MESSAGES_VERSION: u16 = 7;
 /// The version of the messages from which an agent verifies the grants in
 /// double signature.
 pub const HYBRID_GRANTS_SINCE: u16 = 5;
 /// The version of the messages from which an agent follows the orders of a
 /// supervisor.
 pub const SUPERVISION_SINCE: u16 = 6;
+/// The version of the messages from which an agent tells the user of a
+/// session that a supervisor watches it.
+pub const OBSERVATION_SINCE: u16 = 7;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core
@@ -447,6 +451,14 @@ pub enum CoreMessage {
         /// The text, one line
         /// (`ostena_common::api::supervision::is_message`).
         text: String,
+    },
+    /// How many supervisors watch an open session (ADR-0045), 0 once the
+    /// last one left. Repeated every 5 s while there is one.
+    SessionObserved {
+        /// The session (UUID).
+        session_id: String,
+        /// Supervisors.
+        observers: u16,
     },
     /// A report of the agent ([`AgentMessage::SessionClosed`],
     /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
@@ -1124,7 +1136,9 @@ impl CoreMessage {
                 deadline_secs,
                 code,
             } => session_deadline(session_id, *deadline_secs, code),
-            Self::SessionCut { session_id } => uuid("session_id", session_id),
+            Self::SessionCut { session_id } | Self::SessionObserved { session_id, .. } => {
+                uuid("session_id", session_id)
+            }
             Self::SessionMessage { session_id, text } => session_message(session_id, text),
             Self::Notice { banner } => notice(banner),
         }
@@ -1397,6 +1411,7 @@ impl Message for CoreMessage {
                 ..
             } => HYBRID_GRANTS_SINCE,
             Self::SessionCut { .. } | Self::SessionMessage { .. } => SUPERVISION_SINCE,
+            Self::SessionObserved { .. } => OBSERVATION_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }
