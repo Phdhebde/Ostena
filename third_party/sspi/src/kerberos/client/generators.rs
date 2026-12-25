@@ -636,6 +636,13 @@ pub struct GenerateAuthenticatorOptions<'a> {
     pub extensions: Vec<AuthenticatorChecksumExtension>,
 }
 
+// OSTENA PATCH (third_party/sspi/OSTENA-PATCH.md): KERB_AP_OPTIONS_CBT is a
+// four-byte little-endian integer ([MS-KILE] 3.2.5.8), not the two bytes of
+// the constant.
+fn channel_binding_option() -> Vec<u8> {
+    u32::from(u16::from_be_bytes(KERB_AP_OPTIONS_CBT)).to_le_bytes().to_vec()
+}
+
 /// Generated ApReq Authenticator.
 #[instrument(level = "trace", ret)]
 pub fn generate_authenticator(options: GenerateAuthenticatorOptions<'_>) -> Result<Authenticator> {
@@ -663,7 +670,7 @@ pub(crate) fn generate_authenticator_at(
     let authorization_data = Optional::from(channel_bindings.as_ref().map(|_| {
         ExplicitContextTag8::from(AuthorizationData::from(vec![AuthorizationDataInner {
             ad_type: ExplicitContextTag0::from(IntegerAsn1::from(AD_AUTH_DATA_AP_OPTION_TYPE.to_vec())),
-            ad_data: ExplicitContextTag1::from(OctetStringAsn1::from(KERB_AP_OPTIONS_CBT.to_vec())),
+            ad_data: ExplicitContextTag1::from(OctetStringAsn1::from(channel_binding_option())),
         }]))
     }));
 
@@ -1096,5 +1103,14 @@ mod tests {
             timestamp - Duration::milliseconds(123)
         );
         assert_eq!(decoded.pausec.0.unwrap().0.0, 123_000_u32.to_be_bytes());
+    }
+}
+
+// OSTENA PATCH (third_party/sspi/OSTENA-PATCH.md): regression test.
+#[cfg(test)]
+mod ostena_patch_tests {
+    #[test]
+    fn the_channel_binding_option_is_a_little_endian_u32() {
+        assert_eq!(super::channel_binding_option(), [0x00, 0x40, 0x00, 0x00]);
     }
 }
