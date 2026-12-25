@@ -162,6 +162,9 @@
   function subtitle(item: CatalogItem): string {
     const access = mainAccess(item);
     if (access !== null) {
+      if (!access.browser && item.supervised === true) {
+        return t("home.supervised");
+      }
       return t((access.browser ? `kind.${access.protocol}` : "home.native") as Key);
     }
     const asked = requestOf(item);

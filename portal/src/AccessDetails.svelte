@@ -42,7 +42,9 @@
   let main = $derived(mainAccess(item));
   let inBrowser = $derived(item.accesses.filter((a) => a.browser && a.window_closed !== true));
   let closed = $derived(item.accesses.filter((a) => a.window_closed === true));
-  const openNow = (p: string) => item.accesses.some((a) => a.protocol === p && a.window_closed !== true);
+  // Watched by a supervisor: the usual clients are refused (ADR-0045).
+  const openNow = (p: string) =>
+    item.supervised !== true && item.accesses.some((a) => a.protocol === p && a.window_closed !== true);
   let secondsLeft = $derived(native === null ? 0 : Math.ceil(native.grant.expires_at - now / 1000));
   // A file of the RD Gateway carries the grant itself: nothing to paste.
   let viaGateway = $derived(native?.grant.rdp_file?.includes("\r\ngatewayaccesstoken:") ?? false);
@@ -140,6 +142,9 @@
         duration: formatDuration(main.max_session_secs),
       })}
     </p>
+  {/if}
+  {#if item.supervised === true}
+    <p>{t(inBrowser.length > 0 ? "details.supervised" : "details.supervisedOnly")}</p>
   {/if}
   {#each inBrowser as a (a.protocol)}
     <button

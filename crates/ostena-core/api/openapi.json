@@ -1548,7 +1548,7 @@
             "$ref": "#/components/responses/LiveSessionUnknown"
           },
           "409": {
-            "description": "Rien ne peut prévenir la personne dans ce type de session (`SUP-E002`), ou aucun enregistrement en cours à observer (`SUP-E003`).",
+            "description": "Rien ne peut prévenir la personne dans ce type de session (`SUP-E002`), ou aucun enregistrement en cours à observer (`SUP-E003`), ou session de l'appelant lui-même alors qu'elle exige un superviseur (`SUP-E004`).",
             "content": {
               "application/json": {
                 "schema": {
@@ -3468,7 +3468,7 @@
         }
       },
       "AccessRefused": {
-        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
+        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), ACC-E012 (superviseur exigé : portail seulement), ACC-E013 (superviseur exigé depuis l'émission), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
         "content": {
           "application/json": {
             "schema": {
@@ -3748,7 +3748,7 @@
         }
       },
       "CheckoutConflict": {
-        "description": "CKO-E005 : le secret du compte n'est pas au coffre ; CKO-E006 : une demande est déjà en cours ; CKO-E015 : demande déjà décidée, annulée ou expirée ; CKO-E017 : déjà approuvée par cette personne ; CKO-E018 : demande non approuvée, expirée ou déjà utilisée ; CKO-E019 : il manque des approbations valables. Refus du coffre : VLT-E001 (scellé), VLT-E005 (aucune fiche), VLT-E006 (plafond par heure), VLT-E007 (déjà affiché, ou coffre à peine descellé), VLT-E010 (mot de passe en changement ou déjà vu par quelqu'un), VLT-E035 (affichage non permis pour cette fiche).",
+        "description": "CKO-E005 : le secret du compte n'est pas au coffre ; CKO-E006 : une demande est déjà en cours ; CKO-E015 : demande déjà décidée, annulée ou expirée ; CKO-E023 : un superviseur doit suivre les sessions de ce compte ; CKO-E017 : déjà approuvée par cette personne ; CKO-E018 : demande non approuvée, expirée ou déjà utilisée ; CKO-E019 : il manque des approbations valables. Refus du coffre : VLT-E001 (scellé), VLT-E005 (aucune fiche), VLT-E006 (plafond par heure), VLT-E007 (déjà affiché, ou coffre à peine descellé), VLT-E010 (mot de passe en changement ou déjà vu par quelqu'un), VLT-E035 (affichage non permis pour cette fiche).",
         "content": {
           "application/json": {
             "schema": {
@@ -4402,6 +4402,10 @@
             "type": "string",
             "maxLength": 65536,
             "description": "Canal rdp-file seulement : le fichier .rdp signé (lignes terminées par CRLF), à enregistrer sous <ressource>.rdp (application/x-rdp). Il ne porte le grant qu'en mode RD Gateway (gatewayaccesstoken) ; en mode direct, le grant se colle comme mot de passe."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Rien de ce que tape l'utilisateur n'atteint la cible tant qu'aucun superviseur ne suit la session ; la trame ObserverPresence donne leur nombre. Absent si faux."
           }
         },
         "examples": [
@@ -4425,7 +4429,8 @@
         ],
         "x-ostena-optional": [
           "launch",
-          "rdp_file"
+          "rdp_file",
+          "supervised"
         ]
       },
       "SecondFactorRequest": {
@@ -5000,6 +5005,7 @@
           "accesses"
         ],
         "x-ostena-optional": [
+          "supervised",
           "display_name"
         ],
         "properties": {
@@ -5020,6 +5026,10 @@
             "items": {
               "$ref": "#/components/schemas/CatalogAccess"
             }
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur doit suivre ses sessions en direct (ADR-0045, section 7) : elles s'ouvrent depuis le navigateur seulement. Absent si faux."
           },
           "display_name": {
             "$ref": "#/components/schemas/DisplayName"
@@ -8627,7 +8637,9 @@
         ],
         "x-ostena-optional": [
           "display_name",
-          "emergency"
+          "emergency",
+          "supervised",
+          "waiting"
         ],
         "properties": {
           "id": {
@@ -8669,6 +8681,14 @@
           "emergency": {
             "type": "boolean",
             "description": "Ouverte sous un accès d'urgence, sans approbateur (ADR-0039). Absent si faux."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur doit la suivre (ADR-0045, section 7). Ces sessions viennent en premier. Absent si faux."
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "Personne ne la suit : ce que tape son utilisateur n'est pas transmis. Jamais vrai sans supervised. Absent si faux."
           },
           "messages": {
             "type": "boolean",

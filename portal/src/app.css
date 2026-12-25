@@ -1956,6 +1956,14 @@ kbd {
   color: var(--pill-text);
 }
 
+.supervisor-notice.held {
+  padding-right: 1.5rem;
+}
+
+.supervisor-notice + .supervisor-notice {
+  margin-top: 0.5rem;
+}
+
 .supervisor-notice p {
   flex: 1;
   overflow-wrap: anywhere;

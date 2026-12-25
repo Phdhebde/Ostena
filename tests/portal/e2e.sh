@@ -277,11 +277,12 @@ for project in chromium firefox; do
   # its reviewer and the person reviewed; 29 and 30: emergency access and
   # its reviewer; 31 to 33: password of the vault asked for, its approver,
   # the administrator who follows the vault; 34 and 35: session supervised
-  # and its supervisor; 36 and 37: desktop watched and its supervisor
+  # and its supervisor; 36 and 37: desktop watched and its supervisor;
+  # 38 and 39: session that needs a supervisor, and who watches it
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 37); do
+  for slot in $(seq 1 39); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -318,6 +319,7 @@ for project in chromium firefox; do
   # The supervisor of the sessions in progress (ADR-0045).
   core user role-grant "e2e-$project-35" supervisor > /dev/null
   core user role-grant "e2e-$project-37" supervisor > /dev/null
+  core user role-grant "e2e-$project-39" supervisor > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -430,6 +432,15 @@ EOF
         --days 1 --max-session-mins 30 > /dev/null
     done
   done
+  # The same target, where a supervisor must watch (ADR-0045, section 7).
+  core resource add srv-watch --host "$target_host" --port "$target_port" --group e2e \
+    --host-key "$work/target/ssh_host_ecdsa_key.pub" > /dev/null
+  core account add --resource srv-watch "$target_user" > /dev/null
+  core supervision require --resource srv-watch > /dev/null
+  for project in chromium firefox; do
+    core right grant --user "e2e-$project-38" --resource srv-watch --account "$target_user" \
+      --days 1 --max-session-mins 30 > /dev/null
+  done
   # A resource of a group without any agent: listed in the catalogue, its
   # access refused (GTW-E003).
   core group add e2e-off > /dev/null
@@ -475,7 +486,8 @@ EOF
     core rule create --user "e2e-$project-29" --account "$target_user@srv-e2e" --protocol ssh \
       --days 1 --max-session-mins 30 --schedule e2e-closed --emergency-mins 30 > /dev/null
   done
-  ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
+  ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user"
+    OSTENA_E2E_WATCHED_RESOURCE=srv-watch)
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
   if [ "$vnc_target" = "1" ]; then
     # QEMU without disk: its BIOS writes on the standard VGA screen (720x400

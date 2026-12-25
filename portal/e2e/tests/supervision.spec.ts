@@ -1,13 +1,14 @@
 // The live supervision end to end (ADR-0045): a supervisor finds the
 // terminal of someone else, writes to its user, watches it, then cuts it;
 // the page of the user shows the message, that someone watches, then the
-// end, in less than a second. Zero
-// request elsewhere, zero CSP violation, axe in both themes.
+// end, in less than a second. A session that needs a supervisor takes nothing
+// while nobody watches. Zero request elsewhere, zero CSP violation, axe in both themes.
 import { expect, test } from "@playwright/test";
 import { axe, clean, enter, home, login, origin, sessionOpen, sessionStatus, setTheme, still, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const desktop = process.env.OSTENA_E2E_VNC_RESOURCE ?? "";
+const watched = process.env.OSTENA_E2E_WATCHED_RESOURCE ?? "";
 
 test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
@@ -180,5 +181,70 @@ test("supervision : un bureau observé en direct, rejoint en moins de deux secon
   await expect(second.getByRole("heading", { name: "En cours", exact: true })).toBeVisible();
   await clean(second);
   await other.close();
+  await clean(page);
+});
+
+test("supervision : rien n'est transmis sans superviseur", async ({ browser, page }, info) => {
+  test.skip(watched === "", "pas de cible SSH");
+  test.setTimeout(120_000);
+  const user = userFor(info, 38);
+  const supervisor = userFor(info, 39);
+  await page.goto("/");
+  await login(page, user);
+  await expect(home(page)).toBeVisible();
+
+  // The usual clients are not offered.
+  await page.getByRole("button", { name: `Détails de ${watched}` }).click();
+  const details = page.getByRole("dialog", { name: watched });
+  await expect(details).toContainText("Un superviseur doit suivre cette session en direct.");
+  await expect(details.getByRole("heading", { name: "Avec votre client SSH" })).toHaveCount(0);
+  await axe(page);
+  await details.getByRole("button", { name: "Fermer" }).click();
+
+  await enter(page, watched);
+  await sessionOpen(page);
+  const banner = page.locator(".supervisor-zone");
+  await expect(banner).toContainText("En attente d'un superviseur.");
+  await axe(page, [".terminal-screen"]);
+  const rows = page.locator(".terminal-screen .xterm-rows");
+  await page.locator(".terminal-screen textarea").focus();
+  await page.keyboard.type("echo avant-$((40+2))\n");
+
+  const other = await browser.newContext({ baseURL: origin, ignoreHTTPSErrors: true, locale: "fr-FR" });
+  const second = await other.newPage();
+  await watch(other, second);
+  await second.goto("/");
+  await login(second, supervisor);
+  await expect(home(second)).toBeVisible();
+  // Told without looking for it.
+  await expect(second.getByRole("link", { name: /^En cours \d+/ })).toBeVisible();
+  await second.getByRole("link", { name: /^En cours/ }).click();
+  const line = second.locator("main li").filter({ hasText: user.name });
+  await expect(line).toContainText("Attend un superviseur");
+  await axe(second);
+  await line.getByRole("button", { name: `Observer la session de ${user.name} sur ${watched}` }).click();
+  const why = second.getByRole("dialog", { name: `Observer la session de ${user.name} sur ${watched} ?` });
+  await why.getByLabel("Raison, pour le journal d'audit seulement").fill("Changement prévu");
+  await why.getByRole("button", { name: "Observer", exact: true }).click();
+  const view = second.getByRole("dialog", { name: `Observation de la session de ${user.name}` });
+  await expect(view.locator('[data-state="live"]')).toBeVisible();
+
+  // What was typed before is gone, not kept for later.
+  await expect(banner).toBeEmpty();
+  await page.keyboard.type("echo pendant-$((40+2))\n");
+  await expect(rows).toContainText("pendant-42");
+  await expect(rows).not.toContainText("avant-");
+
+  // The supervisor leaves: nothing more goes through, at once.
+  await view.getByRole("button", { name: "Arrêter d'observer" }).click();
+  await expect(banner).toContainText("En attente d'un superviseur.");
+  await page.keyboard.type("echo apres-$((40+2))\n");
+  await expect(line).toContainText("Attend un superviseur", { timeout: 15_000 });
+  await expect(rows).not.toContainText("apres-");
+
+  await clean(second);
+  await other.close();
+  await page.getByRole("button", { name: `Quitter ${watched}` }).click();
+  await expect(home(page)).toBeFocused();
   await clean(page);
 });
