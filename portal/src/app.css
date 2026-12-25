@@ -2281,6 +2281,18 @@ kbd {
   font-size: 0.875rem;
 }
 
+.replay-notes .transcript-markers {
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.replay-notes .replay-request {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .replay-notes summary {
   cursor: pointer;
 }

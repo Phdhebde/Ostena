@@ -13,7 +13,8 @@
   import JournalView from "./JournalView.svelte";
   import { MAX_QUERY, MAX_REASON, MIN_REASON, complete, replayFrom, requestOf, reversed } from "./search";
   import type { SearchForm } from "./search";
-  import { nameOf, techOf } from "./targets";
+  import ReplayView from "./ReplayView.svelte";
+  import { inTab, nameOf, techOf } from "./targets";
   import TranscriptView from "./TranscriptView.svelte";
 
   interface Props {
@@ -65,7 +66,7 @@
     hit.session.user !== undefined && hit.session.user !== me ? given : undefined;
 </script>
 
-{#if replaying !== null && replaying.hit.session.protocol === "web"}
+{#if replaying !== null && inTab(replaying.hit.session)}
   <JournalView
     session={replaying.hit.session}
     reason={reasonOf(replaying.hit)}
@@ -74,7 +75,15 @@
     {onFailure}
   />
 {:else}
-  {#if replaying !== null}
+  {#if replaying !== null && replaying.hit.session.isolated === true}
+    <ReplayView
+      session={replaying.hit.session}
+      reason={reasonOf(replaying.hit)}
+      from={replayFrom(replaying.hit.offset_ms)}
+      onLeave={leaveReplay}
+      {onFailure}
+    />
+  {:else if replaying !== null}
     <TranscriptView
       session={replaying.hit.session}
       reason={reasonOf(replaying.hit)}
@@ -175,12 +184,12 @@
             class="secondary"
             id={`moment-${i}`}
             onclick={() => (replaying = { hit, index: i })}
-            aria-label={`${t(hit.session.protocol === "web" ? "sessions.journalOf" : "sessions.replayOf", {
+            aria-label={`${t(inTab(hit.session) ? "sessions.journalOf" : "sessions.replayOf", {
               name: nameOf(hit.session),
               target: techOf(hit.session),
             })}, ${formatWhen(hit.at)}`}
           >
-            {t(hit.session.protocol === "web" ? "sessions.journalAction" : "sessions.replayAction")}
+            {t(inTab(hit.session) ? "sessions.journalAction" : "sessions.replayAction")}
           </button>
         </li>
       {/each}

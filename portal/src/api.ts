@@ -382,6 +382,8 @@ export interface AccessSession {
   display_name?: string;
   /** Opened under an emergency access, without approver (ADR-0039). */
   emergency?: boolean;
+  /** Web in an isolated browser: its screen is recorded (ADR-0013). */
+  isolated?: boolean;
 }
 
 /** The sessions of the user, most recent first. */
@@ -468,6 +470,8 @@ export interface LiveSession {
   messages: boolean;
   /** Already cut, its end not reported yet. */
   cut: boolean;
+  /** Web in an isolated browser (ADR-0013). */
+  isolated?: boolean;
 }
 
 /** Bounds of a message to a user and of the reason of a cut, as the core
