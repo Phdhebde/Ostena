@@ -407,6 +407,7 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
         let shutdown = CoreMessage::Shutdown {
             reason: "maintenance".into(),
         };
+        core.opened(1).await;
         core.broadcast(&shutdown).await;
         let got = tokio::time::timeout(Duration::from_secs(2), tunnel.recv())
             .await

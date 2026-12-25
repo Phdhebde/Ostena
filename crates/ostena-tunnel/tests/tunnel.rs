@@ -396,6 +396,7 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
             tunnel.peer_messages(),
             ostena_tunnel::control::MESSAGES_VERSION
         );
+        core.opened(1).await;
         core.broadcast(&shutdown).await;
         let got = tokio::time::timeout(Duration::from_secs(2), tunnel.recv())
             .await
