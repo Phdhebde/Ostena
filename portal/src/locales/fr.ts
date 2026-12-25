@@ -105,11 +105,13 @@ export const fr = {
   "protocol.web": "Web",
 
   "passage.terminal": "On vous ouvre le passage… L'affichage du terminal sera enregistré, pas vos frappes.",
+  "passage.isolated": "On vous ouvre le passage… Les requêtes de l'application seront journalisées, ni l'écran, ni le clavier, ni la souris.",
   "passage.screen": "On vous ouvre le passage… L'écran sera enregistré, ni le clavier ni la souris.",
   "passage.failed": "{name} ne s'ouvre pas",
   "passage.support": "À donner à votre support :",
   "passage.retry": "Réessayer",
   "passage.home": "Revenir à l'accueil",
+  "open.isolated": "Ouvrir l'application, dans cette page",
   "web.opened": "{name} s'est ouvert dans un nouvel onglet.",
   "web.nothing": "Rien ne s'est ouvert ? Ce lien vaut une minute, une seule fois :",
   "web.link": "ouvrir l'application",
@@ -133,6 +135,7 @@ export const fr = {
   "details.supervisedOnly": "Un superviseur doit suivre cet accès en direct, ce qui n'est pas possible pour ce type d'accès. Voyez avec votre administrateur.",
 
   "session.region": "Session sur {name}",
+  "session.recordedRequests": "Les requêtes de l'application sont journalisées, ni l'écran, ni le clavier, ni la souris.",
   "session.menu": "{name}, enregistré. Options de la session",
   "session.panel": "Session en cours",
   "session.recorded": "Enregistré",
@@ -159,6 +162,8 @@ export const fr = {
   "session.heldLong": "Vous voyez la session, mais rien de ce que vous tapez n'est transmis tant que personne ne la suit.",
   "terminal.open": "Session ouverte. Ce que le terminal affiche est enregistré, pas vos frappes. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
   "desktop.open": "Session ouverte. L'écran est enregistré, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
+  "isolated.open": "Session ouverte dans un navigateur isolé. Ses requêtes sont journalisées, ni le clavier ni la souris. Ctrl+Alt+Maj+F12 rend le clavier à Ostena.",
+  "isolated.label": "Application web de {label}",
   "desktop.label": "Bureau distant de {label}",
 
   "requests.title": "Vos demandes",
@@ -756,6 +761,7 @@ export const fr = {
   "refusal.INV-E001": "Ressource inconnue.",
   "refusal.INV-E003": "Compte inconnu sur cette ressource.",
   "refusal.INV-E004": "La clé d'hôte de cette ressource n'est pas enregistrée.",
+  "refusal.INV-E008": "La passerelle de cette application n'a pas de navigateur isolé.",
   "refusal.INV-E006": "Cette ressource n'a pas de réglages RDP.",
   "refusal.POL-E001": "Aucune règle ne vous autorise cet accès : faites une demande.",
   "refusal.POL-E007": "Cet accès est hors de sa fenêtre horaire : faites une demande.",

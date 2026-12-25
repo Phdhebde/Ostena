@@ -156,7 +156,7 @@
         dialog.close();
       }}
     >
-      {t(`open.${a.protocol}` as Key)}
+      {t((a.isolated === true ? "open.isolated" : `open.${a.protocol}`) as Key)}
     </button>
   {/each}
   {#each closed as a (a.protocol)}

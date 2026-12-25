@@ -4,7 +4,7 @@
   // the session get ready; it never makes the user wait for its animation.
   // When the session does not open, it says why and what to do.
   import { onMount } from "svelte";
-  import { endingMessage, refusalMessage, t } from "./i18n.svelte";
+  import { type Key, endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Point, Target } from "./targets";
   import { techOf } from "./targets";
   import Ring from "./Ring.svelte";
@@ -20,6 +20,12 @@
   }
   let { target, from, failure, onRetry, onRequest, onLeave }: Props = $props();
 
+  const passages: Record<Target["protocol"], Key> = {
+    ssh: "passage.terminal",
+    rdp: "passage.screen",
+    vnc: "passage.screen",
+    web: "passage.isolated",
+  };
   let box: HTMLElement;
   let retry = $state<HTMLButtonElement | null>(null);
   onMount(() => box.focus());
@@ -47,7 +53,7 @@
     </p>
     <p class="mono">{techOf(target)}</p>
     {#if failure === null}
-      <p>{t(target.protocol === "ssh" ? "passage.terminal" : "passage.screen")}</p>
+      <p>{t(passages[target.protocol])}</p>
     {:else}
       <p>{failure.code === null ? endingMessage(failure.reason) : refusalMessage(failure.code)}</p>
       {#if failure.code !== null}

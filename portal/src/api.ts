@@ -208,6 +208,9 @@ export interface AccessGrant {
   rdp_file?: string;
   /** Nothing the user types reaches the target while nobody watches. */
   supervised?: boolean;
+  /** Web in an isolated browser: no `launch`, the page presents the grant
+   *  (ADR-0013). */
+  isolated?: boolean;
 }
 
 /** The protocols the portal opens in the browser. */
@@ -327,6 +330,9 @@ export interface CatalogAccess {
   /** Out of its window, the user may open it at once as an emergency
    *  access, for this long at most (ADR-0039). */
   emergency_secs?: number;
+  /** Web: displayed here from an isolated browser of the agent, not opened
+   *  in a tab (ADR-0013). */
+  isolated?: boolean;
 }
 
 /** One account of the catalogue. */

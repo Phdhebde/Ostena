@@ -47,7 +47,7 @@
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { remaining } from "./reviews";
-  import { desktopSize, nameOf } from "./targets";
+  import { desktopSize, inTab, nameOf } from "./targets";
   import type { Point, Target } from "./targets";
 
   const VIEWS = [
@@ -374,6 +374,7 @@
       name: nameOf(item),
       seconds: access.emergency_secs ?? 0,
       browser: access.browser,
+      isolated: access.isolated === true,
     };
   }
 
@@ -496,7 +497,7 @@
       return;
     }
     flash = null;
-    if (target.protocol === "web") {
+    if (inTab(target)) {
       await goWeb(target);
       return;
     }
@@ -521,6 +522,10 @@
       });
       const desktop = target.protocol === "rdp" ? desktopSize() : null;
       const grant = await requestAccess(target.resource, target.account, target.protocol, desktop);
+      if (target.protocol === "web" && grant.isolated !== true) {
+        // Changed since the catalogue was read.
+        throw new ApiError(UNREACHABLE);
+      }
       if (passage?.id === id) {
         live.push({ id, target, grant, desktop, open: false });
       }

@@ -31,7 +31,7 @@
 
 #![forbid(unsafe_code)]
 
-use ostena_frame::payload::{MAX_TERMINAL_CELLS, Opaque, TerminalSize};
+use ostena_frame::payload::{Codec, MAX_TERMINAL_CELLS, Opaque, Size, TerminalSize};
 use ostena_frame::resume::{self, Acks, BROWSER_WINDOW, Window};
 use ostena_frame::{
     Code, Direction, Flags, FrameError, FrameType, Limits, MAX_FRAGMENT, MAX_TERMINAL_INPUT,
@@ -77,6 +77,11 @@ pub struct Session {
     /// A new connection waits for the `Resume` of the agent.
     joining: bool,
 }
+
+/// Largest whole image (as the agent's bound).
+const MAX_IMAGE: usize = 16 * 1024 * 1024;
+/// Kind of a whole JPEG image, after those of the graphics messages.
+const IMAGE: u8 = 3;
 
 /// Largest graphics message joined from fragments (as the agent's bound).
 pub const MAX_GRAPHICS: usize = 4 * 1024 * 1024;
@@ -285,6 +290,21 @@ impl Session {
         self.push(&Payload::TerminalSize(TerminalSize { cols, rows }))
     }
 
+    /// Queues the size of the page for the isolated browser of a web
+    /// application (ADR-0013), in pixels: the gateway answers with images of
+    /// that size, within its bounds.
+    ///
+    /// # Errors
+    ///
+    /// Before the negotiation (`FRM-E013`); a null size (`FRM-E008`).
+    pub fn display_size(&mut self, width: u16, height: u16) -> Result<(), FrameError> {
+        self.push(&Payload::ResizeRequest(Size {
+            width,
+            height,
+            scale_percent: 100,
+        }))
+    }
+
     /// Queues an orderly close with `reason`.
     ///
     /// # Errors
@@ -379,16 +399,14 @@ impl Session {
             Payload::Notice(text) => received.data = text.as_str().as_bytes().to_vec(),
             Payload::DisplaySize(size) => received.size = (size.width, size.height),
             Payload::GraphicsPdu { kind, data } => {
-                if self.graphics.len() + data.as_bytes().len() > MAX_GRAPHICS {
-                    return Err(FrameError {
-                        code: Code::Length,
-                        reason: "message graphique trop long",
-                    });
-                }
-                self.graphics.extend_from_slice(data.as_bytes());
-                if !frame.header.flags.more() {
-                    self.graphics_done = Some((kind as u8, std::mem::take(&mut self.graphics)));
-                }
+                self.graphics_fragment(kind as u8, data.as_bytes(), frame.header.flags.more())?;
+            }
+            Payload::DisplayUpdate {
+                codec: Codec::Jpeg,
+                data,
+                ..
+            } => {
+                self.graphics_fragment(IMAGE, data.as_bytes(), frame.header.flags.more())?;
             }
             _ => {}
         }
@@ -404,6 +422,25 @@ impl Session {
     /// the right), none before it or in v1.
     pub fn functions(&self) -> SessionFunctions {
         self.functions
+    }
+
+    fn graphics_fragment(&mut self, kind: u8, data: &[u8], more: bool) -> Result<(), FrameError> {
+        let max = if kind == IMAGE {
+            MAX_IMAGE
+        } else {
+            MAX_GRAPHICS
+        };
+        if self.graphics.len() + data.len() > max {
+            return Err(FrameError {
+                code: Code::Length,
+                reason: "message graphique trop long",
+            });
+        }
+        self.graphics.extend_from_slice(data);
+        if !more {
+            self.graphics_done = Some((kind, std::mem::take(&mut self.graphics)));
+        }
+        Ok(())
     }
 
     fn clipboard_fragment(&mut self, data: &[u8], more: bool) -> Result<(), FrameError> {
@@ -783,6 +820,16 @@ impl Client {
         self.session.resize(cols, rows).map_err(code)
     }
 
+    /// Queues the size of the page, for an isolated browser.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = displaySize)]
+    pub fn display_size(&mut self, width: u16, height: u16) -> Result<(), String> {
+        self.session.display_size(width, height).map_err(code)
+    }
+
     /// Queues an orderly close.
     ///
     /// # Errors
@@ -879,7 +926,7 @@ impl Client {
     }
 
     /// The kind of the last complete graphics message (1: EGFX, 2:
-    /// bitmap), 0 when none waits; [`Client::take_graphics`] gives it.
+    /// bitmap, 3: whole JPEG image), 0 when none waits; [`Client::take_graphics`] gives it.
     #[wasm_bindgen(js_name = graphicsKind)]
     pub fn graphics_kind(&self) -> u8 {
         self.session.graphics_done.as_ref().map_or(0, |(k, _)| *k)

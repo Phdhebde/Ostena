@@ -105,11 +105,13 @@ export const en: Record<Key, string> = {
   "protocol.web": "Web",
 
   "passage.terminal": "Opening the way… What the terminal shows will be recorded, not your keystrokes.",
+  "passage.isolated": "Opening the way… The requests of the application will be logged, not the screen, the keyboard nor the mouse.",
   "passage.screen": "Opening the way… The screen will be recorded, not the keyboard nor the mouse.",
   "passage.failed": "{name} does not open",
   "passage.support": "For your support team:",
   "passage.retry": "Try again",
   "passage.home": "Back to the home page",
+  "open.isolated": "Open the application, in this page",
   "web.opened": "{name} opened in a new tab.",
   "web.nothing": "Nothing opened? This link is valid for one minute, once:",
   "web.link": "open the application",
@@ -133,6 +135,7 @@ export const en: Record<Key, string> = {
   "details.supervisedOnly": "A supervisor must watch this access live, which is not possible for this kind of access. Ask your administrator.",
 
   "session.region": "Session on {name}",
+  "session.recordedRequests": "The requests of the application are logged, not the screen, the keyboard nor the mouse.",
   "session.menu": "{name}, recorded. Options of the session",
   "session.panel": "Current session",
   "session.recorded": "Recorded",
@@ -159,6 +162,8 @@ export const en: Record<Key, string> = {
   "session.heldLong": "You see the session, but nothing you type is sent while nobody watches it.",
   "terminal.open": "Session open. What the terminal shows is recorded, not your keystrokes. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
   "desktop.open": "Session open. The screen is recorded, not the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
+  "isolated.open": "Session open in an isolated browser. Its requests are logged, not the keyboard nor the mouse. Ctrl+Alt+Shift+F12 gives the keyboard back to Ostena.",
+  "isolated.label": "Web application of {label}",
   "desktop.label": "Remote desktop of {label}",
 
   "requests.title": "Your requests",
@@ -756,6 +761,7 @@ export const en: Record<Key, string> = {
   "refusal.INV-E001": "Unknown resource.",
   "refusal.INV-E003": "Unknown account on this resource.",
   "refusal.INV-E004": "The host key of this resource is not registered.",
+  "refusal.INV-E008": "The gateway of this application has no isolated browser.",
   "refusal.INV-E006": "This resource has no RDP settings.",
   "refusal.POL-E001": "No rule allows you this access: send a request.",
   "refusal.POL-E007": "This access is outside its time window: send a request.",

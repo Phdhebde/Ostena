@@ -508,7 +508,7 @@ fn keysyms_and_screen_size_of_a_vnc_session() {
     }
     assert_eq!(keys, [(0x61, true), (0xff0d, false)]);
     // The screen of the target, announced by the gateway.
-    let size = gateway.send(&Payload::DisplaySize(ostena_frame::payload::Size {
+    let size = gateway.send(&Payload::DisplaySize(Size {
         width: 1280,
         height: 800,
         scale_percent: 100,
@@ -516,6 +516,38 @@ fn keysyms_and_screen_size_of_a_vnc_session() {
     let received = client.receive(&size).unwrap();
     assert_eq!(received.frame_type, display_size_type());
     assert_eq!(received.size, (1280, 800));
+}
+
+/// The isolated browser of a web application: the page asks for a size, and
+/// receives whole images.
+#[test]
+fn an_isolated_browser_sends_whole_images() {
+    use ostena_frame::payload::{Codec, Opaque, Rect};
+    let (mut client, mut gateway) = negotiated(CURRENT_VERSION);
+    client.display_size(1200, 700).unwrap();
+    let frame = client.next_frame().unwrap().unwrap();
+    let decoded = decode_message(&frame, Direction::ToGateway).unwrap();
+    let Payload::ResizeRequest(size) = decoded.payload else {
+        panic!("unexpected {:?}", decoded.payload);
+    };
+    assert_eq!((size.width, size.height), (1200, 700));
+    let image = |codec, data: &'static [u8]| Payload::DisplayUpdate {
+        codec,
+        rect: Rect {
+            x: 0,
+            y: 0,
+            width: 1200,
+            height: 700,
+        },
+        data: Opaque::new(data),
+    };
+    let received = gateway.send(&image(Codec::Jpeg, b"\xff\xd8"));
+    client.receive(&received).unwrap();
+    assert_eq!(client.take_graphics(), Some((3, b"\xff\xd8".to_vec())));
+    // Another codec is not for this page.
+    let received = gateway.send(&image(Codec::Png, b"png"));
+    client.receive(&received).unwrap();
+    assert_eq!(client.take_graphics(), None);
 }
 
 /// The agent end of a session held: what it received, in order.

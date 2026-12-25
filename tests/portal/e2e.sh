@@ -11,7 +11,9 @@
 # agent, a web console (tests/portal/console.py, HTTP Basic) in the same
 # namespace is opened from the catalogue by the proxy of the web
 # applications (ADR-0030): the agent authenticates with the secret of the
-# account, and the journal of the session must be sealed, encrypted.
+# account, and the journal of the session must be sealed, encrypted. With
+# OSTENA_TEST_BROWSER, the same console is also opened in the isolated
+# browser of the agent (ADR-0013) and used through the images it gives.
 #
 # Usage : tests/portal/e2e.sh [arguments de playwright test]
 #   e.g. tests/portal/e2e.sh --project chromium
@@ -34,6 +36,8 @@
 #                          (OSTENA_BENCH_VNC_TARGET) au lieu de QEMU, et sans
 #                          les contrôles propres aux tests
 #   OSTENA_E2E_BENCH_LOAD=1  prépare aussi la charge (tests/bench/load.mjs)
+#   OSTENA_TEST_BROWSER    le Chromium du navigateur isolé (le programme
+#                          lui-même) ; sans lui, son test est sauté
 #   OSTENA_E2E_VNC=0|1     bureau VNC (QEMU dans l'espace de noms de la
 #                          cible) ; par défaut, s'il y a l'agent et QEMU
 #
@@ -85,6 +89,12 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/ostena-e2e.XXXXXX")"
 chmod 700 "$work"
+# The service of the isolated browser runs as another account when the
+# tests run as root: it may cross this directory.
+browser="${OSTENA_TEST_BROWSER:-}"
+iso="$(mktemp -d "${TMPDIR:-/tmp}/ostena-iso.XXXXXX")"
+chmod 711 "$iso"
+webiso_pid=""
 db="ostena_e2e_$$"
 ns="ostena-e2e-$$"
 veth="oe2e$$"
@@ -97,6 +107,7 @@ db_made=""
 cleanup() {
   status=$?
   [ -z "$agent_pid" ] || kill "$agent_pid" 2>/dev/null || true
+  [ -z "$webiso_pid" ] || kill "$webiso_pid" 2>/dev/null || true
   for pid in "${bench_pids[@]}"; do
     kill "$pid" 2>/dev/null || $SUDO kill "$pid" 2>/dev/null || true
   done
@@ -129,7 +140,7 @@ cleanup() {
   if [ "${OSTENA_E2E_KEEP:-}" = "1" ]; then
     printf 'Dossier conservé : %s\n' "$work"
   else
-    rm -rf "$work"
+    rm -rf "$work" "$iso"
   fi
 }
 trap cleanup EXIT
@@ -278,11 +289,12 @@ for project in chromium firefox; do
   # its reviewer; 31 to 33: password of the vault asked for, its approver,
   # the administrator who follows the vault; 34 and 35: session supervised
   # and its supervisor; 36 and 37: desktop watched and its supervisor;
-  # 38 and 39: session that needs a supervisor, and who watches it
+  # 38 and 39: session that needs a supervisor, and who watches it; 40:
+  # web application in the isolated browser
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
-  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
+  # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 39); do
+  for slot in $(seq 1 40); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -377,6 +389,34 @@ connect_timeout_secs = 5
 accounts_dir = "$work/agent/web-accounts"
 secret_storage = "plain"
 EOF
+  if [ -n "$browser" ]; then
+    cat >> "$work/agent/ostena.toml" <<EOF
+
+[agent.web.isolated]
+service_dir = "$iso/run"
+egress_dir = "$iso/egress"
+EOF
+    cat > "$iso/webiso.toml" <<EOF
+mode = "development"
+
+[webiso]
+socket_dir = "$iso/run"
+agent_account = "$target_user"
+browser_path = "$browser"
+max_sessions = 2
+EOF
+    chmod 644 "$iso/webiso.toml"
+    mkdir -m 711 "$iso/run"
+    install -m 755 "$bin" "$iso/ostena"
+    other=()
+    if [ "$(id -u)" -eq 0 ]; then
+      chown nobody "$iso/run"
+      other=(setpriv --reuid=nobody --regid=nogroup --clear-groups)
+    fi
+    "${other[@]}" "$iso/ostena" webiso run --config "$iso/webiso.toml" > "$work/webiso.log" 2>&1 &
+    webiso_pid=$!
+    wait_log webiso.started webiso
+  fi
   "$bin" agent enroll --timeout 10 --config "$work/agent/ostena.toml" --token-file "$work/token" > /dev/null
   "$bin" agent run --config "$work/agent/ostena.toml" > "$work/agent.log" 2>&1 &
   agent_pid=$!
@@ -537,6 +577,18 @@ EOF
       --days 1 --max-session-mins 30 > /dev/null
   done
   web_env=(OSTENA_E2E_WEB_RESOURCE=bmc-e2e)
+  # The same console, without account, in the isolated browser (ADR-0013).
+  if [ -n "$browser" ]; then
+    core resource add iso-e2e --host "$target_host" --port "$console_port" --group e2e \
+      --web-origin "https://$target_host:$console_port" --web-spki-sha256 "$console_pin" \
+      --web-mode isolated --web-path /open/ --web-auth none > /dev/null
+    core account add --resource iso-e2e operateur > /dev/null
+    for project in chromium firefox; do
+      core rule create --user "e2e-$project-40" --account operateur@iso-e2e --protocol web \
+        --allow write --days 1 --max-session-mins 30 > /dev/null
+    done
+    web_env+=(OSTENA_E2E_ISOLATED_RESOURCE=iso-e2e "OSTENA_E2E_CONSOLE_LOG=$work/console.log")
+  fi
   echo "agent : groupe e2e, cible $target_user@$target_host:$target_port (journal : $work/agent.log)"
 fi
 

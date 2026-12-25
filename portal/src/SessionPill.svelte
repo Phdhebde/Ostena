@@ -3,7 +3,7 @@
   // recorded, the time left and the way out, in a band above the desktop:
   // it never covers the target. Its panel holds the rest.
   import { onDestroy, onMount, tick } from "svelte";
-  import { formatDuration, t } from "./i18n.svelte";
+  import { type Key, formatDuration, t } from "./i18n.svelte";
   import type { Target } from "./targets";
   import { techOf } from "./targets";
   import Icon from "./Icon.svelte";
@@ -24,6 +24,12 @@
   let { target, deadline, observers, onQuit, onAside, onResume }: Props = $props();
 
   const SOON = 300;
+  const recorded: Record<Target["protocol"], Key> = {
+    ssh: "session.recordedTerminal",
+    rdp: "session.recordedScreen",
+    vnc: "session.recordedScreen",
+    web: "session.recordedRequests",
+  };
   let button: HTMLButtonElement;
   let panel = $state<HTMLElement | null>(null);
   let shown = $state(false);
@@ -110,7 +116,7 @@
   {#if shown}
     <div class="pill-panel" role="group" aria-label={t("session.panel")} bind:this={panel}>
       <p class="big-left">{leftText}</p>
-      <p>{t("session.leftHint")} {t(target.protocol === "ssh" ? "session.recordedTerminal" : "session.recordedScreen")}</p>
+      <p>{t("session.leftHint")} {t(recorded[target.protocol])}</p>
       {#if observers > 0}<p>{t("session.observedLong")}</p>{/if}
       <p class="mono">{techOf(target)}</p>
       <button type="button" onclick={full}><Icon name="full" />{t("session.full")}</button>

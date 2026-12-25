@@ -8,6 +8,9 @@
 // with the account's secret (never in the browser), decodes its screen and
 // applies the functions of the right (clipboard). The target imposes the
 // size of the screen (DisplaySize): the canvas follows it.
+//
+// The isolated browser of a web application (ADR-0013) is displayed by the
+// same module: whole JPEG images, at the size that this page asks for.
 import "../rdp/desktop.css";
 import { loadClient } from "../client";
 import { GatewayLink } from "../gateway";
@@ -28,9 +31,16 @@ import { pointerButtons, wheelUnits } from "../rdp/keymap";
 import { drawChanged } from "../rdp/viewer";
 import { HeldKeys } from "./keysym";
 import { Painter } from "./painter";
+import { Pictures } from "./pictures";
 
 /** Graphics kind of the bitmap updates. */
 const BITMAP = 2;
+/** Graphics kind of the whole images. */
+const IMAGE = 3;
+/** Close reason of a frame refused by the page. */
+const REFUSED = 6;
+/** The window must rest this long before another size is asked for. */
+const RESIZE_MS = 200;
 /** The tile codecs bit of the Hello: the bitmaps are decoded in
  *  WebAssembly. */
 const TILES = 4;
@@ -43,6 +53,9 @@ export interface VncOptions {
   /** The size of the screen of the target, at the start and when it
    *  changes. */
   onSize: (width: number, height: number) => void;
+  /** An isolated browser: the size the page gives it, asked again when the
+   *  window changes. */
+  fit?: () => { width: number; height: number };
   /** The connection is lost, the session goes on: no input until it is
    *  back. */
   onAway: () => void;
@@ -82,7 +95,39 @@ export async function openVnc(
     return screen === null ? 0 : drawChanged(ctx, screen);
   });
 
+  const pictures = new Pictures(
+    (data) => createImageBitmap(new Blob([data as BlobPart], { type: "image/jpeg" })),
+    (picture) => {
+      // The size changes with the image, not before: no blank meanwhile.
+      if (canvas.width !== picture.width || canvas.height !== picture.height) {
+        canvas.width = picture.width;
+        canvas.height = picture.height;
+        options.onSize(picture.width, picture.height);
+      }
+      ctx.drawImage(picture, 0, 0);
+    },
+    () => {
+      send(() => client.close(REFUSED));
+    },
+  );
+
+  /** Asks for the size of the room the page has. */
+  function ask() {
+    const room = options.fit?.();
+    if (room !== undefined) {
+      send(() => client.displaySize(room.width, room.height));
+    }
+  }
+  let resting: ReturnType<typeof setTimeout> | undefined;
+  const resized = () => {
+    clearTimeout(resting);
+    resting = setTimeout(ask, RESIZE_MS);
+  };
+
   function resize(width: number, height: number) {
+    if (options.fit !== undefined) {
+      return;
+    }
     screen?.free();
     screen = new RdpScreen(width, height);
     canvas.width = width;
@@ -163,6 +208,9 @@ export async function openVnc(
   canvas.addEventListener("pointermove", pointer);
   canvas.addEventListener("wheel", wheel, { passive: false });
   canvas.addEventListener("contextmenu", menu);
+  if (options.fit !== undefined) {
+    window.addEventListener("resize", resized);
+  }
 
   function ended(ending: Ending) {
     canvas.removeEventListener("keydown", key);
@@ -174,7 +222,10 @@ export async function openVnc(
     canvas.removeEventListener("pointermove", pointer);
     canvas.removeEventListener("wheel", wheel);
     canvas.removeEventListener("contextmenu", menu);
+    window.removeEventListener("resize", resized);
+    clearTimeout(resting);
     painter.stop();
+    pictures.stop();
     client.free();
     screen?.free();
     screen = null;
@@ -187,7 +238,10 @@ export async function openVnc(
     grant,
     {
       hello: () => client.helloGraphics(TILES),
-      open: options.onOpen,
+      open: () => {
+        ask();
+        options.onOpen();
+      },
       frame: (type) => {
         const kind = client.graphicsKind();
         if (kind !== 0) {
@@ -195,6 +249,8 @@ export async function openVnc(
           if (data !== undefined && kind === BITMAP && screen !== null) {
             screen.apply(data);
             painter.changed();
+          } else if (data !== undefined && kind === IMAGE) {
+            pictures.show(data);
           }
         } else if (type === displaySizeType()) {
           const size = client.lastSize();
@@ -211,7 +267,11 @@ export async function openVnc(
         release();
         options.onAway();
       },
-      back: options.onBack,
+      back: () => {
+        options.onBack();
+        // The window may have changed meanwhile.
+        ask();
+      },
       end: ended,
     },
   );
