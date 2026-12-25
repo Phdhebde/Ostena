@@ -2075,6 +2075,37 @@ fn a_web_journal_is_written_as_received_and_sealed() {
                 .unwrap();
         assert!(valid.as_bytes().starts_with(&kept), "only what was valid");
 
+        // The session of another agent: nothing is recorded in its name.
+        let opened = gateway
+            .open_ssh_session(&access, now(), &replay)
+            .await
+            .unwrap();
+        let foreign = opened.session.session_id;
+        as_web(foreign).await;
+        db.execute(&format!(
+            "INSERT INTO agent (id, gateway_group) VALUES ('{foreign}', '{GROUP}');
+             UPDATE access_session SET agent_id = '{foreign}' WHERE id = '{foreign}';"
+        ))
+        .await;
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(rx, opened.recording));
+        tx.send(journal_line(foreign, "request", "").into_bytes())
+            .await
+            .unwrap();
+        drop(tx);
+        assert!(pumped.await.unwrap().is_err(), "the agent sees the refusal");
+        assert_eq!(transcript_state(&pool, foreign).await, None);
+        let path = transcripts.path(foreign, ostena_core::transcripts::Format::WebJsonl);
+        assert!(!path.exists(), "nothing written");
+        let count: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_record WHERE event = 'transcript.refused'
+             AND position('REC-E002'::bytea IN body) > 0",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(count, 1);
+
         drop(gateway);
         core.stop().await;
         unprotect(&dir.0);

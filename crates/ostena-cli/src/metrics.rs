@@ -180,6 +180,14 @@ mod tests {
         assert_eq!(reads.load(Ordering::Relaxed), 1);
         assert!(ask(at, "POST /metrics").await.starts_with("HTTP/1.1 405"));
         assert!(ask(at, "GET /").await.starts_with("HTTP/1.1 404"));
+        // Nothing but the reading, whatever the request.
+        assert!(
+            ask(at, "GET /metrics/../etc")
+                .await
+                .starts_with("HTTP/1.1 404")
+        );
+        let long = format!("GET /{}", "a".repeat(70_000));
+        assert!(ask(at, &long).await.starts_with("HTTP/1.1 414"));
         drop(served);
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(TcpStream::connect(at).await.is_err());
