@@ -77,16 +77,17 @@ pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
 pr "RDP" true "linux core-db windows-tests rdp-windows vnc-interop" crates/ostena-rdp/src/lib.rs
 pr "two parts" true "linux core-db vnc-interop ssh-interop windows-tests" \
     crates/ostena-rfb/src/lib.rs crates/ostena-ssh/src/lib.rs
-pr "installation guide" true "portal release-linux all-in-one all-in-one-update vault-add backup" docs/guide-installation.md
+pr "installation guide" true "portal release-linux all-in-one all-in-one-update appliance vault-add backup" docs/guide-installation.md
 pr "guide of the vault" true "portal release-linux vault-add" docs/exploitation/coffre-installation.md tests/packaging/vault-add.sh
 pr "guide of the backups" true "portal release-linux backup" docs/exploitation/sauvegarde.md
 pr "another guide" false "" docs/exploitation/coffre-fort.md
 pr "guide of the pair" true "core-db" docs/exploitation/paire-de-noeuds.md
 pr "signed updates" true "linux core-db windows-tests portal release-linux all-in-one all-in-one-update" crates/ostena-crypto/src/release_key.rs crates/ostena-cli/src/release.rs crates/ostena-cli/src/update.rs crates/ostena-cli/tests/update.rs
 pr "handover of a pair" true "linux core-db windows-tests" crates/ostena-cli/src/update_pair.rs
-pr "signature of the bundle" true "portal release-linux all-in-one all-in-one-update vault-add backup" tests/packaging/sign-bundle.sh
+pr "signature of the bundle" true "portal release-linux all-in-one all-in-one-update appliance vault-add backup" tests/packaging/sign-bundle.sh
+pr "appliance" true "portal release-linux appliance" packaging/appliance/build-image.sh packaging/appliance/debian/control tests/packaging/appliance.mjs
 pr "the backups" true "linux core-db windows-tests portal release-linux backup" crates/ostena-crypto/src/backup.rs crates/ostena-cli/tests/backup.rs
-pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update vault-add backup" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
+pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update appliance vault-add backup" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
 pr "a bench" true "linux bench" crates/ostena-ssh/benches/relay.rs tests/bench/paired.rs
 pr "the gate of the benches" true "linux windows-tests bench" xtask/src/bench.rs
 pr "the bench of the portal" true "bench" portal/e2e/bench/latency.spec.ts portal/e2e/bench.config.ts

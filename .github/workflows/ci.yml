@@ -1104,6 +1104,46 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
       - run: bash tests/packaging/all-in-one.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
 
+  # The appliance (ADR-0050): the bundle of its whole system, pinned by its
+  # lock, its boot files, then its installation medium, built twice and
+  # compared; then installed, used and attacked in a virtual machine with
+  # Secure Boot and a software TPM.
+  appliance:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' appliance ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          mmdebstrap squashfs-tools dosfstools mtools gdisk qemu-system-x86 ovmf swtpm swtpm-tools
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: appliance-${{ hashFiles('packaging/appliance/appliance-debian12-amd64.lock') }}
+      - name: Bundle, boot files and medium, built twice and compared
+        run: bash tests/packaging/appliance-build.sh deb out
+      - name: Installation, use and attacks
+        run: >-
+          sudo --preserve-env=GITHUB_STEP_SUMMARY "$(command -v node)" tests/packaging/appliance.mjs
+          out/ostena-appliance.img out/bundle/ostena-bundle-*.tar out/keys out/vm
+      - if: failure()
+        run: sudo tail -c 20000 out/vm/serial.log | tr -d '\r' || true
+
   # The offline build of CONTRIBUTING.md with the network really cut: the
   # release binary and its portal, from the vendored dependencies only. No
   # cache: it starts from nothing, as an isolated machine.
@@ -1750,6 +1790,7 @@ jobs:
       - install-debian
       - all-in-one
       - all-in-one-update
+      - appliance
       - vault-add
       - backup
       - offline-build
