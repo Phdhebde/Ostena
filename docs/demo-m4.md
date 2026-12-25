@@ -11,7 +11,7 @@ Quatre états, comme pour M3 : **prouvé** (tout ce que demande le critère a é
 - *Démonstration locale* : `lab/demo-m4.sh` du 2026-12-24, sur le commit `1044b46`, machine de développement partagée (4 processeurs), binaire de développement.
 - *CI* : exécution [51641269923](https://github.com/Phdhebde/Ostena/actions/runs/51641269923) (commit `dbcb052`, tout le code du jalon), pour ce qui demande Docker et le bundle hors ligne, et pour les bancs.
 
-**Vérification des références.** `tests/docs/demo-m4-refs.sh` vérifie que chaque test, fichier et job cité existe et que chaque exigence a son état.
+**Vérification des références.** `tests/docs/demo-refs.sh` vérifie que chaque test, fichier et job cité existe et que chaque exigence a son état.
 
 ## 1. Résumé
 

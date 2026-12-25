@@ -65,7 +65,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 11 | `search` | L14 | Index des commandes SSH, titres de fenêtres et requêtes web ; droits, purge et effacement suivis ; page de recherche et rejeu à l'instant trouvé. Titres de fenêtres avec la ligne 14. | 0046 | 7 | fusionnée (#231) |
 | 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | fusionnée (#241) |
 | 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | fusionnée (#242) |
-| 12c | `agent-assertion` | L17 | L'assertion portée par l'agent, pour les applications ouvertes par le proxy ou le navigateur isolé : elle n'atteint jamais le navigateur (configuration recommandée). | 0047 | 12b | en relecture |
+| 12c | `agent-assertion` | L17 | L'assertion portée par l'agent, pour les applications ouvertes par le proxy ou le navigateur isolé : elle n'atteint jamais le navigateur (configuration recommandée). | 0047 | 12b | fusionnée (#243) |
 | 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | fusionnée (#236) |
 | 13b | `isolated-browser-recording` | L17 | Enregistrement de l'écran avec les requêtes, relecture, recherche et surveillance en direct. | 0013 | 13a | fusionnée (#237) |
 | 13c | `isolated-browser-files` | L17 | Presse-papiers, envoi, téléchargement, impression ; preuve que rien ne subsiste. | 0013 | 13b | fusionnée (#238) |
@@ -81,10 +81,10 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 |----|-----|-----|---------|-----|-----------|------|
 | 16 | `appliance` | L15 | Image Debian durcie : démarrage sécurisé, LUKS et TPM, contrôle d'accès obligatoire, console limitée ; construite hors ligne et de façon reproductible. | 0050 | — | en relecture |
 | 17 | `metrics` | L15 | Métriques Prometheus en lecture seule, sans nom de personne. | 0051 | — | fusionnée (#239) |
-| 18 | `load-8h` | L15 | Banc de charge de 8 h, passerelle et tout-en-un ; correction de ce qu'il montre. | — | — | à faire |
+| 18 | `load-8h` | L15 | Banc de charge de 8 h, passerelle et tout-en-un ; correction de ce qu'il montre. | — | — | en relecture : 5 000 sessions SSH tenues, 8 h et RDP non mesurés ([bancs](bancs.md), section 8) |
 | 19 | `offline-docs` | L15 | Documentation embarquée dans le portail ; durcissement Windows et Intune. | — | 15c, 16 | en relecture (partie Entra ID avec la 15c) |
-| 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | à faire |
-| 21 | `m5-demo` | — | `lab/demo-m5.sh`, `docs/demo-m5.md`, matrice complète, gel fonctionnel, branche LTS. | — | toutes | à faire |
+| 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | en relecture : [rapport](securite/rapport-test-intrusion-m5.md) |
+| 21 | `m5-demo` | — | `lab/demo-m5.sh`, `docs/demo-m5.md`, matrice complète, gel fonctionnel, branche LTS. | — | toutes | en relecture : [dossier de preuves](demo-m5.md) |
 
 L'OCR reste optionnel et part en dernier : il ne porte aucun critère de sortie.
 

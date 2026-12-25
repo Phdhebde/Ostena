@@ -111,7 +111,7 @@ jobs:
       # Same for M3, and each requirement has its state.
       - run: bash tests/docs/demo-m3-refs.sh
       # And for M4.
-      - run: bash tests/docs/demo-m4-refs.sh
+      - run: bash tests/docs/demo-refs.sh
       # The guides embedded in the portal: known Markdown, no dead link.
       - run: node portal/scripts/docs.mjs --check
       - run: cargo deny --locked check
