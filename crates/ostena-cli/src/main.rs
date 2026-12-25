@@ -61,6 +61,8 @@ mod ssh;
 mod update;
 #[cfg(target_os = "linux")]
 mod update_pair;
+#[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
+mod upstream_gateway;
 #[cfg(target_os = "linux")]
 mod vault;
 #[cfg(target_os = "linux")]

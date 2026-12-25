@@ -31,7 +31,7 @@
 //!   `rdp.recording_unavailable`). Nothing of it exists before a session.
 
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
@@ -39,6 +39,7 @@ use std::time::Duration;
 
 use crate::agent_vault::{self, AgentVault};
 use crate::laps::{LapsReader, Pinned, Scoped};
+use crate::upstream_gateway::{Route, Routes};
 use ostena_common::config::{self, AgentConfig, CertificateValidation, SecretStorage};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
@@ -49,6 +50,7 @@ use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::credssp::Kdcs;
 use ostena_rdp::driver::{
     Graphics, RdpDriver, RdpPolicy, RdpSessionParams, SecretSource, TargetParams, Validation,
+    kdcs_of,
 };
 use ostena_rdp::egfx::GraphicsObserver;
 use ostena_rdp::keyboard::KeyboardLayout;
@@ -57,6 +59,7 @@ use ostena_rdp::recording::{self as rdp_recording, Recording};
 use ostena_rdp::server::drive::DrivePolicy;
 use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
 use ostena_rdp::target_sessions::TargetNames;
+use ostena_rdp::upstream::{GatewayAccount, Joining, Link, Upstream, kerberos_authorization};
 use ostena_session::{
     Claim, Driver as _, DriverConnection as _, EndReason, MAX_MESSAGES, SessionManager,
 };
@@ -147,8 +150,9 @@ fn clipboard_links(policy: ClipboardPolicy) -> (Option<ClipboardLink>, Option<Br
 struct AccountSecrets {
     dir: PathBuf,
     protection: Protection,
-    /// The account that reads LAPS: it opens no session.
-    reader: Option<String>,
+    /// The accounts of the agent itself (reading of LAPS, RD Gateways of the
+    /// customer): they open no session.
+    own: Vec<String>,
 }
 
 impl AccountSecrets {
@@ -160,13 +164,11 @@ impl AccountSecrets {
 
 impl SecretSource for AccountSecrets {
     fn password(&self, account: &str) -> Result<SecretString, RdpError> {
-        if self
-            .reader
-            .as_ref()
-            .is_some_and(|reader| reader.eq_ignore_ascii_case(account))
-        {
+        if self.own.iter().any(|own| own.eq_ignore_ascii_case(account)) {
             return Err(RdpError::Secret(
-                "compte de lecture de LAPS : il n'ouvre aucune session".into(),
+                "compte de l'agent (lecture de LAPS ou passerelle en amont) : il n'ouvre aucune \
+                 session"
+                    .into(),
             ));
         }
         self.read(account).map_err(RdpError::Secret)
@@ -212,11 +214,7 @@ impl TargetNames for GatewayNames {
                 .pin(name, port)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(pinned
-                .addrs()
-                .iter()
-                .map(std::net::SocketAddr::ip)
-                .collect())
+            Ok(pinned.addrs().iter().map(SocketAddr::ip).collect())
         })
     }
 }
@@ -227,6 +225,53 @@ impl Scoped for Gateway {
             let pinned = self.state().pin(host, port).await;
             pinned.map_err(|e| e.to_string())
         })
+    }
+}
+
+/// The RD Gateways of the customer, for one session (ADR-0049, section 2).
+struct Upstreams {
+    routes: Arc<Routes>,
+    gateway: Arc<OnceLock<Gateway>>,
+    secrets: Arc<AccountSecrets>,
+    /// Pinned for this session.
+    realms: Vec<Kdcs>,
+    workstation: String,
+}
+
+impl Upstreams {
+    async fn join(&self, route: &Route, addr: SocketAddr, name: &str) -> Result<Link, RdpError> {
+        let failed = |why: String| RdpError::UpstreamGateway(format!("{} : {why}", route.host()));
+        let gateway = self.gateway.get().ok_or("pas de lien avec le core");
+        let gateway = gateway.map_err(|e| failed(e.into()))?;
+        let kdcs = kdcs_of(&self.realms, route.account());
+        let kdcs = kdcs.ok_or_else(|| failed("domaine du compte sans KDC".into()))?;
+        let authorize = async |binding: Vec<u8>| {
+            let password = self.secrets.read(route.account())?;
+            let account = GatewayAccount {
+                username: route.account(),
+                password,
+                workstation: &self.workstation,
+            };
+            kerberos_authorization(account, route.host(), kdcs, &binding)
+                .await
+                .map_err(|e| format!("compte « {} » : {e}", route.account()))
+        };
+        let joined = route
+            .join(gateway, (addr, name), &self.workstation, authorize)
+            .await
+            .map_err(failed)?;
+        Ok(Link {
+            stream: joined.stream,
+            clipboard: !joined.forbidden.clipboard,
+            drives: !joined.forbidden.drives,
+        })
+    }
+}
+
+impl Upstream for Upstreams {
+    fn join<'a>(&'a self, addr: SocketAddr, name: &'a str) -> Option<Joining<'a>> {
+        let route = self.routes.to(addr.ip())?;
+        Some(Box::pin(Self::join(self, route, addr, name)))
     }
 }
 
@@ -244,6 +289,7 @@ struct Shared {
     secrets: Arc<AccountSecrets>,
     vault: Option<Arc<AgentVault>>,
     laps: Option<LapsReader>,
+    upstream: Arc<Routes>,
     names: Arc<GatewayNames>,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
@@ -334,6 +380,9 @@ pub(crate) fn start(
         SecretStorage::Platform => Protection::Platform,
         SecretStorage::Plain => Protection::Plain,
     };
+    let upstream = Routes::load(&rdp.gateways).map_err(failed)?;
+    let own = rdp.laps.iter().map(|laps| laps.bind.clone());
+    let own = own.chain(rdp.gateways.iter().map(|g| g.account.clone()));
     let names = Arc::new(GatewayNames(gateway.clone()));
     let shared = Shared {
         production: loaded.mode == config::Mode::Production,
@@ -348,10 +397,11 @@ pub(crate) fn start(
         secrets: Arc::new(AccountSecrets {
             dir: rdp.accounts_dir.clone(),
             protection,
-            reader: rdp.laps.as_ref().map(|laps| laps.bind.clone()),
+            own: own.collect(),
         }),
         vault,
         laps,
+        upstream: Arc::new(upstream),
         names,
         gateway,
         sessions,
@@ -365,6 +415,7 @@ pub(crate) fn start(
         secret_storage = ?rdp.secret_storage,
         realms = rdp.kerberos.len(),
         laps = rdp.laps.is_some(),
+        upstream_gateways = rdp.gateways.len(),
         "sessions RDP du portail servies"
     );
     Ok(Some(WebRdp(Arc::new(shared))))
@@ -577,8 +628,16 @@ impl WebRdp {
             workstation: s.workstation.clone(),
             disconnected_sessions: s.disconnected_sessions,
         };
+        let upstream = Upstreams {
+            routes: Arc::clone(&s.upstream),
+            gateway: Arc::clone(&s.gateway),
+            secrets: Arc::clone(&s.secrets),
+            realms: policy.realms.clone(),
+            workstation: s.workstation.clone(),
+        };
         Ok(RdpDriver::new(Arc::new(policy), secrets, s.names.clone())
-            .with_license_files(s.licenses.clone()))
+            .with_license_files(s.licenses.clone())
+            .with_upstream(Arc::new(upstream)))
     }
 
     /// Runs the browser session `session` on `channel`.
