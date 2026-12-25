@@ -22,7 +22,7 @@ ssh = ["ostena-ssh/russh", "dep:ostena-session"]
 # release binary, off for the references of `cargo xtask footprint`. The
 # driver is linked into the Windows agent only (decision of the project
 # lead, 2026-11-30): on Linux, this feature links nothing.
-rdp = ["ssh", "dep:ostena-rdp", "dep:ostena-tsgu"]
+rdp = ["ssh", "dep:ostena-rdp", "dep:ostena-tsgu", "ostena-ldap/laps"]
 # The web applications of the portal (ADR-0030), with the SSH server and its
 # session manager: on in a release binary, off for the references of
 # `cargo xtask footprint`.
@@ -96,12 +96,15 @@ ostena-rdp = { workspace = true, optional = true }
 # whose dependencies are already linked (ostena-ws by the portal side,
 # base64, tokio).
 ostena-tsgu = { workspace = true, optional = true }
+# The passwords of Windows LAPS (ADR-0049): a workspace crate that adds
+# nothing outside the graph.
+ostena-ldap = { workspace = true, features = ["laps"] }
 
 [target.'cfg(target_os = "linux")'.dev-dependencies]
 # The demonstration test creates its own database.
 ostena-core = { workspace = true, features = ["testing"] }
 # The directory whose passwords the vault rotates (`vault_rotation`).
-ostena-ldap = { workspace = true, features = ["testing"] }
+ostena-ldap = { workspace = true, features = ["laps", "testing"] }
 # So does the test of the vault.
 ostena-vault = { workspace = true, features = ["testing"] }
 # The login tests run the core listener with a test PKI.
