@@ -105,13 +105,17 @@ fn run(place: &Place, script: &str, allow_jit: bool) -> Option<String> {
             std::env::var_os("OSTENA_TEST_SANDBOX").is_none(),
             "no sandbox: {error}"
         );
-        // Only a kernel that refuses the namespaces is an excuse.
-        assert!(
-            ["espaces de noms", "uid_map", "gid_map", "montage de"]
-                .iter()
-                .any(|step| error.contains(step)),
-            "{error}"
-        );
+        // Only a kernel that refuses the namespaces is an excuse; AppArmor
+        // on Ubuntu grants one without any right in it, not even that of
+        // writing `setgroups`. The CI lifts this in a step that skips nothing.
+        let steps = [
+            "espaces de noms",
+            "setgroups",
+            "uid_map",
+            "gid_map",
+            "montage de",
+        ];
+        assert!(steps.iter().any(|step| error.contains(step)), "{error}");
         eprintln!("skipped, no unprivileged namespace here: {error}");
         return None;
     }
