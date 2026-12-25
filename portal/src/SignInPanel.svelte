@@ -38,7 +38,7 @@
 </script>
 
 <div class="end sign-in">
-  <Ring kind={step === "ask" ? "drawn" : undefined} />
+  <Ring kind={step === "ask" ? "drawn" : ""} />
   <h1 bind:this={title} tabindex="-1">{t(step === "sent" ? "signin.done" : "signin.title", { name })}</h1>
   {#if step === "sent"}
     <p class="lead">{t("signin.opening", { name })}</p>
