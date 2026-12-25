@@ -10,6 +10,7 @@
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { keyboardLayout, screenReader } from "./prefs.svelte";
+  import FilesDialog from "./FilesDialog.svelte";
   import Icon from "./Icon.svelte";
   import Ring from "./Ring.svelte";
   import SessionPill from "./SessionPill.svelte";
@@ -19,6 +20,8 @@
   interface Handle {
     close: () => void;
     focus: () => void;
+    /** An isolated browser: the files that the application asked for. */
+    give?: (files: File[]) => void;
     dispose: () => void;
   }
   interface Props {
@@ -47,6 +50,10 @@
   let ending = $state<Ending | null>(null);
   /** The last message of a supervisor, until the user hides it. */
   let notice = $state<string | null>(null);
+  /** The application asks for files. */
+  let wanted = $state<{ multiple: boolean } | null>(null);
+  /** The file under way. */
+  let passing = $state<{ name: string; sending: boolean } | null>(null);
   /** Supervisors observing the session now. */
   let observers = $state(0);
   /** Nobody watches a session that needs a supervisor: the agent drops
@@ -118,6 +125,12 @@
       return openVnc(canvas!, grant.grant, {
         ...events,
         ...(target.protocol === "web" ? { fit: desktopSize } : {}),
+        onFiles: (multiple) => {
+          wanted = { multiple };
+        },
+        onPassing: (file) => {
+          passing = file;
+        },
         onSize: (width, height) => {
           size = { width, height };
         },
@@ -149,6 +162,12 @@
       void tick().then(() => handle?.focus());
     }
   });
+
+  function give(files: File[]) {
+    wanted = null;
+    handle?.give?.(files);
+    handle?.focus();
+  }
 
   function hideNotice() {
     notice = null;
@@ -188,13 +207,24 @@
         <p><strong>{t("session.held")}</strong> {t("session.heldLong")}</p>
       </div>
     {/if}
+    {#if passing !== null && phase === "open"}
+      <div class="supervisor-notice held" aria-hidden="true">
+        <p>{t(passing.sending ? "files.sending" : "files.receiving", { name: passing.name })}</p>
+      </div>
+    {/if}
     {#if notice !== null && phase === "open"}
       <div class="supervisor-notice">
-        <p><strong>{t("session.notice")}</strong> <bdi>{notice}</bdi></p>
+        <p><strong>{t(target.protocol === "web" ? "session.noticeIsolated" : "session.notice")}</strong> <bdi>{notice}</bdi></p>
         <button type="button" class="round" aria-label={t("notice.dismiss")} onclick={hideNotice}><Icon name="close" /></button>
       </div>
     {/if}
   </div>
+  <p class="visually-hidden" role="status">
+    {passing === null ? "" : t(passing.sending ? "files.sending" : "files.receiving", { name: passing.name })}
+  </p>
+  {#if wanted !== null && phase === "open"}
+    <FilesDialog name={target.name} multiple={wanted.multiple} onChosen={give} />
+  {/if}
   {#if phase === "ended" && ending}
     <div class="end">
       <Ring kind="drawn" />

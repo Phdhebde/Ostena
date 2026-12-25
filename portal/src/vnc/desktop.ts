@@ -21,6 +21,11 @@ import {
   clipboardTextType,
   closeType,
   displaySizeType,
+  fileCancelType,
+  fileChunkType,
+  fileEndType,
+  fileOfferType,
+  fileRequestType,
   helloAckType,
   noticeType,
   observerPresenceType,
@@ -28,7 +33,9 @@ import {
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "../rdp/clipboard";
 import { pointerButtons, wheelUnits } from "../rdp/keymap";
+import { KeysAfterPaste } from "../rdp/paste";
 import { drawChanged } from "../rdp/viewer";
+import { SessionFiles, saveFile } from "./files";
 import { HeldKeys } from "./keysym";
 import { Painter } from "./painter";
 import { Pictures } from "./pictures";
@@ -64,12 +71,20 @@ export interface VncOptions {
   onNotice: (text: string) => void;
   /** How many supervisors observe the session (ADR-0045). */
   onObserved: (observers: number) => void;
+  /** An isolated browser: the application asks for files, or for one;
+   *  `VncHandle.give` answers. */
+  onFiles?: (multiple: boolean) => void;
+  /** An isolated browser: the file under way, null when there is none any
+   *  more. */
+  onPassing?: (passing: { name: string; sending: boolean } | null) => void;
   onEnd: (ending: Ending) => void;
 }
 
 export interface VncHandle {
   close: () => void;
   focus: () => void;
+  /** Gives the application the files it asked for, none to refuse. */
+  give: (files: File[]) => void;
   dispose: () => void;
 }
 
@@ -87,7 +102,33 @@ export async function openVnc(
   const client = new Client();
   let screen: RdpScreen | null = null;
   const clipboard = new RdpClipboard(client);
+  const keys = new KeysAfterPaste({
+    canPaste: () => clipboard.canPaste,
+    paste: async () => {
+      if (await clipboard.paste()) {
+        link.flush();
+      }
+    },
+    isLeaving: () => link.live && client.isPasting(),
+  });
   const held = new HeldKeys();
+  const files = new SessionFiles(
+    client,
+    {
+      request: fileRequestType(),
+      offer: fileOfferType(),
+      chunk: fileChunkType(),
+      end: fileEndType(),
+      cancel: fileCancelType(),
+    },
+    {
+      queue: (action) => link.queue(action),
+      ended: () => link.ended,
+      asked: (multiple) => options.onFiles?.(multiple),
+      passing: (passing) => options.onPassing?.(passing),
+      save: saveFile,
+    },
+  );
 
   const send = (action: () => void) => link.send(action);
 
@@ -153,11 +194,11 @@ export async function openVnc(
       type === "keydown" &&
       ((event.ctrlKey && event.code === "KeyV") || (event.shiftKey && event.code === "Insert"))
     ) {
-      void clipboard.paste().then(() => link.flush());
+      void keys.paste();
     }
     const sym = held.event(type, event.key, event.code);
     if (sym !== undefined) {
-      send(() => client.keysym(sym, type === "keydown"));
+      keys.run(() => send(() => client.keysym(sym, type === "keydown")));
     }
   }
 
@@ -165,7 +206,7 @@ export async function openVnc(
    *  none stays down. */
   function release() {
     for (const sym of held.releaseAll()) {
-      link.queue(() => client.keysym(sym, false));
+      keys.run(() => link.queue(() => client.keysym(sym, false)));
     }
   }
 
@@ -257,6 +298,8 @@ export async function openVnc(
           resize(size >>> 16, size & 0xffff);
         } else if (type === clipboardTextType()) {
           void clipboard.received();
+        } else if (files.frame(type)) {
+          return;
         } else if (type === noticeType()) {
           options.onNotice(new TextDecoder().decode(client.takeData()));
         } else if (type === observerPresenceType()) {
@@ -279,6 +322,7 @@ export async function openVnc(
   return {
     close: () => link.close(),
     focus: () => canvas.focus(),
+    give: (chosen) => void files.give(chosen),
     dispose: () => link.finish(null),
   };
 }

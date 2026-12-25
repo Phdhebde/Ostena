@@ -41,6 +41,8 @@ export const CHOICES: Readonly<Record<Protocol, readonly { word: string; functio
     { word: "write", functions: ["write"] },
     { word: "upload", functions: ["upload"] },
     { word: "download", functions: ["download"] },
+    { word: "clipboard-to-target", functions: ["clipboard-to-target"] },
+    { word: "clipboard-from-target", functions: ["clipboard-from-target"] },
   ],
 };
 

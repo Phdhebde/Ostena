@@ -23,9 +23,18 @@ OPEN = """<!doctype html>
 <body style="margin:0;background:#fff">
 <input id="field" autofocus style="position:absolute;left:0;top:0;width:200px;height:60px">
 <button id="button" style="position:absolute;left:0;top:100px;width:200px;height:100px;background:#00f">Valider</button>
+<input id="file" type="file" style="position:absolute;left:0;top:220px;width:200px;height:40px">
+<a id="report" href="/open/report" style="position:absolute;left:0;top:280px;width:200px;height:40px">Rapport</a>
+<button id="copy" style="position:absolute;left:0;top:340px;width:200px;height:40px">Copier</button>
 <script>
 const field = document.getElementById("field");
 field.oninput = () => fetch("/open/typed/" + field.value);
+const file = document.getElementById("file");
+file.onchange = async () => {
+  const digest = await crypto.subtle.digest("SHA-256", await file.files[0].arrayBuffer());
+  fetch("/open/file/" + file.files[0].name + "/" + new Uint8Array(digest).toHex());
+};
+document.getElementById("copy").onclick = () => navigator.clipboard.writeText("copié là-bas");
 document.getElementById("button").onclick = () => fetch("/open/clicked");
 </script>
 </body>
@@ -72,6 +81,9 @@ def main() -> None:
             return False
 
         def do_GET(self) -> None:  # noqa: N802 (http.server)
+            if self.path == "/open/report":
+                self.send(200, "le rapport", {"Content-Disposition": 'attachment; filename="rapport.txt"'})
+                return
             if self.path.startswith("/open/"):
                 self.send(200, OPEN if self.path == "/open/" else "ok\n")
                 return

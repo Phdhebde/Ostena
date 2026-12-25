@@ -40,6 +40,12 @@ test("requests and end are read", () => {
   assert.equal(j.unreadable, 0);
 });
 
+test("files are read with the requests", () => {
+  const file = { kind: "file", origin: "", method: "DOWNLOAD", sha256: "00" };
+  const j = readJournal(bytes(request("rapport.txt", file)));
+  assert.deepEqual([j.requests[0].kind, j.requests[0].path, j.unreadable], ["file", "rapport.txt", 0]);
+});
+
 test("a cut journal has no end, unreadable lines are counted", () => {
   const j = readJournal(bytes(request("/a") + "{oops\n" + line({ kind: "other" }) + '{"v":"web-jsonl-v1","ki'));
   assert.equal(j.requests.length, 1);
