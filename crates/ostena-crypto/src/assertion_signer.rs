@@ -15,10 +15,12 @@ use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_common::secret::SecretBytes;
+use rcgen::{KeyUsagePurpose, PublicKeyData, SignatureAlgorithm};
 use rustls::pki_types::PrivatePkcs8KeyDer;
 use rustls::pki_types::pem::PemObject as _;
 
 use crate::assertion::{Algorithm, PublicKey};
+use crate::pki::{PkiError, Validity};
 use crate::{CryptoError, p256, sha256};
 
 /// Smallest RSA modulus that signs, in bits.
@@ -178,6 +180,85 @@ impl AssertionSigner {
     }
 }
 
+/// A signer as rcgen expects it, for its own certificate.
+struct CertificateKey<'a> {
+    signer: &'a AssertionSigner,
+    public: Vec<u8>,
+}
+
+impl PublicKeyData for CertificateKey<'_> {
+    fn der_bytes(&self) -> &[u8] {
+        &self.public
+    }
+
+    fn algorithm(&self) -> &'static SignatureAlgorithm {
+        match self.signer.key {
+            Key::P256(_) => &rcgen::PKCS_ECDSA_P256_SHA256,
+            Key::Rsa(_) => &rcgen::PKCS_RSA_SHA256,
+        }
+    }
+}
+
+impl rcgen::SigningKey for CertificateKey<'_> {
+    fn sign(&self, message: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        let signature = self
+            .signer
+            .sign(message)
+            .map_err(|_| rcgen::Error::RemoteKeyError)?;
+        Ok(match self.signer.key {
+            Key::P256(_) => ecdsa_der(&signature),
+            Key::Rsa(_) => signature,
+        })
+    }
+}
+
+/// `r ‖ s` as the DER `ECDSA-Sig-Value` of X.509 (RFC 3279, section 2.2.3):
+/// every length fits in one byte.
+fn ecdsa_der(signature: &[u8]) -> Vec<u8> {
+    let mut body = Vec::with_capacity(70);
+    for half in signature.chunks(32) {
+        let zeros = half.iter().take_while(|b| **b == 0).count();
+        let digits = &half[zeros.min(half.len() - 1)..];
+        let pad = digits[0] >= 0x80;
+        body.push(0x02);
+        body.push(u8::try_from(digits.len() + usize::from(pad)).unwrap_or(0));
+        if pad {
+            body.push(0);
+        }
+        body.extend_from_slice(digits);
+    }
+    let mut out = vec![0x30, u8::try_from(body.len()).unwrap_or(0)];
+    out.extend_from_slice(&body);
+    out
+}
+
+impl AssertionSigner {
+    /// A self-signed certificate of the key, digital signature only: the
+    /// container in which a SAML application takes it (ADR-0047). No
+    /// authority: the application pins the key it carries.
+    ///
+    /// # Errors
+    ///
+    /// [`PkiError`].
+    pub fn certificate(&self, common_name: &str, validity: Validity) -> Result<Vec<u8>, PkiError> {
+        let public = match &self.key {
+            Key::P256(key) => key.verifying_key().to_bytes().to_vec(),
+            Key::Rsa(pair) => pair.public_key().as_ref().to_vec(),
+        };
+        let key = CertificateKey {
+            signer: self,
+            public,
+        };
+        crate::pki::self_signed(
+            &key,
+            KeyUsagePurpose::DigitalSignature,
+            common_name,
+            validity,
+        )
+        .map(|der| der.to_vec())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use aws_lc_rs::rsa::KeySize;
@@ -236,5 +317,35 @@ mod tests {
             thumbprint(&key),
             "NzbLsXh8uDCcd-6MNwXF4W_7noWXFZAfHkxZsRGC9Xs"
         );
+    }
+
+    #[test]
+    fn the_certificate_of_a_key_carries_it_and_verifies() {
+        let validity = Validity {
+            not_before: 1_800_000_000,
+            not_after: 2_100_000_000,
+        };
+        // Several ECDSA signatures: their integers have several lengths.
+        let mut signers = vec![AssertionSigner::from_pem(&rsa_pem(KeySize::Rsa3072)).unwrap()];
+        for _ in 0..64 {
+            let (key, _) = p256::SigningKey::generate().unwrap();
+            signers.push(AssertionSigner::from_p256(key).unwrap());
+        }
+        for signer in signers {
+            let der = signer.certificate("Ostena", validity).unwrap();
+            assert_eq!(
+                crate::pki::certificate_validity(&der),
+                Some((validity.not_before, validity.not_after))
+            );
+            let public = PublicKey::from_certificate(&der).unwrap();
+            assert_eq!(&public, signer.public());
+            let (certificate, _) = crate::pki::der_element(&der, 0x30).unwrap();
+            let (_, rest) = crate::pki::der_element(certificate, 0x30).unwrap();
+            let signed = &certificate[..certificate.len() - rest.len()];
+            let (_, rest) = crate::pki::der_element(rest, 0x30).unwrap();
+            let (bits, _) = crate::pki::der_element(rest, 0x03).unwrap();
+            let algorithm = signer.algorithm();
+            verify(&public, algorithm, EcdsaFormat::Der, signed, &bits[1..]).unwrap();
+        }
     }
 }

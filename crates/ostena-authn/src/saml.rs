@@ -23,13 +23,13 @@ pub const ASSERTION_NS: &str = "urn:oasis:names:tc:SAML:2.0:assertion";
 pub const PROTOCOL_NS: &str = "urn:oasis:names:tc:SAML:2.0:protocol";
 /// The XML signature namespace.
 pub const DSIG_NS: &str = "http://www.w3.org/2000/09/xmldsig#";
-const EXC_C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
-const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
-const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
+pub(crate) const EXC_C14N: &str = "http://www.w3.org/2001/10/xml-exc-c14n#";
+pub(crate) const ENVELOPED: &str = "http://www.w3.org/2000/09/xmldsig#enveloped-signature";
+pub(crate) const SHA256: &str = "http://www.w3.org/2001/04/xmlenc#sha256";
 const RSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#rsa-sha256";
 const ECDSA_SHA256: &str = "http://www.w3.org/2001/04/xmldsig-more#ecdsa-sha256";
-const SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
-const BEARER: &str = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
+pub(crate) const SUCCESS: &str = "urn:oasis:names:tc:SAML:2.0:status:Success";
+pub(crate) const BEARER: &str = "urn:oasis:names:tc:SAML:2.0:cm:bearer";
 /// Longest `SAMLResponse` or `SAMLRequest` form field, in base64.
 pub const MAX_MESSAGE: usize = 4 * xml::MAX_XML / 3 + 4;
 
@@ -203,7 +203,7 @@ pub fn format_instant(unix: u64) -> String {
     )
 }
 
-fn malformed(what: &'static str) -> SamlError {
+pub(crate) fn malformed(what: &'static str) -> SamlError {
     SamlError::Malformed(what)
 }
 
@@ -225,7 +225,7 @@ fn inclusive(transform: &Element) -> Result<Vec<&str>, SamlError> {
 
 /// Every `ID` of the document is unique: a second element of the same
 /// `ID` is how a signature is wrapped around another content.
-fn unique_ids(root: &Element) -> Result<(), SamlError> {
+pub(crate) fn unique_ids(root: &Element) -> Result<(), SamlError> {
     let mut ids: Vec<&str> = root
         .descendants()
         .into_iter()
@@ -354,7 +354,7 @@ pub fn verify_enveloped(
     }
 }
 
-fn text_of(e: Option<&Element>) -> Option<String> {
+pub(crate) fn text_of(e: Option<&Element>) -> Option<String> {
     e.and_then(Element::text).map(|t| t.trim().to_owned())
 }
 
@@ -366,7 +366,7 @@ fn check_issuer(e: &Element, rules: &Rules<'_>, required: bool) -> Result<(), Sa
     }
 }
 
-fn instant(e: &Element, name: &str) -> Result<Option<u64>, SamlError> {
+pub(crate) fn instant(e: &Element, name: &str) -> Result<Option<u64>, SamlError> {
     e.attribute(name)
         .map(|t| parse_instant(t).ok_or(malformed("date invalide")))
         .transpose()
@@ -625,7 +625,7 @@ pub fn validate_logout_request(
     })
 }
 
-fn escape(text: &str) -> String {
+pub(crate) fn escape(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
         match c {

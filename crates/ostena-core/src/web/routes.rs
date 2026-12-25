@@ -12,6 +12,7 @@ use ostena_common::api::web::Role;
 use ostena_tunnel::Uuid;
 
 use crate::federation::listener::ServerRoute;
+use crate::federation::saml::{SAML_METADATA_PATH, SAML_METADATA_RSA_PATH, SAML_SSO_PATH};
 use crate::federation::{AUTHORIZE_PATH, DISCOVERY_PATH, KEYS_PATH, TOKEN_PATH, USERINFO_PATH};
 
 /// The methods of the API.
@@ -150,6 +151,17 @@ pub enum Handler {
     /// The request of an application that trusts Ostena, brought by the
     /// browser (ADR-0047).
     FederationAuthorize,
+    /// A SAML request of an application (HTTP-Redirect).
+    FederationSamlRedirect,
+    /// The same (HTTP-POST).
+    FederationSamlPost,
+    /// The SAML metadata of the core.
+    FederationSamlMetadata {
+        /// For the applications admitted to RSA.
+        rsa: bool,
+    },
+    /// The answer that the browser posts to a SAML application.
+    FederationSamlResponse,
     /// What the server of such an application asks.
     FederationServer(ServerRoute),
     /// What an application asks the person who signed in.
@@ -542,6 +554,42 @@ pub static ROUTES: &[Route] = &[
             Handler::FederationServer(ServerRoute::UserInfo),
         )
     },
+    // The same by SAML 2.0: only the browser of the person comes here. A
+    // request posted from the application opens nothing by itself.
+    route(
+        Verb::Get,
+        SAML_SSO_PATH,
+        Access::Public,
+        Handler::FederationSamlRedirect,
+    ),
+    Route {
+        csrf: false,
+        max_body: ostena_authn::saml_provider::MAX_FORM,
+        ..route(
+            Verb::Post,
+            SAML_SSO_PATH,
+            Access::Public,
+            Handler::FederationSamlPost,
+        )
+    },
+    route(
+        Verb::Get,
+        SAML_METADATA_PATH,
+        Access::Public,
+        Handler::FederationSamlMetadata { rsa: false },
+    ),
+    route(
+        Verb::Get,
+        SAML_METADATA_RSA_PATH,
+        Access::Public,
+        Handler::FederationSamlMetadata { rsa: true },
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/federation/requests/{id}/response",
+        Access::Session,
+        Handler::FederationSamlResponse,
+    ),
     route(
         Verb::Get,
         "/api/v1/federation/requests/{id}",
@@ -1062,6 +1110,7 @@ mod tests {
                             | Handler::BackchannelLogout
                             | Handler::SamlAcs
                             | Handler::SamlLogout
+                            | Handler::FederationSamlPost
                             | Handler::FederationServer(ServerRoute::Token | ServerRoute::UserInfo)
                     ),
                 "{}",

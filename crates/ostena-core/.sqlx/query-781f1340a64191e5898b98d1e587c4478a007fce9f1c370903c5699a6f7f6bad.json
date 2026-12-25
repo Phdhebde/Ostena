@@ -1,0 +1,72 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM federation_request WHERE id = $1::text::uuid AND expires_at > $2\n             RETURNING client_id::text AS \"client!\", redirect_uri, state, saml_id,\n                       saml_unspecified",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "redirect_uri",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "redirect_uri"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "saml_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "saml_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "saml_unspecified",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "saml_unspecified"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "781f1340a64191e5898b98d1e587c4478a007fce9f1c370903c5699a6f7f6bad"
+}

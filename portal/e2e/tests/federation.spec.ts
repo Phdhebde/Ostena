@@ -2,9 +2,10 @@
 // application, signs in to the portal, and goes back with a code; the
 // servers of the applications are played by the test, which exchanges the
 // code for the assertion. tests/portal/e2e.sh declares wiki-e2e (one
-// account) and forge-e2e (two).
+// account), forge-e2e (two) and, by SAML 2.0, gallery-e2e.
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync } from "node:fs";
+import { deflateRawSync } from "node:zlib";
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { axe, clean, enter, home, login, origin, tile, userFor, watch } from "./common";
 
@@ -110,5 +111,46 @@ test("fédération : entrer dans une application, puis choisir son compte", asyn
   expect(await app.evaluate(() => window.opener === null && document.referrer === "")).toBe(true);
   await expect(tile(page, "wiki-e2e")).toBeVisible();
   // Whether a session is open is asked first: nobody was signed in (401).
+  await clean(page, [/401/]);
+});
+
+test("fédération : entrer dans une application par SAML 2.0", async ({ context, page }, info) => {
+  test.skip(dir === "", "pas d'application déclarée");
+  await watch(context, page);
+  await serve(context, "gallery.example");
+  const entity = "https://gallery.example/saml";
+  const acs = "https://gallery.example/acs";
+  const ask = (id: string) => {
+    const xml =
+      `<samlp:AuthnRequest xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol"` +
+      ` xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" ID="${id}" Version="2.0"` +
+      ` IssueInstant="${new Date().toISOString()}" Destination="${origin}/api/v1/federation/saml/sso"` +
+      ` AssertionConsumerServiceURL="${acs}"><saml:Issuer>${entity}</saml:Issuer></samlp:AuthnRequest>`;
+    const query = new URLSearchParams({
+      SAMLRequest: deflateRawSync(Buffer.from(xml)).toString("base64"),
+      RelayState: "/album?a=1&b=2",
+    });
+    return `/api/v1/federation/saml/sso?${query.toString()}`;
+  };
+  const posted = async (go: () => Promise<unknown>) => {
+    const answer = page.waitForRequest((r) => r.url() === acs && r.method() === "POST");
+    await go();
+    const fields = new URLSearchParams((await answer).postData() ?? "");
+    await page.waitForURL(acs);
+    expect(fields.get("RelayState")).toBe("/album?a=1&b=2");
+    return Buffer.from(fields.get("SAMLResponse") ?? "", "base64").toString("utf8");
+  };
+
+  // Nobody signed in: the portal asks, then the page of the answer posts
+  // itself to the application.
+  await page.goto(ask("_e2e1"));
+  const response = await posted(() => login(page, userFor(info, 43)));
+  expect(response).toContain('InResponseTo="_e2e1"');
+  expect(response).toContain(">lecteur</saml:NameID>");
+  expect(response).toContain(`<saml:Audience>${entity}</saml:Audience>`);
+  expect(response).toContain("<ds:SignatureValue>");
+  // Signed in already: straight there.
+  const again = await posted(() => page.goto(ask("_e2e2")));
+  expect(again).toContain('InResponseTo="_e2e2"');
   await clean(page, [/401/]);
 });

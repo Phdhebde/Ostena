@@ -299,7 +299,7 @@ for project in chromium firefox; do
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
   # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # federation.spec.ts, review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 42); do
+  for slot in $(seq 1 43); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -592,6 +592,14 @@ EOF
     [ -n "$client_id" ] || die "client_id absent pour $app-e2e"
     printf '{"id":"%s","secret":"%s"}' "$client_id" "$(cat "$work/$app.secret")" > "$work/$app.json"
     chmod 600 "$work/$app.json"
+  done
+  # Another by SAML 2.0.
+  core federation add-saml gallery-e2e --group e2e --start-url https://gallery.example/ \
+    --entity-id https://gallery.example/saml --acs-url https://gallery.example/acs > /dev/null
+  core account add --resource gallery-e2e lecteur > /dev/null
+  for project in chromium firefox; do
+    core rule create --user "e2e-$project-43" --account lecteur@gallery-e2e --protocol web \
+      --allow write --allow upload --allow download --days 1 --max-session-mins 30 > /dev/null
   done
   for account in lecteur@wiki-e2e lecteur@forge-e2e auteur@forge-e2e; do
     core account add --resource "${account#*@}" "${account%@*}" > /dev/null

@@ -248,6 +248,12 @@ impl Federation {
         .execute(&self.pool)
         .await?;
         sqlx::query!(
+            "DELETE FROM federation_response WHERE expires_at <= $1",
+            i64_of(now)
+        )
+        .execute(&self.pool)
+        .await?;
+        sqlx::query!(
             "DELETE FROM federation_assertion WHERE expires_at <= $1",
             i64_of(now)
         )

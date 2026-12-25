@@ -17,6 +17,9 @@ testing = ["ostena-crypto/testing"]
 # bytes over; signatures are verified by ostena-crypto::assertion.
 [dependencies]
 base64.workspace = true
+# The DEFLATE of the HTTP-Redirect binding of SAML; already in the core, the
+# decompressor of the VNC streams.
+miniz_oxide = { version = "0.9.1", default-features = false, features = ["with-alloc"] }
 ostena-crypto.workspace = true
 serde.workspace = true
 serde_json.workspace = true

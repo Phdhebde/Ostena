@@ -364,6 +364,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "saml_provider"
+path = "fuzz_targets/saml_provider.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "oidc_jws"
 path = "fuzz_targets/oidc_jws.rs"
 test = false

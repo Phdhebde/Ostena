@@ -11,7 +11,8 @@ use ostena_common::config::CoreConfig;
 use ostena_common::secret::SecretString;
 use ostena_core::CoreError;
 use ostena_core::federation::DISCOVERY_PATH;
-use ostena_core::federation::clients::{self, ClientRow, NewClient};
+use ostena_core::federation::clients::{self, ClientRow, NewClient, NewSamlClient};
+use ostena_core::federation::saml::{SAML_METADATA_PATH, SAML_METADATA_RSA_PATH, SAML_SSO_PATH};
 use ostena_crypto::assertion::PublicKey;
 use ostena_crypto::p256::VerifyingKey;
 use ostena_platform::private_file::{self, Reader};
@@ -77,12 +78,48 @@ pub(crate) struct Add {
     attributes: Vec<String>,
 }
 
+/// An application of SAML 2.0 to declare.
+#[derive(Debug, Args)]
+pub(crate) struct AddSaml {
+    #[command(flatten)]
+    common: Common,
+    /// Name of the resource it becomes in the inventory.
+    resource: String,
+    /// Its gateway group.
+    #[arg(long)]
+    group: String,
+    /// Where the portal sends the person (`https://wiki.example.org/`).
+    #[arg(long)]
+    start_url: String,
+    /// What it calls itself: the `entityID` of its metadata.
+    #[arg(long)]
+    entity_id: String,
+    /// Where it gets its assertions: the `AssertionConsumerService` of its
+    /// metadata, HTTP-POST binding.
+    #[arg(long)]
+    acs_url: String,
+    /// The certificate or public key (PEM) that signs its requests: an
+    /// unsigned one is then refused.
+    #[arg(long)]
+    request_certificate: Option<PathBuf>,
+    /// The application only knows RSA: a deviation, logged at every start
+    /// and audited. Needs `core.federation.rsa_key`.
+    #[arg(long)]
+    rsa: bool,
+    /// Attribute of the assertion, `name=value`; the value may hold
+    /// `{account}`, `{user.name}` and `{user.display_name}`. Repeated.
+    #[arg(long = "attribute")]
+    attributes: Vec<String>,
+}
+
 /// `ostena core federation`.
 #[derive(Debug, Subcommand)]
 pub(crate) enum FederationCommand {
     /// Declare an application: its resource, its `client_id` and how it
     /// proves who it is. Its accounts and rules are those of any resource.
     Add(Box<Add>),
+    /// Declare an application that speaks SAML 2.0.
+    AddSaml(Box<AddSaml>),
     /// List the applications.
     List {
         #[command(flatten)]
@@ -97,6 +134,21 @@ pub(crate) enum FederationCommand {
         resource: String,
         #[command(flatten)]
         proof: Proof,
+    },
+    /// Replace the certificate that signs the requests of a SAML
+    /// application.
+    #[command(group = clap::ArgGroup::new("certificate").required(true))]
+    RequestCertificate {
+        #[command(flatten)]
+        common: Common,
+        /// Name of its resource.
+        resource: String,
+        /// The new certificate or public key (PEM).
+        #[arg(long, group = "certificate")]
+        file: Option<PathBuf>,
+        /// Its requests are no longer signed.
+        #[arg(long, group = "certificate")]
+        none: bool,
     },
     /// Trust an application no more: its open sessions end. Its resource
     /// stays, with its history.
@@ -150,14 +202,17 @@ impl Proof {
     }
 }
 
+const NO_PROVIDER: &str = "[core.federation] absent : Ostena n'est pas fournisseur d'identité";
+const NO_RSA_KEY: &str = "--rsa exige core.federation.rsa_key";
+
 /// What the configuration must hold for `add`; the issuer.
 fn issuer(core: &CoreConfig, add: &Add) -> Result<String, CoreError> {
     let refuse = |message: &str| Err(CoreError::Invalid(message.into()));
     let (Some(settings), Some(web)) = (&core.federation, &core.web) else {
-        return refuse("[core.federation] absent : Ostena n'est pas fournisseur d'identité");
+        return refuse(NO_PROVIDER);
     };
     if add.rsa && settings.rsa_key.is_none() {
-        return refuse("--rsa exige core.federation.rsa_key");
+        return refuse(NO_RSA_KEY);
     }
     if add.logout_url.is_some() && settings.logout_ca_bundle.is_none() {
         return refuse("--logout-url exige core.federation.logout_ca_bundle");
@@ -195,9 +250,69 @@ fn add(add: &Add) -> Result<(), String> {
     written.map_err(|e| e.to_string())
 }
 
+fn read_text(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path).map_err(|e| format!("{} : {e}", path.display()))
+}
+
+fn add_saml(add: &AddSaml) -> Result<(), String> {
+    let request_key = add
+        .request_certificate
+        .as_deref()
+        .map(read_text)
+        .transpose()?;
+    let origin = admin_core(&add.common.config, async |pool, core| {
+        let refuse = |message: &str| Err(CoreError::Invalid(message.into()));
+        let (Some(settings), Some(web)) = (&core.federation, &core.web) else {
+            return refuse(NO_PROVIDER);
+        };
+        if add.rsa && settings.rsa_key.is_none() {
+            return refuse(NO_RSA_KEY);
+        }
+        let client = NewSamlClient {
+            resource: &add.resource,
+            group: &add.group,
+            start_url: &add.start_url,
+            entity_id: &add.entity_id,
+            acs_url: &add.acs_url,
+            request_key: request_key.as_deref(),
+            rsa: add.rsa,
+            attributes: &add.attributes,
+        };
+        clients::add_saml(&pool, &client).await?;
+        Ok(web.origin.clone())
+    })?;
+    let metadata = if add.rsa {
+        SAML_METADATA_RSA_PATH
+    } else {
+        SAML_METADATA_PATH
+    };
+    let text = format!(
+        "entityID\t{origin}{SAML_METADATA_PATH}\nsso\t{origin}{SAML_SSO_PATH}\n\
+         metadata\t{origin}{metadata}\n"
+    );
+    io::stdout()
+        .write_all(text.as_bytes())
+        .map_err(|e| e.to_string())
+}
+
 fn listing(rows: &[ClientRow]) -> String {
     let mut out = String::new();
     for r in rows {
+        if let Some(entity_id) = &r.entity_id {
+            let _ = writeln!(
+                out,
+                "{}\tSAML {entity_id}\t{}\t{}\tnon prévenue de la fin des sessions\t{}",
+                r.resource,
+                r.algorithm,
+                if r.key {
+                    "demandes signées exigées"
+                } else {
+                    "demandes non signées"
+                },
+                r.redirect_uris.join(" "),
+            );
+            continue;
+        }
         let _ = writeln!(
             out,
             "{}\tclient_id {}\t{}\tPKCE {}\t{}\t{}\t{}",
@@ -224,6 +339,18 @@ fn listing(rows: &[ClientRow]) -> String {
 fn execute(command: &FederationCommand) -> Result<(), String> {
     match command {
         FederationCommand::Add(options) => add(options),
+        FederationCommand::AddSaml(options) => add_saml(options),
+        FederationCommand::RequestCertificate {
+            common,
+            resource,
+            file,
+            none: _,
+        } => {
+            let pem = file.as_deref().map(read_text).transpose()?;
+            admin(&common.config, async |pool| {
+                clients::renew_request_key(&pool, resource, pem.as_deref()).await
+            })
+        }
         FederationCommand::List { common } => {
             let rows = admin(&common.config, async |pool| clients::list(&pool).await)?;
             io::stdout()
@@ -251,8 +378,10 @@ fn execute(command: &FederationCommand) -> Result<(), String> {
 pub(crate) fn run(command: &FederationCommand) -> ExitCode {
     let common = match command {
         FederationCommand::Add(add) => &add.common,
+        FederationCommand::AddSaml(add) => &add.common,
         FederationCommand::List { common }
         | FederationCommand::Secret { common, .. }
+        | FederationCommand::RequestCertificate { common, .. }
         | FederationCommand::Remove { common, .. } => common,
     };
     init_admin_logging(&common.config);
@@ -270,6 +399,7 @@ mod tests {
     fn the_listing_tells_the_deviations() {
         let row = ClientRow {
             id: "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70".into(),
+            entity_id: None,
             resource: "wiki".into(),
             redirect_uris: vec!["https://wiki.example/cb".into()],
             key: false,
@@ -277,6 +407,14 @@ mod tests {
             algorithm: "RS256",
             logout: true,
         };
+        let saml = ClientRow {
+            entity_id: Some("urn:forge".into()),
+            resource: "forge".into(),
+            logout: false,
+            ..row.clone()
+        };
+        let out = listing(&[saml]);
+        assert!(out.starts_with("forge\tSAML urn:forge\tRS256\tdemandes non signées"));
         let out = listing(&[row]);
         assert!(out.starts_with("wiki\tclient_id 0b8f4c1e"), "{out}");
         assert!(out.contains("RS256\tPKCE non exigé\tsecret"), "{out}");

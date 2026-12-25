@@ -10,6 +10,8 @@
 //! 3. [`Federation::token`]: the server of the application proves who it is
 //!    and exchanges the code, once.
 //! 4. [`Federation::userinfo`].
+//!
+//! A SAML request ([`super::saml`]) shares the second step.
 
 use std::net::SocketAddr;
 
@@ -24,6 +26,7 @@ use ostena_tunnel::Uuid;
 use serde_json::{Map, Value, json};
 
 use super::clients::{attribute, first_use};
+use super::saml::Decided;
 use super::{FedCode, Federation, TOKEN_PATH, new_id, new_token};
 use crate::access::Refusal;
 use crate::access::federated::{Entry, enter};
@@ -67,11 +70,11 @@ impl From<sqlx::Error> for Refused {
     }
 }
 
-fn refused(code: FedCode, reason: impl Into<String>) -> Refused {
+pub(super) fn refused(code: FedCode, reason: impl Into<String>) -> Refused {
     Refused::Federation(code, reason.into())
 }
 
-fn expired() -> Refused {
+pub(super) fn expired() -> Refused {
     refused(
         FedCode::Expired,
         "demande inconnue, expirée ou déjà utilisée",
@@ -107,14 +110,28 @@ impl Tokens {
 }
 
 /// An application, as a request needs it.
-struct Client {
-    id: Uuid,
-    resource: String,
-    rsa: bool,
+pub(super) struct Client {
+    pub(super) id: Uuid,
+    pub(super) resource: String,
+    pub(super) rsa: bool,
+}
+
+/// A request to keep while its person signs in.
+pub(super) struct Kept<'a> {
+    pub(super) client: Uuid,
+    pub(super) redirect_uri: &'a str,
+    /// `state`, or the `RelayState` of SAML.
+    pub(super) state: Option<&'a str>,
+    pub(super) nonce: Option<&'a str>,
+    pub(super) challenge: Option<&'a str>,
+    pub(super) max_age: Option<u64>,
+    /// The `ID` of a SAML request, and whether its answer must say
+    /// « unspecified ».
+    pub(super) saml: Option<(&'a str, bool)>,
 }
 
 /// The attributes given to an application, their names replaced.
-fn attributes(
+pub(super) fn attributes(
     declared: &[String],
     (account, user, display_name): (&str, &str, &str),
 ) -> Vec<(String, String)> {
@@ -151,7 +168,13 @@ fn fill(value: &str, (account, user, display_name): (&str, &str, &str)) -> Strin
 }
 
 impl Federation {
-    fn refusal(&self, client: Option<&Client>, code: &str, reason: &str, peer: SocketAddr) {
+    pub(super) fn refusal(
+        &self,
+        client: Option<&Client>,
+        code: &str,
+        reason: &str,
+        peer: SocketAddr,
+    ) {
         let mut event = Event::new(
             EventKind::FederationRefused,
             Outcome::Refused,
@@ -189,7 +212,8 @@ impl Federation {
         let row = sqlx::query!(
             r#"SELECT r.name, c.redirect_uris, c.pkce_required, c.rsa
                FROM federation_client c JOIN resource r ON r.id = c.resource_id
-               WHERE c.id = $1::text::uuid AND c.removed_at IS NULL AND r.disabled_at IS NULL"#,
+               WHERE c.id = $1::text::uuid AND c.protocol = 'oidc' AND c.removed_at IS NULL
+                 AND r.disabled_at IS NULL"#,
             id.to_string(),
         )
         .fetch_optional(&self.pool)
@@ -244,15 +268,33 @@ impl Federation {
                 ));
             }
         };
-        let request_id = new_id()?;
+        self.keep(
+            &Kept {
+                client: id,
+                redirect_uri: &head.redirect_uri,
+                state: request.state.as_deref(),
+                nonce: request.nonce.as_deref(),
+                challenge: request.challenge.as_deref(),
+                max_age: request.max_age,
+                saml: None,
+            },
+            now,
+        )
+        .await
+    }
+
+    /// Keeps `request`; where the browser goes to answer it.
+    pub(super) async fn keep(&self, request: &Kept<'_>, now: u64) -> Result<String, Refused> {
+        let id = new_id()?;
         let kept = sqlx::query!(
             "INSERT INTO federation_request (id, client_id, redirect_uri, state, nonce, challenge,
-                                             max_age, created_at, expires_at)
-             SELECT $1::text::uuid, $2::text::uuid, $3, $4, $5, $6, $7, $8, $9
+                                             max_age, created_at, expires_at, saml_id,
+                                             saml_unspecified)
+             SELECT $1::text::uuid, $2::text::uuid, $3, $4, $5, $6, $7, $8, $9, $11, $12
              WHERE (SELECT count(*) FROM federation_request WHERE expires_at > $8) < $10",
-            request_id.to_string(),
             id.to_string(),
-            head.redirect_uri,
+            request.client.to_string(),
+            request.redirect_uri,
             request.state,
             request.nonce,
             request.challenge,
@@ -260,6 +302,8 @@ impl Federation {
             i64_of(now),
             i64_of(now + REQUEST_SECS),
             MAX_REQUESTS,
+            request.saml.map(|(id, _)| id),
+            request.saml.is_some_and(|(_, unspecified)| unspecified),
         )
         .execute(&self.pool)
         .await?
@@ -267,7 +311,7 @@ impl Federation {
         if kept == 0 {
             return Err(refused(FedCode::Busy, FedCode::Busy.label()));
         }
-        Ok(format!("{}/#federation={request_id}", self.portal))
+        Ok(format!("{}/#federation={id}", self.portal))
     }
 
     /// The request `id`, for the person who signed in: the application, and
@@ -325,27 +369,44 @@ impl Federation {
         })
     }
 
-    /// The person gives the request `id` up: where the browser goes.
+    /// The person of `session` gives the request `id` up: where the browser
+    /// goes.
     ///
     /// # Errors
     ///
     /// [`Refused`].
-    pub async fn decline(&self, id: Uuid) -> Result<String, Refused> {
+    pub async fn decline(&self, session: &SessionRecord, id: Uuid) -> Result<String, Refused> {
+        let mut tx = self.pool.begin().await?;
         let row = sqlx::query!(
-            "DELETE FROM federation_request WHERE id = $1::text::uuid AND expires_at > $2
-             RETURNING redirect_uri, state",
+            r#"DELETE FROM federation_request WHERE id = $1::text::uuid AND expires_at > $2
+             RETURNING client_id::text AS "client!", redirect_uri, state, saml_id,
+                       saml_unspecified"#,
             id.to_string(),
             i64_of(unix_now()),
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *tx)
         .await?
         .ok_or_else(expired)?;
-        Ok(provider::error_location(
-            &row.redirect_uri,
-            OauthError::AccessDenied,
-            row.state.as_deref(),
-            &self.issuer,
-        ))
+        let location = if let Some(saml_id) = &row.saml_id {
+            let decided = Decided {
+                client: uuid(&row.client)?,
+                by: session,
+                session: None,
+                saml_id,
+                relay_state: row.state.as_deref(),
+                unspecified: row.saml_unspecified,
+            };
+            self.decided(&mut tx, id, &decided).await?
+        } else {
+            provider::error_location(
+                &row.redirect_uri,
+                OauthError::AccessDenied,
+                row.state.as_deref(),
+                &self.issuer,
+            )
+        };
+        tx.commit().await?;
+        Ok(location)
     }
 
     /// The person of `session` enters with `account`: the grant, consumed,
@@ -370,7 +431,8 @@ impl Federation {
                WHERE q.id = $1::text::uuid AND q.expires_at > $2
                  AND c.id = q.client_id AND c.removed_at IS NULL AND r.id = c.resource_id
                RETURNING c.id::text AS "client!", r.name, c.rsa, q.redirect_uri, q.state, q.nonce,
-                         q.challenge, q.max_age, q.created_at"#,
+                         q.challenge, q.max_age, q.created_at, q.saml_id,
+                         q.saml_unspecified"#,
             id.to_string(),
             i64_of(now),
         )
@@ -418,21 +480,29 @@ impl Federation {
         )
         .execute(&mut *tx)
         .await?;
-        let (code, digest) = new_token("")?;
-        sqlx::query!(
-            "INSERT INTO federation_code (code_sha256, session_id, redirect_uri, challenge, nonce,
-                                          auth_time, expires_at)
-             VALUES ($1, $2::text::uuid, $3, $4, $5, $6, $7)",
-            &digest[..],
-            entered.session.to_string(),
-            q.redirect_uri,
-            q.challenge,
-            q.nonce,
-            i64_of(session.authenticated_at),
-            i64_of(now + CODE_SECS),
-        )
-        .execute(&mut *tx)
-        .await?;
+        let location = if let Some(saml_id) = &q.saml_id {
+            let decided = Decided {
+                client: client.id,
+                by: session,
+                session: Some(entered.session),
+                saml_id,
+                relay_state: q.state.as_deref(),
+                unspecified: q.saml_unspecified,
+            };
+            self.decided(&mut tx, id, &decided).await?
+        } else {
+            let request = Kept {
+                client: client.id,
+                redirect_uri: &q.redirect_uri,
+                state: q.state.as_deref(),
+                nonce: q.nonce.as_deref(),
+                challenge: q.challenge.as_deref(),
+                max_age: None,
+                saml: None,
+            };
+            self.code(&mut tx, session, entered.session, &request, now)
+                .await?
+        };
         events.push(
             entered
                 .event
@@ -451,13 +521,41 @@ impl Federation {
             ends_at = entered.ends_at,
             "accès fédéré ouvert"
         );
+        Ok(location)
+    }
+
+    /// Draws the code of `request` for the session `opened`; where the
+    /// browser takes it.
+    async fn code(
+        &self,
+        tx: &mut audit::Tx<'_>,
+        session: &SessionRecord,
+        opened: Uuid,
+        request: &Kept<'_>,
+        now: u64,
+    ) -> Result<String, CoreError> {
+        let (code, digest) = new_token("")?;
+        sqlx::query!(
+            "INSERT INTO federation_code (code_sha256, session_id, redirect_uri, challenge, nonce,
+                                          auth_time, expires_at)
+             VALUES ($1, $2::text::uuid, $3, $4, $5, $6, $7)",
+            &digest[..],
+            opened.to_string(),
+            request.redirect_uri,
+            request.challenge,
+            request.nonce,
+            i64_of(session.authenticated_at),
+            i64_of(now + CODE_SECS),
+        )
+        .execute(&mut **tx)
+        .await?;
         // SECRET-EXPOSURE: the code, for the application it is for.
         #[expect(clippy::disallowed_methods)]
         let code = code.expose_secret();
         Ok(provider::code_location(
-            &q.redirect_uri,
+            request.redirect_uri,
             code,
-            q.state.as_deref(),
+            request.state,
             &self.issuer,
         ))
     }

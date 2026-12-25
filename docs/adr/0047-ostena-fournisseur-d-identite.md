@@ -1,8 +1,8 @@
 # ADR-0047 : Ostena fournisseur d'identité pour les applications web
 
-- **Statut** : Accepté pour OpenID Connect (ligne 12a, code et tests), proposé pour SAML. Les deux écarts à l'[ADR-0009](0009-choix-cryptographiques.md) de la section 7 sont acceptés (décision du responsable du projet, 2026-12-25)
+- **Statut** : Accepté : OpenID Connect (ligne 12a) et SAML 2.0 (ligne 12b), code et tests. Les deux écarts à l'[ADR-0009](0009-choix-cryptographiques.md) de la section 7 sont acceptés (décision du responsable du projet, 2026-12-25)
 - **Date** : 2026-12-25
-- **Révision** : 2026-12-25, ligne 12a : ce que la mise en œuvre a précisé ou changé (section 9)
+- **Révision** : 2026-12-25, ligne 12a : ce que la mise en œuvre a précisé ou changé (section 9) ; ligne 12b : SAML, sans déconnexion unique (section 10)
 - **Portée** : jalon M5, lignes 8 (cet ADR), 12a (OIDC) et 12b (SAML) de [plan-m5.md](../plan-m5.md)
 - **Complète** : [ADR-0030](0030-applications-web-par-proxy-isole.md) (applications web), [ADR-0004](0004-format-des-grants.md) (grants), [ADR-0021](0021-identites-multi-sources.md) (Ostena client d'un fournisseur), [ADR-0045](0045-supervision-des-sessions-en-direct.md) (coupure)
 
@@ -57,7 +57,7 @@ Ces choix suivent la RFC 9700 (bonnes pratiques de sécurité d'OAuth 2.0).
 | Signature | sur l'assertion **et** sur la réponse, canonicalisation exclusive |
 | Assertion | une seule, `Audience` de l'application, `InResponseTo`, `Recipient`, validité de 2 min, `OneTimeUse`, `SessionNotOnOrAfter` à la fin du grant |
 | Nom | `NameID` persistant, égal au compte applicatif |
-| Déconnexion | demande signée par le navigateur (Redirect), si l'application a déclaré une adresse |
+| Déconnexion | aucune dans un premier temps (section 10) |
 | Chiffrement de l'assertion | non offert dans un premier temps : la réponse passe en TLS par le navigateur de la personne même qu'elle décrit |
 
 L'analyse des documents reçus réemploie l'analyseur XML strict d'`ostena-authn` (ni DTD, ni entité externe), déjà *fuzzé*. L'écriture se fait par gabarits, avec échappement, jamais à partir d'un document reçu.
@@ -130,6 +130,17 @@ Les codes sont à la section 9. L'application reçoit l'erreur normalisée de so
 | `FED-E007` | application admise en RSA, sans clé RSA configurée |
 | `FED-E008` | trop de demandes en attente |
 
+### 10. Mise en œuvre de SAML 2.0 (ligne 12b)
+
+- **Pas de déconnexion unique.** La proposition prévoyait une demande signée portée par le navigateur. Or une coupure est décidée par le core, sans navigateur sous la main : il faudrait attendre que la personne revienne au portail, donc rater justement le cas qui compte. L'offrir ferait croire à une garantie. L'inventaire écrit « non prévenue de la fin des sessions », le guide conseille OpenID Connect quand l'application a le choix, et `SessionNotOnOrAfter` borne la session.
+- **Deux signatures**, sur l'assertion puis sur la réponse. Une réponse de refus est signée aussi.
+- **La réponse se pose par une page d'Ostena** (`GET /api/v1/federation/requests/{id}/response`), que la session qui a répondu lit une seule fois, dans la minute. Son script, connu par son empreinte, envoie le formulaire ; sans script, un bouton le fait. Sa politique de contenu n'admet comme destination que l'origine de l'adresse déclarée et celle de l'adresse de départ.
+- **La demande** : Redirect (DEFLATE, borné à la décompression) ou POST, sans HTTP-Artifact. `ForceAuthn` demande une nouvelle authentification ; `IsPassive` reçoit `NoPassive`, comme `prompt=none`. Le format de nom est persistant ou non précisé ; tout autre reçoit `InvalidNameIDPolicy`. Une application sans certificat de demande reste admise : une demande forgée ne mène qu'à l'adresse déclarée.
+- **La signature d'une demande POST** est celle du document, celle d'une demande Redirect porte sur la requête reçue, octet pour octet.
+- **Certificats** : SAML transporte les clés dans des certificats X.509. Ostena en fait un par clé de signature, auto-signé, à son premier usage, et le garde en base (`federation_certificate`) pour que l'application retrouve le même après un redémarrage et sur les deux nœuds. Dix ans de validité : l'application épingle la clé, et beaucoup refusent un certificat expiré.
+- **Métadonnées** : une adresse pour ECDSA, une pour RSA. Un seul document avec les deux clés laisserait une application prendre la mauvaise. L'`entityID` d'Ostena est le même dans les deux.
+- **Une dépendance directe de plus** pour `ostena-authn` : `miniz_oxide`, déjà dans l'arbre par `ostena-rfb`.
+
 ## Solutions écartées
 
 - **Un fournisseur d'identité du marché à côté d'Ostena** : une machine virtuelle Java ou un second service, une seconde base d'utilisateurs, et une assertion qui ne dépend plus d'un grant.
@@ -139,9 +150,9 @@ Les codes sont à la section 9. L'application reçoit l'erreur normalisée de so
 ## Conséquences
 
 - Le core gagne des routes publiques. Leurs analyseurs (demande d'autorisation, jetons, `private_key_jwt`, `AuthnRequest`) ont leurs propriétés et leurs cibles de fuzz.
-- Pas de dépendance nouvelle : JOSE, XML et canonicalisation existent dans `ostena-authn`, dont l'émission ne sert aujourd'hui qu'aux tests.
+- Pas de dépendance nouvelle dans l'arbre : JOSE, XML et canonicalisation existent dans `ostena-authn`, dont l'émission ne sert aujourd'hui qu'aux tests.
 - Tests : applications de test maison en OIDC et en SAML, puis au moins une application libre du marché au laboratoire. Une compatibilité non jouée est écrite « non jouée ».
-- **Limites connues** : pas d'enregistrement ni de coupure garantie en accès direct ; pas d'assertion chiffrée ; pas de SAML non demandé.
+- **Limites connues** : pas d'enregistrement ni de coupure garantie en accès direct ; en SAML, pas de déconnexion unique, pas d'assertion chiffrée, pas de réponse non demandée.
 
 ## Références
 

@@ -19,12 +19,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use common::{TestDb, block_on};
 use http_body_util::{BodyExt, Full};
 use hyper::body::Bytes;
 use hyper::{Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use ostena_authn::{Algorithm, saml};
 use ostena_common::api::portal::Catalog;
 use ostena_common::api::web::Role;
 use ostena_common::config::{CoreFederationConfig, CoreLoginConfig};
@@ -33,7 +34,8 @@ use ostena_core::api::Attempts;
 use ostena_core::audit::{self, Recorder};
 use ostena_core::authn::PgAuthenticator;
 use ostena_core::credential::{self, TotpKey};
-use ostena_core::federation::clients::{self, NewClient};
+use ostena_core::federation::clients::{self, NewClient, NewSamlClient};
+use ostena_core::federation::saml::Certificates;
 use ostena_core::federation::{Federation, FederationKeys, Parts};
 use ostena_core::functions::{Function, Functions};
 use ostena_core::grant_keys::GrantAuthority;
@@ -43,6 +45,7 @@ use ostena_core::policy::Policies;
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::web::pg::{Agents, PgWebBackend, WebAccess};
 use ostena_core::web::{WebListener, WebSettings};
+use ostena_crypto::assertion::PublicKey;
 use ostena_crypto::assertion_signer::AssertionSigner;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::TestPki;
@@ -235,6 +238,11 @@ async fn fixture(test: &str) -> Option<Fixture> {
     let policies = Policies::new();
     let settings: CoreFederationConfig =
         toml::from_str("signing_key = { credential = \"federation.key\" }").unwrap();
+    let keys = FederationKeys {
+        signer: AssertionSigner::from_p256(signing_key()).unwrap(),
+        rsa: None,
+        published: Vec::new(),
+    };
     let federation = Arc::new(Federation::new(
         &settings,
         ORIGIN,
@@ -243,11 +251,8 @@ async fn fixture(test: &str) -> Option<Fixture> {
             recorder: recorder.clone(),
             policies: policies.clone(),
             grants: grants.clone(),
-            keys: Arc::new(FederationKeys {
-                signer: AssertionSigner::from_p256(signing_key()).unwrap(),
-                rsa: None,
-                published: Vec::new(),
-            }),
+            certificates: Certificates::load(&pool, &keys).await.unwrap(),
+            keys: Arc::new(keys),
             logout: Some(logout),
         },
     ));
@@ -330,14 +335,15 @@ impl Fixture {
     }
 
     async fn right(&self, functions: Functions) -> Uuid {
+        self.right_on("wiki", "amartin", functions).await
+    }
+
+    async fn right_on(&self, resource: &str, account: &str, functions: Functions) -> Uuid {
         let right = inventory::create_rule(
             &self.pool,
             &NewRule {
                 subject: RuleSubject::User("alice"),
-                target: RuleTarget::Account {
-                    resource: "wiki",
-                    account: "amartin",
-                },
+                target: RuleTarget::Account { resource, account },
                 protocols: vec![ostena_policy::Protocol::Web],
                 effect: RuleEffect::Allow {
                     functions,
@@ -695,6 +701,248 @@ fn the_end_of_a_session_reaches_the_application() {
         assert_eq!(f.ends().await, ["cut", "renewed", "revoked", "revoked"]);
         let location = f.authorize("").await;
         assert_eq!(location, "/#federation_error=FED-E001");
+        f.end().await;
+    });
+}
+
+const ENTITY: &str = "https://forge.example/saml";
+const ACS: &str = "https://forge.example/acs";
+const IDP: &str = "https://core.test/api/v1/federation/saml/metadata";
+const SSO: &str = "https://core.test/api/v1/federation/saml/sso";
+
+/// The value of the hidden field `name` of a page.
+fn hidden(page: &str, name: &str) -> Option<String> {
+    let start = format!(r#"name="{name}" value=""#);
+    let rest = &page[page.find(&start)? + start.len()..];
+    Some(rest[..rest.find('"')?].replace("&amp;", "&"))
+}
+
+/// A SAML application: it signs its requests, and checks what it gets with
+/// the certificate of the metadata.
+struct Forge {
+    key: SigningKey,
+    ostena: PublicKey,
+}
+
+impl Forge {
+    async fn declare(f: &Fixture) -> Self {
+        let (key, pkcs8) = SigningKey::generate().unwrap();
+        let same = SigningKey::from_pkcs8(&pkcs8).unwrap();
+        let signer = AssertionSigner::from_p256(same).unwrap();
+        let validity = ostena_crypto::pki::Validity {
+            not_before: now() - 60,
+            not_after: now() + 86_400,
+        };
+        let certificate = signer.certificate("forge", validity).unwrap();
+        let pem = format!(
+            "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+            STANDARD.encode(certificate)
+        );
+        clients::add_saml(
+            &f.pool,
+            &NewSamlClient {
+                resource: "forge",
+                group: "apps",
+                start_url: "https://forge.example/",
+                entity_id: ENTITY,
+                acs_url: ACS,
+                request_key: Some(&pem),
+                rsa: false,
+                attributes: &["name={user.display_name}".to_owned()],
+            },
+        )
+        .await
+        .unwrap();
+        inventory::add_account(&f.pool, "forge", "dev")
+            .await
+            .unwrap();
+        let path = "/api/v1/federation/saml/metadata";
+        let reply = f.send(bare("GET", path, None)).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let metadata = String::from_utf8(reply.body).unwrap();
+        assert!(metadata.contains(&format!("entityID=\"{IDP}\"")));
+        let certificate = metadata
+            .split_once("<ds:X509Certificate>")
+            .and_then(|(_, rest)| rest.split_once('<'))
+            .unwrap()
+            .0;
+        let certificate = STANDARD.decode(certificate).unwrap();
+        let ostena = PublicKey::from_certificate(&certificate).unwrap();
+        Self { key, ostena }
+    }
+
+    /// The query of a signed request `id`.
+    fn request(&self, id: &str, force: bool) -> String {
+        let xml = saml::authn_request(id, now(), ENTITY, ACS, SSO, force);
+        let url = saml::signed_redirect_url(SSO, "SAMLRequest", &xml, Some("to=/a&b"), &self.key)
+            .unwrap();
+        url.strip_prefix("https://core.test").unwrap().to_owned()
+    }
+
+    /// Where Ostena sends the browser that brings `query`.
+    async fn ask(f: &Fixture, query: &str) -> String {
+        let reply = f.send(bare("GET", query, None)).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER);
+        reply.headers["location"].to_str().unwrap().to_owned()
+    }
+
+    /// What the browser posts, from the page of Ostena.
+    fn read(&self, reply: &Reply) -> Result<saml::Assertion, saml::SamlError> {
+        assert_eq!(reply.status, StatusCode::OK);
+        let policy = reply.headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("form-action https://forge.example https://forge.example;"));
+        assert!(!policy.contains("unsafe"));
+        let page = std::str::from_utf8(&reply.body).unwrap();
+        assert!(page.contains(&format!(r#"action="{ACS}""#)));
+        assert_eq!(hidden(page, "RelayState").as_deref(), Some("to=/a&b"));
+        let response = hidden(page, "SAMLResponse").unwrap();
+        let keys = [self.ostena.clone()];
+        let rules = saml::Rules {
+            idp_entity_id: IDP,
+            sp_entity_id: ENTITY,
+            acs_url: ACS,
+            slo_url: "",
+            keys: &keys,
+            algorithms: &[Algorithm::Es256],
+            skew_secs: 5,
+            username_attribute: None,
+            display_attribute: Some("name"),
+            groups_attribute: None,
+        };
+        saml::validate_response(&saml::decode_field(&response).unwrap(), &rules, now())
+    }
+}
+
+#[test]
+fn a_saml_application_gets_the_account_of_the_person() {
+    block_on(async {
+        let Some(f) = fixture("federation_saml").await else {
+            return;
+        };
+        let forge = Forge::declare(&f).await;
+        f.right_on("forge", "dev", everything()).await;
+        let cookie = f.login().await;
+
+        let location = Forge::ask(&f, &forge.request("_r1", false)).await;
+        let id = location
+            .strip_prefix("https://core.test/#federation=")
+            .unwrap();
+        let reply = f.answer(&cookie, id, "dev").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let body: Value = serde_json::from_slice(&reply.body).unwrap();
+        let path = format!("/api/v1/federation/requests/{id}/response");
+        assert_eq!(body["redirect_url"], format!("{ORIGIN}{path}"));
+        assert_eq!(f.events("federation.asserted").await, 1);
+        // Only the person who chose, and once.
+        let reply = f.send(bare("GET", &path, None)).await;
+        assert_eq!(reply.status, StatusCode::UNAUTHORIZED);
+        let other = f.login().await;
+        let reply = f.send(bare("GET", &path, Some(&other))).await;
+        assert_eq!(reply.headers["location"], "/#federation_error=FED-E003");
+        let reply = f.send(bare("GET", &path, Some(&cookie))).await;
+        let assertion = forge.read(&reply).unwrap();
+        assert_eq!(assertion.name_id, "dev");
+        assert_eq!(assertion.display_name.as_deref(), Some("Alice Martin"));
+        assert_eq!(assertion.in_response_to.as_deref(), Some("_r1"));
+        let reply = f.send(bare("GET", &path, Some(&cookie))).await;
+        assert_eq!(reply.headers["location"], "/#federation_error=FED-E003");
+        assert_eq!(f.ends().await, ["open"]);
+
+        // The person goes back.
+        let location = Forge::ask(&f, &forge.request("_r2", false)).await;
+        let id = location.rsplit('=').next().unwrap();
+        let path = format!("/api/v1/federation/requests/{id}");
+        let reply = f.send(request("DELETE", &path, Some(&cookie), "")).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let path = format!("{path}/response");
+        let reply = f.send(bare("GET", &path, Some(&cookie))).await;
+        assert!(matches!(
+            forge.read(&reply),
+            Err(saml::SamlError::Status(_))
+        ));
+
+        // A session cut before the browser came for its answer.
+        let location = Forge::ask(&f, &forge.request("_r3", false)).await;
+        let id = location.rsplit('=').next().unwrap();
+        let reply = f.answer(&cookie, id, "dev").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        clients::remove(&f.pool, "forge").await.unwrap();
+        let path = format!("/api/v1/federation/requests/{id}/response");
+        let reply = f.send(bare("GET", &path, Some(&cookie))).await;
+        assert_eq!(reply.headers["location"], "/#federation_error=FED-E003");
+        f.end().await;
+    });
+}
+
+#[test]
+fn a_saml_request_that_does_not_fit_stays_at_ostena() {
+    block_on(async {
+        let Some(f) = fixture("federation_saml_refused").await else {
+            return;
+        };
+        let forge = Forge::declare(&f).await;
+        let error = |code: &str| format!("/#federation_error={code}");
+        // Unsigned, or signed by another.
+        let xml = saml::authn_request("_r1", now(), ENTITY, ACS, SSO, false);
+        let unsigned = saml::redirect_url(SSO, "SAMLRequest", &xml, None);
+        let unsigned = unsigned.strip_prefix("https://core.test").unwrap();
+        assert_eq!(Forge::ask(&f, unsigned).await, error("FED-E004"));
+        let thief = Forge {
+            key: signing_key(),
+            ostena: forge.ostena.clone(),
+        };
+        let query = thief.request("_r1", false);
+        assert_eq!(Forge::ask(&f, &query).await, error("FED-E004"));
+        // Unknown, then not a request at all.
+        let xml = xml.replace(ENTITY, "urn:unknown");
+        let unknown = saml::redirect_url(SSO, "SAMLRequest", &xml, None);
+        let unknown = unknown.strip_prefix("https://core.test").unwrap();
+        assert_eq!(Forge::ask(&f, unknown).await, error("FED-E001"));
+        let nothing = "/api/v1/federation/saml/sso?SAMLRequest=AAAA";
+        assert_eq!(Forge::ask(&f, nothing).await, error("FED-E002"));
+        assert_eq!(f.events("federation.refused").await, 2);
+
+        // By HTTP-POST from the application, once its requests are unsigned.
+        clients::renew_request_key(&f.pool, "forge", None)
+            .await
+            .unwrap();
+        let post = |xml: &str| {
+            let body = ostena_authn::form::body(&[
+                ("SAMLRequest", &STANDARD.encode(xml)),
+                ("RelayState", "to=/a&b"),
+            ]);
+            Request::builder()
+                .method("POST")
+                .uri("/api/v1/federation/saml/sso")
+                .header("host", "core.test")
+                .header("origin", "https://forge.example")
+                .header("sec-fetch-site", "cross-site")
+                .header("content-type", "application/x-www-form-urlencoded")
+                .body(Full::new(Bytes::from(body)))
+                .unwrap()
+        };
+        let cookie = f.login().await;
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 60")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let xml = saml::authn_request("_r4", now(), ENTITY, ACS, SSO, true);
+        let reply = f.send(post(&xml)).await;
+        assert_eq!(reply.status, StatusCode::SEE_OTHER);
+        let location = reply.headers["location"].to_str().unwrap();
+        assert!(location.starts_with("https://core.test/#federation="));
+        // ForceAuthn: this very request wants the person to sign in again.
+        f.right_on("forge", "dev", everything()).await;
+        let id = location.rsplit('=').next().unwrap();
+        let reply = f.answer(&cookie, id, "dev").await;
+        assert_eq!(reply.code(), "WEB-E007");
+        // A silent request: the refusal of the protocol, at once.
+        let passive = xml.replace("ForceAuthn", "IsPassive");
+        let reply = f.send(post(&passive)).await;
+        assert!(matches!(
+            forge.read(&reply),
+            Err(saml::SamlError::Status(_))
+        ));
         f.end().await;
     });
 }

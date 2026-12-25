@@ -48,8 +48,8 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN,
-    SET_COOKIE, WWW_AUTHENTICATE,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
+    HeaderValue, ORIGIN, SET_COOKIE, WWW_AUTHENTICATE,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -608,10 +608,15 @@ fn empty(status: StatusCode) -> Response<Full<Bytes>> {
 }
 
 /// Adds the security headers, and `Cache-Control: no-store` unless the
-/// handler set another policy.
+/// handler set another policy. The page that takes an answer to a SAML
+/// application has a content policy and a referrer of its own.
 fn secure(response: &mut Response<Full<Bytes>>) {
     let headers = response.headers_mut();
+    let own = headers.contains_key(CONTENT_SECURITY_POLICY);
     for (name, value) in SECURITY_HEADERS {
+        if own && headers.contains_key(*name) {
+            continue;
+        }
         headers.insert(
             HeaderName::from_static(name),
             HeaderValue::from_static(value),
@@ -1497,6 +1502,10 @@ async fn run<B: WebBackend>(
         | Handler::WatchedWindow
         | Handler::UnwatchSession => supervision(route.handler, &c, body).await,
         Handler::FederationAuthorize => federation::authorize(&c).await,
+        Handler::FederationSamlRedirect => federation::saml_sso(&c, None).await,
+        Handler::FederationSamlPost => federation::saml_sso(&c, Some(body)).await,
+        Handler::FederationSamlMetadata { rsa } => federation::saml_metadata(&c, rsa),
+        Handler::FederationSamlResponse => federation::saml_response(&c).await,
         Handler::FederationServer(route) => federation::server(route, &c, body).await,
         Handler::FederationRequest | Handler::FederationAnswer | Handler::FederationDecline => {
             federation::requests(route.handler, &c, body).await

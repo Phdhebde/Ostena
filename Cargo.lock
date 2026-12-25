@@ -2121,6 +2121,7 @@ name = "ostena-authn"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "miniz_oxide",
  "ostena-authn",
  "ostena-crypto",
  "proptest",
