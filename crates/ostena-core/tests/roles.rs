@@ -159,6 +159,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("resource.rdp_load_balance_info", &["UPDATE"]),
     ("resource.rdp_remote_app", &["UPDATE"]),
     ("resource.rdp_remote_app_arguments", &["UPDATE"]),
+    ("resource.rdp_target_ends_sessions", &["UPDATE"]),
     ("resource.time_zone", &["UPDATE"]),
     ("resource.display_name", &["UPDATE"]),
     ("recording_peer", &["INSERT", "SELECT", "UPDATE"]),

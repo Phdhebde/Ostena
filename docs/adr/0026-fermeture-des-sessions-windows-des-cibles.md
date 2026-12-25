@@ -1,7 +1,7 @@
 # ADR-0026 : Fermeture des sessions Windows des cibles RDP
 
 - **Statut** : Proposé
-- **Date** : 2026-11-27 ; révision du 2026-11-27 : points à trancher décidés (agent Debian, canal de gestion par nom DNS et Kerberos, signature SMB), section 7
+- **Date** : 2026-11-27 ; révision du 2026-11-27 : points à trancher décidés (agent Debian, canal de gestion par nom DNS et Kerberos, signature SMB), section 7 ; révision du 2026-12-25 : fermeture laissée à la cible là où l'agent ne le peut pas (décision du responsable du projet), section 8
 - **Complète** : ADR-0019 (driver RDP)
 
 ## Contexte
@@ -69,6 +69,7 @@ La fermeture par l'agent ne couvre pas un agent arrêté brutalement ni une coup
 | *Limites de temps de session* : définir une limite de temps pour les sessions déconnectées | 1 minute | `MaxDisconnectionTime` = 60000 |
 | *Limites de temps de session* : mettre fin à la session quand les limites de temps sont atteintes | activé | `fResetBroken` = 1 |
 | *Connexions* : restreindre chaque utilisateur à une seule session | activé | `fSingleSessionPerUser` = 1 |
+| *Connexions* : configurer l'intervalle de conservation des connexions actives | 1 minute | `KeepAliveEnable` = 1, `KeepAliveInterval` = 1 (indispensable avec la section 8) |
 | *Connexions* : autoriser la gestion à distance des sessions (RPC) | activé | `AllowRemoteRPC` = 1 (`HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server`) |
 
 | *Paramètres de sécurité > Options de sécurité* : serveur réseau Microsoft, signer numériquement les communications (toujours) | activé | `RequireSecuritySignature` = 1 (`HKLM\SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters`) |
@@ -79,6 +80,7 @@ La plus petite durée proposée par la stratégie est 1 minute : c'est une fenê
 
 | Code | Cas | Événement |
 |---|---|---|
+| `ACC-E014` (core) | la cible ferme elle-même ses sessions, et peut encore tenir celle d'une autre personne (section 8) | `access.web_refused` ou `access.session_refused` |
 | `RDP-E018` | une session du même compte est tenue par une autre connexion : refus | `rdp.session_in_use` |
 | `RDP-E019` | sessions du compte impossibles à lister ou à fermer, aucun mécanisme sur l'agent, ou `keep` en production | `rdp.session_cleanup_failed` |
 | `AGT-E013` | échec de l'API WTS (`ostena-platform`), repris dans le message de `RDP-E019` | — |
@@ -107,9 +109,39 @@ Décision du 2026-11-27. Le canal de gestion (RPC sur les canaux nommés de la c
 
 **Pourquoi le nom et l'adresse** : Windows résout le nom une seconde fois pour ouvrir le canal ; l'agent ne peut pas lui imposer l'adresse. La vérification par le contrôle de périmètre garantit que le nom désigne, au moment de la session, la cible épinglée et une adresse admise ; l'authentification mutuelle Kerberos lie ensuite le canal au compte de machine qui détient la clé de `cifs/<nom>` : un DNS falsifié entre les deux résolutions mène à un serveur qui ne peut pas répondre au ticket.
 
-**Conséquence** : en production, une cible RDP doit être membre d'un domaine joignable par l'agent (KDC), inscrite par son nom DNS, et exiger la signature SMB. Une cible hors domaine (compte local seul) ne peut plus être ouverte en production.
+**Conséquence** : en production, une cible RDP doit être membre d'un domaine joignable par l'agent (KDC), inscrite par son nom DNS, et exiger la signature SMB. Une cible hors domaine (compte local seul) ne peut plus être ouverte en production, sauf par la section 8.
 
 **CI** : le runner Windows n'appartient à aucun domaine. La cible y est connue par un nom du laboratoire, `target.ostena.test`, que le script de la CI associe à `127.0.0.1` dans le fichier hosts : l'épinglage, la vérification du nom par la portée et l'ouverture de la vue par ce nom passent par le code de production, sans dérogation. `localhost` ne convient pas : le contrôle de périmètre le refuse toujours (nom réservé). Le nom de la machine ne convient pas non plus : il résout vers les adresses des interfaces, pas vers l'adresse épinglée de la boucle locale. Kerberos y étant impossible, la CI prouve le refus en production (`RDP-E022`, avec `AGT-E014`) et ouvre les sessions en développement, NTLM admis ; le script déclare le nom du laboratoire comme nom de la machine pour NTLM (`BackConnectionHostNames`) et exige la signature SMB, que l'agent lit sur la vraie cible. Le chemin Kerberos complet (ticket obtenu, canal authentifié) relève du laboratoire (ADR-0025), sur une cible membre d'un domaine.
+
+### 8. Là où l'agent ne le peut pas, la cible ferme elle-même (2026-12-25)
+
+**Le cas.** Trois sortes de cibles n'offrent ni Kerberos ni port 445 à l'agent : celles qu'on ouvre par un compte local géré par LAPS, celles qui sont derrière la RD Gateway du client, et les postes joints à Entra ID seulement ([ADR-0049](0049-acces-aux-parcs-windows-existants.md)). La section 7 les refuse en production.
+
+**La décision.** L'administrateur peut déclarer, **ressource par ressource**, que la cible ferme elle-même ses sessions par la stratégie de la section 5 :
+
+```console
+$ ostena core resource session-end pc-compta windows     # retour : … ostena
+```
+
+L'agent n'ouvre alors plus de canal de gestion pour cette ressource, avant ni après la session (`rdp.session_end_by_target` à chaque session). Le reste ne change pas : certificat épinglé, NLA, Restricted Admin.
+
+**Ce que fait le core à la place.** Entre la coupure et la fermeture par Windows, la session existe encore, et la connexion suivante sur ce compte la reprendrait. Le core refuse donc l'accès à toute **autre** personne (`ACC-E014`) :
+
+| Session précédente, d'une autre personne | Attente |
+|---|---|
+| ouverte | jusqu'à sa fin |
+| finie normalement | 2 minutes après que le core l'apprend |
+| finie par une erreur | 5 minutes : la cible doit d'abord constater la coupure |
+| sans bilan de l'agent (agent disparu) | jusqu'à la durée maximale de la session, puis 5 minutes |
+
+- La même personne ne retrouve que ses propres fenêtres : elle n'attend pas.
+- Le compte est comparé sans son domaine, et la machine par son adresse **et** son nom DNS : deux ressources d'une même machine s'attendent l'une l'autre. Une machine inscrite sous une adresse ici et sous un autre nom là, sans nom DNS commun, n'est pas reconnue.
+- La vérification se fait à la demande puis de nouveau à l'ouverture, sous un verrou par compte : deux personnes ne passent pas ensemble.
+- Une ferme garde la fermeture par l'agent : ses machines sont membres d'un domaine.
+
+**Ce que cela ne garantit pas.** Ostena ne peut pas vérifier que la stratégie est en place. Sans elle, la session reste ouverte et la personne suivante pourrait la reprendre après l'attente. C'est le risque accepté, borné aux ressources déclarées et écrit dans l'audit (`resource.session_end_set`, accordant). De même, une session ouverte hors d'Ostena sur ce compte serait reprise : réservez le compte au bastion.
+
+**Écarté** : admettre NTLM sur le port 445 pour les comptes LAPS. Il ne servirait que l'un des trois cas, et rouvrirait le relais que la section 7 ferme.
 
 ## Conséquences
 

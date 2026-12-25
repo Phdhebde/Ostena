@@ -75,6 +75,7 @@ async fn play(target: &Target, program: &str, native: bool) -> Result<Ended, Rdp
                 program: program.into(),
                 arguments: Some("/s srv-01".into()),
             }),
+            target_ends_sessions: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: "admin@srv01".into(),

@@ -2034,6 +2034,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 farm: None,
                 laps: false,
                 remote_app: None,
+                target_ends_sessions: false,
             }
         );
         let record = last_record(&f.pool, "access.session_opened").await;
@@ -2649,6 +2650,8 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         }
         let owner = f.db.owner_pool().await;
         assert!(schema::revert(&owner, 52).await.is_err(), "never a desktop");
+        // Those after it went back.
+        schema::migrate(&owner).await.unwrap();
         owner.close().await;
         assert!(set_remote_app(&f.pool, "farm", None).await.unwrap());
         let record = last_record(&f.pool, "resource.remote_app_set").await;
@@ -2731,6 +2734,236 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
             set_farm_member(&f.pool, "farm", "b.corp.example", Some(&one), false),
         );
         assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1);
+        f.db.drop_database().await;
+    });
+}
+
+/// ADR-0026, section 8: where the target ends its Windows sessions itself,
+/// nobody else gets the account until it has had the time to.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one inventory, two people")]
+fn an_account_waits_for_the_target_to_end_the_session_of_someone_else() {
+    use ostena_audit::Value;
+    use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
+    use ostena_common::api::web::AccessChannel;
+    use ostena_core::inventory::{
+        Admin, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
+        set_farm_member, set_target_ends_sessions,
+    };
+
+    block_on(async {
+        let name = "an_account_waits_for_the_target_to_end_the_session_of_someone_else";
+        let Some(f) = fixture(name).await else {
+            return;
+        };
+        let bob = inventory::add_user(&f.pool, "bob", "Bob Durand")
+            .await
+            .unwrap();
+        let bob_login = open_login(&f.pool, bob, [0xb0; 32], 7200).await;
+        // Two resources of one machine, the second one by its name.
+        for (resource, host) in [
+            ("desk", "10.20.0.40"),
+            ("desk-app", "pc1.corp.example"),
+            ("elsewhere", "10.20.0.41"),
+        ] {
+            let rdp = RdpSettings::of(&ResourceRdp {
+                port: 3389,
+                target_name: Some(if resource == "elsewhere" {
+                    "pc2.corp.example".into()
+                } else {
+                    "PC1.corp.example".into()
+                }),
+                certificate_sha256: Some("ab".repeat(32)),
+                mode: RdpMode::RestrictedAdmin,
+            })
+            .unwrap();
+            inventory::add_resource_by(
+                &f.pool,
+                Admin::Database,
+                &NewTarget {
+                    name: resource,
+                    host,
+                    port: 22,
+                    group: "lab",
+                    ssh_host_key: None,
+                    rdp: Some(&rdp),
+                    web: None,
+                    vnc: None,
+                },
+            )
+            .await
+            .unwrap();
+            inventory::add_account(&f.pool, resource, "Admin")
+                .await
+                .unwrap();
+            for user in ["alice", "bob"] {
+                inventory::create_rule(
+                    &f.pool,
+                    &NewRule {
+                        subject: RuleSubject::User(user),
+                        target: RuleTarget::Account {
+                            resource,
+                            account: "Admin",
+                        },
+                        protocols: vec![ostena_policy::Protocol::Rdp],
+                        effect: RuleEffect::Allow {
+                            functions: Functions::NONE,
+                            max_session_secs: 1800,
+                            max_file_mib: None,
+                            emergency_secs: None,
+                        },
+                        valid_until: Some(now() + 86_400),
+                        schedule: None,
+                    },
+                )
+                .await
+                .unwrap();
+            }
+        }
+        let grant = |user: Uuid, login: Uuid, resource: &'static str, at: u64| {
+            let f = &f;
+            async move {
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &access::WebRequest {
+                        subject: user,
+                        login_session: login,
+                        account: "Admin".into(),
+                        resource: resource.into(),
+                        protocol: AccessProtocol::Rdp,
+                        desktop: None,
+                        channel: AccessChannel::RdpDirect,
+                        client_address: "192.0.2.7:443".into(),
+                    },
+                    |_| Some(AGENT),
+                    at,
+                )
+                .await
+            }
+        };
+        let end = |session: Uuid, reason: &'static str| {
+            let f = &f;
+            async move {
+                let closing = access::Closing {
+                    reason,
+                    ..ended(1, 2, None)
+                };
+                access::close_session(&f.pool, AGENT, session, closing)
+                    .await
+                    .unwrap()
+                    .unwrap();
+            }
+        };
+        let (alice, alice_login) = (f.user, f.login);
+
+        // By default, the agent logs the sessions off: nobody waits.
+        let first = f
+            .open(
+                &grant(alice, alice_login, "desk", now())
+                    .await
+                    .unwrap()
+                    .grant,
+            )
+            .await
+            .unwrap();
+        let CoreMessage::SessionParams { rdp: Some(rdp), .. } = &first.params else {
+            panic!("pas des paramètres RDP");
+        };
+        assert!(rdp.get("target_ends_sessions").is_none(), "{rdp}");
+        grant(bob, bob_login, "desk", now()).await.unwrap();
+        end(first.session, "fermée par la cible").await;
+        grant(bob, bob_login, "desk", now()).await.unwrap();
+
+        for (resource, code) in [("srv-lab01", "CORE-E012"), ("nowhere", "CORE-E009")] {
+            let refused = set_target_ends_sessions(&f.pool, resource, true).await;
+            assert_eq!(refused.unwrap_err().code(), code, "{resource}");
+        }
+        for resource in ["desk", "desk-app", "elsewhere"] {
+            assert!(
+                set_target_ends_sessions(&f.pool, resource, true)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !set_target_ends_sessions(&f.pool, resource, true)
+                    .await
+                    .unwrap()
+            );
+        }
+        let record = last_record(&f.pool, "resource.session_end_set").await;
+        assert_eq!(
+            record.field("target_ends_sessions"),
+            Some(&Value::Bool(true))
+        );
+
+        // Both hold a grant; the one who opens first keeps the other out, on
+        // every resource of the machine and nowhere else.
+        let bobs = grant(bob, bob_login, "desk", now()).await.unwrap();
+        let session = f
+            .open(
+                &grant(alice, alice_login, "desk", now())
+                    .await
+                    .unwrap()
+                    .grant,
+            )
+            .await
+            .unwrap();
+        let CoreMessage::SessionParams { rdp: Some(rdp), .. } = &session.params else {
+            panic!("pas des paramètres RDP");
+        };
+        assert_eq!(rdp["target_ends_sessions"], true);
+        assert_eq!(f.open(&bobs.grant).await.unwrap_err().code, "ACC-E014");
+        for resource in ["desk", "desk-app"] {
+            let refused = grant(bob, bob_login, resource, now()).await.unwrap_err();
+            assert_eq!(refused.code, "ACC-E014", "{resource}");
+        }
+        grant(bob, bob_login, "elsewhere", now()).await.unwrap();
+        // Alice finds her own windows again.
+        grant(alice, alice_login, "desk-app", now()).await.unwrap();
+
+        // Two minutes after a clean end, five after a failure.
+        let mut session = session.session;
+        for (reason, held) in [
+            ("fermée par le client", 120),
+            ("RDP-E004 : connexion perdue", 300),
+        ] {
+            let at = now();
+            end(session, reason).await;
+            let refused = grant(bob, bob_login, "desk", at + held - 1).await;
+            assert_eq!(refused.unwrap_err().code, "ACC-E014", "{reason}");
+            // The clock may have moved by a second or two since `at`.
+            grant(bob, bob_login, "desk", at + held + 5).await.unwrap();
+            let next = grant(alice, alice_login, "desk", now()).await.unwrap();
+            session = f.open(&next.grant).await.unwrap().session;
+        }
+        // Without report, the maximum length of the session, then as after a
+        // failure.
+        let refused = grant(bob, bob_login, "desk", now() + 1800 + 290).await;
+        assert_eq!(refused.unwrap_err().code, "ACC-E014");
+        grant(bob, bob_login, "desk", now() + 1800 + 305)
+            .await
+            .unwrap();
+
+        // In a farm, the agent logs the sessions off.
+        set_farm_member(
+            &f.pool,
+            "desk",
+            "rdsh1.corp.example",
+            Some(&"cd".repeat(32)),
+            false,
+        )
+        .await
+        .unwrap();
+        grant(bob, bob_login, "desk", now()).await.unwrap();
+        assert!(
+            set_target_ends_sessions(&f.pool, "desk", false)
+                .await
+                .unwrap()
+        );
+        let refused = set_target_ends_sessions(&f.pool, "desk", true).await;
+        assert_eq!(refused.unwrap_err().code(), "CORE-E012");
         f.db.drop_database().await;
     });
 }

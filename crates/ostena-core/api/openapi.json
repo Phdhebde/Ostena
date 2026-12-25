@@ -3468,7 +3468,7 @@
         }
       },
       "AccessRefused": {
-        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), ACC-E012 (superviseur exigé : portail seulement), ACC-E013 (superviseur exigé depuis l'émission), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
+        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), ACC-E012 (superviseur exigé : portail seulement), ACC-E013 (superviseur exigé depuis l'émission), ACC-E014 (session d'une autre personne encore tenue par la machine), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
         "content": {
           "application/json": {
             "schema": {

@@ -305,6 +305,10 @@ event_kinds! {
     /// or cleared (without `remote_app`; ADR-0048): granting, its users
     /// reach another part of the target.
     ResourceRemoteAppSet => "resource.remote_app_set",
+    /// Whether the target of an RDP resource ends its Windows sessions
+    /// itself, instead of the agent, was set (ADR-0026, section 8):
+    /// granting, it opens targets the agent refuses.
+    ResourceSessionEndSet => "resource.session_end_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -985,6 +989,8 @@ pub mod field {
     /// The program an RDP resource opens instead of the desktop (ADR-0048);
     /// its arguments are not recorded.
     pub const REMOTE_APP: &str = "remote_app";
+    /// The target ends its Windows sessions itself (ADR-0026, section 8).
+    pub const TARGET_ENDS_SESSIONS: &str = "target_ends_sessions";
     /// The host of the farm an RDP session was redirected to and lived on,
     /// as the agent reports it (ADR-0042); absent without redirection.
     pub const REDIRECTED_TO: &str = "redirected_to";
@@ -1354,6 +1360,7 @@ pub mod field {
         FARM_MEMBER,
         LOAD_BALANCE_INFO,
         REMOTE_APP,
+        TARGET_ENDS_SESSIONS,
         REDIRECTED_TO,
         REDIRECTED_TO_DECLARED,
         DOOR,
@@ -1620,7 +1627,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 226);
+        assert_eq!(names.len(), 227);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

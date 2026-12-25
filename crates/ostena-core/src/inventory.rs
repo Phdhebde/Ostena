@@ -33,6 +33,7 @@ mod remote_app;
 mod requirements;
 mod rules;
 mod schedules;
+mod session_end;
 mod supervision;
 
 pub use farms::{
@@ -56,6 +57,7 @@ pub use schedules::{
     NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
     set_resource_time_zone,
 };
+pub use session_end::set_target_ends_sessions;
 pub(crate) use supervision::supervision_required;
 pub use supervision::{SupervisionRow, list_supervision, remove_supervision, require_supervision};
 
@@ -682,6 +684,8 @@ pub struct ResourceRow {
     pub rdp: Option<ResourceRdp>,
     /// The program it opens instead of the desktop (ADR-0048).
     pub remote_app: Option<String>,
+    /// The target ends its Windows sessions itself (ADR-0026, section 8).
+    pub target_ends_sessions: bool,
     /// Its settings of web application (ADR-0030).
     pub web: Option<ResourceWeb>,
     /// Its VNC settings, when it is served by VNC (ADR-0029).
@@ -1428,7 +1432,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
-                  r.rdp_remote_app, r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
+                  r.rdp_remote_app, r.rdp_target_ends_sessions, r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
                   r.web_auth, r.web_auth_params,
                   r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
                   r.vnc_legacy, r.vnc_credentials, r.display_name,
@@ -1467,6 +1471,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     _ => None,
                 },
                 remote_app: r.rdp_remote_app,
+                target_ends_sessions: r.rdp_target_ends_sessions,
                 web: WebSettings::stored(
                     r.web_origins,
                     r.web_spki_sha256,

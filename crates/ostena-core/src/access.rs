@@ -44,7 +44,8 @@ use crate::grant_keys::GrantAuthority;
 use crate::inventory::{Custody, with_file_limit};
 use crate::policy::{self, Policies};
 use crate::rdp_file::RdpFiles;
-use crate::store::{i64_of, truncate, uuid};
+use crate::store::{i64_of, truncate, unix_now, uuid};
+use crate::target_hold;
 use ostena_policy::{
     AccountId, Code, Decision, Protocol as PolicyProtocol, Request, UserId, file_reach,
 };
@@ -129,6 +130,7 @@ pub fn label(code: &str) -> &'static str {
         WEB_ISOLATED => "application web en mode isolé : l'agent ne peut pas l'ouvrir",
         SUPERVISED_ONLY => "accès sous la surveillance d'un superviseur : par le portail seulement",
         SUPERVISION_NEEDED => "surveillance par un superviseur exigée depuis le grant",
+        TARGET_HELD => "compte encore tenu par la session d'une autre personne",
         NO_APPS_DOMAIN => "domaine des applications web non configuré (core.web.apps_domain)",
         _ => "accès refusé",
     }
@@ -163,6 +165,9 @@ pub const FUNCTIONS_REDUCED: &str = "ACC-E010";
 pub const SUPERVISED_ONLY: &str = "ACC-E012";
 /// `ACC-E013`: a supervisor is required since the grant was issued.
 pub const SUPERVISION_NEEDED: &str = "ACC-E013";
+/// `ACC-E014`: the target may still hold the Windows session that someone
+/// else had with this account ([`crate::target_hold`]).
+pub const TARGET_HELD: &str = "ACC-E014";
 /// `GTW-E003`: no agent of the group connected to the core (ADR-0020).
 pub const NO_AGENT: &str = "GTW-E003";
 /// `GTW-E001`: grant presented on the gateway absent, unknown, expired,
@@ -363,6 +368,8 @@ pub enum Target {
         farm: Option<RdpFarmParams>,
         /// The application it opens instead of the desktop (ADR-0048).
         remote_app: Option<RdpRemoteAppParams>,
+        /// The target ends its Windows sessions itself (ADR-0026, section 8).
+        target_ends_sessions: bool,
     },
 }
 
@@ -438,7 +445,7 @@ async fn allowed(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
                   rdp_mode, rdp_load_balance_info, rdp_remote_app,
-                  rdp_remote_app_arguments, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                  rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                   web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
                   vnc_legacy, vnc_credentials
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
@@ -472,6 +479,7 @@ async fn allowed(
     } else {
         None
     };
+    let is_farm = farm.is_some();
     let (port, target) = target_of(
         protocol,
         resource,
@@ -479,7 +487,7 @@ async fn allowed(
         r.ssh_host_p256_public,
         TargetRdp {
             port: r.rdp_port,
-            target_name: r.rdp_target_name,
+            target_name: r.rdp_target_name.clone(),
             certificate_sha256: r.rdp_certificate_sha256,
             mode: r.rdp_mode,
             farm,
@@ -487,6 +495,8 @@ async fn allowed(
                 program,
                 arguments: r.rdp_remote_app_arguments,
             }),
+            // A farm belongs to a domain: the agent logs its sessions off.
+            target_ends_sessions: r.rdp_target_ends_sessions && !is_farm,
         },
         crate::inventory::WebSettings::stored(
             r.web_origins,
@@ -578,6 +588,30 @@ async fn allowed(
         }
         (custody, _) => custody,
     };
+    if let Target::Rdp {
+        target_name,
+        target_ends_sessions: true,
+        ..
+    } = &target
+        && let Some(left) = target_hold::held_secs(
+            tx,
+            (&r.host, target_name.as_deref()),
+            account,
+            &user.to_string(),
+            now,
+        )
+        .await?
+    {
+        return Err(Refusal::new(
+            TARGET_HELD,
+            format!(
+                "« {}@{resource} » peut encore tenir la session d'une autre personne : libre dans \
+                 {left} s au plus",
+                truncate(account)
+            ),
+        )
+        .version(Some(right.pdp_version)));
+    }
     // Changed with the version of nothing: read in the same transaction.
     let supervised = right.emergency.is_none()
         && crate::inventory::supervision_required(tx, account_uuid).await?;
@@ -633,6 +667,7 @@ struct TargetRdp {
     mode: Option<String>,
     farm: Option<RdpFarmParams>,
     remote_app: Option<RdpRemoteAppParams>,
+    target_ends_sessions: bool,
 }
 
 /// The port and what the agent needs of `resource` for `protocol`: the
@@ -679,6 +714,7 @@ fn target_of(
                     mode,
                     farm: rdp.farm,
                     remote_app: rdp.remote_app,
+                    target_ends_sessions: rdp.target_ends_sessions,
                 },
             ))
         }
@@ -2363,6 +2399,7 @@ fn session_params(
             mode,
             farm,
             remote_app,
+            target_ends_sessions,
         } => CoreMessage::SessionParams {
             request_id,
             session_id: session.to_string(),
@@ -2383,6 +2420,7 @@ fn session_params(
                     farm,
                     laps: allowed.custody == Custody::Laps,
                     remote_app,
+                    target_ends_sessions,
                 }
                 .to_value(),
             ),
@@ -2487,7 +2525,11 @@ pub async fn close_session(
     let mut tx = pool.begin().await?;
     let found = sqlx::query!(
         "UPDATE access_session SET closed_at = GREATEST(opened_at, $3), close_reason = $4,
-                bytes_to_target = $5, bytes_from_target = $6
+                bytes_to_target = $5, bytes_from_target = $6,
+                target_free_at = (SELECT $7::bigint FROM access_grant g
+                                  JOIN resource r ON r.id = g.resource_id
+                                  WHERE g.jti = access_session.jti AND g.protocol = 'rdp'
+                                    AND r.rdp_target_ends_sessions)
          WHERE id = $1::text::uuid AND agent_id = $2::text::uuid AND closed_at IS NULL",
         session.to_string(),
         agent.to_string(),
@@ -2495,6 +2537,9 @@ pub async fn close_session(
         reason,
         i64_of(bytes_to_target),
         i64_of(bytes_from_target),
+        // From the clock of the core, when it learns it: a late report holds
+        // the account longer, never less.
+        target_hold::free_at(&reason, unix_now()),
     )
     .execute(&mut *tx)
     .await?

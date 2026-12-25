@@ -125,6 +125,10 @@ pub struct RdpSessionParams {
     /// The application to open instead of the desktop (ADR-0048).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub remote_app: Option<RemoteApp>,
+    /// The target ends its Windows sessions itself, by its own policy, where
+    /// the agent cannot (ADR-0026, section 8).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_ends_sessions: bool,
 }
 
 impl RdpSessionParams {
@@ -164,6 +168,10 @@ impl RdpSessionParams {
                 || self.account.contains(['\\', '@']))
         {
             return bad("laps");
+        }
+        // The machines of a farm belong to a domain.
+        if self.target_ends_sessions && self.farm.is_some() {
+            return bad("target_ends_sessions");
         }
         if let Some(app) = &self.remote_app {
             app.validate()?;
@@ -785,9 +793,17 @@ impl Opening {
         params.graphics = self.channels.graphics;
         params.clipboard = self.channels.clipboard;
         params.drives = self.channels.drives;
-        let cleanup = self
-            .driver
-            .cleanup(address, name, &self.session.account, &self.label)?;
+        let cleanup = if self.session.target_ends_sessions {
+            tracing::info!(
+                event = "rdp.session_end_by_target",
+                target = self.label,
+                "la cible ferme elle-même les sessions Windows, par sa stratégie"
+            );
+            None
+        } else {
+            self.driver
+                .cleanup(address, name, &self.session.account, &self.label)?
+        };
         Ok(Planned { params, cleanup })
     }
 
@@ -1155,6 +1171,7 @@ mod tests {
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         }
     }
 
@@ -1170,6 +1187,7 @@ mod tests {
         let laps = |account, name, mode| RdpSessionParams {
             laps: true,
             remote_app: None,
+            target_ends_sessions: false,
             ..params(account, name, mode)
         };
         let (name, mode) = (Some("srv.corp.example"), RdpMode::RestrictedAdmin);

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, rdp_load_balance_info, rdp_remote_app,\n                  rdp_remote_app_arguments, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, rdp_load_balance_info, rdp_remote_app,\n                  rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -127,6 +127,17 @@
       },
       {
         "ordinal": 12,
+        "name": "rdp_target_ends_sessions",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_target_ends_sessions"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "web_origins",
         "type_info": "TextArray",
         "origin": {
@@ -137,7 +148,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "web_spki_sha256",
         "type_info": "ByteaArray",
         "origin": {
@@ -148,7 +159,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "web_mode",
         "type_info": "Text",
         "origin": {
@@ -159,7 +170,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "web_tls12",
         "type_info": "Bool",
         "origin": {
@@ -170,7 +181,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "web_paths",
         "type_info": "TextArray",
         "origin": {
@@ -181,7 +192,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "web_auth",
         "type_info": "Text",
         "origin": {
@@ -192,7 +203,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "web_auth_params",
         "type_info": "TextArray",
         "origin": {
@@ -203,7 +214,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "vnc_port",
         "type_info": "Int4",
         "origin": {
@@ -214,7 +225,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "vnc_security",
         "type_info": "Text",
         "origin": {
@@ -225,7 +236,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "vnc_target_name",
         "type_info": "Text",
         "origin": {
@@ -236,7 +247,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "vnc_certificate_sha256",
         "type_info": "Bytea",
         "origin": {
@@ -247,7 +258,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "vnc_legacy",
         "type_info": "TextArray",
         "origin": {
@@ -258,7 +269,7 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "vnc_credentials",
         "type_info": "Text",
         "origin": {
@@ -287,6 +298,7 @@
       true,
       true,
       true,
+      false,
       true,
       true,
       true,
@@ -302,5 +314,5 @@
       true
     ]
   },
-  "hash": "da79fc4852ee89f264baaae6d6112b9480c9701e6a1f44a8f3caf2fcd31b6ca8"
+  "hash": "44015b11dd0feb4895f2d542ad80313266cd1d10a2d0fdfcf888722f55f068a4"
 }

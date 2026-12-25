@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.account,\n                  CASE WHEN s.closed_at IS NULL\n                       THEN COALESCE(s.deadline_at, s.opened_at + g.max_session_secs) + $4\n                       ELSE s.target_free_at END AS \"until!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           JOIN resource r ON r.id = g.resource_id\n           WHERE (s.closed_at IS NULL OR s.target_free_at > $5)\n             AND g.protocol = 'rdp' AND l.user_id <> $3::text::uuid\n             AND (lower(r.host) = lower($1) OR lower(r.rdp_target_name) = lower($2)\n                  OR lower(r.host) = lower($2) OR lower(r.rdp_target_name) = lower($1))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "until!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "e154e2014d8924f27b13fd15ccfa8b843d3ddec72c95a153cb27c8070d88d517"
+}

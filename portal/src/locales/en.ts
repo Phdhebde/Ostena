@@ -770,6 +770,7 @@ export const en: Record<Key, string> = {
   "refusal.ACC-E011": ".rdp files are not enabled on the bastion.",
   "refusal.ACC-E012": "A supervisor must watch these sessions: they open from the portal only.",
   "refusal.ACC-E013": "A supervisor is now required for this access. Open a new session.",
+  "refusal.ACC-E014": "Someone else is using this account or has just left it. Try again in a few minutes.",
   "refusal.INV-E001": "Unknown resource.",
   "refusal.INV-E003": "Unknown account on this resource.",
   "refusal.INV-E004": "The host key of this resource is not registered.",

@@ -55,7 +55,7 @@ ostena core account source administrateur laps --resource srv-01
 - l'historique des mots de passe et le mot de passe DSRM des contrôleurs de domaine, qui servent à la reprise après sinistre ;
 - forcer un changement après la session : il demande un droit d'écriture dans l'annuaire. La stratégie LAPS sait déjà le faire elle-même après usage (*post-authentication actions*).
 
-**Limite en production.** Un compte local n'a pas de Kerberos : il s'authentifie en NTLM, admis en Restricted Admin (`[rdp] ntlm_fallback`). Mais l'agent ferme aussi la session Windows par un canal de gestion où NTLM est refusé en production ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 7). **Une session par un compte LAPS y est donc refusée aujourd'hui (`RDP-E022`)**, comme pour tout compte local ; elle s'ouvre en mode `development`. La levée de cette limite est soumise au responsable du projet : laisser Windows fermer lui-même la session, cible par cible, par sa stratégie de fin des sessions déconnectées. Tant que la question est ouverte, la règle actuelle s'applique.
+**Limite en production.** Un compte local n'a pas de Kerberos : il s'authentifie en NTLM, admis en Restricted Admin (`[rdp] ntlm_fallback`). Mais l'agent ferme aussi la session Windows par un canal de gestion où NTLM est refusé en production ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 7). **Une session par un compte LAPS y est donc refusée par défaut (`RDP-E022`)**, comme pour tout compte local. Elle s'ouvre quand la ressource est déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 8).
 
 ### 2. Passer par la RD Gateway du client
 
@@ -88,7 +88,7 @@ Certains serveurs ne se joignent que par la **RD Gateway** que le client a déj�
 - la réauthentification en cours de session : l'agent ne l'annonce pas, et une passerelle qui la demande quand même coupe la session ;
 - Windows Server 2012 R2, sans transport WebSocket et hors support.
 
-**Limite en production.** L'agent ferme les sessions Windows par le port 445 de la cible ([ADR-0026](0026-fermeture-des-sessions-windows.md)), que la RD Gateway ne transporte pas. Une cible derrière une passerelle n'est donc admise en production que si le port 445 lui est ouvert depuis l'agent. Sinon elle est refusée : c'est la même question que pour LAPS (section 1).
+**Limite en production.** L'agent ferme les sessions Windows par le port 445 de la cible ([ADR-0026](0026-fermeture-des-sessions-windows.md)), que la RD Gateway ne transporte pas. Une cible derrière une passerelle n'est donc admise en production que si le port 445 lui est ouvert depuis l'agent. Sinon elle est refusée, sauf si la ressource est déclarée fermée par Windows ([ADR-0026](0026-fermeture-des-sessions-windows.md), section 8).
 
 **Audit et journaux.** L'agent écrit `rdp.upstream_gateway_joined` (passerelle, compte, cible, ce qui est interdit), `rdp.upstream_gateway_lost` et `rdp.upstream_gateway_failed`. L'audit du core ne porte pas la passerelle, qu'il ne connaît pas.
 

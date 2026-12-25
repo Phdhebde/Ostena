@@ -293,6 +293,7 @@ fn grant(core: &TestCore, lab: &Lab) -> String {
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         },
     )
     .unwrap()

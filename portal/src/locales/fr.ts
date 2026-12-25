@@ -770,6 +770,7 @@ export const fr = {
   "refusal.ACC-E011": "Les fichiers .rdp ne sont pas activés sur le bastion.",
   "refusal.ACC-E012": "Un superviseur doit suivre ces sessions : elles s'ouvrent depuis le portail seulement.",
   "refusal.ACC-E013": "Un superviseur est maintenant exigé pour cet accès. Ouvrez une nouvelle session.",
+  "refusal.ACC-E014": "Quelqu'un d'autre utilise ce compte ou vient de le quitter. Réessayez dans quelques minutes.",
   "refusal.INV-E001": "Ressource inconnue.",
   "refusal.INV-E003": "Compte inconnu sur cette ressource.",
   "refusal.INV-E004": "La clé d'hôte de cette ressource n'est pas enregistrée.",

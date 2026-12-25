@@ -1283,6 +1283,7 @@ mod tests {
                 farm: None,
                 laps: false,
                 remote_app: None,
+                target_ends_sessions: false,
             };
             let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
             read.validate().unwrap();
@@ -1305,6 +1306,7 @@ mod tests {
             farm: None,
             laps: false,
             remote_app: None,
+            target_ends_sessions: false,
         };
         let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
         read.validate().unwrap();
