@@ -703,6 +703,7 @@ pub fn web_server_config(
     Ok(Arc::new(config))
 }
 
+pub mod channel_binding;
 pub mod directory;
 pub mod native;
 pub mod pair;

@@ -1,4 +1,5 @@
-//! WebSocket (RFC 6455), server side only (ADR-0020, § 2).
+//! WebSocket (RFC 6455): the server side (ADR-0020, § 2), and the frames of
+//! the client side for the agent behind an RD Gateway (ADR-0049, section 2).
 //!
 //! The browser gateway of the core and the RD Gateway of the agent accept
 //! WebSocket connections from hostile clients. This crate holds what reads
@@ -11,12 +12,13 @@
 //!   `ostena_crypto::websocket`, the only place where SHA-1 is admitted for
 //!   it (ADR-0009, amendment of 2026-11-26);
 //! - [`frame`] — the frame codec: a [`Parser`] of client frames and the
-//!   encoders of server frames.
+//!   encoders of server frames, and the reverse ([`Parser::of_server`],
+//!   [`frame::encode_masked`]).
 //!
 //! What the parser enforces, every refusal ending the connection with a
 //! close code ([`WsError::close_code`]):
 //!
-//! - client frames are masked; reserved bits are zero: no extension is ever
+//! - client frames are masked, server frames are not; reserved bits are zero: no extension is ever
 //!   negotiated (no `permessage-deflate`);
 //! - text messages are refused (`1003`): the gateway carries binary frames
 //!   only;

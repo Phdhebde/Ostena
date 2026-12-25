@@ -25,6 +25,7 @@
 - **Révision** : 2026-12-23, coffre-fort (plan M4, PR 2) : ML-DSA est stable dans `aws-lc-rs` depuis la 1.18, le bloquant est levé ; construction de l'enveloppe et de la signature hybrides fixée dans `ostena-crypto::hybrid` ; les certificats hybrides restent indisponibles
 - **Révision** : 2026-12-24, affichage d'un mot de passe du coffre dans le portail (ADR-0038, section 13) : enveloppe ECDH P-256 seule vers la page, faute de ML-KEM dans WebCrypto (écart accepté, décision du responsable du projet), désactivée par défaut
 - **Révision** : 2026-12-25, Windows LAPS (ADR-0049) : l'agent lit l'annuaire avec le profil TLS des annuaires, sans nouvel écart ; le déchiffrement DPAPI-NG est fait par Windows
+- **Révision** : 2026-12-25, RD Gateway du client (ADR-0049, section 2) : l'agent la joint avec le profil TLS des annuaires (TLS 1.2 en option, `CFG-P021`) et Kerberos seul (types de chiffrement du driver RDP) ; la liaison au canal `tls-server-end-point` prend SHA-256, SHA-384 ou SHA-512 selon la signature du certificat, jamais SHA-1
 
 ## Contexte
 

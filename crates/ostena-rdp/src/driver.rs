@@ -70,6 +70,7 @@ use crate::target_sessions::{
     self, DISCONNECT_WAIT, LoggedOff, SessionControl, TargetNames, ViewRequest, after_session,
     before_session,
 };
+use crate::upstream::Upstream;
 
 /// Bounds of the desktop size requested.
 const DESKTOP_MIN: u16 = 200;
@@ -227,6 +228,17 @@ fn realm_of(account: &str) -> Option<String> {
         .map(|(domain, _)| domain.to_ascii_uppercase())
 }
 
+/// The KDCs of `account` among `realms`: its realm, or the one its NetBIOS
+/// name begins (`CORP\user`).
+#[must_use]
+pub fn kdcs_of<'a>(realms: &'a [Kdcs], account: &str) -> Option<&'a Kdcs> {
+    let realm = realm_of(account)?;
+    realms.iter().find(|k| {
+        let configured = k.realm.to_ascii_uppercase();
+        configured == realm || configured.starts_with(&format!("{realm}."))
+    })
+}
+
 /// Decides the mechanism (table of the module documentation).
 ///
 /// # Errors
@@ -234,18 +246,10 @@ fn realm_of(account: &str) -> Option<String> {
 /// [`RdpError::Params`] for delegation not admitted, [`RdpError::NtlmRefused`]
 /// when only NTLM would remain and it is not admitted.
 pub fn mechanism(policy: &RdpPolicy, params: &RdpSessionParams) -> Result<Mechanism, RdpError> {
-    let kdcs = params.target_name.as_ref().and_then(|_| {
-        let realm = realm_of(&params.account)?;
-        policy
-            .realms
-            .iter()
-            .find(|k| {
-                // The realm itself, or its NetBIOS name (`CORP\user`).
-                let configured = k.realm.to_ascii_uppercase();
-                configured == realm || configured.starts_with(&format!("{realm}."))
-            })
-            .cloned()
-    });
+    let kdcs = params
+        .target_name
+        .as_ref()
+        .and_then(|_| kdcs_of(&policy.realms, &params.account).cloned());
     let ntlm = match params.mode {
         RdpMode::RestrictedAdmin => policy.ntlm_fallback,
         RdpMode::Delegation => {
@@ -375,6 +379,7 @@ pub struct RdpDriver {
     names: Arc<dyn TargetNames>,
     control: Arc<dyn SessionControl>,
     licenses: Option<Arc<LicenseFiles>>,
+    upstream: Option<Arc<dyn Upstream>>,
 }
 
 impl std::fmt::Debug for RdpDriver {
@@ -402,7 +407,16 @@ impl RdpDriver {
             names,
             control: target_sessions::platform_control(),
             licenses: None,
+            upstream: None,
         }
+    }
+
+    /// The same driver joining through `upstream` the targets that an RD
+    /// Gateway of the customer covers (ADR-0049, section 2).
+    #[must_use]
+    pub fn with_upstream(mut self, upstream: Arc<dyn Upstream>) -> Self {
+        self.upstream = Some(upstream);
+        self
     }
 
     /// The same driver keeping the RDS licences in `files`. Without them, a
@@ -817,7 +831,8 @@ impl Opening {
             let started = Instant::now();
             let licenses = license.next();
             planned.params.licenses = licenses.clone();
-            let attempt = connect(addr, planned.params, &route).await;
+            let upstream = self.driver.upstream.as_deref();
+            let attempt = connect(addr, planned.params, &route, upstream).await;
             if license.settle(&licenses, attempt.as_ref().err()) {
                 // The same host, planned and checked as the first time.
                 planned = self.plan(host.clone(), address)?;

@@ -91,6 +91,8 @@ impl CloseCode {
 pub enum WsError {
     /// A client frame without a mask.
     Unmasked,
+    /// A server frame with a mask.
+    Masked,
     /// A reserved bit is set: no extension is negotiated.
     Reserved,
     /// A reserved opcode.
@@ -134,6 +136,7 @@ impl fmt::Display for WsError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Unmasked => f.write_str("trame du client non masquée"),
+            Self::Masked => f.write_str("trame du serveur masquée"),
             Self::Reserved => f.write_str("bit réservé positionné (aucune extension négociée)"),
             Self::Opcode(op) => write!(f, "opcode réservé {op:#x}"),
             Self::Text => f.write_str("message texte refusé"),
@@ -175,9 +178,18 @@ struct Head {
     size: usize,
 }
 
-/// Reads a client frame header; `None` while it is incomplete. Every check
-/// that the bytes received allow is made before waiting for more.
-fn head(input: &[u8]) -> Result<Option<Head>, WsError> {
+/// Who sends the frames that a parser reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Sender {
+    /// Masked frames.
+    Client,
+    /// Frames without a mask.
+    Server,
+}
+
+/// Reads a frame header; `None` while it is incomplete. Every check that
+/// the bytes received allow is made before waiting for more.
+fn head(input: &[u8], sender: Sender) -> Result<Option<Head>, WsError> {
     let (Some(&b0), Some(&b1)) = (input.first(), input.get(1)) else {
         return Ok(None);
     };
@@ -185,8 +197,10 @@ fn head(input: &[u8]) -> Result<Option<Head>, WsError> {
         return Err(WsError::Reserved);
     }
     let opcode = Opcode::from_bits(b0 & 0x0f).ok_or(WsError::Opcode(b0 & 0x0f))?;
-    if b1 & 0x80 == 0 {
-        return Err(WsError::Unmasked);
+    match (sender, b1 & 0x80 != 0) {
+        (Sender::Client, false) => return Err(WsError::Unmasked),
+        (Sender::Server, true) => return Err(WsError::Masked),
+        _ => {}
     }
     let fin = b0 & 0x80 != 0;
     let short = b1 & 0x7f;
@@ -223,15 +237,22 @@ fn head(input: &[u8]) -> Result<Option<Head>, WsError> {
         }
         n => (u64::from(n), 2),
     };
-    let Some(key) = input.get(at..at + 4) else {
-        return Ok(None);
+    let (mask, size) = match sender {
+        // No mask is the mask of zeros.
+        Sender::Server => ([0; 4], at),
+        Sender::Client => {
+            let Some(key) = input.get(at..at + 4) else {
+                return Ok(None);
+            };
+            ([key[0], key[1], key[2], key[3]], at + 4)
+        }
     };
     Ok(Some(Head {
         fin,
         opcode,
         len,
-        mask: [key[0], key[1], key[2], key[3]],
-        size: at + 4,
+        mask,
+        size,
     }))
 }
 
@@ -240,9 +261,11 @@ fn unmask_into(out: &mut Vec<u8>, payload: &[u8], mask: [u8; 4]) {
     out.extend(payload.iter().zip(mask.iter().cycle()).map(|(b, m)| b ^ m));
 }
 
-/// The parser of the frames of one client connection.
+/// The parser of the frames that one end of a connection sends: a client
+/// ([`Parser::new`]), or a server ([`Parser::of_server`]).
 #[derive(Debug, Clone)]
 pub struct Parser {
+    sender: Sender,
     max: usize,
     message: Vec<u8>,
     fragmented: bool,
@@ -261,11 +284,22 @@ impl Parser {
     /// [`MAX_LIMIT`]; the default is [`MAX_MESSAGE`]).
     pub fn new(max: usize) -> Self {
         Self {
+            sender: Sender::Client,
             max: max.min(MAX_LIMIT),
             message: Vec::new(),
             fragmented: false,
             control: [0; MAX_CONTROL],
             closed: false,
+        }
+    }
+
+    /// A parser of the frames of a server, for the agent that is the client
+    /// of an RD Gateway (ADR-0049, section 2). Same rules, except the mask:
+    /// a server never masks.
+    pub fn of_server(max: usize) -> Self {
+        Self {
+            sender: Sender::Server,
+            ..Self::new(max)
         }
     }
 
@@ -302,7 +336,7 @@ impl Parser {
                 Err(WsError::AfterClose)
             };
         }
-        let Some(head) = head(input)? else {
+        let Some(head) = head(input, self.sender)? else {
             return Ok((0, None));
         };
         let message_len = match head.opcode {
@@ -394,6 +428,19 @@ pub fn encode(opcode: Opcode, payload: &[u8], out: &mut Vec<u8>) {
     out.reserve(n + payload.len());
     out.extend_from_slice(&header[..n]);
     out.extend_from_slice(payload);
+}
+
+/// Appends a client frame (final, masked with `mask`) carrying `payload` to
+/// `out`. The caller draws a new random mask for each frame (RFC 6455,
+/// section 5.3).
+pub fn encode_masked(opcode: Opcode, payload: &[u8], mask: [u8; 4], out: &mut Vec<u8>) {
+    let mut header = [0u8; 10];
+    let n = encode_header(opcode, payload.len(), &mut header);
+    header[1] |= 0x80;
+    out.reserve(n + 4 + payload.len());
+    out.extend_from_slice(&header[..n]);
+    out.extend_from_slice(&mask);
+    unmask_into(out, payload, mask);
 }
 
 /// Appends a close frame with `code` and `reason` (cut to

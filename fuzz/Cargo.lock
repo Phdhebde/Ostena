@@ -1739,6 +1739,7 @@ dependencies = [
 name = "ostena-rdp"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "ironrdp-acceptor",
  "ironrdp-cliprdr",
  "ironrdp-connector",
@@ -1764,6 +1765,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "zeroize",
 ]
 
 [[package]]

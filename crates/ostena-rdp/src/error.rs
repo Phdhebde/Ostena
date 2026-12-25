@@ -153,6 +153,10 @@ pub enum RdpError {
     /// Too many redirections, or the same one twice (ADR-0042).
     #[error("[RDP-E038] redirections en boucle dans la ferme : {0}")]
     RedirectionLoop(String),
+    /// The RD Gateway of the customer in front of the target cannot be
+    /// joined, or refuses (ADR-0049, section 2).
+    #[error("[RDP-E039] passerelle RD Gateway en amont : {0}")]
+    UpstreamGateway(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -199,6 +203,7 @@ impl RdpError {
             Self::NotFarmMember(_) => "RDP-E036",
             Self::RedirectionScope(_) => "RDP-E037",
             Self::RedirectionLoop(_) => "RDP-E038",
+            Self::UpstreamGateway(_) => "RDP-E039",
             Self::Internal => "RDP-E099",
         }
     }
@@ -241,6 +246,7 @@ impl RdpError {
             Self::NotFarmMember(_) | Self::RedirectionScope(_) | Self::RedirectionLoop(_) => {
                 "rdp.redirection_refused"
             }
+            Self::UpstreamGateway(_) => "rdp.upstream_gateway_failed",
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -293,6 +299,7 @@ mod tests {
             RdpError::NotFarmMember("x".into()),
             RdpError::RedirectionScope("x".into()),
             RdpError::RedirectionLoop("x".into()),
+            RdpError::UpstreamGateway("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();

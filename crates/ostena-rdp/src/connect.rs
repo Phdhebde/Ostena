@@ -43,6 +43,7 @@ use crate::license::{self, Licenses};
 use crate::profile::{ServerSettings, TargetProfile, server_settings, to_hex};
 use crate::redirect::{self, Redirection, RoutingToken};
 use crate::transport::{MAX_PDU, Transport};
+use crate::upstream::Upstream;
 
 /// What the connection needs besides the address.
 pub struct ConnectParams {
@@ -468,13 +469,14 @@ fn declare_channels(
 /// The [`RdpError`] of the step that failed; nothing is sent after a
 /// refusal. [`RdpError::Redirected`] if the target redirects.
 pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Established, RdpError> {
-    match connect(addr, params, &Route::default()).await? {
+    match connect(addr, params, &Route::default(), None).await? {
         Attempt::Established(established) => Ok(*established),
         Attempt::Redirected(_) => Err(RdpError::Redirected),
     }
 }
 
-/// Runs the whole sequence towards `addr`, by `route`.
+/// Runs the whole sequence towards `addr`, by `route`, through the gateway
+/// of `upstream` if it covers the target.
 ///
 /// # Errors
 ///
@@ -482,15 +484,13 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
 /// refusal.
 pub async fn connect(
     addr: SocketAddr,
-    params: ConnectParams,
+    mut params: ConnectParams,
     route: &Route,
+    upstream: Option<&dyn Upstream>,
 ) -> Result<Attempt, RdpError> {
     let mut clock = Clock::new();
-    let tcp = TcpStream::connect(addr)
-        .await
-        .map_err(|e| RdpError::Unreachable(e.kind().to_string()))?;
+    let mut transport = reach(addr, &mut params, upstream).await?;
     clock.round_trips = 1;
-    let mut transport = Transport::new(tcp);
     let client_addr = transport
         .local_addr()
         .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
@@ -586,6 +586,25 @@ pub async fn connect(
         result,
         report,
     })))
+}
+
+/// The connection to the target: through its gateway, or directly.
+async fn reach(
+    addr: SocketAddr,
+    params: &mut ConnectParams,
+    upstream: Option<&dyn Upstream>,
+) -> Result<Transport, RdpError> {
+    if let Some(joining) = upstream.and_then(|u| u.join(addr, &params.server_name)) {
+        let link = joining.await?;
+        // The policy of the customer's gateway holds here too.
+        params.clipboard &= link.clipboard;
+        params.drives &= link.drives;
+        return Ok(Transport::memory(link.stream, addr));
+    }
+    let tcp = TcpStream::connect(addr)
+        .await
+        .map_err(|e| RdpError::Unreachable(e.kind().to_string()))?;
+    Ok(Transport::new(tcp))
 }
 
 /// X.224: the request rewritten by the guard, and the confirmation checked.

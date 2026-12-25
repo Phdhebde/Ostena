@@ -39,8 +39,9 @@ pub use self::core::{
 };
 pub use agent::{
     AgentConfig, AgentLapsConfig, AgentRdGatewayConfig, AgentRdpConfig, AgentSessionsConfig,
-    AgentSshConfig, AgentVncConfig, AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint,
-    RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths, TunnelTransport,
+    AgentSshConfig, AgentUpstreamGateway, AgentVncConfig, AgentVncNativeConfig, AgentWebConfig,
+    InfrastructureEndpoint, RdpKerberosRealm, SecretStorage, SessionBounds, SshPaths,
+    TunnelTransport, UpstreamTargetBy,
 };
 pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
 pub use identity::{

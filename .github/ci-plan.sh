@@ -118,6 +118,7 @@ jobs_of() {
         packaging/docker/*) echo "$PUBLISH" ;;
         packaging/* | tests/packaging/* | tests/agent/*) echo "$PACKAGES" ;;
         tests/rdp/*) echo "rdp-windows" ;;
+        tests/kerberos/*) echo "linux" ;;
         tests/ssh/*) echo "ssh-interop" ;;
         xtask/*) echo "linux windows-tests offline-build" ;;
         # Run by hand or by the workflows of the lab.
