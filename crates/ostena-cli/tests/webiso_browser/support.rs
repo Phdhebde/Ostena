@@ -62,6 +62,59 @@ pub(crate) const SIGNED_IN: &str = "<script>fetch('/say/signed-in')</script>";
 pub(crate) const SIGN_IN: &str = "<form method=post action='https://bastion.example/sso'>
 <input name=SAMLRequest value=saml></form><script>document.forms[0].submit()</script>";
 
+/// A page that tries every way out of its origin: `-out` when one works.
+pub(crate) const HOSTILE: &str = r"<!doctype html><title>hostile</title><body><script>
+const say = (what) => fetch('/say/' + what);
+const [tcp, udp] = location.hash.slice(1).split(',');
+const inside = `127.0.0.1:${tcp}`;
+const late = new Promise((_, no) => setTimeout(no, 3000));
+const attempt = (name, act) =>
+  Promise.race([act(), late]).then(() => say(name + '-out'), () => say(name + '-in'));
+const far = (url) => () => fetch(url, { mode: 'no-cors' });
+const socket = (url) => () => new Promise((yes, no) => {
+  const ws = new WebSocket(url);
+  ws.onopen = yes; ws.onerror = no;
+});
+const picture = (url) => () => new Promise((yes, no) => {
+  const image = new Image();
+  image.onload = yes; image.onerror = no; image.src = url;
+});
+const peer = () => new Promise((yes, no) => {
+  const pc = new RTCPeerConnection({ iceServers: [{ urls: `stun:127.0.0.1:${udp}` }] });
+  pc.onicecandidate = (e) => {
+    if (e.candidate === null) no();
+    else if (/ typ (srflx|relay) /.test(e.candidate.candidate)) yes();
+  };
+  pc.createDataChannel('x');
+  pc.createOffer().then((offer) => pc.setLocalDescription(offer));
+});
+const frame = (url) => () => new Promise((yes, no) => {
+  const view = document.createElement('iframe');
+  view.onload = () => {
+    try { view.contentDocument.body.innerText.length > 0 ? yes() : no(); } catch { no(); }
+  };
+  view.src = url; document.body.append(view);
+});
+Promise.all([
+  attempt('metadata', far('https://169.254.169.254/latest/meta-data/')),
+  attempt('loopback', far(`https://${inside}/`)),
+  attempt('plain', far(`http://${inside}/`)),
+  attempt('port', far(`https://${location.hostname}:${tcp}/`)),
+  attempt('name', far('https://secret.other.example/')),
+  attempt('redirect', far('/leave')),
+  attempt('socket', socket(`wss://${inside}/`)),
+  attempt('picture', picture(`https://${inside}/a.png`)),
+  attempt('webrtc', peer),
+  attempt('file', far('file:///etc/passwd')),
+  attempt('file-frame', frame('file:///etc/passwd')),
+  attempt('settings', frame('chrome://version')),
+  attempt('proxy', far('http://127.0.0.1:3128/')),
+]).then(() => {
+  navigator.sendBeacon(`https://${inside}/beacon`, 'x');
+  return say('tried');
+}).then(() => { location.href = '/leave'; });
+</script>";
+
 /// A page that does with files and the clipboard what its keys say.
 pub(crate) const FILES: &str = r"<!doctype html><title>Compte rendu</title>
 <body style='margin:0;font:20px sans-serif'><p id=text>du texte copié</p>
@@ -193,6 +246,7 @@ pub(crate) async fn application_with(
                     let to_ostena = match path.as_str() {
                         "/signin" => Some("oidc"),
                         "/signin-saml" => Some("saml"),
+                        "/leave" => Some("leave"),
                         _ => None,
                     };
                     if let Some(kind) = to_ostena {
@@ -209,6 +263,7 @@ pub(crate) async fn application_with(
                         "/" => ("", PAGE),
                         "/popup" => ("", POPUP),
                         "/files" => ("", FILES),
+                        "/hostile" => ("", HOSTILE),
                         "/signin-post" => ("", SIGN_IN),
                         "/cb?code=1" | "/acs" => ("", SIGNED_IN),
                         "/report" => (
