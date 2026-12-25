@@ -1,0 +1,125 @@
+# ADR-0047 : Ostena fournisseur d'identité pour les applications web
+
+- **Statut** : Proposé. Deux écarts à l'[ADR-0009](0009-choix-cryptographiques.md) (section 7) attendent la décision du mainteneur du projet ; rien ne les met en œuvre avant.
+- **Date** : 2026-12-25
+- **Portée** : jalon M5, lignes 8 (cet ADR), 12a (OIDC) et 12b (SAML) de [plan-m5.md](../plan-m5.md)
+- **Complète** : [ADR-0030](0030-applications-web-par-proxy-isole.md) (applications web), [ADR-0004](0004-format-des-grants.md) (grants), [ADR-0021](0021-identites-multi-sources.md) (Ostena client d'un fournisseur), [ADR-0045](0045-supervision-des-sessions-en-direct.md) (coupure)
+
+## Contexte
+
+Le proxy isolé (mode 1) convient à une console d'équipement. Il convient mal à une grosse application moderne, qui écrit son adresse dans ses pages et sait déjà déléguer sa connexion par OpenID Connect ou SAML 2.0. Pour elle, le plus simple et le plus sûr est qu'elle ne connaisse **qu'un** fournisseur d'identité : Ostena.
+
+L'exigence est qu'une application fédérée ne soit accessible **que par Ostena**, avec les mêmes droits, fenêtres horaires, approbations et traces qu'une session SSH. Un fournisseur d'identité ordinaire répond « voici qui est cette personne ». Ostena doit répondre « cette personne a, maintenant, le droit d'entrer ici, sous ce compte ».
+
+## Décision
+
+### 1. Une assertion ne sort que d'un grant
+
+- Une application fédérée est une ressource de l'inventaire, avec ses comptes. Les règles d'accès, fenêtres, approbations et tickets s'y appliquent sans rien de nouveau.
+- Quand l'application demande une connexion, le core interroge le point de décision, émet un grant (protocole « Web », même format, même signature), **le consomme lui-même** par l'anti-rejeu persistant, puis fabrique l'assertion. Les trois écritures sont dans une même transaction. Pas de droit, pas de grant ; pas de grant, pas d'assertion.
+- L'identité donnée est le **compte applicatif** de la règle (`admin-reseau`), pas le nom de la personne. L'application ne reçoit ni courriel ni nom, sauf attribut déclaré dans l'inventaire. La chaîne d'audit relie le compte à la personne.
+- Si plusieurs comptes sont ouverts à la personne pour cette application, une page du portail demande lequel.
+
+### 2. Deux façons d'arriver
+
+- **Depuis le portail** : la tuile ouvre l'adresse de départ de l'application, qui demande une connexion à Ostena.
+- **Depuis l'application** : même suite. Une personne sans session passe d'abord par la page de connexion du portail.
+
+Une réponse SAML non demandée (« IdP-initiated ») n'est **pas** émise : elle ne porte pas d'`InResponseTo` et permet de faire entrer quelqu'un sous un autre compte. L'application qui ne sait faire que cela relève du mode 1.
+
+Le cookie du portail est `SameSite=Strict` et ne part pas avec une navigation venue de l'application. Le point d'entrée répond donc par une page sans script, qui recharge la même demande depuis l'origine du portail (`<meta http-equiv="refresh">`, comme au lancement du mode 1). La demande est gardée par le core sous un identifiant à usage unique ; ses paramètres ne sont pas relus du navigateur.
+
+### 3. OpenID Connect (ligne 12a)
+
+| Sujet | Choix |
+|---|---|
+| Flux | code d'autorisation seul ; ni implicite, ni hybride, ni mot de passe, ni client seul |
+| PKCE | `S256` exigé ; `plain` refusé ; exception par application pour un client confidentiel qui ne sait pas faire, journalisée |
+| Adresse de retour | égalité stricte avec une adresse déclarée ; aucun joker |
+| Code | 256 bits, 60 s, un seul usage, lié au client, à l'adresse de retour, au défi PKCE et à la session de connexion ; un second usage révoque le jeton d'accès émis |
+| Client | `client_secret_basic`, `client_secret_post` ou `private_key_jwt` (ES256). Secret tiré par le core, montré une fois, gardé haché. Pas de client public, pas d'enregistrement dynamique |
+| Jeton d'identité | `iss`, `sub`, `aud`, `exp` (5 min), `iat`, `auth_time`, `nonce`, `acr`, `amr`, `sid`, et les attributs déclarés |
+| Jeton d'accès | opaque, 5 min, valable pour `/userinfo` seulement |
+| Jeton de rafraîchissement | aucun : prolonger, c'est redemander au point de décision |
+| Réponse | paramètre `iss` présent (RFC 9207), contre la confusion entre fournisseurs |
+| Déconnexion | canal arrière (*Back-Channel Logout*) à la fin de la session Ostena |
+
+Ces choix suivent la RFC 9700 (bonnes pratiques de sécurité d'OAuth 2.0).
+
+### 4. SAML 2.0 (ligne 12b)
+
+| Sujet | Choix |
+|---|---|
+| Profil | Web Browser SSO demandé par l'application ; demande en Redirect ou POST ; réponse en POST |
+| Adresse de retour | celle de l'inventaire. Celle de la demande doit lui être égale, sinon refus |
+| Demande signée | vérifiée si l'application a un certificat enregistré ; alors exigée |
+| Signature | sur l'assertion **et** sur la réponse, canonicalisation exclusive |
+| Assertion | une seule, `Audience` de l'application, `InResponseTo`, `Recipient`, validité de 2 min, `OneTimeUse`, `SessionNotOnOrAfter` à la fin du grant |
+| Nom | `NameID` persistant, égal au compte applicatif |
+| Déconnexion | demande signée par le navigateur (Redirect), si l'application a déclaré une adresse |
+| Chiffrement de l'assertion | non offert dans un premier temps : la réponse passe en TLS par le navigateur de la personne même qu'elle décrit |
+
+L'analyse des documents reçus réemploie l'analyseur XML strict d'`ostena-authn` (ni DTD, ni entité externe), déjà *fuzzé*. L'écriture se fait par gabarits, avec échappement, jamais à partir d'un document reçu.
+
+### 5. Ce que voit Ostena, et ce qu'il ne voit pas
+
+Une fois la personne entrée, le navigateur parle à l'application **sans passer par Ostena**. Donc :
+
+- la session figure dans l'historique, avec son début, son compte et sa fin prévue, mais **sans enregistrement**. Le portail et l'inventaire l'écrivent ;
+- la coupure (ADR-0045) envoie la déconnexion à l'application. Une application qui ne la gère pas garde sa session jusqu'à sa propre échéance : l'inventaire l'affiche comme « ne se coupe pas », et rien ne prétend le contraire ;
+- l'observation est refusée (`SUP-E002`).
+
+**Pour une application sensible, la fédération se combine au mode 1 ou au mode 3.** L'agent, qui voit la redirection vers l'adresse d'Ostena, porte lui-même la demande au core par le tunnel et rend la réponse à l'application : l'assertion n'atteint jamais le navigateur, les requêtes sont journalisées, et la coupure ferme le chemin. L'application n'accepte alors que des connexions venues de l'agent, ce qui se règle dans son pare-feu. C'est la **configuration recommandée**, et la seule qui tienne entièrement « accessible que par Ostena » : en accès direct, la page de connexion de l'application reste joignable, même si personne n'y entre sans Ostena.
+
+L'inventaire rappelle à l'administrateur de fermer les comptes locaux de l'application, sauf un compte de secours gardé au coffre. Ostena ne peut pas le vérifier.
+
+### 6. Clés
+
+- Une clé de signature **propre à cet usage** (`core.federation.signing_key`, credential comme les autres clés du core), ECDSA P-256. Elle ne signe ni grant, ni tête d'audit, ni certificat.
+- Rotation : la clé suivante est publiée avant d'être utilisée ; l'ancienne reste publiée jusqu'à la fin des jetons qu'elle a signés. En SAML, où l'application garde un certificat à demeure, les deux certificats figurent dans les métadonnées et l'administrateur choisit la date.
+- Une paire de nœuds partage la clé par l'enveloppe des clés communes (ADR-0041).
+- **Pas de signature post-quantique ici.** ML-DSA est normalisé pour JOSE (RFC 9964), mais une application ne la vérifie pas encore. Une assertion vit de deux à cinq minutes : la forger plus tard ne sert à rien. À revoir quand les applications suivent.
+
+### 7. Deux écarts à décider
+
+**a. Signer en RSA pour les applications qui ne savent vérifier que cela.** ECDSA P-256 (`ES256`, `ecdsa-sha256`) reste le défaut. Or `RS256` est l'algorithme par défaut d'OpenID Connect, le seul que certaines applications connaissent, et beaucoup de produits SAML ne vérifient que `rsa-sha256`. Sans RSA, une part des applications ne se fédère pas.
+
+*Proposition* : une seconde clé, RSA-3072, PKCS#1 v1.5 avec SHA-256, par `aws-lc-rs`, admise **application par application**, journalisée à chaque démarrage et écrite dans l'audit. SHA-1 reste refusé.
+
+**b. Un échange TLS classique pour les serveurs des applications.** En OIDC, c'est le **serveur** de l'application qui vient chercher les jetons. L'écouteur du portail n'accepte que des échanges hybrides, que peu de bibliothèques de serveur proposent aujourd'hui. SAML n'a pas ce besoin.
+
+*Proposition* : un écouteur séparé (`core.federation.listen`), désactivé par défaut, qui ne sert que les quatre routes appelées par des serveurs (découverte, clés, jetons, `/userinfo`) : TLS 1.3 seulement, hybride d'abord, P-256 et P-384 en repli, comme pour les annuaires LDAPS. L'écouteur du portail ne change pas.
+
+**Sans ces écarts**, la fédération se limite aux applications qui vérifient `ES256` et dont le serveur propose un groupe hybride ; les autres restent en mode 1 ou 3.
+
+### 8. Audit et codes
+
+| Événement | Classe | Contenu |
+|---|---|---|
+| `federation.asserted` | accordant | personne, application, compte, protocole, `jti` du grant, empreinte du client |
+| `federation.refused` | au mieux | application, cause (`FED-E…`) |
+| `federation.token_issued` | au mieux | application, `jti` |
+| `federation.code_replayed` | protecteur | application, `jti` |
+| `federation.logout_sent` | au mieux | application, résultat |
+| `federation.client_changed` | accordant | application, réglage modifié, jamais le secret |
+
+Les codes `FED-E…` sont attribués par la PR 12a. L'application reçoit l'erreur normalisée de son protocole, sans la cause ; la personne voit le code.
+
+## Solutions écartées
+
+- **Un fournisseur d'identité du marché à côté d'Ostena** : une machine virtuelle Java ou un second service, une seconde base d'utilisateurs, et une assertion qui ne dépend plus d'un grant.
+- **Rendre l'assertion plus riche** (nom, courriel, groupes d'annuaire) pour que l'application décide elle-même : les droits se retrouveraient à deux endroits.
+- **Un jeton de rafraîchissement** borné au grant : même durée qu'une nouvelle demande silencieuse, mais un secret de plus chez l'application.
+
+## Conséquences
+
+- Le core gagne des routes publiques. Leurs analyseurs (demande d'autorisation, jetons, `private_key_jwt`, `AuthnRequest`) ont leurs propriétés et leurs cibles de fuzz.
+- Pas de dépendance nouvelle : JOSE, XML et canonicalisation existent dans `ostena-authn`, dont l'émission ne sert aujourd'hui qu'aux tests.
+- Tests : applications de test maison en OIDC et en SAML, puis au moins une application libre du marché au laboratoire. Une compatibilité non jouée est écrite « non jouée ».
+- **Limites connues** : pas d'enregistrement ni de coupure garantie en accès direct ; pas d'assertion chiffrée ; pas de SAML non demandé.
+
+## Références
+
+- OpenID Connect Core 1.0 ; OpenID Connect Back-Channel Logout 1.0
+- [RFC 9700](https://www.rfc-editor.org/rfc/rfc9700.html), [RFC 7636](https://www.rfc-editor.org/rfc/rfc7636.html), [RFC 9207](https://www.rfc-editor.org/rfc/rfc9207.html), [RFC 9964](https://www.rfc-editor.org/rfc/rfc9964.html)
+- SAML 2.0 : Core, Bindings, Profiles (OASIS)

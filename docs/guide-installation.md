@@ -570,7 +570,7 @@ Ouvrez une session SSH depuis un poste d'administrateur, puis [vérifiez l'audit
 
 ### Retour arrière
 
-Il ramène l'ancienne version **sans perdre les données**, y compris ce qui a été écrit depuis la mise à jour, hors ce que l'ancienne version ne connaît pas (par exemple un nom d'affichage de ressource). Le nouveau binaire, seul à connaître les migrations inverses, ramène d'abord le schéma ; l'ancien bundle est ensuite réinstallé. PostgreSQL et les bibliothèques de Debian restent dans leur version corrigée. La coupure est du même ordre (1,3 à 1,8 s en CI).
+Il ramène l'ancienne version **sans perdre les données**, y compris ce qui a été écrit depuis la mise à jour, hors ce que l'ancienne version ne connaît pas (par exemple un nom d'affichage de ressource). Le nouveau binaire, seul à connaître les migrations inverses, ramène d'abord le schéma ; l'ancien bundle est ensuite réinstallé. PostgreSQL et les bibliothèques de Debian restent dans leur version corrigée. L'agent s'arrête avant le core : laissé en marche, il attendrait 30 s (`agent.shutdown_grace_secs`) un core qui ne reçoit plus la fin de ses sessions. La coupure reste de quelques secondes ; la CI refuse plus de 15 s.
 
 Une version plus ancienne que l'installée est refusée (`UPD-E007`) sauf `--allow-rollback` avec un motif, écrit dans `/var/lib/ostena-update/history.jsonl` et au journal du système. Remplacez `MOTIF`. Si le bundle précédent date d'avant la double signature, le bloc le compare à l'empreinte gardée à l'étape 1.
 
@@ -579,6 +579,7 @@ Une version plus ancienne que l'installée est refusée (`UPD-E007`) sauf `--all
 MOTIF="retour arrière demandé par l'exploitant"
 VERSION=$(cat /root/ostena-maj/version)
 cd /
+systemctl stop ostena-agent   # d'abord : il rend au core la fin des sessions en cours
 systemctl stop ostena-core
 runuser -u ostena_admin -- ostena core migrate --revert-to "$(cat /root/ostena-maj/schema)"
 cp -p /root/ostena-maj/core.toml /root/ostena-maj/ostena.toml /etc/ostena/

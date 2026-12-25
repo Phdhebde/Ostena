@@ -3,6 +3,7 @@
 - **Statut** : Proposé ; amendé par l'[ADR-0030](0030-applications-web-par-proxy-isole.md) (accepté le 2026-12-07)
 - **Date** : 2026-11-16
 - **Révision** : 2026-12-07, ADR-0030 : le navigateur isolé n'est plus le seul mode. Il devient le **mode 3**, réservé aux consoles non fiables et prévu pour la v1 ; le jalon M3 livre le **mode 1**, un proxy isolé (origine dédiée par session, cookies gardés par le bastion, en-têtes imposés, origines autorisées par application), décrit par l'ADR-0030, qui répond à l'objection ci-dessous. Le reste de cet ADR décrit le mode 3 et reste sa référence.
+- **Amendement** : 2026-12-25, résultats du prototype du bac à sable (jalon M5, ligne 9) : racine minimale, `MemoryDenyWriteExecute` conservé, politique corrigée, latence mesurée au-delà de l'objectif (fin du document)
 
 ## Contexte
 
@@ -120,7 +121,7 @@ Nouvelle section `[agent.web]`, désactivée par défaut :
 | `browser_path` | `/usr/bin/chromium` | binaire du navigateur |
 | `min_browser_version` | à fixer | version minimale acceptée |
 | `max_sessions` | 2 | sessions web simultanées |
-| `memory_max_mib` | 1024 | plafond de mémoire par session |
+| `memory_max_mib` | 1536 (1024 avant l'amendement du 2026-12-25) | plafond de mémoire par session |
 | `cpu_max_percent` | 100 | plafond de CPU par session (100 = un cœur) |
 | `allow_jit` | `false` | réactive le JIT JavaScript : **affaiblissement**, journalisé et refusé en mode production |
 
@@ -171,3 +172,53 @@ Les codes de validation (`CFG-V0xx`, `CFG-P0xx`) sont attribués dans la PR de c
   - propriétés proptest et cible de fuzz sur l'analyse des requêtes `CONNECT` ;
   - tests d'intégration sous Debian 12 : une page qui tente de joindre une origine non autorisée, une adresse de métadonnées, `file:` ou un port local est bloquée et journalisée ; un certificat non épinglé est refusé ; le `tmpfs` est vide après la session ;
   - bancs d'empreinte par session, de latence entrée → image et de temps d'établissement, affichés en CI.
+
+## Amendement du 2026-12-25 : ce que montre le prototype (jalon M5, ligne 9)
+
+Un prototype jetable a lancé Chromium 159 dans le bac à sable décrit plus haut, piloté par le CDP. **Le mode 3 est faisable sans affaiblir l'agent**, avec des corrections à la décision d'origine.
+
+### Ce qui est éprouvé
+
+Compte ordinaire, `no_new_privs`, nouveaux espaces de noms utilisateur, réseau, montage, PID, IPC et UTS, aucune capacité.
+
+| Question | Constat |
+|---|---|
+| Le bac à sable propre de Chromium reste-t-il actif, imbriqué dans le nôtre ? | Oui : les processus de rendu ont leur propre espace de noms utilisateur et un filtre seccomp |
+| Le pilotage passe-t-il par des descripteurs ? | Oui : aucun port de débogage n'écoute |
+| `MemoryDenyWriteExecute` tient-il ? | **Oui avec `--jitless`** (`PR_SET_MDWE` du noyau). Sans `--jitless`, la page ne s'affiche pas. L'unité garde donc cette protection, et `allow_jit` obligerait à la lever |
+| Le réseau est-il fermé ? | Oui : la boucle locale seule. Une page qui vise `127.0.0.1`, `[::1]`, `169.254.169.254`, `10.0.0.1` ou un autre nom n'atteint que le proxy de périmètre, qui refuse |
+| Reste-t-il quelque chose ? | Aucun processus, aucun fichier hors du `tmpfs` de la session après sa fin |
+
+### Mesures
+
+Machine virtuelle de 4 cœurs sans GPU, page de 720 cellules en 1280 × 800, 100 frappes, proxy local.
+
+| | Une session | Quatre à la fois |
+|---|---|---|
+| Lancement jusqu'au CDP | 0,3 s | 0,5 à 0,7 s |
+| Lancement jusqu'à la première image de la page | 0,4 à 0,5 s | 0,8 à 1,2 s |
+| Mémoire (PSS) | 418 Mio | 276 à 417 Mio chacune |
+| Frappe jusqu'à l'image reçue, p50 | 16 à 17 ms | 17 ms |
+| Frappe jusqu'à l'image reçue, p99 | 19 à 22 ms | 22 à 24 ms |
+
+Sans JIT, une boucle de calcul est 5 à 6 fois plus lente (520 ms au lieu de 91 ms).
+
+### Ce qui change dans la décision
+
+1. **La racine n'est plus celle du système en lecture seule.** Dans une première version, `file:///etc/passwd` s'affichait. La racine de la session est maintenant un `tmpfs` qui ne contient que `/usr`, les polices, le navigateur, quatre périphériques inertes et la politique, en lecture seule ; l'ancienne racine est détachée (`pivot_root`).
+2. **`DeveloperToolsAvailability` n'est pas posé.** À sa valeur « désactivé », Chromium refuse aussi le pilotage par descripteurs. Les outils restent hors d'atteinte : aucun port, aucune interface, `devtools:` bloqué.
+3. **`URLBlocklist` à `*` ne bloque pas `chrome:`.** Ces pages seront nommées dans la politique, et l'agent contrôle en plus chaque navigation de premier niveau par le CDP.
+4. **Chromium appelle ses propres services** (mises à jour de composants, heure, suggestions) malgré les options qui les coupent. Le proxy les refuse : ce refus est attendu, journalisé en détail seulement, et ne remplit pas la chaîne d'audit.
+5. **Empreinte** : `memory_max_mib` passe de 1 024 à 1 536 par défaut, pour laisser vivre une console lourde ; compter 0,5 Gio par session au dimensionnement.
+
+### Écart à signaler : la latence
+
+La frappe met 16 à 17 ms au p50 et 19 à 24 ms au p99 à produire une image **avant** le réseau. L'objectif de 10 ms au p99 côté navigateur n'est donc **pas tenu** en mode 3, comme l'ADR le craignait. L'exigence globale (moins de 20 ms) ne l'est pas non plus au p99 dans tous les cas. Une image complète pèse 181 Kio à ce format. L'essai avec les options qui lèvent la limite de cadence n'a rien amélioré.
+
+Ces 16 ms sont le temps que met Chromium à dessiner la page, que la personne attendrait en partie sur son propre poste. La part du bastion se mesurera par comparaison en PR 13a. Pistes, dans l'ordre : n'envoyer que les zones modifiées, puis H.264.
+
+### Non éprouvé
+
+- `cgroup v2` : la machine du prototype est en v1. Plafonds et mort de la session au dépassement restent à montrer.
+- Le paquet `chromium` de Debian 12 : le prototype emploie un Chromium de même origine, construit autrement.
+- L'unité systemd elle-même, son filtre d'appels système, l'épinglage SPKI et les transferts de fichiers.
