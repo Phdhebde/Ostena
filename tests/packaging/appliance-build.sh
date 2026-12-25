@@ -4,7 +4,9 @@
 #
 #   tests/packaging/appliance-build.sh <directory of the ostena .deb> <output directory>
 #
-# The output directory receives ostena-appliance.img, bundle/ and keys/.
+# The output directory receives ostena-appliance.img, bundle/, keys/, and
+# next/bundle/: the same version under a higher number, with another boot
+# file, for the tests of the update.
 set -euo pipefail
 
 debs=${1:?directory of the ostena packages}
@@ -31,6 +33,28 @@ build() { # output directory
     rm -rf "$dir/first"
     final=$(bundle "$dir/deb" "$dir/bundle")
     "${as_root[@]}" bash "$appliance/build-image.sh" "${final%.tar}" "$dir/deb/ostena-installer.efi" "$dir/ostena-appliance.img"
+    rm -rf "${final%.tar}"
+}
+
+next() { # output directory
+    local dir=$1 deb name old new pkg=$1/pkg efi pe
+    mkdir -p "$dir/deb"
+    old=$(cd "$out/deb" && set -- ostena_*_amd64.deb && v=${1#ostena_} && echo "${v%_amd64.deb}")
+    new=$old+suite1
+    for deb in "$out"/deb/*.deb; do
+        name=$(basename "$deb")
+        "${as_root[@]}" dpkg-deb -R "$deb" "$pkg"
+        "${as_root[@]}" sed -i -E "s/^Version: $old\$/Version: $new/; s/(=|<<) $old\)/\1 $new)/g" "$pkg/DEBIAN/control"
+        efi=$pkg/usr/lib/ostena/boot/ostena.efi
+        if [ -e "$efi" ]; then
+            # Another date in its header: another file, which starts as well.
+            pe=$(od -An -tu4 -j60 -N4 "$efi" | tr -d ' ')
+            printf suit | "${as_root[@]}" dd of="$efi" bs=1 seek=$((pe + 8)) conv=notrunc status=none
+        fi
+        "${as_root[@]}" dpkg-deb -Zgzip --build "$pkg" "$dir/deb/${name/_${old}_/_${new}_}" >/dev/null
+        "${as_root[@]}" rm -rf "$pkg"
+    done
+    final=$(bundle "$dir/deb" "$dir/bundle")
     rm -rf "${final%.tar}"
 }
 
@@ -67,7 +91,9 @@ done
 [ "$status" = 0 ] || { echo "::error::appliance: two builds differ"; exit 1; }
 "${as_root[@]}" rm -rf "$out/again"
 bash "$here/sign-bundle.sh" "$out"/bundle/*.tar "$out/keys"
-ls -l "$out" "$out/bundle"
+next "$out/next"
+bash "$here/sign-bundle.sh" "$out"/next/bundle/*.tar "$out/keys"
+ls -l "$out" "$out/bundle" "$out/next/bundle"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     {
         echo "## Support d'installation de l'appliance"

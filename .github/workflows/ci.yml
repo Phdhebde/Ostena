@@ -1142,7 +1142,8 @@ jobs:
       - name: Installation, use and attacks
         run: >-
           sudo --preserve-env=GITHUB_STEP_SUMMARY "$(command -v node)" tests/packaging/appliance.mjs
-          out/ostena-appliance.img out/bundle/ostena-bundle-*.tar out/keys out/vm
+          out/ostena-appliance.img out/bundle/ostena-bundle-*.tar
+          out/next/bundle/ostena-bundle-*.tar out/keys out/vm
       - if: failure()
         run: sudo tail -c 20000 out/vm/serial.log | tr -d '\r' || true
 

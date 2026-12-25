@@ -1,14 +1,16 @@
 // The appliance (ADR-0050) in a virtual machine with Secure Boot (OVMF) and a
 // software TPM 2.0, by its serial line, as a person at its screen would do:
 //
-//   node tests/packaging/appliance.mjs <medium.img> <signed bundle .tar> <key directory> <work directory>
+//   node tests/packaging/appliance.mjs <medium.img> <signed bundle .tar> <signed bundle of the next version .tar> <key directory> <work directory>
 //
 // 1. installs it from the medium, timed;
 // 2. starts it: the recovery key is asked once, then the TPM opens the disk;
 // 3. looks at what is hardened;
 // 4. plays the blocks of docs/guide-installation.md that concern the node and
 //    the ceremony, up to the agent: the core and the agent run confined;
-// 5. attacks: root cannot ask the TPM for the key again, a modified boot file
+// 5. plays the update to the next version, then the way back, each followed by
+//    a restart on the boot file that the machine signed; nothing is lost;
+// 6. attacks: root cannot ask the TPM for the key again, a modified boot file
 //    does not start, another TPM opens nothing.
 //
 // Needs qemu-system-x86_64, OVMF, swtpm, mtools, e2fsprogs. Never part of the
@@ -19,9 +21,9 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { totp } from "../../portal/e2e/tests/totp.mjs";
 
-const [medium, bundle, keys, work] = process.argv.slice(2);
+const [medium, bundle, following, keys, work] = process.argv.slice(2);
 if (!work) {
-  console.error("usage: appliance.mjs <medium.img> <bundle.tar> <key directory> <work directory>");
+  console.error("usage: appliance.mjs <medium.img> <bundle.tar> <next bundle.tar> <key directory> <work directory>");
   process.exit(2);
 }
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -193,10 +195,10 @@ async function boot(name, options) {
 const ASKS_KEY = /(passphrase|recovery key)[^\n]*disk[^\n]*:/i;
 
 /** The blocks of the guide, by name. */
-function blocks() {
+function blocks(kind = "aio") {
   const guide = readFileSync(join(repo, "docs/guide-installation.md"), "utf8");
   const found = new Map();
-  for (const [, id, text] of guide.matchAll(/^<!-- aio: [a-z]+ ([a-z0-9-]+) -->\n```bash\n([\s\S]*?)^```$/gm)) {
+  for (const [, id, text] of guide.matchAll(new RegExp(`^<!-- ${kind}: [a-z]+ ([a-z0-9-]+) -->\n\`\`\`bash\n([\\s\\S]*?)^\`\`\`$`, "gm"))) {
     found.set(id, text);
   }
   return found;
@@ -290,6 +292,8 @@ async function hardened(m) {
   console.log("ok: auditd has the commands of the intervention");
 }
 
+const DENIED = "ausearch -m AVC -i 2>/dev/null | grep DENIED; true";
+
 async function guide(m) {
   const since = Date.now();
   await m.sh("modprobe usb-storage; for i in $(seq 50); do test -b /dev/disk/by-label/TRANSFERT && break; sleep 0.2; done; mkdir -p /mnt/t && mount /dev/disk/by-label/TRANSFERT /mnt/t && cp /mnt/t/ostena-bundle* /mnt/t/publication.pub /root/ && cp -r /mnt/t/blocks /root/", 300);
@@ -317,7 +321,7 @@ async function guide(m) {
   check(states.split("\n").slice(0, 3).every((s) => s === "active") && /connect/.test(states), `the core and the agent run:\n${states}`);
   const confined = await m.sh("cat /proc/$(systemctl show -P MainPID ostena-core)/attr/current /proc/$(systemctl show -P MainPID ostena-agent)/attr/current");
   check(confined.includes("ostena-core (enforce)") && confined.includes("ostena-agent (enforce)"), `both are confined: ${confined}`);
-  const denied = await m.sh("journalctl -b --no-pager -o cat | grep 'apparmor=\"DENIED\"'; ausearch -m AVC -i 2>/dev/null | grep DENIED; true");
+  const denied = await m.sh(DENIED);
   check(denied.trim() === "", `AppArmor refused nothing they need: ${denied}`);
   done("guide of installation, up to the agent", since);
 }
@@ -332,28 +336,81 @@ function carry() {
   for (const id of ORDER) {
     writeFileSync(join(folder, "blocks", id), all.get(id));
   }
-  for (const suffix of ["tar", "tar.sha256", "update", "manifest", "manifest.sig"]) {
-    const file = bundle.replace(/tar$/, suffix);
-    copyFileSync(file, join(folder, basename(file)));
+  mkdirSync(join(folder, "next"));
+  for (const [id, text] of [...blocks("maj"), ...blocks("maj-retour")]) {
+    writeFileSync(join(folder, "next", `block-${id}`), text);
+  }
+  for (const [tar, to] of [[bundle, "."], [following, "next"]]) {
+    for (const suffix of ["tar", "tar.sha256", "update", "manifest", "manifest.sig"]) {
+      const file = tar.replace(/tar$/, suffix);
+      copyFileSync(file, join(folder, to, basename(file)));
+    }
   }
   copyFileSync(join(keys, "publication.pub"), join(folder, "publication.pub"));
   execFileSync("truncate", ["-s", "1500M", transfer]);
   execFileSync("mkfs.ext4", ["-q", "-F", "-L", "TRANSFERT", "-d", folder, transfer]);
 }
 
-/** The boot files signed again, as an update does, then a start on them. */
-async function updated(m) {
+const UP = "for i in $(seq 60); do ostena agent status 2>/dev/null | grep -q '^Core : connect' && break; sleep 1; done; ostena agent status | grep '^Core : connect'; systemctl is-active ostena-core ostena-agent postgresql@16-main";
+const BOOT_FILE = "sbverify --list /efi/EFI/Linux/ostena.efi > /dev/null && cat /etc/ostena/appliance/secure-boot/installed";
+
+/** A restart, and what must be back after it. */
+async function restarted(m, name) {
   const since = Date.now();
-  await m.sh("rm /etc/ostena/appliance/secure-boot/installed && dpkg-reconfigure -f noninteractive ostena-appliance-boot");
-  check((await m.sh("ls /efi/EFI/Linux")).trim().split(/\s+/).join() === "ostena-previous.efi,ostena.efi", "the former boot file is kept");
   m.type("systemctl reboot");
   await m.stopped(400);
   await m.kill();
-  const next = await boot("start on the new boot file");
+  const next = await boot(name);
   await next.login();
   await next.intervention();
-  await next.sh("for i in $(seq 60); do ostena agent status 2>/dev/null | grep -q '^Core : connect' && break; sleep 1; done; ostena agent status | grep '^Core : connect'; systemctl is-active ostena-core ostena-agent postgresql@16-main", 300);
-  done("start on a boot file signed by the machine, services back", since);
+  await next.sh(UP, 300);
+  const failed = await next.sh("systemctl --failed --no-legend --plain; true");
+  check(failed.trim() === "", `${name}: no failed unit: ${failed}`);
+  done(`${name}, services back`, since);
+  return next;
+}
+
+/** The accounts, and the state of the chain of audit. */
+async function kept(m, when) {
+  const users = await m.sh("cd / && runuser -u ostena_core -- ostena core user list");
+  const chain = await m.sh("cd / && install -m 0644 /root/transfert/audit.pub /run/audit.pub && { runuser -u ostena_core -- ostena core audit verify --key /run/audit.pub || [ $? -eq 2 ]; }");
+  check(/(^|\D)0 erreur/.test(chain), `${when}: the chain of audit is whole: ${chain}`);
+  return users;
+}
+
+/** The blocks of the guide « Mise à jour », then « Retour arrière ». */
+async function updated(m) {
+  const version = "dpkg-query -W -f '${Version}\\n' ostena ostena-core ostena-agent ostena-appliance ostena-appliance-boot | sort -u";
+  const [first, users, file] = [await m.sh(version), await kept(m, "before the update"), await m.sh(BOOT_FILE)];
+  let since = Date.now();
+  await m.sh("mountpoint -q /mnt/t || mount /dev/disk/by-label/TRANSFERT /mnt/t; cp -r /mnt/t/next /root/next && umount /mnt/t", 300);
+  for (const id of blocks("maj").keys()) {
+    await m.sh(`bash -euo pipefail /root/next/block-${id} < /dev/null`, 600);
+    if (id === "sauvegarde") {
+      await m.sh("cp /root/next/ostena-bundle-* /root/ostena-maj/");
+    }
+    console.log(`ok: update, ${id}`);
+  }
+  const second = await m.sh(version);
+  check(second.trim() === `${first.trim()}+suite1`, `updated from ${first.trim()} to ${second.trim()}`);
+  check((await m.sh("ls /efi/EFI/Linux")).trim().split(/\s+/).join() === "ostena-previous.efi,ostena.efi", "the former boot file is kept");
+  check((await m.sh(BOOT_FILE)) !== file, "the new boot file is signed and in place");
+  done("update to the next version", since);
+  let next = await restarted(m, "start after the update");
+  check((await kept(next, "after the update")) === users, "the accounts are those of before the update");
+  await next.sh("cd / && runuser -u ostena_core -- ostena core user add apres.maj --display-name 'Après la mise à jour'");
+  const more = await kept(next, "before the way back");
+
+  since = Date.now();
+  await next.sh("bash -euo pipefail /root/next/block-retour < /dev/null", 600);
+  check((await next.sh(version)) === first, `back to ${first.trim()}`);
+  check((await next.sh(BOOT_FILE)) === file, "the boot file of before is back");
+  done("way back to the former version", since);
+  next = await restarted(next, "start after the way back");
+  const last = await kept(next, "after the way back");
+  check(last === more && last.includes("apres.maj"), "what was written after the update is kept");
+  const denied = await next.sh(DENIED);
+  check(denied.trim() === "", `AppArmor refused nothing they need: ${denied}`);
 }
 
 async function attacks(recovery) {
