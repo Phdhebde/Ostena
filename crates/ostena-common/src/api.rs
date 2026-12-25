@@ -5,6 +5,7 @@ pub mod approval;
 pub mod checkout;
 pub mod device;
 pub mod emergency;
+pub mod federation;
 pub mod history;
 pub mod login;
 pub mod portal;
