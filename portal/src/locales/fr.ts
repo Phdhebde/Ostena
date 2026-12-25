@@ -755,6 +755,7 @@ export const fr = {
   "refusal.FED-E003": "Cette demande a expiré ou a déjà servi. Repartez de l'application.",
   "refusal.FED-E007": "Cette application demande une signature qu'Ostena n'a pas. Prévenez votre administrateur.",
   "refusal.FED-E008": "Trop de demandes attendent une réponse. Réessayez dans un instant.",
+  "refusal.FED-E009": "Cette application s'ouvre depuis le portail.",
   "refusal.WEB-E005": "Code de poste inconnu, expiré ou déjà utilisé.",
   "refusal.WEB-E006": "Requête refusée : contenu invalide.",
   "refusal.WEB-E007": "Reconnectez-vous pour confirmer cette action.",
