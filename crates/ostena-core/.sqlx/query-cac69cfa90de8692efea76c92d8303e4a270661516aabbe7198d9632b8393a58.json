@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.web_auth, r.web_auth_params,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials, r.display_name,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.secret_source = 'vault' AND a.disabled_at IS NULL),\n                           '{}') AS \"at_vault!\",\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.secret_source = 'laps' AND a.disabled_at IS NULL),\n                           '{}') AS \"in_laps!\",\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
+  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  r.ssh_host_p256_public IS NOT NULL AS \"pinned!\",\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.rdp_remote_app, r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.web_auth, r.web_auth_params,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials, r.display_name,\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.secret_source = 'vault' AND a.disabled_at IS NULL),\n                           '{}') AS \"at_vault!\",\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.secret_source = 'laps' AND a.disabled_at IS NULL),\n                           '{}') AS \"in_laps!\",\n                  coalesce(array_agg(a.name ORDER BY a.name)\n                           FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),\n                           '{}') AS \"accounts!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           LEFT JOIN target_account a ON a.resource_id = r.id\n           WHERE r.disabled_at IS NULL\n           GROUP BY r.id, g.name ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -105,6 +105,17 @@
       },
       {
         "ordinal": 10,
+        "name": "rdp_remote_app",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_remote_app"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
         "name": "web_origins",
         "type_info": "TextArray",
         "origin": {
@@ -115,7 +126,7 @@
         }
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "web_spki_sha256",
         "type_info": "ByteaArray",
         "origin": {
@@ -126,7 +137,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "web_mode",
         "type_info": "Text",
         "origin": {
@@ -137,7 +148,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "web_tls12",
         "type_info": "Bool",
         "origin": {
@@ -148,7 +159,7 @@
         }
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "web_paths",
         "type_info": "TextArray",
         "origin": {
@@ -159,7 +170,7 @@
         }
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "web_auth",
         "type_info": "Text",
         "origin": {
@@ -170,7 +181,7 @@
         }
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "web_auth_params",
         "type_info": "TextArray",
         "origin": {
@@ -181,7 +192,7 @@
         }
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "vnc_port",
         "type_info": "Int4",
         "origin": {
@@ -192,7 +203,7 @@
         }
       },
       {
-        "ordinal": 18,
+        "ordinal": 19,
         "name": "vnc_security",
         "type_info": "Text",
         "origin": {
@@ -203,7 +214,7 @@
         }
       },
       {
-        "ordinal": 19,
+        "ordinal": 20,
         "name": "vnc_target_name",
         "type_info": "Text",
         "origin": {
@@ -214,7 +225,7 @@
         }
       },
       {
-        "ordinal": 20,
+        "ordinal": 21,
         "name": "vnc_certificate_sha256",
         "type_info": "Bytea",
         "origin": {
@@ -225,7 +236,7 @@
         }
       },
       {
-        "ordinal": 21,
+        "ordinal": 22,
         "name": "vnc_legacy",
         "type_info": "TextArray",
         "origin": {
@@ -236,7 +247,7 @@
         }
       },
       {
-        "ordinal": 22,
+        "ordinal": 23,
         "name": "vnc_credentials",
         "type_info": "Text",
         "origin": {
@@ -247,7 +258,7 @@
         }
       },
       {
-        "ordinal": 23,
+        "ordinal": 24,
         "name": "display_name",
         "type_info": "Text",
         "origin": {
@@ -258,19 +269,19 @@
         }
       },
       {
-        "ordinal": 24,
+        "ordinal": 25,
         "name": "at_vault!",
         "type_info": "TextArray",
         "origin": "Expression"
       },
       {
-        "ordinal": 25,
+        "ordinal": 26,
         "name": "in_laps!",
         "type_info": "TextArray",
         "origin": "Expression"
       },
       {
-        "ordinal": 26,
+        "ordinal": 27,
         "name": "accounts!",
         "type_info": "TextArray",
         "origin": "Expression"
@@ -286,6 +297,7 @@
       false,
       false,
       null,
+      true,
       true,
       true,
       true,
@@ -309,5 +321,5 @@
       null
     ]
   },
-  "hash": "a64f915ecb807dc389775bbe52304578f1a6792318bd9ba7332d4c14a1087ba7"
+  "hash": "cac69cfa90de8692efea76c92d8303e4a270661516aabbe7198d9632b8393a58"
 }

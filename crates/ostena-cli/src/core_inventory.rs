@@ -19,6 +19,7 @@ use ostena_core::functions::Functions;
 use ostena_core::inventory::Custody;
 use ostena_core::{access, credential, erasure, inventory, login, retention, server};
 use ostena_tunnel::Uuid;
+use ostena_tunnel::control::RdpRemoteAppParams;
 
 use crate::core::{admin, admin_core, fail, init_admin_logging};
 
@@ -382,7 +383,7 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                     || "-".to_owned(),
                     |rdp| {
                         format!(
-                            "{}:{} {}{}",
+                            "{}:{} {}{}{}",
                             rdp.target_name.as_deref().unwrap_or(&r.host),
                             rdp.port,
                             rdp.mode.as_str(),
@@ -390,7 +391,10 @@ pub(crate) fn resource_list(path: &Path) -> ExitCode {
                                 " épinglé"
                             } else {
                                 ""
-                            }
+                            },
+                            r.remote_app
+                                .as_ref()
+                                .map_or_else(String::new, |app| format!(" application={app}"))
                         )
                     },
                 );
@@ -1082,6 +1086,25 @@ pub(crate) fn farm_load_balance_info(path: &Path, resource: &str, info: Option<&
     init_admin_logging(path);
     done(admin(path, async move |pool| {
         let changed = inventory::set_load_balance_info(&pool, resource, info).await?;
+        Ok(if changed {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core resource remote-app`.
+pub(crate) fn resource_remote_app(
+    path: &Path,
+    resource: &str,
+    program: Option<String>,
+    arguments: Option<String>,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let app = program.map(|program| RdpRemoteAppParams { program, arguments });
+        let changed = inventory::set_remote_app(&pool, resource, app.as_ref()).await?;
         Ok(if changed {
             String::new()
         } else {

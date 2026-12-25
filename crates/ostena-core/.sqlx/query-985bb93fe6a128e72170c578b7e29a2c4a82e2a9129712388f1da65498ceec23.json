@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", rdp_port, rdp_remote_app, rdp_remote_app_arguments\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "rdp_port",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_port"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rdp_remote_app",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_remote_app"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rdp_remote_app_arguments",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_remote_app_arguments"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "985bb93fe6a128e72170c578b7e29a2c4a82e2a9129712388f1da65498ceec23"
+}

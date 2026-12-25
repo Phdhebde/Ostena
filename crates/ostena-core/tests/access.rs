@@ -1936,6 +1936,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 height: 720,
                 farm: None,
                 laps: false,
+                remote_app: None,
             }
         );
         let record = last_record(&f.pool, "access.session_opened").await;
@@ -2257,9 +2258,11 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
     use ostena_common::api::web::{AccessChannel, Desktop};
     use ostena_core::inventory::{
         Admin, FarmRemoval, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
-        list_farms, remove_farm_member, set_farm_member, set_load_balance_info,
+        list_farms, remove_farm_member, set_farm_member, set_load_balance_info, set_remote_app,
     };
-    use ostena_tunnel::control::{MAX_FARM_MEMBERS, RdpFarmMemberParams, RdpFarmParams};
+    use ostena_tunnel::control::{
+        MAX_FARM_MEMBERS, RdpFarmMemberParams, RdpFarmParams, RdpRemoteAppParams,
+    };
 
     block_on(async {
         let Some(f) = fixture("a_farm_is_declared_sent_to_the_agent_and_its_host_recorded").await
@@ -2519,6 +2522,42 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
             assert_eq!(farm, expected, "{channel:?}");
             sessions.push(session);
         }
+
+        // An application instead of the desktop (ADR-0048), in both doors.
+        let app = |program: &str, arguments: Option<&str>| RdpRemoteAppParams {
+            program: program.into(),
+            arguments: arguments.map(Into::into),
+        };
+        let mmc = app("||mmc", Some("/s"));
+        for (resource, app, code) in [
+            ("srv-lab01", &mmc, "CORE-E012"),
+            ("nowhere", &mmc, "CORE-E009"),
+            ("farm", &app(" ", None), "CORE-E012"),
+        ] {
+            let refused = set_remote_app(&f.pool, resource, Some(app)).await;
+            assert_eq!(refused.unwrap_err().code(), code, "{resource}");
+        }
+        assert!(set_remote_app(&f.pool, "farm", Some(&mmc)).await.unwrap());
+        assert!(!set_remote_app(&f.pool, "farm", Some(&mmc)).await.unwrap());
+        let program = Some(Value::Text("||mmc".into()));
+        let record = last_record(&f.pool, "resource.remote_app_set").await;
+        assert_eq!(record.field("remote_app"), program.as_ref());
+        for channel in [AccessChannel::Web, AccessChannel::RdpDirect] {
+            let (rdp, _) = open(channel).await;
+            let sent: RdpRemoteAppParams =
+                serde_json::from_value(rdp["remote_app"].clone()).unwrap();
+            assert_eq!(sent, mmc, "{channel:?}");
+            let record = last_record(&f.pool, "access.session_opened").await;
+            assert_eq!(record.field("remote_app"), program.as_ref());
+        }
+        let owner = f.db.owner_pool().await;
+        assert!(schema::revert(&owner, 52).await.is_err(), "never a desktop");
+        owner.close().await;
+        assert!(set_remote_app(&f.pool, "farm", None).await.unwrap());
+        let record = last_record(&f.pool, "resource.remote_app_set").await;
+        assert_eq!(record.field("remote_app"), None);
+        let (rdp, _) = open(AccessChannel::Web).await;
+        assert!(rdp.get("remote_app").is_none(), "{rdp}");
 
         // The end of a session names its host, and whether it is declared.
         let closed = |session, host: Option<&'static str>| {
