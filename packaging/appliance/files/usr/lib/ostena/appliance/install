@@ -193,7 +193,9 @@ factory dbDefault "$work/db.esl"
 factory dbxDefault "$work/dbx.esl"
 enrol() { # variable, vendor, lists
     local file=$VARS/$1-$2
-    sbvarsign --key "$keys/boot.key" --cert "$keys/boot.crt" --output "$work/$1.auth" "$1" "$3" 2>/dev/null
+    # Its default signs one attribute more, « append »: the firmware refuses PK.
+    sbvarsign --attr NON_VOLATILE,BOOTSERVICE_ACCESS,RUNTIME_ACCESS,TIME_BASED_AUTHENTICATED_WRITE_ACCESS \
+        --key "$keys/boot.key" --cert "$keys/boot.crt" --output "$work/$1.auth" "$1" "$3" 2>/dev/null
     # Non volatile, boot, runtime, authenticated by time; in one write.
     { printf '\x27\x00\x00\x00'; cat "$work/$1.auth"; } >"$work/$1.var"
     [ ! -e "$file" ] || chattr -i "$file"
