@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT c.id::text AS \"id!\", c.entity_id, r.name, c.redirect_uris,\n                  c.key_p256 IS NOT NULL OR c.request_key IS NOT NULL AS \"key!\", c.pkce_required, c.rsa,\n                  c.logout_url IS NOT NULL AS \"logout!\"\n           FROM federation_client c JOIN resource r ON r.id = c.resource_id\n           WHERE c.removed_at IS NULL ORDER BY r.name",
+  "query": "SELECT c.id::text AS \"id!\", c.entity_id, r.name, c.redirect_uris,\n                  c.key_p256 IS NOT NULL OR c.request_key IS NOT NULL AS \"key!\", c.pkce_required, c.rsa,\n                  c.logout_url IS NOT NULL AS \"logout!\", r.web_mode IS NOT NULL AS \"by_agent!\"\n           FROM federation_client c JOIN resource r ON r.id = c.resource_id\n           WHERE c.removed_at IS NULL ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -75,6 +75,12 @@
         "name": "logout!",
         "type_info": "Bool",
         "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "by_agent!",
+        "type_info": "Bool",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -88,8 +94,9 @@
       null,
       false,
       false,
+      null,
       null
     ]
   },
-  "hash": "c006c2761279144bd327dfcd71bb7af2e891cf1eb8a369ccb8173e44f8cb5d88"
+  "hash": "548734f542d2ea596d3115e6897d7b0d005eac3ee12e1d25eece9dbe86fe1c06"
 }

@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, rdp_load_balance_info, rdp_remote_app,\n                  rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials,\n                  EXISTS (SELECT 1 FROM federation_client f\n                          WHERE f.resource_id = resource.id AND f.removed_at IS NULL)\n                      AS \"federated!\"\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", host, port,\n                  ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,\n                  rdp_mode, rdp_load_balance_info, rdp_remote_app,\n                  rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,\n                  web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,\n                  vnc_legacy, vnc_credentials,\n                  (SELECT f.protocol FROM federation_client f\n                   WHERE f.resource_id = resource.id AND f.removed_at IS NULL) AS federated\n           FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE",
   "describe": {
     "columns": [
       {
@@ -281,8 +281,8 @@
       },
       {
         "ordinal": 26,
-        "name": "federated!",
-        "type_info": "Bool",
+        "name": "federated",
+        "type_info": "Text",
         "origin": "Expression"
       }
     ],
@@ -321,5 +321,5 @@
       null
     ]
   },
-  "hash": "7f603ffc60039143df95badd47207c52bb7438763abb9cbfbb0e1ae55cd0e3b4"
+  "hash": "84956a44ce50372bb6ad5c7d1d9ec51dbc1e5b10444e68e5717a2a014f1e9a22"
 }

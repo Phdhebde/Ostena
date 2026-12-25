@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", web_origins AS \"origins!\",\n                  web_auth = 'none' AS \"nobody!\" FROM resource\n           WHERE name = $1 AND disabled_at IS NULL AND web_mode IS NOT NULL\n             AND web_origins IS NOT NULL\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "origins!",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "web_origins"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "nobody!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      null
+    ]
+  },
+  "hash": "205636aa014f7c7757c733e4a8a5d831abb8d831c95b87c91fa269e83ed6da2a"
+}

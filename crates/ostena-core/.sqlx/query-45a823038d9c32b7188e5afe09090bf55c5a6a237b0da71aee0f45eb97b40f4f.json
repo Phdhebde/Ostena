@@ -1,0 +1,101 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"client!\", c.protocol, u.id::text AS \"user!\",\n                      l.id::text AS \"login!\", r.id::text AS \"resource!\", r.name, g.account, g.jti,\n                      COALESCE(w.authenticated_at, l.started_at) AS \"authenticated_at!\"\n               FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti AND g.channel <> 'federation'\n               JOIN resource r ON r.id = g.resource_id AND r.disabled_at IS NULL\n                                  AND r.web_mode IS NOT NULL\n               JOIN federation_client c ON c.resource_id = r.id AND c.removed_at IS NULL\n               JOIN login_session l ON l.id = g.login_session_id\n               JOIN app_user u ON u.id = l.user_id AND u.state = 'active'\n               LEFT JOIN web_session w ON w.login_session_id = l.id\n               WHERE s.id = $1::text::uuid AND s.agent_id = $2::text::uuid\n                 AND s.closed_at IS NULL AND s.cut_at IS NULL AND NOT s.deadline_refused\n                 AND s.deadline_at > $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "login!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "resource!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "jti",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "jti"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "authenticated_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "45a823038d9c32b7188e5afe09090bf55c5a6a237b0da71aee0f45eb97b40f4f"
+}
