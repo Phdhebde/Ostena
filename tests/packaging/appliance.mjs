@@ -45,11 +45,12 @@ function done(what, since) {
   steps.push([what, seconds]);
   console.log(`ok: ${what} (${seconds.toFixed(0)} s)`);
 }
+const failures = [];
 function check(condition, what) {
   if (!condition) {
-    throw new Error(what);
+    failures.push(what);
   }
-  console.log(`ok: ${what}`);
+  console.log(`${condition ? "ok" : "::error::appliance"}: ${what}`);
 }
 
 /** One start of the machine. */
@@ -264,10 +265,11 @@ async function hardened(m) {
     const line = mounts.split("\n").find((l) => l.startsWith(`${path} `)) ?? "";
     check(options.every((o) => line.includes(o)), `${path} is mounted ${options}`);
   }
-  const settings = readFileSync(join(repo, "packaging/appliance/files/usr/lib/sysctl.d/60-ostena-appliance.conf"), "utf8");
+  const settings = readFileSync(join(repo, "packaging/appliance/files/usr/lib/sysctl.d/99-z-ostena-appliance.conf"), "utf8");
   for (const line of settings.split("\n").filter((l) => /^[a-z]/.test(l))) {
     const [key, value] = line.split(" = ");
-    const actual = (await m.sh(`sysctl -n ${key}`)).trim();
+    // Of every interface, for a setting of all.
+    const actual = (await m.sh(`cat /proc/sys/${key.replaceAll(".", "/")} | sort -u`)).trim();
     check(actual === value, `${key} = ${value}: ${actual}`);
   }
   check((await m.sh("cat /sys/kernel/security/lockdown")).includes("[integrity]"), "the kernel is locked down");
@@ -403,6 +405,9 @@ try {
   await machine.stopped(400);
   await machine.kill();
   await attacks(recovery);
+  if (failures.length > 0) {
+    throw new Error(`${failures.length} checks failed: ${failures.join("; ")}`);
+  }
   if (process.env.GITHUB_STEP_SUMMARY) {
     const rows = steps.map(([what, seconds]) => `| ${what} | ${seconds.toFixed(0)} |`).join("\n");
     appendFileSync(process.env.GITHUB_STEP_SUMMARY, `## Appliance (ADR-0050)\n\n| Étape | s |\n|---|---|\n${rows}\n`);
