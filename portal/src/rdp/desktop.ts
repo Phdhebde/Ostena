@@ -19,6 +19,7 @@ import {
   noticeType,
   observerPresenceType,
   resumeType,
+  signInType,
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "./clipboard";
 import { pointerButtons, scancode, wheelUnits } from "./keymap";
@@ -44,6 +45,11 @@ export interface DesktopOptions {
   onNotice: (text: string) => void;
   /** How many supervisors observe the session (ADR-0045). */
   onObserved: (observers: number) => void;
+  /** The user has to sign in at `address` before the target is joined;
+   *  `answer` sends what came back. */
+  onSignIn: (address: string, answer: (text: string) => void) => void;
+  /** The target drew its first image. */
+  onDrawn: () => void;
   onEnd: (ending: Ending) => void;
 }
 
@@ -85,6 +91,7 @@ export async function openDesktop(
     isLeaving: () => link.live && client.isPasting(),
   });
   const held = new Set<string>();
+  let drawn = false;
 
   const send = (action: () => void) => link.send(action);
 
@@ -197,6 +204,10 @@ export async function openDesktop(
       frame: (type) => {
         const kind = client.graphicsKind();
         if (kind !== 0) {
+          if (!drawn) {
+            drawn = true;
+            options.onDrawn();
+          }
           const data = client.takeGraphics();
           if (data !== undefined) {
             if (kind === EGFX) {
@@ -209,6 +220,9 @@ export async function openDesktop(
           void clipboard.received();
         } else if (type === noticeType()) {
           options.onNotice(new TextDecoder().decode(client.takeData()));
+        } else if (type === signInType()) {
+          const address = new TextDecoder().decode(client.takeData());
+          options.onSignIn(address, (text) => link.queue(() => client.signInAnswer(text)));
         } else if (type === observerPresenceType()) {
           options.onObserved(client.lastCode());
         }

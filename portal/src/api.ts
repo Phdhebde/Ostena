@@ -333,6 +333,8 @@ export interface CatalogAccess {
   /** Web: displayed here from an isolated browser of the agent, not opened
    *  in a tab (ADR-0013). */
   isolated?: boolean;
+  /** RDP: a machine joined to Entra ID, in the portal only (ADR-0049). */
+  entra?: boolean;
 }
 
 /** One account of the catalogue. */
@@ -710,7 +712,7 @@ export interface ResourceRdp {
   port: number;
   target_name: string | null;
   certificate_sha256: string | null;
-  mode: "delegation" | "restricted_admin";
+  mode: "delegation" | "restricted_admin" | "entra";
 }
 
 /** An account added to, or removed from, a group of accounts. */

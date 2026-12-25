@@ -14,6 +14,8 @@
   import Icon from "./Icon.svelte";
   import Ring from "./Ring.svelte";
   import SessionPill from "./SessionPill.svelte";
+  import SignInPanel from "./SignInPanel.svelte";
+  import { isAddress } from "./signin";
   import type { Target } from "./targets";
   import { desktopSize, techOf } from "./targets";
 
@@ -50,6 +52,9 @@
   let ending = $state<Ending | null>(null);
   /** The last message of a supervisor, until the user hides it. */
   let notice = $state<string | null>(null);
+  /** The machine is joined to Entra ID: where the user signs in, until the
+   *  first image (ADR-0049). */
+  let signIn = $state<{ address: string; answer: (text: string) => void } | null>(null);
   /** The application asks for files. */
   let wanted = $state<{ multiple: boolean } | null>(null);
   /** The file under way. */
@@ -78,7 +83,7 @@
       onOpen();
       // Hidden until now: the keyboard once it is shown.
       void tick().then(() => {
-        if (front) {
+        if (front && signIn === null) {
           handle?.focus();
         }
       });
@@ -137,7 +142,21 @@
       });
     }
     const { openDesktop } = await import("./rdp/desktop");
-    return openDesktop(canvas!, grant.grant, { ...events, layout: await keyboardLayout() });
+    return openDesktop(canvas!, grant.grant, {
+      ...events,
+      layout: await keyboardLayout(),
+      onSignIn: (address, answer) => {
+        if (isAddress(address)) {
+          signIn = { address, answer };
+        }
+      },
+      onDrawn: () => {
+        if (signIn !== null) {
+          signIn = null;
+          void tick().then(() => handle?.focus());
+        }
+      },
+    });
   }
 
   onMount(async () => {
@@ -158,7 +177,7 @@
 
   // Back in front: the keyboard goes to the session again.
   $effect(() => {
-    if (front && phase === "open") {
+    if (front && phase === "open" && signIn === null) {
       void tick().then(() => handle?.focus());
     }
   });
@@ -240,6 +259,9 @@
     </div>
   {:else if phase === "open"}
     <SessionPill bind:this={pill} {target} {deadline} {observers} onQuit={quit} {onAside} onResume={() => handle?.focus()} />
+    {#if signIn !== null}
+      <SignInPanel address={signIn.address} name={target.name} account={target.account} onAnswer={signIn.answer} />
+    {/if}
     {#if away}
       <div class="away" aria-hidden="true">
         <Ring />
@@ -251,7 +273,7 @@
   {#if target.protocol === "ssh"}
     <div class="terminal-screen" hidden={phase === "ended"} inert={away} bind:this={screen}></div>
   {:else}
-    <div class="desktop-screen" hidden={phase === "ended"} inert={away}>
+    <div class="desktop-screen" hidden={phase === "ended"} inert={away || signIn !== null}>
       <canvas
         bind:this={canvas}
         width={desktop?.width ?? 640}
