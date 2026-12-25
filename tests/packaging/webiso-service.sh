@@ -26,10 +26,12 @@ fail() {
     dx journalctl -u "$UNIT" --no-pager -n 60 2>/dev/null || true
     exit 1
 }
-check() { dx runuser -u "$1" -- python3 /tmp/webiso-check.py "$2"; }
+# Not in /tmp: Debian 13 mounts a tmpfs there, over what docker copies.
+script=/usr/local/lib/webiso-check.py
+check() { dx runuser -u "$1" -- python3 "$script" "$2"; }
 
-docker cp -q "$here/webiso-check.py" "$NAME:/tmp/webiso-check.py"
-dx chmod 755 /tmp/webiso-check.py
+docker cp -q "$here/webiso-check.py" "$NAME:$script"
+dx chmod 755 "$script"
 dx getent passwd ostena-web | grep -q ':/nonexistent:/usr/sbin/nologin$' || fail "system user ostena-web"
 [ "$(dx stat -c '%U:%G %a' /run/ostena-egress)" = "ostena:ostena 711" ] || fail "/run/ostena-egress"
 [ "$(dx systemctl is-enabled $UNIT || true)" = disabled ] || fail "enabled by the package"
