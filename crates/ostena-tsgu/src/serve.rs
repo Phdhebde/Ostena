@@ -435,6 +435,8 @@ pub struct Inbound {
     packets: PacketReader,
     pongs: Vec<Vec<u8>>,
     ended: bool,
+    /// The other side is the gateway: the pongs are frames of a client.
+    of_gateway: bool,
 }
 
 impl Inbound {
@@ -443,6 +445,16 @@ impl Inbound {
         Self::with(Framing::Ws(Box::new(ostena_ws::Parser::new(
             MAX_WS_MESSAGE,
         ))))
+    }
+
+    /// The frames of a gateway, for the agent that is its client
+    /// ([`crate::upstream`]).
+    pub(crate) fn of_gateway() -> Self {
+        let mut inbound = Self::with(Framing::Ws(Box::new(ostena_ws::Parser::of_server(
+            MAX_WS_MESSAGE,
+        ))));
+        inbound.of_gateway = true;
+        inbound
     }
 
     /// The IN channel of the HTTP transport.
@@ -457,6 +469,7 @@ impl Inbound {
             packets: PacketReader::new(),
             pongs: Vec::new(),
             ended: false,
+            of_gateway: false,
         }
     }
 
@@ -514,8 +527,16 @@ impl Inbound {
                                     }
                                 }
                                 Some(Event::Ping(p)) => {
-                                    let mut pong = Vec::with_capacity(p.len() + 2);
-                                    ostena_ws::frame::encode(Opcode::Pong, p, &mut pong);
+                                    let mut pong = Vec::with_capacity(p.len() + 6);
+                                    if self.of_gateway {
+                                        if let Err(e) =
+                                            crate::upstream::frame(Opcode::Pong, p, &mut pong)
+                                        {
+                                            break Err(e);
+                                        }
+                                    } else {
+                                        ostena_ws::frame::encode(Opcode::Pong, p, &mut pong);
+                                    }
                                     self.pongs.push(pong);
                                 }
                                 // Anything after it is refused by the parser.

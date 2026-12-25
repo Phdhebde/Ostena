@@ -99,18 +99,15 @@ fn token(bytes: &[u8]) -> bool {
     !bytes.is_empty() && bytes.iter().all(|b| tchar(*b))
 }
 
-/// Parses the request head at the start of `input`; `None` while its end
-/// is not there.
-///
-/// # Errors
-///
-/// `TSG-E001` on the first violation, or if no head ends within
-/// [`MAX_HEAD`] bytes.
-pub fn parse_head(input: &[u8]) -> Result<Option<Head<'_>>, TsgError> {
+/// A head cut out of `input`: its first line, its header lines and its
+/// length; `None` while its end is not there.
+type Cut<'a> = Option<(&'a [u8], CrLfLines<'a>, usize)>;
+
+fn cut_head(input: &[u8]) -> Result<Cut<'_>, TsgError> {
     let window = &input[..input.len().min(MAX_HEAD)];
     let Some(end) = window.windows(4).position(|w| w == b"\r\n\r\n") else {
         if input.len() >= MAX_HEAD {
-            return Err(TsgError::http("en-tête de requête trop long"));
+            return Err(TsgError::http("en-tête trop long"));
         }
         // A bare LF already received: refused at once.
         if let Some(i) = window.iter().position(|b| *b == b'\n')
@@ -120,29 +117,20 @@ pub fn parse_head(input: &[u8]) -> Result<Option<Head<'_>>, TsgError> {
         }
         return Ok(None);
     };
-    let head = &input[..end];
     // Lines are cut at CRLF; a CR or LF left inside a line is a bare one.
-    let mut lines = CrLfLines { rest: Some(head) };
-    let request = lines.next().unwrap_or_default();
+    let mut lines = CrLfLines {
+        rest: Some(&input[..end]),
+    };
+    let first = lines.next().unwrap_or_default();
     let bare = |l: &[u8]| l.contains(&b'\r') || l.contains(&b'\n');
-    if bare(request) || lines.clone().any(bare) {
+    if bare(first) || lines.clone().any(bare) {
         return Err(TsgError::http("fin de ligne sans CR"));
     }
-    let mut parts = request.split(|b| *b == b' ');
-    let (Some(method), Some(target), Some(version), None) =
-        (parts.next(), parts.next(), parts.next(), parts.next())
-    else {
-        return Err(TsgError::http("ligne de requête invalide"));
-    };
-    if !token(method) {
-        return Err(TsgError::http("méthode invalide"));
-    }
-    if target.first() != Some(&b'/') || !target.iter().all(|b| (0x21..=0x7e).contains(b)) {
-        return Err(TsgError::http("cible de requête invalide"));
-    }
-    if version != b"HTTP/1.1" {
-        return Err(TsgError::http("version HTTP autre que 1.1"));
-    }
+    Ok(Some((first, lines, end + 4)))
+}
+
+/// The header lines, as names (ASCII tokens) and trimmed values.
+fn header_lines(lines: CrLfLines<'_>) -> Result<Vec<(&str, &[u8])>, TsgError> {
     let mut headers = Vec::new();
     for line in lines {
         if headers.len() == MAX_HEADERS {
@@ -168,6 +156,36 @@ pub fn parse_head(input: &[u8]) -> Result<Option<Head<'_>>, TsgError> {
         let name = std::str::from_utf8(name).map_err(|_| TsgError::http("nom d'en-tête"))?;
         headers.push((name, value));
     }
+    Ok(headers)
+}
+
+/// Parses the request head at the start of `input`; `None` while its end
+/// is not there.
+///
+/// # Errors
+///
+/// `TSG-E001` on the first violation, or if no head ends within
+/// [`MAX_HEAD`] bytes.
+pub fn parse_head(input: &[u8]) -> Result<Option<Head<'_>>, TsgError> {
+    let Some((request, lines, len)) = cut_head(input)? else {
+        return Ok(None);
+    };
+    let mut parts = request.split(|b| *b == b' ');
+    let (Some(method), Some(target), Some(version), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return Err(TsgError::http("ligne de requête invalide"));
+    };
+    if !token(method) {
+        return Err(TsgError::http("méthode invalide"));
+    }
+    if target.first() != Some(&b'/') || !target.iter().all(|b| (0x21..=0x7e).contains(b)) {
+        return Err(TsgError::http("cible de requête invalide"));
+    }
+    if version != b"HTTP/1.1" {
+        return Err(TsgError::http("version HTTP autre que 1.1"));
+    }
+    let headers = header_lines(lines)?;
     // Token and visible characters are ASCII.
     let method = std::str::from_utf8(method).map_err(|_| TsgError::http("méthode"))?;
     let target = std::str::from_utf8(target).map_err(|_| TsgError::http("cible"))?;
@@ -175,7 +193,7 @@ pub fn parse_head(input: &[u8]) -> Result<Option<Head<'_>>, TsgError> {
         method,
         target,
         headers,
-        len: end + 4,
+        len,
     };
     if head.values("host").count() != 1 {
         return Err(TsgError::http("en-tête Host absent ou répété"));
@@ -401,6 +419,60 @@ pub fn classify(head: &Head<'_>, policy: HttpPolicy) -> Result<Request, TsgError
         connection_id,
         auth,
     })
+}
+
+/// The head of a response, from an RD Gateway the agent goes through
+/// ([`crate::upstream`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResponseHead<'a> {
+    /// The status code.
+    pub status: u16,
+    /// The header lines, names as received.
+    pub headers: Vec<(&'a str, &'a [u8])>,
+    /// Length of the head, final CRLF included.
+    pub len: usize,
+}
+
+impl ResponseHead<'_> {
+    /// Whether one of the headers `name` is exactly `value`, without regard
+    /// to case.
+    pub fn is(&self, name: &str, value: &[u8]) -> bool {
+        self.headers
+            .iter()
+            .any(|(n, v)| n.eq_ignore_ascii_case(name) && v.eq_ignore_ascii_case(value))
+    }
+
+    /// Whether the header `name` is there.
+    pub fn has(&self, name: &str) -> bool {
+        self.headers
+            .iter()
+            .any(|(n, _)| n.eq_ignore_ascii_case(name))
+    }
+}
+
+/// Parses the response head at the start of `input`; `None` while its end
+/// is not there.
+///
+/// # Errors
+///
+/// As [`parse_head`].
+pub fn parse_response(input: &[u8]) -> Result<Option<ResponseHead<'_>>, TsgError> {
+    let Some((line, lines, len)) = cut_head(input)? else {
+        return Ok(None);
+    };
+    // `HTTP/1.1 101 text`; the text, and its space, may be missing.
+    let status = line
+        .strip_prefix(b"HTTP/1.1 ")
+        .filter(|rest| rest.get(3).is_none_or(|b| *b == b' '))
+        .and_then(|rest| rest.get(..3))
+        .filter(|code| code.iter().all(u8::is_ascii_digit))
+        .and_then(|code| std::str::from_utf8(code).ok()?.parse().ok())
+        .ok_or_else(|| TsgError::http("ligne de réponse invalide"))?;
+    Ok(Some(ResponseHead {
+        status,
+        headers: header_lines(lines)?,
+        len,
+    }))
 }
 
 /// The answer to a WebSocket upgrade; `accept` is

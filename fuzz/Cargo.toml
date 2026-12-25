@@ -504,6 +504,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "tsgu_upstream"
+path = "fuzz_targets/tsgu_upstream.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tsgu_websocket"
 path = "fuzz_targets/tsgu_websocket.rs"
 test = false

@@ -1,5 +1,5 @@
 //! RD Gateway of the Windows agent ([MS-TSGU]), HTTP and WebSocket
-//! transports (ADR-0028, door 3).
+//! transports (ADR-0028, door 3), and its client side.
 //!
 //! The administrator's client (`mstsc`, Windows App, `xfreerdp`) reaches
 //! the agent through the gateway with the grant of the portal as PAA
@@ -14,7 +14,9 @@
 //! - [`packet`]: the packets of [MS-TSGU] and their reassembly;
 //! - [`tunnel`]: the tunnel state machine, without I/O;
 //! - [`serve`]: the gateway on a TLS connection, the pairing of the two
-//!   HTTP connections, and the relay to the RDP server.
+//!   HTTP connections, and the relay to the RDP server;
+//! - [`upstream`]: the other side, the agent as the client of a gateway
+//!   that the customer already has (ADR-0049, section 2).
 //!
 //! Refused (`TSG-E002`): RPC over HTTP, the UDP transport, HTTP NTLM and
 //! Negotiate, Basic unless enabled, smart card and SSPI NTLM extended
@@ -30,6 +32,7 @@ pub mod http;
 pub mod packet;
 pub mod serve;
 pub mod tunnel;
+pub mod upstream;
 
 #[cfg(any(test, feature = "client"))]
 pub mod client;
