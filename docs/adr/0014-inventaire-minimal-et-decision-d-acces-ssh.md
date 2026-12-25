@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté. Implémenté dans le lot M1, PR 5b.
 - **Date** : 2026-11-25
+- **Révision** : 2026-12-25, mot de passe d'un compte dans Windows LAPS (migration `0052_laps_source`, réversible) et `INV-E011` (jalon M5, ligne 15a, [ADR-0049](0049-acces-aux-parcs-windows-existants.md))
 - **Révision** : 2026-12-07, réglages VNC d'une ressource (migration `0024_vnc_targets`, réversible) et `INV-E009` (jalon M3, PR 6b1, ADR-0029)
 - **Révision** : 2026-11-30, réglages RDP d'une ressource (migration `0016_rdp_targets`, réversible) et `INV-E006` (jalon M2, PR 13c, ADR-0019)
 - **Révision** : 2026-11-27, le droit retenu est choisi par le point de décision des accès, chargé depuis les droits et confirmé dans la transaction (ADR-0022, jalon M2, PR 10b)
@@ -125,6 +126,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `INV-E006` | ressource sans réglages RDP (ADR-0019) |
 | `INV-E009` | ressource sans réglages VNC (ADR-0029) |
 | `INV-E010` | retiré (application web dont le secret est au coffre, PR 9a seulement ; ADR-0038) ; jamais réemployé |
+| `INV-E011` | mot de passe dans Windows LAPS, pour un protocole ou des réglages qu'il ne sert pas (ADR-0049) |
 | `CORE-E012` | requête d'administration invalide |
 | `CFG-V016` | deux clés du core ont la même source (ADR-0003) |
 

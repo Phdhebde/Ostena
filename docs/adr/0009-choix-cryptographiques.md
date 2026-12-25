@@ -24,6 +24,7 @@
 - **Révision** : 2026-12-07, enregistrements chiffrés au repos (ADR-0035, PR R5a) : AES-256-GCM par morceaux à nonce dérivé du numéro de morceau, clé par enregistrement enveloppée en AES-256-GCM sous une clé dérivée (HKDF-SHA-256) d'une clé maîtresse du core, dans `ostena-crypto::recording`, sans écart
 - **Révision** : 2026-12-23, coffre-fort (plan M4, PR 2) : ML-DSA est stable dans `aws-lc-rs` depuis la 1.18, le bloquant est levé ; construction de l'enveloppe et de la signature hybrides fixée dans `ostena-crypto::hybrid` ; les certificats hybrides restent indisponibles
 - **Révision** : 2026-12-24, affichage d'un mot de passe du coffre dans le portail (ADR-0038, section 13) : enveloppe ECDH P-256 seule vers la page, faute de ML-KEM dans WebCrypto (écart accepté, décision du responsable du projet), désactivée par défaut
+- **Révision** : 2026-12-25, Windows LAPS (ADR-0049) : l'agent lit l'annuaire avec le profil TLS des annuaires, sans nouvel écart ; le déchiffrement DPAPI-NG est fait par Windows
 
 ## Contexte
 
