@@ -6,6 +6,8 @@ Le parcours se fait en **moins de 30 minutes**. La CI le prouve à chaque modifi
 
 Le nœud tourne en **mode production** : clés en credentials systemd chiffrés, PostgreSQL joint par son seul socket Unix avec l'authentification `peer`, deux comptes système distincts pour le service et les migrations, transcripts immuables une fois scellés. Pour un core seul, plusieurs agents, ou les options détaillées, voir [l'installation du core](exploitation/core-installation.md) et [l'installation des agents](exploitation/agent-installation.md).
 
+L'[appliance](exploitation/appliance.md) livre ce même nœud avec son système durci : après son installation, reprenez ce guide à l'étape 1, sans les étapes 2 et 3 sauf la clé de publication.
+
 ## Ce qu'il faut
 
 | Élément | Détail |
@@ -587,6 +589,9 @@ mv /opt/ostena-bundle /opt/ostena-bundle.nouveau
 mv /opt/ostena-bundle.precedent /opt/ostena-bundle
 PAQUETS=(install -y --no-install-recommends --allow-downgrades
   "ostena=$VERSION" "ostena-core=$VERSION" "ostena-agent=$VERSION")
+for PAQUET in ostena-appliance ostena-appliance-boot; do   # appliance seulement
+  if dpkg-query -W "$PAQUET" > /dev/null 2>&1; then PAQUETS+=("$PAQUET=$VERSION"); fi
+done
 if grep -qs '^ostena-release-signature-v2:' /opt/ostena-bundle/ostena-release.manifest.sig; then
   ostena update apt /opt/ostena-bundle --allow-rollback "$MOTIF" -- "${PAQUETS[@]}"
 else
