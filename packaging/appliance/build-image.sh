@@ -20,8 +20,6 @@ here=$(cd "$(dirname "$0")" && pwd)
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$here" log -1 --format=%ct)}
 export SOURCE_DATE_EPOCH
 export TZ=UTC
-# debconf writes its answers in the order of Perl.
-export PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -33,6 +31,7 @@ mmdebstrap --variant=essential --include=ostena-appliance --format=tar \
     --essential-hook='mkdir -p "$1/etc/postgresql-common"' \
     --essential-hook='echo "create_main_cluster = false" >"$1/etc/postgresql-common/createcluster.conf"' \
     --customize-hook='rm -f "$1"/etc/ssl/private/ssl-cert-snakeoil.key "$1"/etc/ssl/certs/ssl-cert-snakeoil.pem "$1"/etc/apt/sources.list "$1"/etc/apt/sources.list.d/*' \
+    --customize-hook='sed -i -E "s#(= /tmp/[a-z-]+)\.[[:alnum:]]+\$#\1#" "$1/var/cache/debconf/config.dat"' \
     --customize-hook='find "$1/etc/ssl/certs" -xtype l -delete' \
     --customize-hook='rm -rf "$1"/var/lib/systemd/random-seed "$1"/var/lib/systemd/credential.secret "$1"/var/log/* "$1"/var/cache/debconf/*-old "$1"/var/cache/ldconfig' \
     --customize-hook='mkdir -p "$1/efi" "$1/mnt/ostena"' \
