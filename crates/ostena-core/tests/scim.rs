@@ -13,7 +13,7 @@
 
 mod common;
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::{Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -34,6 +34,7 @@ use ostena_core::scim::clients;
 use ostena_core::scim::store::Provisioner;
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::store::PgStore;
+use ostena_core::testing::free_port;
 use ostena_core::{inventory, login};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
@@ -52,14 +53,6 @@ const SOURCES: [&str; 2] = ["entra", "okta"];
 
 fn now() -> u64 {
     ostena_grant::unix_now()
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 /// Two federated sources, `entra` with two group rules, and SCIM; `extra`

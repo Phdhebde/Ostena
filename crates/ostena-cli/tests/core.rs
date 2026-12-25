@@ -12,17 +12,15 @@
 )]
 
 use std::io::{BufRead, Read as _, Write as _};
-use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use ostena_audit::{ExportReader, Frame, Record};
 use ostena_common::config::Mode;
 use ostena_common::secret::SecretBytes;
-use ostena_core::testing::{TestDb, block_on};
+use ostena_core::testing::{TestDb, block_on, free_port};
 use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
@@ -31,23 +29,6 @@ use ostena_crypto::totp::{TotpAlgorithm, TotpSecret, step_at};
 
 const GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 const WAIT: Duration = Duration::from_secs(20);
-
-/// A port free over TCP and over UDP: the tunnel listens on both. Below the
-/// ephemeral range, so that no outgoing connection and no port asked with 0
-/// takes it before the process under test, and never twice.
-fn free_port() -> u16 {
-    static NEXT: AtomicU32 = AtomicU32::new(0);
-    loop {
-        let rank = std::process::id()
-            .wrapping_mul(97)
-            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
-        let port = 20_000 + u16::try_from(rank % 12_000).unwrap();
-        let address = (Ipv4Addr::LOCALHOST, port);
-        if TcpListener::bind(address).is_ok() && UdpSocket::bind(address).is_ok() {
-            return port;
-        }
-    }
-}
 
 fn write_private(path: &Path, bytes: &[u8]) {
     use std::io::Write;
