@@ -24,7 +24,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ostena_crypto::tls::target::testing::Versions;
-use ostena_frame::payload::Payload;
+use ostena_frame::payload::{Payload, Size};
 use ostena_webproxy::isolated::bridge::{Bridge, BridgeEnd, Cause, Session};
 use ostena_webproxy::isolated::control::Rules;
 use ostena_webproxy::isolated::link::{self, Answer, Open};
@@ -220,6 +220,34 @@ async fn a_person_uses_an_application() {
     let end = running.await.unwrap();
     assert_eq!(end.cause, Cause::PersonClosed);
     assert!(end.images > 3 && end.inputs > 10, "{end:?}");
+}
+
+/// Nothing moves in the page: its image still takes each size asked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_quiet_page_follows_its_window() {
+    let Some(opened) = open("resize", false).await else {
+        return;
+    };
+    let mut portal = opened.portal;
+    portal.until(&opened.asked, "post-200").await;
+    for (width, height) in [(900, 536), (640, 400), (1280, 800), (900, 536), (902, 536)] {
+        let quiet = async { while portal.read().await {} };
+        let _ = tokio::time::timeout(Duration::from_millis(500), quiet).await;
+        portal
+            .send(&Payload::ResizeRequest(Size {
+                width,
+                height,
+                scale_percent: 100,
+            }))
+            .await;
+        let sized = async {
+            while portal.size != Some((width, height)) {
+                assert!(portal.read().await, "closed");
+            }
+        };
+        let sized = tokio::time::timeout(Duration::from_secs(5), sized).await;
+        assert!(sized.is_ok(), "{width} x {height}: {:?}", portal.size);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

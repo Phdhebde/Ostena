@@ -268,6 +268,9 @@ impl<W: AsyncWrite + Unpin, C: AsyncWrite + Unpin> Shared<W, C> {
                 }),
             ),
             ("Page.bringToFront", json!({})),
+            // A page where nothing moves gives no image of its new size to
+            // a capture that goes on: another one starts with an image.
+            ("Page.stopScreencast", json!({})),
             (
                 "Page.startScreencast",
                 json!({ "format": "jpeg", "quality": QUALITY, "everyNthFrame": 1 }),
