@@ -115,15 +115,26 @@ impl Place {
             "(SELECT agent_id FROM agent_certificate WHERE fingerprint = '\\x{}')",
             hex(certificate)
         );
+        // The proxy serves a web application at an origin of its own.
+        let channel = if protocol == "web" {
+            let token: String = jti
+                .chars()
+                .take(26)
+                .filter_map(|c| c.to_digit(16).and_then(|d| char::from_digit(d + 10, 26)))
+                .collect();
+            format!("'web', '{token}'")
+        } else {
+            "'cli', NULL".to_owned()
+        };
         sql(
             &duo.site,
             node,
             &format!(
                 "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id,
-                     gateway_group, resource_id, account, protocol, max_session_secs,
-                     issued_at, expires_at)
+                     gateway_group, resource_id, account, protocol, channel, web_token,
+                     max_session_secs, issued_at, expires_at)
                  VALUES ('\\x{jti}', '{LOGIN}', '{RIGHT}', {agent}, '{GROUP}', '{RESOURCE}',
-                     'root', '{protocol}', 3600, {now}, {now} + 60);
+                     'root', '{protocol}', {channel}, 3600, {now}, {now} + 60);
                  INSERT INTO access_session (id, jti, agent_id, opened_at)
                  VALUES ('{session}', '\\x{jti}', {agent}, {now});"
             ),
