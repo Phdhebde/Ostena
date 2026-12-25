@@ -110,3 +110,24 @@ fn replay_webauthn_cbor_corpus() {
         }
     }
 }
+
+#[test]
+fn replay_oidc_provider_corpus() {
+    use ostena_authn::provider::{Head, TokenRequest};
+
+    let seeds = corpus("oidc_provider");
+    assert!(seeds.len() >= 4);
+    for (name, data) in seeds {
+        ostena_authn::fuzz::provider(&data);
+        let text = std::str::from_utf8(&data).unwrap();
+        match name.as_str() {
+            "authorize" => assert!(Head::parse(text).unwrap().request(true).is_ok()),
+            "token_basic" => {
+                let (header, body) = text.split_once('\n').unwrap();
+                assert!(TokenRequest::parse(body, Some(header)).is_ok());
+            }
+            "token_jwt" => assert_eq!(TokenRequest::parse(text, None).unwrap().client_id, "app"),
+            _ => {}
+        }
+    }
+}
