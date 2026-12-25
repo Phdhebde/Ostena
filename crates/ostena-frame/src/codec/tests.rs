@@ -114,6 +114,14 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
         Payload::ClipboardText(Opaque::new("copié".as_bytes())),
         Payload::KeyboardLayout { layout: 0x040c },
         Payload::Notice(NoticeText::new("Coupure à 18 h.").unwrap()),
+        Payload::FileRequest {
+            request: 3,
+            multiple: true,
+        },
+        Payload::FileAnswer {
+            request: 3,
+            count: 2,
+        },
     ]
 }
 
@@ -368,7 +376,7 @@ fn stream_decoding() {
         .iter()
         .filter(|t| t.allowed(Direction::ToBrowser))
         .count();
-    assert_eq!((count, expected), (20, 20));
+    assert_eq!((count, expected), (21, 21));
     // An oversized header is refused before its payload arrives.
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
     b[6..8].copy_from_slice(&u16::MAX.to_be_bytes());

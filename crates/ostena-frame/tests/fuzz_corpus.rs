@@ -116,6 +116,14 @@ fn write_seed_corpus() {
             transfer: 1,
             reason: 3,
         },
+        Payload::FileRequest {
+            request: 3,
+            multiple: true,
+        },
+        Payload::FileAnswer {
+            request: 3,
+            count: 2,
+        },
         Payload::ObserverPresence {
             observers: 2,
             recording: true,

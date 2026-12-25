@@ -127,6 +127,9 @@ impl<'a> FileName<'a> {
     }
 }
 
+/// The size of a [`Payload::FileOffer`] whose source does not say it.
+pub const UNKNOWN_SIZE: u64 = u64::MAX;
+
 /// The text of a [`Payload::Notice`], validated: one line of UTF-8, 1 to
 /// [`MAX_NOTICE`] bytes, no control character.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -542,11 +545,26 @@ pub enum Payload<'a> {
     /// Clipboard text fragment (v2): UTF-8, checked once the message is
     /// whole (a character may straddle two fragments).
     ClipboardText(Opaque<'a>),
+    /// The target waits for files (v4).
+    FileRequest {
+        /// Number of the request.
+        request: u32,
+        /// Whether it takes several files.
+        multiple: bool,
+    },
+    /// The answer to a `FileRequest` (v4).
+    FileAnswer {
+        /// Number of the request.
+        request: u32,
+        /// How many files follow, one after the other; 0: refused.
+        count: u16,
+    },
     /// File transfer announcement.
     FileOffer {
         /// Transfer identifier.
         transfer: u32,
-        /// Total size in bytes.
+        /// Total size in bytes, [`UNKNOWN_SIZE`] when the source does not
+        /// say it.
         size: u64,
         /// Validated name.
         name: FileName<'a>,
@@ -657,7 +675,11 @@ const fn fixed_len(t: FrameType) -> usize {
         | FrameType::TerminalSize
         | FrameType::KeyboardLayout => 4,
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
-        FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
+        FrameType::DisplaySize
+        | FrameType::ResizeRequest
+        | FrameType::FileCancel
+        | FrameType::FileAnswer => 6,
+        FrameType::FileRequest => 5,
         FrameType::ClipboardData | FrameType::GraphicsPdu => 1,
         FrameType::TerminalInput
         | FrameType::TerminalOutput
@@ -704,6 +726,8 @@ impl<'a> Payload<'a> {
             Self::GraphicsAck(_) => FrameType::GraphicsAck,
             Self::ClipboardOffer(_) => FrameType::ClipboardOffer,
             Self::ClipboardData { .. } => FrameType::ClipboardData,
+            Self::FileRequest { .. } => FrameType::FileRequest,
+            Self::FileAnswer { .. } => FrameType::FileAnswer,
             Self::FileOffer { .. } => FrameType::FileOffer,
             Self::FileChunk { .. } => FrameType::FileChunk,
             Self::FileEnd { .. } => FrameType::FileEnd,
@@ -935,6 +959,19 @@ impl<'a> Payload<'a> {
                     data: Opaque(data),
                 }
             }
+            FrameType::FileRequest => {
+                let request = r.u32();
+                let flags = r.u8();
+                reserved(flags & !1 == 0)?;
+                Self::FileRequest {
+                    request,
+                    multiple: flags == 1,
+                }
+            }
+            FrameType::FileAnswer => Self::FileAnswer {
+                request: r.u32(),
+                count: r.u16(),
+            },
             FrameType::FileOffer => {
                 let transfer = r.u32();
                 let size = r.u64();
@@ -1137,6 +1174,14 @@ impl<'a> Payload<'a> {
             Self::ClipboardData { format, data } => {
                 out.push(format as u8);
                 out.extend_from_slice(data.as_bytes());
+            }
+            Self::FileRequest { request, multiple } => {
+                out.extend_from_slice(&request.to_be_bytes());
+                out.push(u8::from(multiple));
+            }
+            Self::FileAnswer { request, count } => {
+                out.extend_from_slice(&request.to_be_bytes());
+                out.extend_from_slice(&count.to_be_bytes());
             }
             Self::FileOffer {
                 transfer,
