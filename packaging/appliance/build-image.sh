@@ -28,8 +28,8 @@ trap 'rm -rf "$work"' EXIT
 # shellcheck disable=SC2016 # $1 is the hook's
 mmdebstrap --variant=essential --include=ostena-appliance --format=tar \
     --aptopt='APT::Install-Recommends "false"' --aptopt='Acquire::Languages "none"' \
-    --essential-hook='mkdir -p "$1/etc/postgresql-common"' \
-    --essential-hook='echo "create_main_cluster = false" >"$1/etc/postgresql-common/createcluster.conf"' \
+    --essential-hook='mkdir -p "$1/etc/postgresql-common/createcluster.d"' \
+    --essential-hook='echo "create_main_cluster = false" >"$1/etc/postgresql-common/createcluster.d/ostena.conf"' \
     --customize-hook='rm -f "$1"/etc/ssl/private/ssl-cert-snakeoil.key "$1"/etc/ssl/certs/ssl-cert-snakeoil.pem "$1"/etc/apt/sources.list "$1"/etc/apt/sources.list.d/*' \
     --customize-hook='sed -i -E "s#(= /tmp/[a-z-]+)\.[[:alnum:]]+\$#\1#" "$1/var/cache/debconf/config.dat"' \
     --customize-hook='find "$1/etc/ssl/certs" -xtype l -delete' \
