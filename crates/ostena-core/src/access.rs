@@ -24,7 +24,7 @@ use std::num::NonZeroU16;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, WebMode};
+use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, WebAuth, WebMode};
 use ostena_common::api::web::{AccessChannel, Desktop};
 use ostena_grant::{
     Binding, Claims, GatewayGroupId, Grant, Protocol, ResourceId, Rights, SignedGrant, SubjectId,
@@ -126,7 +126,7 @@ pub fn label(code: &str) -> &'static str {
         OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
         WEB_NOT_CONFIGURED => "ressource non servie comme application web",
         LAPS_NOT_USABLE => "mot de passe dans LAPS : non utilisable pour cet accès",
-        WEB_ISOLATED => "application web en mode isolé : non disponible dans cette version",
+        WEB_ISOLATED => "application web en mode isolé : l'agent ne peut pas l'ouvrir",
         SUPERVISED_ONLY => "accès sous la surveillance d'un superviseur : par le portail seulement",
         SUPERVISION_NEEDED => "surveillance par un superviseur exigée depuis le grant",
         NO_APPS_DOMAIN => "domaine des applications web non configuré (core.web.apps_domain)",
@@ -192,8 +192,9 @@ pub const RDP_NOT_CONFIGURED: &str = "INV-E006";
 pub const VNC_NOT_CONFIGURED: &str = "INV-E009";
 /// `INV-E007`: the resource is not a web application (ADR-0030).
 pub const WEB_NOT_CONFIGURED: &str = "INV-E007";
-/// `INV-E008`: the web application asks for the isolated browser (mode 3),
-/// which does not exist yet (ADR-0030).
+/// `INV-E008`: the web application asks for the isolated browser (mode 3,
+/// ADR-0013), of an agent too old to have one, or with an account that has
+/// a secret, which never enters it.
 pub const WEB_ISOLATED: &str = "INV-E008";
 /// `INV-E011`: the password is in Windows LAPS, which serves neither this
 /// protocol nor these settings (ADR-0049).
@@ -524,7 +525,7 @@ async fn allowed(
     let account_uuid = uuid(&found.id)?;
     // Nothing is asked of the vault for an application where the user logs in
     // by hand.
-    let plays_secret = !matches!(&target, Target::Web(w) if w.auth == ostena_common::api::portal::WebAuth::None {});
+    let plays_secret = !matches!(&target, Target::Web(w) if w.auth == WebAuth::None {});
     let right = decided(
         tx,
         policies,
@@ -637,7 +638,7 @@ struct TargetRdp {
 /// The port and what the agent needs of `resource` for `protocol`: the
 /// pinned SSH host key (`INV-E004` without), the RDP settings (`INV-E006`
 /// without), the VNC settings (`INV-E009` without), or the settings of a
-/// web application in proxy mode (`INV-E007` without, `INV-E008` for the
+/// web application (`INV-E007` without, `INV-E008` for a secret in the
 /// isolated browser).
 fn target_of(
     protocol: AccessProtocol,
@@ -686,12 +687,15 @@ fn target_of(
                 WEB_NOT_CONFIGURED,
                 format!("« {resource} » n'est pas une application web"),
             )),
-            Some(w) if w.mode == WebMode::Isolated => Err(Refusal::new(
-                WEB_ISOLATED,
-                format!(
-                    "« {resource} » demande le navigateur isolé (mode 3), absent de cette version"
-                ),
-            )),
+            Some(w) if w.mode == WebMode::Isolated && w.auth != (WebAuth::None {}) => {
+                Err(Refusal::new(
+                    WEB_ISOLATED,
+                    format!(
+                        "« {resource} » demande le navigateur isolé (mode 3), où aucun secret \
+                         n'entre"
+                    ),
+                ))
+            }
             Some(w) => {
                 let port = w
                     .origins
@@ -1321,9 +1325,11 @@ fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
 }
 
 /// Web: the label of the public origin and the number of origins
-/// (ADR-0030); nothing for the other protocols.
+/// (ADR-0030); nothing for the isolated browser (ADR-0013) nor for the
+/// other protocols.
 fn site_of(allowed: &Allowed) -> Result<Option<(String, usize)>, Refusal> {
     match &allowed.target {
+        Target::Web(w) if w.mode == WebMode::Isolated => Ok(None),
         Target::Web(w) => Ok(Some((new_site_label()?, w.origins.len()))),
         _ => Ok(None),
     }
@@ -1613,6 +1619,8 @@ pub struct Presented {
     /// number of origins of the application and its first allowed path
     /// prefix, if any (where the launch leads).
     pub site: Option<(String, usize, Option<String>)>,
+    /// Web in an isolated browser (ADR-0013).
+    pub isolated: bool,
 }
 
 /// Who presents a grant on the gateway.
@@ -1697,8 +1705,8 @@ pub async fn present_web_grant(
         r#"UPDATE access_grant g SET presented_at = $3
            WHERE jti = $1 AND channel = 'web' AND login_session_id = $2::text::uuid
              AND presented_at IS NULL AND consumed_at IS NULL AND expires_at > $3
-             AND (protocol = 'web') = $4
-           RETURNING agent_id::text AS "agent!", web_token,
+             AND (web_token IS NOT NULL) = $4
+           RETURNING agent_id::text AS "agent!", web_token, protocol = 'web' AS "web!",
                      (SELECT cardinality(r.web_origins) FROM resource r
                       WHERE r.id = g.resource_id) AS origins,
                      (SELECT r.web_paths[1] FROM resource r
@@ -1727,6 +1735,7 @@ pub async fn present_web_grant(
             )));
         }
     };
+    let isolated = row.web && !web_app;
     let event = gateway_event(EventKind::GatewayOpened, Outcome::Success, by)
         .bytes(field::JTI, jti.to_bytes())
         .uuid(field::GROUP_ID, group.to_bytes())
@@ -1742,6 +1751,7 @@ pub async fn present_web_grant(
         agent,
         appended,
         site,
+        isolated,
     })
 }
 
@@ -2007,7 +2017,7 @@ fn presented_if_web(unpresented: bool, checked: &Grant) -> Result<(), Refusal> {
 }
 
 /// Web (ADR-0030): the label of the public origin of the grant and the
-/// public side of the core, both required.
+/// public side of the core, both required; neither for the isolated browser.
 fn web_site(
     target: &Target,
     token: Option<String>,
@@ -2015,6 +2025,12 @@ fn web_site(
     checked: &Grant,
 ) -> Result<Option<(String, AppsSite)>, Refusal> {
     match (target, token, apps) {
+        // A grant with an origin was opened by the core, not by the page.
+        (Target::Web(w), None, _) if w.mode == WebMode::Isolated => Ok(None),
+        (Target::Web(w), Some(_), _) if w.mode == WebMode::Isolated => Err(Refusal::new(
+            WEB_ISOLATED,
+            format!("grant {} : émis pour le proxy", checked.jti),
+        )),
         (Target::Web(_), Some(site), Some(apps)) => Ok(Some((site, apps.clone()))),
         (Target::Web(_), _, _) => Err(Refusal::new(
             NO_APPS_DOMAIN,
@@ -2302,6 +2318,7 @@ fn session_params(
                         tls12: w.tls12,
                         paths: w.paths,
                         auth: w.auth,
+                        isolated: w.mode == WebMode::Isolated,
                     }
                     .to_value(),
                 ),

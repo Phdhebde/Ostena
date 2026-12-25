@@ -319,9 +319,9 @@ pub trait BrowserDriver: Send + Sync + 'static {
     /// Whether this agent serves `protocol` in the browser.
     fn serves(&self, protocol: Protocol) -> bool;
 
-    /// How long a session of `protocol` waits for its browser when the
-    /// stream is lost; zero (the default): not at all.
-    fn grace(&self, _protocol: Protocol) -> Duration {
+    /// How long `session` waits for its browser when the stream is lost;
+    /// zero (the default): not at all.
+    fn grace(&self, _session: &Session) -> Duration {
         Duration::ZERO
     }
 
@@ -398,7 +398,7 @@ pub async fn serve<S: ReplayStore, D: BrowserDriver>(
         return;
     }
     tracing::info!(event = "agent.browser_opened", session = %session_id);
-    let grace = driver.grace(session.grant.claims.protocol);
+    let grace = driver.grace(&session);
     let ended = if resumable && !grace.is_zero() {
         let mut held = gateway.holds().hold(session_id, channel, grace);
         match held.take() {

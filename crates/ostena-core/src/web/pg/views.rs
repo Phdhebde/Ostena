@@ -56,8 +56,10 @@ struct Named {
     pinned: bool,
     /// The resource has RDP settings: the desktop can open (ADR-0019).
     rdp: bool,
-    /// The resource is a web application of the isolated proxy (ADR-0030).
+    /// The resource is a web application the portal can open (ADR-0030).
     web: bool,
+    /// It opens in the isolated browser (ADR-0013).
+    isolated: bool,
     /// The resource has VNC settings: the desktop can open (ADR-0029).
     vnc: bool,
     display_name: Option<String>,
@@ -130,6 +132,7 @@ impl PgWebBackend {
                                 .get(&(id, e.protocol))
                                 .copied()
                                 .filter(|_| e.window_closed),
+                            isolated: protocol == Protocol::Web && n.isolated,
                         }
                     })
                     .collect();
@@ -178,7 +181,9 @@ impl PgWebBackend {
             r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                       r.rdp_port IS NOT NULL AS "rdp!",
-                      coalesce(r.web_mode = 'proxy', false) AS "web!",
+                      r.web_mode IS NOT NULL
+                          AND (r.web_mode = 'proxy' OR r.web_auth = 'none') AS "web!",
+                      coalesce(r.web_mode = 'isolated', false) AS "isolated!",
                       r.vnc_port IS NOT NULL AS "vnc!", r.display_name,
                       EXISTS (SELECT 1 FROM supervision_requirement q
                               WHERE (q.resource_id IS NULL AND q.account_group_id IS NULL)
@@ -210,6 +215,7 @@ impl PgWebBackend {
                         pinned: r.pinned,
                         rdp: r.rdp,
                         web: r.web,
+                        isolated: r.isolated,
                         vnc: r.vnc,
                         display_name: r.display_name,
                         supervised: r.supervised,

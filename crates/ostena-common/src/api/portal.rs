@@ -95,6 +95,10 @@ pub struct CatalogAccess {
     /// ADR-0039). Absent: not under this rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emergency_secs: Option<u32>,
+    /// Web: opened in an isolated browser of the agent, displayed in the
+    /// portal as a desktop (ADR-0013). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
 }
 
 /// One account of a resource in the catalogue.
@@ -856,8 +860,8 @@ pub enum WebMode {
     /// administrator, under an origin of its own.
     #[default]
     Proxy,
-    /// Mode 3: the isolated browser (v1); until it exists, an application
-    /// in this mode cannot be opened.
+    /// Mode 3: the isolated browser of a Debian agent (ADR-0013); the
+    /// person receives images.
     Isolated,
 }
 
@@ -1126,6 +1130,12 @@ impl ResourceWeb {
             return Err(WireError::Field(
                 "web.paths",
                 "32 chemins au plus, chacun commençant par /",
+            ));
+        }
+        if self.mode == WebMode::Isolated && self.auth != (WebAuth::None {}) {
+            return Err(WireError::Field(
+                "web.auth",
+                "none avec le navigateur isolé : aucun secret n'y entre",
             ));
         }
         self.auth.check()
@@ -1536,6 +1546,7 @@ mod tests {
             valid_until: 1_800_000_000,
             window_closed: false,
             emergency_secs: None,
+            isolated: false,
         }
     }
 

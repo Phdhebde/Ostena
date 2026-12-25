@@ -1460,7 +1460,8 @@ impl Chain {
                         name: text(r, field::NAME).unwrap().to_owned(),
                         ssh: value(r, field::SSH_HOST_SHA256).is_some(),
                         rdp: number(r, field::RDP_PORT).is_some(),
-                        web: text(r, field::WEB_MODE).map(|m| m == "proxy"),
+                        web: text(r, field::WEB_MODE)
+                            .map(|m| m == "proxy" || text(r, field::WEB_AUTH) == Some("none")),
                         zone: None,
                     },
                 );

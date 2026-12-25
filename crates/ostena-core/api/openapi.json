@@ -4396,7 +4396,7 @@
             "type": "string",
             "maxLength": 512,
             "pattern": "^https://\\S+$",
-            "description": "Web seulement (présent si et seulement si protocol vaut web) : le core a présenté le grant lui-même et ouvert la session ; le portail ouvre cette URL de lancement (https://<étiquette>.<domaine des applications>/.ostena/launch?code=…) une fois, dans les 60 s."
+            "description": "Web du proxy seulement (présent si et seulement si protocol vaut web sans isolated) : le core a présenté le grant lui-même et ouvert la session ; le portail ouvre cette URL de lancement (https://<étiquette>.<domaine des applications>/.ostena/launch?code=…) une fois, dans les 60 s."
           },
           "rdp_file": {
             "type": "string",
@@ -4406,6 +4406,10 @@
           "supervised": {
             "type": "boolean",
             "description": "Rien de ce que tape l'utilisateur n'atteint la cible tant qu'aucun superviseur ne suit la session ; la trame ObserverPresence donne leur nombre. Absent si faux."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Web dans un navigateur isolé de l'agent (ADR-0013) : pas de launch, la page présente elle-même le grant et reçoit des images, comme pour un bureau. Absent si faux."
           }
         },
         "examples": [
@@ -4430,7 +4434,8 @@
         "x-ostena-optional": [
           "launch",
           "rdp_file",
-          "supervised"
+          "supervised",
+          "isolated"
         ]
       },
       "SecondFactorRequest": {
@@ -4960,6 +4965,10 @@
             "type": "integer",
             "minimum": 1,
             "description": "Hors de sa fenêtre, l'utilisateur peut l'ouvrir tout de suite en urgence, pour cette durée au plus (POST /api/v1/emergency-accesses, ADR-0039). Absent si la règle ne le prévoit pas."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Web : ouvert dans un navigateur isolé de l'agent et montré dans le portail comme un bureau (ADR-0013). Absent si faux."
           }
         },
         "examples": [
@@ -4993,7 +5002,8 @@
         ],
         "x-ostena-optional": [
           "window_closed",
-          "emergency_secs"
+          "emergency_secs",
+          "isolated"
         ]
       },
       "CatalogItem": {
@@ -6070,7 +6080,7 @@
           "proxy",
           "isolated"
         ],
-        "description": "Mode de service d'une application web (ADR-0030) : proxy isolé, ou navigateur isolé (v1 ; une application dans ce mode ne s'ouvre pas encore).",
+        "description": "Mode de service d'une application web (ADR-0030) : proxy isolé, ou navigateur isolé d'un agent Debian (ADR-0013), sans compte rejoué (auth none).",
         "examples": [
           "proxy",
           "isolated"

@@ -1732,19 +1732,13 @@ async fn access<B: WebBackend>(
 ) -> Result<Response<Full<Bytes>>, WebError> {
     let request = AccessRequest::parse(body).map_err(|e| WebError::body(&e))?;
     let web = request.protocol == AccessProtocol::Web;
-    if web && c.shared.settings.apps.is_none() {
-        return Err(WebError::refused(
-            StatusCode::SERVICE_UNAVAILABLE,
-            crate::access::NO_APPS_DOMAIN,
-            crate::access::label(crate::access::NO_APPS_DOMAIN),
-        ));
-    }
     let mut grant = c
         .shared
         .backend
         .grant_access(c.session()?, request, c.peer)
         .await?;
-    if web {
+    // The page presents the grant of an isolated browser itself.
+    if web && !grant.isolated {
         grant.launch = Some(open_app(c, &grant).await?);
     }
     Ok(json(StatusCode::OK, &grant))
