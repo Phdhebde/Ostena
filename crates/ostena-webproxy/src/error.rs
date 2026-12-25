@@ -49,6 +49,9 @@ pub enum Code {
     FileTooLarge,
     /// `WPX-E019`: file whose transfer did not end, in an isolated browser.
     FileCut,
+    /// `WPX-E020`: Ostena did not answer for the person, or the answer cannot
+    /// be taken to the application (ADR-0047).
+    Assertion,
 }
 
 impl Code {
@@ -74,6 +77,7 @@ impl Code {
             Self::LoginSuspended => "WPX-E017",
             Self::FileTooLarge => "WPX-E018",
             Self::FileCut => "WPX-E019",
+            Self::Assertion => "WPX-E020",
         }
     }
 
@@ -95,7 +99,8 @@ impl Code {
             | Self::Login
             | Self::LoginPage
             | Self::LoginSuspended
-            | Self::FileCut => StatusCode::BAD_GATEWAY,
+            | Self::FileCut
+            | Self::Assertion => StatusCode::BAD_GATEWAY,
             Self::InvalidSpec => StatusCode::INTERNAL_SERVER_ERROR,
             Self::BadRequest => StatusCode::BAD_REQUEST,
             Self::FileTooLarge => StatusCode::PAYLOAD_TOO_LARGE,

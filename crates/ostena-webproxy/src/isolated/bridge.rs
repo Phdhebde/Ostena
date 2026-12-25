@@ -38,6 +38,7 @@ use super::files::{self, Told};
 use super::keys::{Action, Keyboard, Shortcut};
 use super::link::{Cause as BrowserCause, ENDED, Ended};
 use super::recording::Recording;
+use crate::error::{Code, Denial};
 use crate::journal::Journal;
 
 mod transfer;
@@ -989,6 +990,15 @@ impl<E: AsyncRead + Unpin> Browser<E> {
                         let session = session.map(ToOwned::to_owned);
                         transfer::ask(shared, Job::Response { session, taken }).await?;
                         return Ok(true);
+                    }
+                    Outcome::Assert(asked) => {
+                        let given = match self.control.identity() {
+                            Some(identity) => {
+                                identity.ask(asked.post, asked.parameters.clone()).await
+                            }
+                            None => Err(Denial::new(Code::Assertion, "fournisseur absent")),
+                        };
+                        self.control.answer(&asked, given)
                     }
                 };
                 shared.command(session, method, params).await?;

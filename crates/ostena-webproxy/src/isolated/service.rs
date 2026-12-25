@@ -420,6 +420,8 @@ fn policy(origins: &[AppOrigin], open: &Open) -> String {
             };
             format!("https://{dot}{}:{}", origin.host(), origin.port())
         })
+        // The agent answers it: the browser must only be able to ask.
+        .chain(open.identity.clone())
         .collect();
     json!({
         "URLBlocklist": ["*", "file://*", "chrome://*", "devtools://*", "view-source:*"],
@@ -570,6 +572,7 @@ mod tests {
             authorities: vec!["Y2E=".into()],
             tls12: false,
             egress: "/run/x.sock".into(),
+            identity: Some("https://bastion.example/sso".into()),
             width: 1280,
             height: 800,
         }
@@ -599,7 +602,11 @@ mod tests {
         let policy: serde_json::Value = serde_json::from_str(&policy(&origins, &open())).unwrap();
         assert_eq!(
             policy["URLAllowlist"],
-            json!(["https://.app.lan.example:443", "https://[2001:db8::1]:8443"])
+            json!([
+                "https://.app.lan.example:443",
+                "https://[2001:db8::1]:8443",
+                "https://bastion.example/sso",
+            ])
         );
         assert_eq!(policy["URLBlocklist"][0], "*");
         assert_eq!(policy["CACertificates"], json!(["Y2E="]));

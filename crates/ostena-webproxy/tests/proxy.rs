@@ -24,6 +24,7 @@ use ostena_crypto::tls::webapp::spki_sha256;
 use ostena_scope::{
     CompiledPolicy, Hostname, LocalAddresses, ResolveError, Resolver, Scope, SharedLocalAddresses,
 };
+use ostena_webproxy::identity::{Asking, Assertion, Identity, Provider};
 use ostena_webproxy::{
     AppAuth, AppOrigin, Limits, MemoryJournal, OriginSpec, ProxyBody, PublicSite, SessionSpec,
     WebSession, WebTls, WebTrust,
@@ -265,6 +266,29 @@ async fn app(
             .header("strict-transport-security", "max-age=1; includeSubDomains")
             .header("clear-site-data", "\"cookies\"")
             .body(full("welcome".into())),
+        "/sso-start" => Response::builder()
+            .status(StatusCode::FOUND)
+            .header("set-cookie", "state=s1; Path=/auth")
+            .header("location", "https://bastion.example/sso?state=s1#x")
+            .body(full(String::new())),
+        "/auth/cb" => {
+            let known = req
+                .headers()
+                .get("cookie")
+                .is_some_and(|c| c.to_str().unwrap().contains("state=s1"));
+            let sent = format!("{} {}", req.method(), req.uri());
+            let form = req.into_body().collect().await.unwrap().to_bytes();
+            let form = String::from_utf8_lossy(&form).into_owned();
+            *seen.last_body.lock().unwrap() = format!("{sent} {form}");
+            Response::builder()
+                .status(StatusCode::TEMPORARY_REDIRECT)
+                .header(
+                    "set-cookie",
+                    if known { "sid=alice; Path=/" } else { "x=1" },
+                )
+                .header("location", "welcome#top")
+                .body(full(String::new()))
+        }
         "/redirect-loopback" => Response::builder()
             .status(StatusCode::FOUND)
             .header("location", "http://127.0.0.1/admin")
@@ -504,6 +528,7 @@ async fn fixture_with(
             max_idle_per_origin: max_idle,
         },
         auth: AppAuth::None,
+        identity: None,
     };
     edit(&mut spec);
     let journal = Arc::new(MemoryJournal::default());
@@ -1534,5 +1559,96 @@ fn the_secret_does_not_leave_for_a_hostile_page() {
             "WPX-E015"
         );
         assert_eq!(f.seen.posts.load(Ordering::SeqCst), 1);
+    });
+}
+
+/// The core, that answers with what it holds, and what it was asked.
+#[derive(Default)]
+struct Ostena {
+    answer: Mutex<Option<Assertion>>,
+    asked: Mutex<Vec<(bool, String)>>,
+}
+
+impl Provider for Ostena {
+    fn ask(&self, post: bool, parameters: String) -> Asking<'_> {
+        self.asked.lock().unwrap().push((post, parameters));
+        let answer = self.answer.lock().unwrap().clone();
+        Box::pin(std::future::ready(
+            answer.ok_or("FED-E001 : inconnue".into()),
+        ))
+    }
+}
+
+#[test]
+fn the_assertion_never_reaches_the_browser() {
+    rt().block_on(async {
+        let ostena = Arc::new(Ostena::default());
+        let provider = ostena.clone();
+        // Neither the paths nor the read-only mode are those of the agent.
+        let f = fixture_with(true, None, &[], 4, |spec| {
+            spec.paths = vec!["/sso-start".into(), "/me".into()];
+            spec.identity = Some(Identity {
+                url: "https://bastion.example/sso".into(),
+                provider,
+            });
+        })
+        .await;
+        let start = || {
+            let request = get("/sso-start", 0).header("user-agent", "Firefox");
+            f.session.handle(request.body(empty()).unwrap())
+        };
+        // Refused: the person reads why, the application gets nothing.
+        let resp = start().await;
+        assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+        assert_eq!(body(resp).await, "WPX-E020 FED-E001 : inconnue\n");
+        let answer = |url: String, form: Option<&str>| {
+            *ostena.answer.lock().unwrap() = Some(Assertion {
+                url,
+                form: form.map(Into::into),
+            });
+        };
+        answer("https://other.lan.example/auth/cb".into(), None);
+        let resp = start().await;
+        assert!(body(resp).await.starts_with("WPX-E020"));
+        assert_eq!(f.seen.requests.load(Ordering::SeqCst), 2);
+
+        let at = format!("https://{APP}:{}/auth/cb", f.port);
+        for (url, form, sent) in [
+            (format!("{at}?code=c1"), None, "GET /auth/cb?code=c1 "),
+            (
+                at.clone(),
+                Some("SAMLResponse=c1"),
+                "POST /auth/cb SAMLResponse=c1",
+            ),
+        ] {
+            answer(url, form);
+            let resp = start().await;
+            assert_eq!(resp.status(), StatusCode::SEE_OTHER);
+            assert_eq!(
+                resp.headers()["location"],
+                format!("https://{TOKEN}.{DOMAIN}/auth/welcome#top")
+            );
+            assert!(!resp.headers().contains_key("set-cookie"));
+            assert_eq!(*f.seen.last_body.lock().unwrap(), sent);
+            assert_eq!(header_seen(&f, "user-agent"), ["Firefox"]);
+            let origin: &[&str] = match form {
+                Some(_) => &["https://bastion.example"],
+                None => &[],
+            };
+            assert_eq!(header_seen(&f, "origin"), origin);
+        }
+        // The session of the application is in the jar.
+        let resp = f.session.handle(get("/me", 0).body(empty()).unwrap()).await;
+        drop(resp);
+        assert!(header_seen(&f, "cookie")[0].contains("sid=alice"));
+        let asked = ostena.asked.lock().unwrap().clone();
+        assert_eq!(asked, vec![(false, "state=s1".to_owned()); 4]);
+
+        let lines = journal(&f);
+        let logins: Vec<_> = lines.iter().filter(|l| l["kind"] == "login").collect();
+        assert_eq!(logins.len(), 2);
+        assert_eq!(logins[0]["path"], "/auth/cb");
+        assert_eq!(logins[1]["method"], "POST");
+        assert!(!f.journal.lines().concat().contains("c1"));
     });
 }

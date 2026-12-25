@@ -25,6 +25,8 @@
 //!   its secret, which never reach the browser: Basic, a header, or a login
 //!   form whose cookies stay in the jar ([`auth`]), with the hidden fields
 //!   of the login page when the application needs them ([`form`]);
+//! - carries the assertion of an application that trusts Ostena as its
+//!   identity provider ([`identity`], ADR-0047);
 //! - relays `WebSocket` connections byte for byte once the application accepted them;
 //! - journals every request without body nor header value
 //!   ([`journal`], `web-jsonl-v1`);
@@ -42,6 +44,7 @@ pub mod egress;
 mod error;
 pub mod form;
 pub mod headers;
+pub mod identity;
 pub mod isolated;
 pub mod journal;
 pub mod limit;
