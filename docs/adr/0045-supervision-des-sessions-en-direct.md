@@ -89,7 +89,7 @@ Observer à l'insu de la personne n'est pas offert, même en option : ce serait 
 
 **Rejoindre une session.** Le superviseur voit la session **depuis son début** : un terminal ou un flux vidéo ne se lit pas à partir du milieu. La page affiche tout au plus vite, dit « Rattrapage » tant que le passé défile, puis « En direct ». Elle ne lit la suite que lorsque le terminal ou le décodeur a absorbé ce qui précède.
 
-### 6. Codes
+### 6. Codes de l'observation
 
 - `SUP-E001` : agent de la session non connecté, ou trop ancien pour prévenir la personne ; rien n'est envoyé ni montré.
 - `SUP-E002` : ce type de session ne peut afficher ni message ni avertissement.
@@ -97,6 +97,43 @@ Observer à l'insu de la personne n'est pas offert, même en option : ce serait 
 - `WEB-E005` : observation inconnue, finie ou dont le bail est passé.
 
 Une coupure demandée pendant que l'agent est absent n'est pas une erreur : la réponse dit `delivered: false`, et l'ordre part à la reconnexion.
+
+### 7. Quatre yeux : le superviseur exigé
+
+L'exploitant peut exiger qu'un superviseur suive certaines sessions. **Tant que personne ne suit une telle session, rien de ce que fait son utilisateur n'atteint la cible.**
+
+**Où l'exigence se déclare.** Dans une table à part, `supervision_requirement`, comme les exigences d'approbation (ADR-0039) et pour la même raison : une règle en plus ne doit pas pouvoir l'alléger. Une ligne vaut pour tout, une ressource ou un groupe de comptes ; une seule suffit.
+
+```bash
+ostena core supervision require --resource srv-paie
+ostena core supervision require --account-group comptes-tier0
+ostena core supervision remove --resource srv-paie
+ostena core supervision list
+```
+
+**Ce que porte le grant.** Le bit 11 des droits (ADR-0004), signé par le core. L'agent n'a rien à demander au core pour savoir qu'il doit retenir les saisies, et un agent trop ancien refuse le grant.
+
+**Ce que fait l'agent.** La session s'ouvre et se voit, sans superviseur. Les touches, la souris, le collage et le presse-papiers sont **jetés**, jamais mis en attente : rien ne part d'un coup à l'arrivée du superviseur. Une touche ou un bouton tenu au moment où il part est relâché sur la cible. La sortie de la cible continue de s'afficher et de s'enregistrer.
+
+**Quand il part.** S'il ferme l'observation, les saisies s'arrêtent dès que l'agent le reçoit. S'il disparaît sans le dire (page fermée, réseau coupé), le bail de ces sessions est de 8 s au lieu de 25 : elles s'arrêtent en 9 s environ. Si l'agent n'entend plus le core, en 12 s. S'il revient, ou si un autre arrive, la session reprend.
+
+**Qui.** Toute personne du rôle `supervisor`, sauf l'utilisateur de la session (`SUP-E004`), quelle que soit la session de connexion qu'il emploie. La liste des sessions en cours met ces sessions en premier et dit lesquelles attendent ; le portail prévient les superviseurs dans les 30 s.
+
+**Ce qui est refusé.** L'exigence ne vaut que si l'observation est possible, et si aucun autre chemin ne la contourne :
+
+| Accès | Sous l'exigence |
+| --- | --- |
+| Terminal, RDP et VNC du portail | ouverts, saisies retenues sans superviseur |
+| Clients natifs SSH, RDP et VNC, fichier `.rdp` | refusés, `ACC-E012` |
+| Application web | refusée, `ACC-E012` |
+| Mot de passe du coffre affiché (ADR-0038) | refusé, `CKO-E023` |
+| Accès d'urgence (ADR-0039) | **exempté** : une urgence ne peut pas attendre un superviseur ; elle a sa propre relecture |
+
+Le client SSH natif est refusé alors qu'il s'observe (section 5) : il porte aussi des fichiers et des redirections de ports, qu'un superviseur ne voit pas.
+
+**Un réglage qui change.** Un grant émis avant l'exigence ne s'ouvre plus (`ACC-E013`). Une session déjà ouverte garde la règle signée dans son grant, dans les deux sens : pour l'appliquer à une session en cours, il faut la couper.
+
+**Audit.** `supervision_requirement.set` et `supervision_requirement.removed` (accordants), avec la portée. `access.web_granted` et `access.session_opened` portent `supervised` quand il est vrai. Qui suivait la session et quand : `access.session_observed` et `access.session_observation_ended`.
 
 ## Mesures
 
@@ -109,4 +146,6 @@ Sur une machine de développement (core, agent et base au même endroit) : l'age
 - La base ne garde pas l'auteur d'une coupure : il est dans la chaîne d'audit, avec les règles de conservation et de pseudonymes qui s'y appliquent.
 - L'agent doit parler la version 7 des messages pour que ses sessions s'observent ; l'ordre de mise à jour ne change pas.
 - Le rôle `supervisor` donne accès au **contenu** des sessions en cours, plus seulement à leur liste : les textes d'information des personnes le disent.
+- Migration 0051 du core : table `supervision_requirement`, bit 11 admis dans les droits d'un grant. Le retour arrière est **refusé** tant qu'une exigence existe : l'ancienne version ouvrirait ces sessions sans superviseur.
+- **Limites des quatre yeux** : la cible est jointe et son écran visible avant l'arrivée du superviseur ; une commande déjà lancée continue après son départ ; une saisie déjà envoyée à la cible ne se rattrape pas ; l'agent sait qu'une page suit la session, pas que quelqu'un la regarde ; l'exigence n'est pas dans l'historique des droits (ADR-0040), seulement dans la chaîne d'audit.
 - **Limites connues** : le délai pour rejoindre une longue session RDP croît avec ce qui y a été enregistré (non mesuré sur une vraie session de plusieurs heures) ; pas de périmètre par groupe ; pas de message vers un client natif RDP ou VNC ; pas d'accusé de lecture.

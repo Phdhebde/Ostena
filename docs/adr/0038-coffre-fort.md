@@ -397,6 +397,7 @@ Montrer un mot de passe à une personne, pour un usage hors du bastion : console
 | `CKO-E018`, `CKO-E019` | pas utilisable (non acceptée, expirée, déjà servie) ; accords qui ne valent plus |
 | `CKO-E020` | clé de la page refusée |
 | `CKO-E021`, `CKO-E022` | coffre injoignable ou réponse invalide ; décision d'accès indisponible |
+| `CKO-E023` | un superviseur doit suivre les sessions de ce compte (ADR-0045, section 7) : son mot de passe ne s'affiche pas |
 
 ### 14. Indisponibilité, latence, sauvegarde
 
