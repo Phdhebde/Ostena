@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.agent_id::text AS \"agent!\", l.user_id::text AS \"user!\",\n                  g.protocol, g.channel, s.cut_at IS NOT NULL AS \"cut!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           WHERE s.id = $1::text::uuid AND s.closed_at IS NULL AND s.opened_at > $2\n           FOR UPDATE OF s",
+  "query": "SELECT s.agent_id::text AS \"agent!\", l.user_id::text AS \"user!\",\n                  g.protocol, g.channel, g.rights, s.cut_at IS NOT NULL AS \"cut!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           WHERE s.id = $1::text::uuid AND s.closed_at IS NULL AND s.opened_at > $2\n           FOR UPDATE OF s",
   "describe": {
     "columns": [
       {
@@ -39,6 +39,17 @@
       },
       {
         "ordinal": 4,
+        "name": "rights",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "rights"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
         "name": "cut!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -55,8 +66,9 @@
       null,
       false,
       false,
+      false,
       null
     ]
   },
-  "hash": "31e85fc5c92121d17063395d56c84c0861d227a3328ac90534a69f321aff1fe3"
+  "hash": "323f43eaacba905978cfad62ae4e679a26c984abe611f7c7b7facd682e5c4ab3"
 }

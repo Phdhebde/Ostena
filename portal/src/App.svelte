@@ -13,6 +13,7 @@
     requestAccess,
     reviews,
     sessionEnded,
+    supervision,
     vault,
   } from "./api";
   import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
@@ -115,6 +116,8 @@
   let reviewing = $state(0);
   /** The emergency accesses of the others still to review. */
   let urgent = $state(0);
+  /** The sessions of the others that wait for a supervisor (ADR-0045). */
+  let unwatched = $state(0);
   /** The passwords of the vault can be shown on this core, and the requests
    *  of the others that wait for the user (ADR-0038, section 13). */
   let passwords = $state(false);
@@ -292,6 +295,15 @@
         urgent = opened;
       }
       message = (await pollPasswords()) ?? message;
+      if (has("supervisor")) {
+        const count = (await supervision.live("", true)).sessions.filter(
+          (s) => s.waiting === true && !s.cut && s.user !== session?.username,
+        ).length;
+        if (count > unwatched && shown !== "live") {
+          message = t("notice.unwatched", { count });
+        }
+        unwatched = count;
+      }
       if (message !== null) {
         flash = { text: message };
       }
@@ -659,6 +671,8 @@
                 <span class="badge">{reviewing}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
               {:else if v === "passwords" && asked > 0}
                 <span class="badge">{asked}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
+              {:else if v === "live" && unwatched > 0}
+                <span class="badge">{unwatched}<span class="visually-hidden">&nbsp;{t("nav.unwatched")}</span></span>
               {:else if v === "emergencies" && urgent > 0}
                 <span class="badge">{urgent}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
               {/if}

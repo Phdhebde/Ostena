@@ -31,6 +31,7 @@ use sqlx::PgPool;
 
 use crate::audit::{self, Appended};
 use crate::error::CoreError;
+use crate::functions::stored_rights;
 use crate::policy::{self, Policies};
 use crate::store::{i64_of, uuid};
 use crate::supervision;
@@ -216,9 +217,7 @@ pub async fn open_sessions(pool: &PgPool, now: u64) -> Result<Vec<OpenSession>, 
             protocol: Protocol::parse(&r.protocol),
             // A bit the decision point does not know grants nothing: the
             // grant would not have been issued with it.
-            functions: u32::try_from(r.rights)
-                .ok()
-                .and_then(Functions::from_bits)
+            functions: Functions::from_bits(stored_rights(r.rights).functions().bits())
                 .unwrap_or(Functions::NONE),
             max_file_mib: policy::stored_file_limit(r.max_file_mib)?,
             rule: r.rule.as_deref().map(uuid).transpose()?,

@@ -126,6 +126,8 @@ pub fn label(code: &str) -> &'static str {
         OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
         WEB_NOT_CONFIGURED => "ressource non servie comme application web",
         WEB_ISOLATED => "application web en mode isolé : non disponible dans cette version",
+        SUPERVISED_ONLY => "accès sous la surveillance d'un superviseur : par le portail seulement",
+        SUPERVISION_NEEDED => "surveillance par un superviseur exigée depuis le grant",
         NO_APPS_DOMAIN => "domaine des applications web non configuré (core.web.apps_domain)",
         _ => "accès refusé",
     }
@@ -155,6 +157,11 @@ pub const RATE_LIMITED: &str = "ACC-E009";
 /// `ACC-E010`: no valid right keeps every function the grant carries (a
 /// right revoked or replaced by one with fewer functions since the grant).
 pub const FUNCTIONS_REDUCED: &str = "ACC-E010";
+/// `ACC-E012`: the account is only used under the eyes of a supervisor, in
+/// a session of the portal (ADR-0045, section 7).
+pub const SUPERVISED_ONLY: &str = "ACC-E012";
+/// `ACC-E013`: a supervisor is required since the grant was issued.
+pub const SUPERVISION_NEEDED: &str = "ACC-E013";
 /// `GTW-E003`: no agent of the group connected to the core (ADR-0020).
 pub const NO_AGENT: &str = "GTW-E003";
 /// `GTW-E001`: grant presented on the gateway absent, unknown, expired,
@@ -284,9 +291,24 @@ pub struct Allowed {
     pub vault: bool,
     /// The emergency access the rule comes from (ADR-0039).
     pub emergency: Option<Uuid>,
+    /// Nothing typed reaches the target without a supervisor (ADR-0045,
+    /// section 7); never for an emergency access.
+    pub supervised: bool,
 }
 
 impl Allowed {
+    /// Refuses a door where nobody can be asked to wait for a supervisor.
+    fn unsupervised(self, door: &str) -> Result<Self, Refusal> {
+        if !self.supervised {
+            return Ok(self);
+        }
+        Err(Refusal::new(
+            SUPERVISED_ONLY,
+            format!("surveillance d'un superviseur exigée : accès {door} refusé"),
+        )
+        .version(Some(self.pdp_version)))
+    }
+
     /// `event` with the fields of the decision: the right (`right_id`, when
     /// the rule is one), the rule, the version and the refusal of functions
     /// that narrowed the access, the emergency access behind the rule.
@@ -504,6 +526,9 @@ async fn allowed(
         &format!("{}@{resource}", truncate(account)),
     )
     .await?;
+    // Changed with the version of nothing: read in the same transaction.
+    let supervised = right.emergency.is_none()
+        && crate::inventory::supervision_required(tx, account_uuid).await?;
     let max = u64::from(right.max_session_secs)
         .min(right.valid_until.saturating_sub(now))
         .max(1);
@@ -526,6 +551,7 @@ async fn allowed(
         // 11), and never the key of the gateway.
         vault: found.vault && plays_secret,
         emergency: right.emergency,
+        supervised,
     })
 }
 
@@ -993,7 +1019,8 @@ pub async fn ssh_grant(
         (Functions::NONE, 0),
         now,
     )
-    .await?;
+    .await?
+    .unsupervised("SSH natif")?;
     // Nor later than the login session.
     let max_session_secs = session_secs(
         &[u64::from(allowed.max_session_secs)],
@@ -1165,6 +1192,21 @@ const fn servable(protocol: AccessProtocol, channel: AccessChannel) -> Rights {
             .with(Rights::FILE_UPLOAD)
             .with(Rights::FILE_DOWNLOAD),
         AccessProtocol::Rdp | AccessProtocol::Vnc => CLIPBOARD_RIGHTS,
+    }
+}
+
+/// Whether a session can stay shut until a supervisor watches it: one that
+/// can be watched, whose user is told (ADR-0045, section 5).
+fn can_wait(protocol: AccessProtocol, channel: AccessChannel) -> bool {
+    channel == AccessChannel::Web && protocol != AccessProtocol::Web
+}
+
+/// `event`, which says so when `rights` ask for a supervisor.
+fn with_supervision(event: Event, rights: Rights) -> Event {
+    if rights.contains(Rights::SUPERVISED) {
+        event.bool(field::SUPERVISED, true)
+    } else {
+        event
     }
 }
 
@@ -1368,8 +1410,18 @@ async fn issue_web<P: Into<Picked>>(
         now,
     )
     .await?;
+    let allowed = if can_wait(request.protocol, request.channel) {
+        allowed
+    } else {
+        allowed.unsupervised(request.channel.as_str())?
+    };
     let native = request.channel != AccessChannel::Web;
-    let rights = granted_rights(&allowed, request.protocol, request.channel);
+    let functions = granted_rights(&allowed, request.protocol, request.channel);
+    let rights = if allowed.supervised {
+        functions.with(Rights::SUPERVISED)
+    } else {
+        functions
+    };
     let site = site_of(&allowed)?;
     let desktop = desktop_of(request)?;
     let group = allowed.group;
@@ -1417,7 +1469,7 @@ async fn issue_web<P: Into<Picked>>(
                 files,
                 &request.account,
                 &request.resource,
-                rights,
+                functions,
                 mode,
                 &signed.to_text(),
             )
@@ -1461,7 +1513,7 @@ async fn issue_web<P: Into<Picked>>(
     } else {
         EventKind::AccessWebGranted
     };
-    let event = web_event(kind, Outcome::Success, request)
+    let event = with_supervision(web_event(kind, Outcome::Success, request), rights)
         .text(field::FUNCTIONS, functions_of(rights).label())
         .bytes(field::JTI, content.jti.to_bytes())
         .uuid(field::RESOURCE_ID, allowed.resource.to_bytes())
@@ -1789,9 +1841,23 @@ fn transfers(rights: Rights) -> bool {
 
 /// The right retained at the opening must keep every function of the grant
 /// and files as large as it lets through, which the agent enforces
-/// (`ACC-E010`).
+/// (`ACC-E010`). A supervisor required meanwhile is required of this session
+/// too (`ACC-E013`).
 fn keeps_functions(allowed: Allowed, checked: &Grant) -> Result<Allowed, Refusal> {
-    if allowed.functions.rights().contains(checked.claims.rights) {
+    if allowed.supervised && !checked.claims.rights.contains(Rights::SUPERVISED) {
+        return Err(Refusal::new(
+            SUPERVISION_NEEDED,
+            format!(
+                "surveillance d'un superviseur exigée depuis le grant {}",
+                checked.jti
+            ),
+        ));
+    }
+    if allowed
+        .functions
+        .rights()
+        .contains(checked.claims.rights.functions())
+    {
         let signed = checked.claims.max_file_mib;
         if !transfers(checked.claims.rights)
             || file_reach(signed) <= file_reach(allowed.max_file_mib)
@@ -2044,6 +2110,7 @@ pub async fn open_session(
         functions_of(checked.claims.rights).label(),
     );
     let event = with_file_limit(allowed.record(event), checked.claims.max_file_mib);
+    let event = with_supervision(event, checked.claims.rights);
     // What `ostena audit reconcile` expects a release of the vault for.
     let event = if allowed.vault {
         event.text(field::CUSTODY, "vault")
@@ -2403,6 +2470,8 @@ mod tests {
             ACCOUNT_UNKNOWN,
             HOST_KEY_MISSING,
             NO_HOST_NAME,
+            SUPERVISED_ONLY,
+            SUPERVISION_NEEDED,
         ] {
             assert_ne!(label(code), "accès refusé", "{code}");
         }

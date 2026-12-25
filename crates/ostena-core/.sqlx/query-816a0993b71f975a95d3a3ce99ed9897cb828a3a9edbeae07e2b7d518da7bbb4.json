@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO supervision_requirement (id, resource_id, account_group_id, set_by)\n         VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4)\n         ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "816a0993b71f975a95d3a3ce99ed9897cb828a3a9edbeae07e2b7d518da7bbb4"
+}

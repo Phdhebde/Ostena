@@ -48,6 +48,9 @@
   let notice = $state<string | null>(null);
   /** Supervisors observing the session now. */
   let observers = $state(0);
+  /** Nobody watches a session that needs a supervisor: the agent drops
+   *  what is typed (ADR-0045, section 7). */
+  let held = $derived(grant.supervised === true && observers === 0 && phase === "open");
   let size = $state<{ width: number; height: number } | null>(null);
   let deadline = $state(0);
   let destroyed = false;
@@ -172,6 +175,11 @@
     {observers > 0 && phase === "open" ? t("session.observedLong") : ""}
   </p>
   <div class="supervisor-zone" role="alert">
+    {#if held && !away}
+      <div class="supervisor-notice held">
+        <p><strong>{t("session.held")}</strong> {t("session.heldLong")}</p>
+      </div>
+    {/if}
     {#if notice !== null && phase === "open"}
       <div class="supervisor-notice">
         <p><strong>{t("session.notice")}</strong> <bdi>{notice}</bdi></p>

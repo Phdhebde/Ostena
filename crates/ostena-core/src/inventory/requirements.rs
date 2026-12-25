@@ -58,12 +58,15 @@ pub struct RequirementRow {
 }
 
 /// The identifiers of a scope: resource, group of accounts.
-struct Target {
-    resource: Option<Uuid>,
-    group: Option<Uuid>,
+pub(super) struct Target {
+    pub(super) resource: Option<Uuid>,
+    pub(super) group: Option<Uuid>,
 }
 
-async fn target(tx: &mut Tx<'_>, scope: RequirementScope<'_>) -> Result<Target, CoreError> {
+pub(super) async fn target(
+    tx: &mut Tx<'_>,
+    scope: RequirementScope<'_>,
+) -> Result<Target, CoreError> {
     let (resource, group) = match scope {
         RequirementScope::Everything => (None, None),
         RequirementScope::Resource(name) => {
@@ -91,7 +94,7 @@ async fn target(tx: &mut Tx<'_>, scope: RequirementScope<'_>) -> Result<Target, 
 }
 
 /// `event` with its scope: no resource nor group means everything.
-fn with_scope(event: Event, scope: RequirementScope<'_>, target: &Target) -> Event {
+pub(super) fn with_scope(event: Event, scope: RequirementScope<'_>, target: &Target) -> Event {
     let event = match scope {
         RequirementScope::Everything => event,
         RequirementScope::Resource(name) => event.text(field::RESOURCE, name),

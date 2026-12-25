@@ -1672,6 +1672,11 @@ impl WebBackend for PgWebBackend {
                     max_session_secs: issued.content.claims.max_session_secs,
                     launch: None,
                     rdp_file: issued.rdp_file,
+                    supervised: issued
+                        .content
+                        .claims
+                        .rights
+                        .contains(ostena_grant::Rights::SUPERVISED),
                 })
             }
             Err(refusal) => {

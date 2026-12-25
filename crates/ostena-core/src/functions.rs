@@ -180,6 +180,15 @@ impl Functions {
     }
 }
 
+/// The rights of a grant, as stored in `access_grant.rights`; a value the
+/// core cannot have written gives none.
+pub fn stored_rights(rights: i32) -> Rights {
+    u32::try_from(rights)
+        .ok()
+        .and_then(Rights::from_bits)
+        .unwrap_or(Rights::NONE)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

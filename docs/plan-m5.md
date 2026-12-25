@@ -37,7 +37,7 @@ Relevé sur `dev` le 2026-12-24.
 
 Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est vert, `dev` dans `main` avec l'accord du mainteneur du projet, trois PR au plus en même temps, jamais deux sur les mêmes points de conflit. Tant que M4 n'est pas dans `main`, **rien de M5 n'entre dans `dev`**.
 
-- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, prochain numéro libre 0051, attribué une PR à la fois.
+- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, 0051 par la PR 10, prochain numéro libre 0052, attribué une PR à la fois.
 - Numéros d'ADR réservés : 0044 signatures durables hybrides, 0045 supervision en direct, 0046 recherche, 0047 Ostena fournisseur d'identité, 0048 RemoteApp, 0049 RD Gateway amont, Entra ID et LAPS, 0050 appliance.
 - Tout nouvel analyseur de données réseau (RAIL, assertions, CONNECT, CDP) arrive avec ses tests de propriétés et sa cible de fuzz.
 
@@ -61,7 +61,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
-| 10 | `co-session` | L14 | Session à quatre yeux : le superviseur doit être présent, sa sortie suspend la session. | 0045 | 6 | à faire |
+| 10 | `co-session` | L14 | Session à quatre yeux : le superviseur doit être présent, sa sortie suspend la session. | 0045 | 6 | en relecture |
 | 11 | `search` | L14 | Index des commandes SSH, titres de fenêtres et requêtes web ; droits, purge et effacement suivis ; page de recherche et rejeu à l'instant trouvé. Titres de fenêtres avec la ligne 14. | 0046 | 7 | fait |
 | 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | à faire |
 | 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | à faire |

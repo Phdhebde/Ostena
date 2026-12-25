@@ -916,11 +916,7 @@ pub(crate) fn approval_list(path: &Path) -> ExitCode {
         admin(path, async |pool| inventory::list_requirements(&pool).await).map(|rows| {
             let mut out = String::from("portée\tapprobations\tticket\tposée par");
             for r in rows {
-                let scope = match (&r.resource, &r.account_group) {
-                    (Some(resource), _) => format!("ressource {resource}"),
-                    (None, Some(group)) => format!("groupe de comptes {group}"),
-                    (None, None) => "tout".to_owned(),
-                };
+                let scope = scope_label(r.resource.as_deref(), r.account_group.as_deref());
                 let _ = write!(
                     out,
                     "\n{scope}\t{}\t{}\t{}",
@@ -932,6 +928,66 @@ pub(crate) fn approval_list(path: &Path) -> ExitCode {
             out
         }),
     )
+}
+
+/// `ostena core supervision require`.
+pub(crate) fn supervision_require(
+    path: &Path,
+    resource: Option<&str>,
+    group: Option<&str>,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let added =
+            inventory::require_supervision(&pool, requirement_scope(resource, group)).await?;
+        Ok(if added {
+            String::new()
+        } else {
+            "inchangé".into()
+        })
+    }))
+}
+
+/// `ostena core supervision remove`.
+pub(crate) fn supervision_remove(
+    path: &Path,
+    resource: Option<&str>,
+    group: Option<&str>,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let removed =
+            inventory::remove_supervision(&pool, requirement_scope(resource, group)).await?;
+        Ok(if removed {
+            String::new()
+        } else {
+            "rien à retirer".into()
+        })
+    }))
+}
+
+/// `ostena core supervision list`.
+pub(crate) fn supervision_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| inventory::list_supervision(&pool).await).map(|rows| {
+            let mut out = String::from("portée\tposée par");
+            for r in rows {
+                let scope = scope_label(r.resource.as_deref(), r.account_group.as_deref());
+                let _ = write!(out, "\n{scope}\t{}", r.set_by);
+            }
+            out
+        }),
+    )
+}
+
+/// A scope, as listed.
+fn scope_label(resource: Option<&str>, group: Option<&str>) -> String {
+    match (resource, group) {
+        (Some(resource), _) => format!("ressource {resource}"),
+        (None, Some(group)) => format!("groupe de comptes {group}"),
+        (None, None) => "tout".to_owned(),
+    }
 }
 
 /// `ostena core resource time-zone`.
@@ -1181,14 +1237,19 @@ pub(crate) fn access_check(path: &Path, user: &str, resource: &str, account: &st
         Ok(Ok(allowed)) => {
             let _ = writeln!(
                 io::stdout(),
-                "autorisé\trègle {}\tgroupe {}\tcible {}:{}\tsession max {} s\tfonctions {}\tfichier max (Mio) {}",
+                "autorisé\trègle {}\tgroupe {}\tcible {}:{}\tsession max {} s\tfonctions {}\tfichier max (Mio) {}{}",
                 allowed.rule,
                 allowed.group,
                 allowed.host,
                 allowed.port,
                 allowed.max_session_secs,
                 allowed.functions.label(),
-                file_limit(allowed.max_file_mib)
+                file_limit(allowed.max_file_mib),
+                if allowed.supervised {
+                    "\tsuperviseur exigé, portail seulement"
+                } else {
+                    ""
+                }
             );
             ExitCode::SUCCESS
         }

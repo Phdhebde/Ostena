@@ -110,6 +110,10 @@ pub struct CatalogItem {
     /// The display name of the resource, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// A supervisor must watch its sessions (ADR-0045, section 7): in the
+    /// portal only, except under an emergency access. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supervised: bool,
 }
 
 /// Core → browser: `GET /api/v1/catalog`, the accounts the user may open
@@ -1703,6 +1707,7 @@ mod tests {
                 account: "root".into(),
                 accesses: vec![access(Protocol::Ssh), access(Protocol::Rdp)],
                 display_name: Some("Serveur du laboratoire".into()),
+                supervised: false,
             }],
             truncated: false,
             policy_version: 7,
@@ -2033,6 +2038,7 @@ mod tests {
                         account: "root".into(),
                         accesses: vec![access],
                         display_name: None,
+                        supervised: false,
                     }],
                     truncated: false,
                     policy_version: 1,

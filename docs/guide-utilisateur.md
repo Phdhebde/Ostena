@@ -184,6 +184,8 @@ Commandes : **Lecture**, **Pause**, **Recommencer** et **Vitesse** (1×, 2×, 4�
 
 Si un superviseur vous écrit, son message s'affiche au bas de votre session, ou dans votre terminal avec un client SSH natif. S'il observe votre session, le bandeau affiche « Observée en direct » tant qu'il regarde ; un client SSH natif écrit une ligne au début et à la fin. S'il coupe votre session, la page vous le dit ; la raison n'est pas affichée, demandez-la à votre équipe de sécurité.
 
+Certaines destinations exigent un superviseur : leurs détails le disent. La session s'ouvre dans le navigateur et vous la voyez, avec le message « En attente d'un superviseur ». Rien de ce que vous tapez n'est transmis, ni gardé pour plus tard, tant qu'un superviseur ne suit pas la session. Il est prévenu dans son portail ; s'il part, le message revient.
+
 ## 3. Clients natifs
 
 Les clients natifs sont ceux que vous utilisez déjà : OpenSSH, le client Bureau à distance de Windows (`mstsc`), un client VNC qui sait VeNCrypt. Aucun module n'est à installer, à part le binaire `ostena` pour SSH.
@@ -308,6 +310,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `EMG-E006`, `EMG-E007` | limite d'accès d'urgence sur 24 heures atteinte | faites une demande |
 | `EMG-E008` | la revue de votre accès d'urgence précédent est en retard | demandez-la à une personne du rôle `policy` |
 | `CKO-E004` | aucun droit sur ce compte en ce moment | demandez d'abord l'accès (section 2.8) |
+| `CKO-E023` | un superviseur doit suivre les sessions de ce compte | ouvrez une session dans le portail : le mot de passe ne s'affiche pas |
 | `CKO-E018`, `VLT-E007` | demande expirée ou déjà servie | refaites une demande |
 | `CKO-E019` | un accord ne vaut plus (personne partie ou sans le rôle) | refaites une demande |
 | `VLT-E010` | mot de passe en cours de changement, ou vu par une autre personne | réessayez plus tard ; prévenez l'exploitation si cela dure |
@@ -343,6 +346,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `TSG-E004` | jeton absent, expiré ou déjà utilisé | téléchargez un nouveau fichier `.rdp` |
 | `TSG-E005` | serveur demandé différent de la ressource du jeton, ou session du portail révoquée pendant la lecture de la mention | ne modifiez pas le fichier `.rdp` ; reconnectez-vous au portail et téléchargez-en un nouveau |
 | VNC : « acces refuse » | grant refusé, ou nom d'une autre ressource | demandez un nouveau grant ; vérifiez le nom d'utilisateur |
+| `ACC-E012` | un superviseur doit suivre ces sessions | ouvrez-la dans le portail ; une application web de ce type n'est pas accessible |
 | `ACC-E011` | fichiers `.rdp` non activés sur le bastion | utilisez **Mot de passe unique**, ou ouvrez le **Bureau Windows** dans le portail |
 
 ## 5. Bonnes pratiques

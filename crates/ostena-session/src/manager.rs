@@ -245,6 +245,9 @@ struct SlotShared {
     messages: watch::Sender<VecDeque<Arc<str>>>,
     /// Supervisors who watch the session (ADR-0045).
     observers: watch::Sender<u16>,
+    /// Nothing typed reaches the target while nobody watches (ADR-0045,
+    /// section 7).
+    supervised: AtomicBool,
 }
 
 impl SlotShared {
@@ -359,6 +362,7 @@ impl SessionManager {
                     active: AtomicBool::new(false),
                     messages: watch::channel(VecDeque::new()).0,
                     observers: watch::channel(0).0,
+                    supervised: AtomicBool::new(false),
                 });
                 let key = state.next;
                 state.next += 1;
@@ -521,6 +525,17 @@ impl SessionManager {
             *current = observers;
             changed
         }))
+    }
+
+    /// Whether the open session `session_id` must be watched to be used
+    /// ([`Session::supervise`]).
+    pub fn is_supervised(&self, session_id: [u8; 16]) -> bool {
+        let state = self.inner.state();
+        state
+            .slots
+            .values()
+            .find(|s| s.info.session_id == Some(session_id))
+            .is_some_and(|s| s.shared.supervised.load(Ordering::Acquire))
     }
 
     /// Slots, reserved or open.
@@ -734,6 +749,30 @@ impl Activity {
     }
 }
 
+/// Whether what the user types may reach the target: always, except in a
+/// supervised session that nobody watches ([`Session::supervise`]). Cheap to
+/// clone, and to ask on every input: two loads.
+#[derive(Clone)]
+pub struct Gate(Option<Arc<SlotShared>>);
+
+impl std::fmt::Debug for Gate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Gate").field(&self.is_open()).finish()
+    }
+}
+
+impl Gate {
+    /// A gate that never closes, without a session.
+    pub const OPEN: Self = Self(None);
+
+    /// Whether an input may go to the target now.
+    pub fn is_open(&self) -> bool {
+        self.0.as_ref().is_none_or(|shared| {
+            !shared.supervised.load(Ordering::Acquire) || *shared.observers.borrow() > 0
+        })
+    }
+}
+
 /// An open session. Dropping it tells the observers that it ended and
 /// releases its slot.
 pub struct Session {
@@ -782,6 +821,17 @@ impl Session {
     /// The handle the relay marks the traffic with.
     pub fn activity(&self) -> Activity {
         Activity(self.shared.clone())
+    }
+
+    /// From now on, and until its end, nothing typed may reach the target
+    /// while no supervisor watches the session (ADR-0045, section 7).
+    pub fn supervise(&self) {
+        self.shared.supervised.store(true, Ordering::Release);
+    }
+
+    /// What the relay asks before it passes an input on.
+    pub fn gate(&self) -> Gate {
+        Gate(Some(self.shared.clone()))
     }
 
     /// Asks the session to end for `reason` (unless it is already ending
@@ -1043,6 +1093,27 @@ mod tests {
                 "closed 7 revoked"
             ]
         );
+    }
+
+    #[test]
+    fn a_supervised_session_is_shut_while_nobody_watches() {
+        let m = SessionManager::new(Limits::new(8), Vec::new());
+        let free = m.open(claim(1, "a"), id(1), HOUR).unwrap();
+        let held = m.open(claim(1, "a"), id(2), HOUR).unwrap();
+        let (open, gate) = (free.gate(), held.gate());
+        assert!(open.is_open() && gate.is_open() && Gate::OPEN.is_open());
+        held.supervise();
+        assert!(m.is_supervised(id(2)) && !m.is_supervised(id(1)) && !m.is_supervised(id(3)));
+        assert!(open.is_open() && !gate.is_open());
+        assert_eq!(m.observed(id(2), 1), Some(true));
+        assert!(gate.is_open());
+        assert_eq!(m.observed(id(2), 2), Some(true));
+        assert!(gate.is_open());
+        assert_eq!(m.observed(id(2), 0), Some(true));
+        assert!(!gate.is_open());
+        // A handle that outlives its session does not open.
+        drop(held);
+        assert!(!gate.is_open());
     }
 
     #[test]

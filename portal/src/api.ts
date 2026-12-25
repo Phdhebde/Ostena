@@ -206,6 +206,8 @@ export interface AccessGrant {
   launch?: string;
   /** Channel `rdp-file` (ADR-0028): the signed `.rdp` file. */
   rdp_file?: string;
+  /** Nothing the user types reaches the target while nobody watches. */
+  supervised?: boolean;
 }
 
 /** The protocols the portal opens in the browser. */
@@ -332,6 +334,8 @@ export interface CatalogItem {
   resource: string;
   account: string;
   accesses: CatalogAccess[];
+  /** A supervisor must watch its sessions: in the browser only (ADR-0045). */
+  supervised?: boolean;
   /** What the portal shows in place of the name (ADR-0037). */
   display_name?: string;
 }
@@ -450,6 +454,10 @@ export interface LiveSession {
   /** When it ends at the latest, if the core knows it. */
   ends_at: number | null;
   emergency?: boolean;
+  /** A supervisor must watch it (ADR-0045, section 7). */
+  supervised?: boolean;
+  /** Nobody does: its user can do nothing. */
+  waiting?: boolean;
   /** Its user can be shown a message. */
   messages: boolean;
   /** Already cut, its end not reported yet. */

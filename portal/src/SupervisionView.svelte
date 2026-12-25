@@ -201,6 +201,7 @@
           <h2 class="line-name">{nameOf(s)}</h2>
           <p class="muted"><strong>{s.user}</strong>. {describe(s)} <span class="mono">{techOf(s)}</span></p>
         </div>
+        {#if s.waiting === true && !s.cut}<span class="chip wait">{t("live.waiting")}</span>{/if}
         {#if s.emergency === true}<span class="chip wait">{t("emergency.flag")}</span>{/if}
         {#if s.cut}
           <span class="chip bad">{t("live.cutSent")}</span>
@@ -208,7 +209,7 @@
           {#if s.messages}
             <button
               type="button"
-              class="secondary"
+              class={s.waiting === true ? undefined : "secondary"}
               id={`watch-${s.id}`}
               aria-label={t("live.watchLabel", { user: s.user, target: nameOf(s) })}
               onclick={() => void ask(s, "watch", `watch-${s.id}`)}>{t("live.watchAction")}</button

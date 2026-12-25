@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"id!\", u.name AS \"user!\", r.name AS resource, r.display_name,\n                  g.account, g.protocol, g.channel, s.opened_at, s.deadline_at,\n                  s.cut_at IS NOT NULL AS \"cut!\",\n                  EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id\n                            AND ar.emergency_id IS NOT NULL) AS \"emergency!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           JOIN app_user u ON u.id = l.user_id\n           JOIN resource r ON r.id = g.resource_id\n           WHERE s.closed_at IS NULL AND s.opened_at > $1\n             AND ($2::text IS NULL\n                  OR strpos(lower(u.name), lower($2)) > 0\n                  OR strpos(lower(g.account || '@' || r.name), lower($2)) > 0\n                  OR strpos(lower(r.display_name), lower($2)) > 0)\n           ORDER BY s.opened_at DESC, s.id\n           LIMIT $3",
+  "query": "SELECT s.id::text AS \"id!\", u.name AS \"user!\", r.name AS resource, r.display_name,\n                  g.account, g.protocol, g.channel, s.opened_at, s.deadline_at,\n                  s.cut_at IS NOT NULL AS \"cut!\", g.rights,\n                  EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id\n                            AND ar.emergency_id IS NOT NULL) AS \"emergency!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           JOIN app_user u ON u.id = l.user_id\n           JOIN resource r ON r.id = g.resource_id\n           WHERE s.closed_at IS NULL AND s.opened_at > $1\n             AND ($2::text IS NULL\n                  OR strpos(lower(u.name), lower($2)) > 0\n                  OR strpos(lower(g.account || '@' || r.name), lower($2)) > 0\n                  OR strpos(lower(r.display_name), lower($2)) > 0)\n           ORDER BY (g.rights & $4) <> 0 DESC, s.opened_at DESC, s.id\n           LIMIT $3",
   "describe": {
     "columns": [
       {
@@ -105,6 +105,17 @@
       },
       {
         "ordinal": 10,
+        "name": "rights",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "rights"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
         "name": "emergency!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -114,7 +125,8 @@
       "Left": [
         "Int8",
         "Text",
-        "Int8"
+        "Int8",
+        "Int4"
       ]
     },
     "nullable": [
@@ -128,8 +140,9 @@
       false,
       true,
       null,
+      false,
       null
     ]
   },
-  "hash": "86ccea97fbd408213a945d458ffff4eb766da4bfc9b599f8c09e4a212dad51e9"
+  "hash": "db0dbd61769e23e6c6d7bc84766e5af3ff96c1f3b613f181d7abbba36302ae8d"
 }

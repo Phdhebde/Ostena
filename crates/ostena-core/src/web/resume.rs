@@ -32,6 +32,7 @@ use crate::access::{NO_AGENT, Presenter, Refusal};
 use crate::audit::{self, Appended};
 use crate::deadlines::{self, Change, OpenSession};
 use crate::error::CoreError;
+use crate::functions::stored_rights;
 use crate::policy::{self, Policies};
 use crate::store::{i64_of, truncate, uuid};
 
@@ -214,9 +215,7 @@ async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate
             user: uuid(&row.user)?,
             account: row.account.as_deref().map(uuid).transpose()?,
             protocol: Protocol::parse(&row.protocol),
-            functions: u32::try_from(row.rights)
-                .ok()
-                .and_then(Functions::from_bits)
+            functions: Functions::from_bits(stored_rights(row.rights).functions().bits())
                 .unwrap_or(Functions::NONE),
             max_file_mib: policy::stored_file_limit(row.max_file_mib)?,
             rule: row.rule.as_deref().map(uuid).transpose()?,

@@ -150,10 +150,14 @@ impl Rights {
     /// Web application: methods that change state and WebSocket; without
     /// it, the session is read-only (ADR-0030).
     pub const WEB_WRITE: Self = Self(1 << 10);
+    /// Not a function but a bound: nothing typed reaches the target while
+    /// no supervisor watches the session (ADR-0045, section 7). An agent
+    /// that does not know the bit refuses the grant.
+    pub const SUPERVISED: Self = Self(1 << 11);
 
     /// No right.
     pub const NONE: Self = Self(0);
-    const KNOWN: u32 = (1 << 11) - 1;
+    const KNOWN: u32 = (1 << 12) - 1;
 
     /// Parses a bit set; `None` if an unknown bit is set.
     pub const fn from_bits(bits: u32) -> Option<Self> {
@@ -167,6 +171,12 @@ impl Rights {
     /// The raw bits.
     pub const fn bits(self) -> u32 {
         self.0
+    }
+
+    /// The functions alone, without [`Self::SUPERVISED`].
+    #[must_use]
+    pub const fn functions(self) -> Self {
+        Self(self.0 & !Self::SUPERVISED.0)
     }
 
     /// Whether every right in `other` is granted.
@@ -428,7 +438,9 @@ mod tests {
         assert!(!r.contains(Rights::FILE_UPLOAD));
         assert_eq!(Rights::from_bits(r.bits()), Some(r));
         assert_eq!(Rights::from_bits(1 << 9), Some(Rights::SSH_X11_FORWARDING));
-        assert_eq!(Rights::from_bits(1 << 11), None);
+        assert_eq!(Rights::from_bits(1 << 11), Some(Rights::SUPERVISED));
+        assert_eq!(r.with(Rights::SUPERVISED).functions(), r);
+        assert_eq!(Rights::from_bits(1 << 12), None);
         assert_eq!(Rights::from_bits(u32::MAX), None);
     }
 

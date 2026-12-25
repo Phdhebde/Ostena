@@ -10,7 +10,7 @@ use ostena_tunnel::control::{CoreMessage, OBSERVATION_SINCE, SUPERVISION_SINCE};
 
 use super::{PgWebBackend, broken};
 use crate::observation::{self, Observation, Over};
-use crate::store::unix_now;
+use crate::store::{unix_now, uuid};
 use crate::supervision::{self, NO_AGENT, NotSent, Supervisor};
 use crate::transcripts::Cursor;
 use crate::web::session::{RecordingFile, SessionRecord};
@@ -60,9 +60,14 @@ impl PgWebBackend {
         &self,
         filter: Option<String>,
     ) -> Result<LiveSessionList, WebError> {
-        supervision::live(self.auth.pool(), filter.as_deref(), unix_now())
+        let mut list = supervision::live(self.auth.pool(), filter.as_deref(), unix_now())
             .await
-            .map_err(|e| broken(&e).into())
+            .map_err(|e| broken(&e))?;
+        for s in list.sessions.iter_mut().filter(|s| s.supervised && !s.cut) {
+            s.waiting = uuid(&s.id).is_ok_and(|id| self.observations.observers(id) == 0);
+        }
+        list.sessions.sort_by_key(|s| !s.waiting);
+        Ok(list)
     }
 
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -143,7 +148,7 @@ impl PgWebBackend {
         peer: SocketAddr,
     ) -> Result<(), WebError> {
         let key = (session.login_session, id);
-        if self.observations.renew(key) {
+        if self.observations.renew(key).is_some() {
             // Another page of the same supervisor.
             return Ok(());
         }
@@ -168,6 +173,7 @@ impl PgWebBackend {
             user: on.user,
             supervisor: session.user,
             address,
+            supervised: on.supervised,
         };
         let Some(observers) = self.observations.start(key, observation) else {
             return Err(WebCode::ReplayBusy.into());
@@ -192,10 +198,10 @@ impl PgWebBackend {
         from: Cursor,
     ) -> Result<RecordingFile, WebError> {
         let key = (session.login_session, id);
-        if !self.observations.renew(key) {
+        let Some(wait) = self.observations.renew(key) else {
             return Err(access_session_unknown());
-        }
-        let window = self.growing_window(session, id, from).await?;
+        };
+        let window = self.growing_window(session, id, from, wait).await?;
         if window.next.is_none() {
             self.observation_over(self.observations.stop(key)).await;
         }

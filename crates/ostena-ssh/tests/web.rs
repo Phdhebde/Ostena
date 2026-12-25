@@ -172,6 +172,21 @@ fn start_as(
     tokio::task::JoinHandle<WebEnd>,
     tokio::task::JoinHandle<Vec<u8>>,
 ) {
+    start_watched(setup, sessions, max, session_id, false)
+}
+
+/// [`start_as`], for a session that needs a supervisor if `supervised`.
+fn start_watched(
+    setup: &Setup,
+    sessions: &SessionManager,
+    max: Duration,
+    session_id: [u8; 16],
+    supervised: bool,
+) -> (
+    Browser,
+    tokio::task::JoinHandle<WebEnd>,
+    tokio::task::JoinHandle<Vec<u8>>,
+) {
     let (browser, agent) = tokio::io::duplex(64 * 1024);
     let (recv, send) = tokio::io::split(agent);
     let (transcript, mut frames) = Transcript::channel(64);
@@ -194,6 +209,9 @@ fn start_as(
             max,
         )
         .unwrap();
+    if supervised {
+        managed.supervise();
+    }
     let params = WebTerminal {
         session_id,
         target: setup.target.clone(),
@@ -439,6 +457,54 @@ fn the_session_ends_at_its_maximum_length() {
                 ..
             }
         ));
+    });
+}
+
+/// ADR-0045, section 7: what is typed while nobody watches a supervised
+/// session never reaches the target, not even later.
+#[test]
+fn a_supervised_terminal_takes_nothing_while_nobody_watches() {
+    let runtime = common::runtime();
+    runtime.block_on(async {
+        let Some(setup) = setup("web-supervised").await else {
+            return;
+        };
+        let sessions = manager();
+        let id = [0x4e; 16];
+        let (mut browser, ended, _recorded) =
+            start_watched(&setup, &sessions, Duration::from_secs(60), id, true);
+        negotiate(&mut browser, 0b11).await;
+        let input = async |browser: &mut Browser, data: &[u8]| {
+            browser
+                .send(&Payload::TerminalInput(Opaque::new(data)))
+                .await;
+        };
+        // Nothing but the answer to the ping: no echo came before it.
+        let silent = async |browser: &mut Browser, token: u64| {
+            browser.send(&Payload::Ping { token }).await;
+            let (t, _, answer) = browser.next().await.unwrap();
+            assert_eq!((t, answer), (0x06, token.to_be_bytes().to_vec()));
+        };
+        // Before the shell, then in it.
+        input(&mut browser, b"tot ").await;
+        browser
+            .send(&Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }))
+            .await;
+        input(&mut browser, b"seul ").await;
+        silent(&mut browser, 1).await;
+        assert_eq!(sessions.observed(id, 1), Some(true));
+        assert_eq!(browser.next().await.unwrap().0, 0x50);
+        input(&mut browser, b"vu\r").await;
+        assert_eq!(browser.output_until(b"vu\r").await, b"vu\r");
+        // The supervisor leaves: the session goes on, shut.
+        assert_eq!(sessions.observed(id, 0), Some(true));
+        assert_eq!(browser.next().await.unwrap().0, 0x50);
+        input(&mut browser, b"apres").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        silent(&mut browser, 2).await;
+        browser.send(&Payload::Close { reason: 1 }).await;
+        browser.close().await;
+        assert_eq!(ended.await.unwrap().bytes_to_target, 3);
     });
 }
 

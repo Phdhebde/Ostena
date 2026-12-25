@@ -115,6 +115,8 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `ACC-E009` | trop de demandes de l'agent (limite par agent) |
 | `ACC-E010` | aucun droit valide ne garde les fonctions signées dans le grant |
 | `ACC-E011` | fichiers `.rdp` non configurés sur le core (`[core.rdp_files]`, ADR-0028) |
+| `ACC-E012` | un superviseur doit suivre ces sessions : elles s'ouvrent depuis le portail seulement (ADR-0045, section 7) |
+| `ACC-E013` | un superviseur est exigé depuis l'émission de ce grant, qui ne le dit pas |
 | `INV-E001` | ressource inconnue |
 | `INV-E002` | ressource d'un autre groupe de passerelles |
 | `INV-E003` | compte inconnu sur la ressource |

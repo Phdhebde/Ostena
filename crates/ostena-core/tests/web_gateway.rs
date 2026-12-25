@@ -654,7 +654,9 @@ fn browser_gateway_end_to_end() {
             refused(open_ws(web, "AAAA", &protocols(&grant), ORIGIN, &root).await).0,
             StatusCode::UNAUTHORIZED
         );
-        let forged = format!("{}B", &grant[..grant.len() - 1]);
+        // Not the same one: the last character of a signature is any.
+        let (kept, last) = grant.split_at(grant.len() - 1);
+        let forged = format!("{kept}{}", if last == "B" { "C" } else { "B" });
         assert_eq!(
             refused(open_ws(web, &cookie, &protocols(&forged), ORIGIN, &root).await),
             (StatusCode::FORBIDDEN, "GTW-E001".into())
@@ -1456,6 +1458,102 @@ fn a_supervisor_writes_to_a_session_and_cuts_it() {
                 }
             )]
         ));
+        b.end().await;
+    });
+}
+
+/// ADR-0045, section 7: a session that needs a supervisor is shown to them
+/// as waiting, and nobody is the supervisor of their own.
+#[test]
+fn a_supervised_session_waits_for_someone_else() {
+    block_on(async {
+        use ostena_common::api::portal::Catalog;
+        use ostena_common::api::supervision::LiveSessionList;
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::{Event, Frame, encode};
+
+        const LIST: &str = "/api/v1/supervision/sessions";
+        let Some(b) = Bench::start("a_supervised_session_waits_for_someone_else").await else {
+            return;
+        };
+        for name in ["alice", "bob"] {
+            inventory::grant_role(&b.pool, name, Role::Supervisor, Separation::Strict)
+                .await
+                .unwrap();
+        }
+        let alice = b.login("alice").await;
+        let bob = b.login("bob").await;
+        let _free = b.open(&alice).await;
+        inventory::require_supervision(&b.pool, inventory::RequirementScope::Everything)
+            .await
+            .unwrap();
+        let _held = b.open(&alice).await;
+        let catalog = b.send("GET", "/api/v1/catalog", Some(&alice), "").await;
+        let catalog = Catalog::parse(&catalog.body).unwrap();
+        assert!(catalog.items.iter().all(|i| i.supervised));
+
+        let list = async || {
+            let reply = b.send("GET", LIST, Some(&bob), "").await;
+            let list = LiveSessionList::parse(&reply.body).unwrap();
+            let flags: Vec<_> = list
+                .sessions
+                .iter()
+                .map(|s| (s.supervised, s.waiting))
+                .collect();
+            (list.sessions[0].id.clone(), flags)
+        };
+        let (id, flags) = list().await;
+        assert_eq!(flags, [(true, true), (false, false)]);
+        let gateway = b.gateway.clone().unwrap();
+        let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+        let stream = gateway
+            .open_recording(Uuid::parse(&id).unwrap())
+            .await
+            .unwrap();
+        tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+        let mut start = Vec::new();
+        let event = Event::Start {
+            cols: 80,
+            rows: 24,
+            started_ms: 1_800_000_000_000,
+            term: "xterm-256color".into(),
+            command: None,
+        };
+        encode(&Frame { at_us: 0, event }, &mut start).unwrap();
+        frames.send(start).await.unwrap();
+
+        let path = format!("{LIST}/{id}/watch");
+        let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+        let watch = async |who: &str| {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let reply = b.send("POST", &path, Some(who), reason).await;
+                let code = if reply.status == StatusCode::NO_CONTENT {
+                    String::new()
+                } else {
+                    reply.code()
+                };
+                if code != "SUP-E003" || Instant::now() > deadline {
+                    return code;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        assert_eq!(watch(&alice).await, "SUP-E004");
+        assert_eq!(watch(&bob).await, "");
+        assert_eq!(list().await.1, [(true, false), (false, false)]);
+        // Gone without a word: the session waits again.
+        let gone = Instant::now();
+        while !list().await.1[0].1 {
+            assert!(gone.elapsed() < WAIT, "toujours surveillée");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            gone.elapsed() > Duration::from_secs(6),
+            "{:?}",
+            gone.elapsed()
+        );
         b.end().await;
     });
 }

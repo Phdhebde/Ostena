@@ -39,7 +39,7 @@ use ostena_frame::{
     Decoded, DecoderCapabilities, FrameError, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender,
     decode_stream, negotiate,
 };
-use ostena_session::{EndReason, Word};
+use ostena_session::{EndReason, Gate, Word};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
@@ -218,6 +218,8 @@ pub struct Bridge<R, W> {
     clip_over: bool,
     /// What the session manager has to tell the user (ADR-0045).
     words: Option<mpsc::Receiver<Word>>,
+    /// Shut while the session waits for a supervisor (ADR-0045, section 7).
+    gate: Gate,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -240,6 +242,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             clip_in: Vec::new(),
             clip_over: false,
             words: None,
+            gate: Gate::OPEN,
         }
     }
 
@@ -248,6 +251,15 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
     #[must_use]
     pub fn with_words(mut self, words: mpsc::Receiver<Word>) -> Self {
         self.words = Some(words);
+        self
+    }
+
+    /// The same bridge, which drops what the user does while `gate` is shut:
+    /// keys, pointer and clipboard towards the target. What was held down is
+    /// let go.
+    #[must_use]
+    pub fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = gate;
         self
     }
 
@@ -512,6 +524,12 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                 .refuse_clipboard("fonction clipboard-to-target absente du droit")
                 .await;
         }
+        if !self.gate.is_open() {
+            self.clip_over = false;
+            self.clip_in.fill(0);
+            self.clip_in.clear();
+            return self.refuse_clipboard("aucun superviseur présent").await;
+        }
         if std::mem::take(&mut self.clip_over) {
             return self
                 .refuse_clipboard("texte au-delà de la taille maximale")
@@ -565,8 +583,15 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             };
             self.buf.drain(..used);
             match payload {
+                // Dropped, never kept for later.
+                FromBrowser::Key(key) if key.pressed && !self.gate.is_open() => {}
                 FromBrowser::Key(key) => {
                     if let Some(frame) = encoder.key(&key)? {
+                        send_input(link, frame).await?;
+                    }
+                }
+                FromBrowser::Pointer(pointer) if !self.gate.is_open() => {
+                    if let Some(frame) = encoder.released(&pointer)? {
                         send_input(link, frame).await?;
                     }
                 }

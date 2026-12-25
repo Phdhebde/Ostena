@@ -7,6 +7,7 @@
 - **Révision** : 2026-11-26, bit 9 des droits : redirection X11 SSH (jalon M2, PR 4a), sans nouvelle version
 - **Révision** : 2026-12-07, bit 10 des droits : écriture dans une application web (jalon M3, PR 7a, ADR-0030), sans nouvelle version
 - **Révision** : 2026-12-24, format v3 (3 501 octets), en double signature ECDSA P-256 et ML-DSA-65, partout où le grant ne passe pas par un champ de mot de passe (jalon M5, [ADR-0044](0044-signatures-durables-hybrides.md)) ; la v2 reste celle des clients natifs
+- **Révision** : 2026-12-25, bit 11 des droits : superviseur exigé (jalon M5, [ADR-0045](0045-supervision-des-sessions-en-direct.md), section 7), sans nouvelle version. Les autres bits accordent ; celui-ci restreint. Un agent qui ne le connaît pas refuse le grant, comme tout bit inconnu
 - **Révision** : 2026-12-23, octets 6 et 7, réservés jusque-là : taille maximale d'un fichier transféré (jalon M3), sans nouvelle version
 
 ## Contexte
