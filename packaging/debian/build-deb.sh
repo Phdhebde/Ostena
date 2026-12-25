@@ -4,7 +4,8 @@
 #
 #   ostena        the binary, shared by the roles (ADR-0032)
 #   ostena-agent  the gateway agent: system user, service set up by the
-#                 binary (ADR-0024)
+#                 binary (ADR-0024); the isolated browser service, not
+#                 enabled (ADR-0013)
 #   ostena-core   the core: system users, hardened units (those of a
 #                 pair of nodes stay disabled, ADR-0041), example
 #                 configuration (ADR-0032)
@@ -74,7 +75,11 @@ printf 'version: %s\nserial: %s\n' "$version" "$SOURCE_DATE_EPOCH" >"$work/osten
 chmod 0644 "$work/ostena/usr/share/ostena/release"
 build ostena "$here/ostena"
 
-install -d -m 0755 "$work/ostena-agent/usr"
+agent="$work/ostena-agent/usr"
+install -d -m 0755 "$agent/lib/systemd/system" "$agent/lib/tmpfiles.d" "$agent/share/ostena"
+install -m 0644 "$here/agent/ostena-webiso.service" "$agent/lib/systemd/system/"
+install -m 0644 "$here/agent/ostena-webiso.conf" "$agent/lib/tmpfiles.d/"
+install -m 0644 "$here/agent/webiso.toml.example" "$agent/share/ostena/"
 build ostena-agent "$here/agent"
 
 install -d -m 0755 "$work/ostena-core/usr/lib/systemd/system" "$work/ostena-core/usr/share/ostena"

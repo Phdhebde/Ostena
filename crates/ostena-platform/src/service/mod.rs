@@ -139,6 +139,8 @@ StateDirectory=ostena
 StateDirectoryMode=0700
 RuntimeDirectory=ostena
 RuntimeDirectoryMode=0700
+# The ways out of the isolated browsers (ADR-0013), if they are installed.
+ReadWritePaths=-/run/ostena-egress
 
 NoNewPrivileges=yes
 CapabilityBoundingSet=

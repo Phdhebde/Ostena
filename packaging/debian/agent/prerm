@@ -6,6 +6,9 @@ UNIT=/etc/systemd/system/ostena-agent.service
 
 case "$1" in
 remove | deconfigure)
+    if [ -d /run/systemd/system ]; then
+        systemctl disable --now ostena-webiso.service || true
+    fi
     # Stop and unregister the service; configuration, identity and state
     # are kept until purge.
     if [ -e "$UNIT" ]; then

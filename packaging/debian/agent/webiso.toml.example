@@ -1,0 +1,15 @@
+# Service of the isolated browser (ostena-webiso.service, ADR-0013). Copy it
+# to /etc/ostena/webiso.toml; every value below is the default one.
+mode = "production"
+
+[webiso]
+# The browser itself, of the package chromium, not the script /usr/bin/chromium.
+#browser_path = "/usr/lib/chromium/chromium"
+# Lowest major version accepted, and age reported in the journal, in days.
+#min_browser_version = 140
+#max_browser_age_days = 60
+# Sessions at once, and the limits of each one: count 0.5 GiB of memory for
+# an ordinary session.
+#max_sessions = 2
+#memory_max_mib = 1536
+#cpu_max_percent = 100
