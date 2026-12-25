@@ -26,11 +26,13 @@ pub const MAX_FRAGMENT: usize = 16 * 1024;
 pub const NEGOTIATION_VERSION: u8 = 0;
 
 /// Highest version this crate implements.
-pub const CURRENT_VERSION: u8 = 4;
+pub const CURRENT_VERSION: u8 = 5;
 
 /// Largest terminal input fragment (v2, `TerminalInput`): a paste is split
 /// so that a keystroke never waits behind more than this.
 pub const MAX_TERMINAL_INPUT: usize = 1024;
+/// Largest `SignIn` or `SignInAnswer` frame, in bytes.
+pub const MAX_SIGN_IN: usize = 8 * 1024;
 /// Largest text of a `Notice` frame, in bytes.
 pub const MAX_NOTICE: usize = 1024;
 
@@ -208,6 +210,13 @@ frame_types! {
     ObserverPresence = 0x50, since 1, TO_BROWSER, Audit, 4, false;
     /// Message of a supervisor to the user (v4): one line of UTF-8 text.
     Notice = 0x51, since 4, TO_BROWSER, Audit, MAX_NOTICE, false;
+    /// Where the user signs in before the target is joined (v5, a Windows
+    /// machine joined to Entra ID, ADR-0049): the address of the identity
+    /// provider.
+    SignIn = 0x52, since 5, TO_BROWSER, Control, MAX_SIGN_IN, false;
+    /// What the identity provider answered to the page (v5): the fragment of
+    /// its redirection, which holds a code of a single use.
+    SignInAnswer = 0x16, since 5, TO_GATEWAY, Control, MAX_SIGN_IN, false;
     /// Terminal input (v2): bytes typed or pasted, fragmentable.
     TerminalInput = 0x13, since 2, TO_GATEWAY, Input, MAX_TERMINAL_INPUT, true;
     /// Terminal output (v2): bytes from the target, fragmentable.
