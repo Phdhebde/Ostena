@@ -17,7 +17,7 @@ Quatre états, comme pour M3 et M4 : **prouvé** (tout ce que demande le critèr
 | 3. Windows | **partiel** | RemoteApp, LAPS, RD Gateway amont et Entra ID sont écrits et joués contre des cibles de test. **Aucun vrai serveur** |
 | 4. Double signature post-quantique | **prouvé** | sauf les clients natifs RDP et VNC, dont le protocole n'a pas la place : ECDSA P-256 seul, grant de 60 s ([ADR-0004](adr/0004-format-des-grants.md)) |
 | 5. Appliance | **partiel** | installée sans réseau, durcie, mise à jour et ramenée en arrière sans perte dans une machine virtuelle avec démarrage sécurisé et TPM logiciel (job `appliance`). Deux constructions donnent la même image. **Aucune machine physique** |
-| 6. Charge | **partiel** | 5 000 sessions SSH tenues 2 minutes sur 4 vCPU, aucune perdue. **500 sessions RDP et tenue de 8 h : non mesurées** ([bancs](bancs.md), section 8) |
+| 6. Charge | **partiel** | 5 000 sessions SSH sur 4 vCPU et 50 sessions mêlées sur un tout-en-un, tenues 5 h, aucune perdue. **500 sessions RDP et tenue de 8 h : non mesurées** ([bancs](bancs.md), section 8) |
 | 7. Toutes les exigences vérifiées, gel, branche LTS | **partiel** | matrice ci-dessous ; la branche LTS et sa durée de support attendent la décision du mainteneur du projet |
 
 ## 2. Matrice de traçabilité
@@ -41,11 +41,11 @@ Quand une ligne renvoie à un dossier antérieur, ses preuves y sont détaillée
 | **F-13** | AD, RDS, RemoteApp, RD Gateway amont, postes Entra ID | **partiel** | étapes 10 à 14 ; `crates/ostena-rdp/tests/remote_app.rs::the_application_is_opened_and_its_window_kept_in_view`, `crates/ostena-rdp/tests/connect.rs::a_machine_of_entra_id_takes_the_assertion`, `crates/ostena-rdp/tests/driver.rs::a_target_behind_the_gateway_of_the_customer`, `crates/ostena-rdp/tests/farm.rs::a_redirection_to_a_member_is_followed` | **aucun vrai Connection Broker, serveur de licences, RD Gateway, serveur RemoteApp ni locataire Entra ID** ; RemoteApp montre une application agrandie, pas des fenêtres séparées |
 | **F-14** | API, CLI, export SIEM | **partiel** | [M3](demo-m3.md) ; `crates/ostena-core/tests/web_openapi.rs::every_route_is_described_and_nothing_else` | **pas d'API gRPC publique** : REST seul ; aucun SIEM du commerce |
 | **F-15** | Plusieurs annuaires et fournisseurs SSO en même temps | **prouvé** | `crates/ostena-core/tests/identity.rs::same_identifier_in_two_sources_gives_two_users`, `crates/ostena-core/tests/web_sso.rs::an_oidc_login_with_the_second_factor`, `crates/ostena-core/tests/web_saml.rs::a_saml_login_bound_to_its_browser` (job `core-db`) | aucun fournisseur d'identités du commerce |
-| **NF-01** | Moins de 20 ms perçus ; part du bastion au p99 | **partiel** | [bancs](bancs.md) ; 5 000 sessions SSH : 0,48 ms au p99, contre 0,22 ms en direct | **navigateur isolé : 19 à 24 ms au p99 sur une page lourde**, objectif de 10 ms non tenu ; bureau RDP contre une cible de test |
+| **NF-01** | Moins de 20 ms perçus ; part du bastion au p99 | **partiel** | [bancs](bancs.md) ; 5 000 sessions SSH : 0,48 ms au p99, contre 0,22 ms en direct | **navigateur isolé : 19 à 24 ms au p99 sur une page lourde**, objectif de 10 ms non tenu ; bureau VNC du portail : 12 ms au p99 de bout en bout sur un tout-en-un chargé pendant 5 h ; bureau RDP contre une cible de test |
 | **NF-02** | Session établie en moins de 5 s au p95 | **partiel** | [M3](demo-m3.md), [bancs](bancs.md) | pas de p95 contre Windows en domaine |
 | **NF-03** | Aucun agent sur les cibles, aucun plugin, une seule authentification forte | **partiel** | [M3](demo-m3.md) | poste Entra ID : la personne se connecte à Entra ID à chaque session |
 | **NF-04** | Sessions non interrompues à la perte d'un nœud | **partiel** | [M4](demo-m4.md) ; `crates/ostena-cli/tests/pair/handover.rs::the_sessions_of_the_portal_survive_the_loss_of_the_active_node` | deux vraies machines ; RDP avec un vrai Windows |
-| **NF-05** | 500 sessions RDP et 5 000 sessions SSH par passerelle | **partiel** | [bancs](bancs.md), section 8 ; `crates/ostena-tunnel/src/reports/tests.rs::thousands_of_sessions_end_at_once` | **RDP non mesuré, 8 h non mesurées** |
+| **NF-05** | 500 sessions RDP et 5 000 sessions SSH par passerelle | **partiel** | [bancs](bancs.md), section 8 ; `crates/ostena-tunnel/src/reports/tests.rs::thousands_of_sessions_end_at_once` | 5 h tenues ; **RDP non mesuré, 8 h non mesurées** |
 | **NF-06** | Toute altération détectable par un tiers, hors ligne | **prouvé** | étape 16 ; `crates/ostena-audit/tests/chain_model.rs::prop_tampering_is_detected`, `crates/ostena-audit/src/verify/tests.rs::a_classical_head_after_a_hybrid_one_is_refused` | limite connue : la troncature après la dernière tête signée |
 | **NF-07** | Fonctionnement complet sans Internet, documentation comprise | **partiel** | étape 17 ; guides embarqués : `portal/tests/docs.test.mjs` ; jobs `offline-build`, `all-in-one`, `all-in-one-update` | cérémonie de la clé de publication ; Entra ID demande Internet, par nature |
 | **NF-08** | Nœud complet en moins de 30 min depuis une appliance ; une cible en deux clics | **partiel** | job `appliance`, temps machine : installation 35 s, premier démarrage 25 s, configuration jusqu'à l'agent 25 s ; deux clics : `portal/e2e/tests/catalog.spec.ts` (job `portal-e2e`) | **temps d'une personne** qui lit le guide et saisit les commandes : **non mesuré** ; machine physique |
@@ -74,7 +74,7 @@ Quand une ligne renvoie à un dossier antérieur, ses preuves y sont détaillée
 | 16. Double signature : grants et têtes d'audit | 4 | réussi, 5 scénarios |
 | 17. Mise à jour hors ligne en double signature | 4 | réussi, 3 scénarios |
 | 18. Appliance installée, mise à jour, ramenée en arrière | 5 | joué par la CI, pas par ce script (job `appliance`) |
-| 19. Charge de 8 h | 6 | **non joué** |
+| 19. Charge de 8 h | 6 | **partiel** : 5 h jouées, limite d'un job de CI ([bancs](bancs.md), section 8) |
 
 Relevés uniques : coupure demandée → ordre reçu par l'agent, 5,4 ms ; affichage d'une session → vu par le superviseur, 4,0 ms au plus.
 
