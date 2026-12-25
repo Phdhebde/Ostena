@@ -4,6 +4,8 @@ Le moteur `ostena-webproxy` (ADR-0030, mode 1) écrit un événement par requêt
 
 L'agent l'envoie au core sur le flux d'enregistrement de la session (ADR-0016), ouvert avant la première requête servie. Le core lit chaque ligne avec un lecteur strict (`ostena_recorder::web`), l'écrit telle quelle dans `<session>.jsonl`, chiffrée par l'écrivain des enregistrements (ADR-0035, contenu 3), et la scelle (`transcript.sealed`, `format = "web-jsonl"`, sceau sur le chiffré). Le portail le lit déchiffré dans la page des sessions.
 
+En navigateur isolé (mode 3), les mêmes lignes sont dans l'enregistrement de l'écran, sans la ligne de fin : [`mkv-web`](mkv-web.md).
+
 ## Ce que le journal ne contient jamais
 
 - aucun corps de requête ni de réponse ;
