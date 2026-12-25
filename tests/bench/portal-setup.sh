@@ -134,8 +134,9 @@ Host bastion.e2e
 Include "$work/$name/ssh_config"
 EOF
     load_users="$(jq -c --arg n "$name" --arg p "$password" --arg s "$secret" \
-      --arg c "$work/$name/bench_config" \
-      '. + [{name: $n, password: $p, secret: $s, ssh_config: $c}]' <<< "$load_users")"
+      --arg c "$work/$name/bench_config" --argjson after "$(($(date +%s) / 30 + 1))" \
+      '. + [{name: $n, password: $p, secret: $s, ssh_config: $c, used_step: $after}]' \
+      <<< "$load_users")"
   done
   # Both native configurations turn off ObscureKeystrokeTiming: OpenSSH 9.5
   # and later send a key at the next multiple of 20 ms, which would hide

@@ -104,8 +104,11 @@ class Session {
   }
 }
 
-/** The cookie of a login session of the portal. */
+/** The cookie of a login session of the portal. The native client took a code
+ *  of this user (portal-setup.sh): only a later one is accepted. */
 async function login(user) {
+  const wait = (user.used_step + 1) * 30_000 - Date.now();
+  if (wait > 0) await new Promise((r) => setTimeout(r, wait));
   const response = await fetch(`${config.origin}/api/v1/session`, {
     method: "POST",
     headers: { "Content-Type": "application/json", Origin: config.origin },
