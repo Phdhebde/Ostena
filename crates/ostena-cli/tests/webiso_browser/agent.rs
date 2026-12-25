@@ -248,6 +248,8 @@ async fn the_agent_opens_an_application_and_journals_it() {
         return;
     };
     let Some(mut namespace) = Namespace::new("10.219", 'i') else {
+        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        assert!(uid != 0 || std::env::var_os("OSTENA_TEST_SANDBOX").is_none());
         eprintln!("test skipped: no network namespace (root and `ip netns` needed)");
         return;
     };
