@@ -96,6 +96,7 @@ fn target_params(target: &Target, desktop: (u16, u16), keyboard: KeyboardLayout)
         graphics: true,
         clipboard: false,
         drives: false,
+        remote_app: None,
     }
 }
 
@@ -243,6 +244,7 @@ async fn the_graphics_of_the_target_reach_the_native_client_as_they_came() {
             graphics: true,
             clipboard: false,
             drives: false,
+            remote_app: None,
         },
     )
     .await

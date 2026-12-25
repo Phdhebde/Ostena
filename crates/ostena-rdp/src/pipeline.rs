@@ -20,6 +20,7 @@ use crate::cliprdr::{self, ClipOutput, Clipboard, ClipboardCounters};
 use crate::drdynvc::{Drdynvc, DvcEvent};
 use crate::egfx::{self, Egfx, EgfxCounters};
 use crate::error::RdpError;
+use crate::remote_app::{self, RemoteAppClient};
 
 /// The dynamic channels a browser session serves.
 pub const SERVED_DYNAMIC: &[&str] = &[egfx::CHANNEL];
@@ -83,6 +84,9 @@ pub struct GraphicsPipeline {
     /// Native client: the identifier of `rdpdr`, its messages passed to
     /// the relay.
     drives: Option<u16>,
+    /// The application opened instead of the desktop, and the identifier of
+    /// its channel.
+    remote_app: Option<(u16, RemoteAppClient)>,
 }
 
 impl GraphicsPipeline {
@@ -118,6 +122,7 @@ impl GraphicsPipeline {
             clipboard: None,
             segments: false,
             drives: None,
+            remote_app: None,
         })
     }
 
@@ -153,6 +158,39 @@ impl GraphicsPipeline {
     pub fn set_drives(&mut self) -> bool {
         self.drives = self.channels.id_of(crate::rdpdr::CHANNEL);
         self.drives.is_some()
+    }
+
+    /// Opens an application instead of the desktop (ADR-0048).
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::RemoteApp`] when the target did not join the channel:
+    /// the session would show nothing.
+    pub fn set_remote_app(&mut self, client: RemoteAppClient) -> Result<(), RdpError> {
+        let id = self
+            .channels
+            .id_of(remote_app::CHANNEL)
+            .ok_or_else(|| RdpError::RemoteApp("canal « rail » non joint par la cible".into()))?;
+        self.remote_app = Some((id, client));
+        Ok(())
+    }
+
+    /// Follows the windows of the application in a fast-path output frame;
+    /// gives the frames for the target.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Protocol`] for malformed window orders.
+    pub fn follow_windows(&mut self, frame: &[u8]) -> Result<Vec<Vec<u8>>, RdpError> {
+        let Some((id, client)) = self.remote_app.as_mut() else {
+            return Ok(Vec::new());
+        };
+        let mut messages = Vec::new();
+        client.frame(frame, &mut messages)?;
+        messages
+            .iter()
+            .map(|m| encode_static(self.user, *id, m))
+            .collect()
     }
 
     /// The frames of an `rdpdr` message the relay filtered; `None` when the
@@ -248,6 +286,16 @@ impl GraphicsPipeline {
         if name == crate::rdpdr::CHANNEL {
             if self.drives.is_some() {
                 out.drive.push(message);
+            }
+            return Ok(());
+        }
+        if name == remote_app::CHANNEL {
+            if let Some((id, client)) = self.remote_app.as_mut() {
+                let mut messages = Vec::new();
+                client.message(&message, &mut messages)?;
+                for message in messages {
+                    out.to_target.push(encode_static(self.user, *id, &message)?);
+                }
             }
             return Ok(());
         }

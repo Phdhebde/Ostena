@@ -148,6 +148,7 @@ fn client(server: &Server, user: &str, grant: &str, restricted_admin: bool) -> C
         graphics: false,
         clipboard: false,
         drives: false,
+        remote_app: None,
     }
 }
 

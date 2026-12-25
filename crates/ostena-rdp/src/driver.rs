@@ -65,6 +65,7 @@ use crate::farm::{Farm, Trail};
 use crate::keyboard::KeyboardLayout;
 use crate::license::{LicenseFiles, Licenses, SessionLicense};
 use crate::profile::{TargetProfile, client_identity, from_hex};
+use crate::remote_app::RemoteApp;
 use crate::session::{BrowserLink, Counters, SessionEnd, SessionLoop};
 use crate::target_sessions::{
     self, DISCONNECT_WAIT, LoggedOff, SessionControl, TargetNames, ViewRequest, after_session,
@@ -121,6 +122,9 @@ pub struct RdpSessionParams {
     /// The password of the account is read in Windows LAPS (ADR-0049).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub laps: bool,
+    /// The application to open instead of the desktop (ADR-0048).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_app: Option<RemoteApp>,
 }
 
 impl RdpSessionParams {
@@ -160,6 +164,9 @@ impl RdpSessionParams {
                 || self.account.contains(['\\', '@']))
         {
             return bad("laps");
+        }
+        if let Some(app) = &self.remote_app {
+            app.validate()?;
         }
         self.farm.as_ref().map_or(Ok(()), Farm::validate)
     }
@@ -553,6 +560,7 @@ impl RdpDriver {
             client_name,
             hardware_id,
             profile: session.profile,
+            remote_app: session.remote_app,
             licenses: Licenses::new(None),
             label: params.label,
             graphics: params.graphics.is_some(),
@@ -916,6 +924,7 @@ impl Driver for RdpDriver {
     ) -> impl Future<Output = Result<RdpConnection, RdpError>> + Send {
         let label = params.label.clone();
         let graphics = params.graphics;
+        let remote_app = params.session.remote_app.clone();
         let opening = Opening {
             driver: self.clone(),
             target: target.clone(),
@@ -945,7 +954,7 @@ impl Driver for RdpDriver {
             };
             match outcome {
                 Ok((established, cleanup)) => {
-                    RdpConnection::start(established, label, cleanup, graphics)
+                    RdpConnection::start(established, label, cleanup, graphics, remote_app)
                 }
                 Err(e) => {
                     log_failure(&label, &e);
@@ -995,6 +1004,7 @@ impl RdpConnection {
         label: String,
         cleanup: Option<Cleanup>,
         graphics: Option<Graphics>,
+        remote_app: Option<RemoteApp>,
     ) -> Result<Self, RdpError> {
         let Established {
             transport,
@@ -1019,6 +1029,11 @@ impl RdpConnection {
             }
             if drives {
                 session_loop = session_loop.with_drives();
+            }
+            if let Some(app) = remote_app {
+                session_loop = session_loop
+                    .with_remote_app(app)
+                    .inspect_err(|e| log_failure(&label, e))?;
             }
         }
         let (inputs, input_rx) = mpsc::channel(INPUT_QUEUE);
@@ -1139,6 +1154,7 @@ mod tests {
             profile: None,
             farm: None,
             laps: false,
+            remote_app: None,
         }
     }
 
@@ -1153,6 +1169,7 @@ mod tests {
     fn a_password_of_laps_is_the_one_of_a_local_account() {
         let laps = |account, name, mode| RdpSessionParams {
             laps: true,
+            remote_app: None,
             ..params(account, name, mode)
         };
         let (name, mode) = (Some("srv.corp.example"), RdpMode::RestrictedAdmin);
@@ -1184,6 +1201,22 @@ mod tests {
             farm.first_token().unwrap().as_str(),
             "tsv://MS Terminal Services Plugin.1.Admins"
         );
+    }
+
+    /// The application, as the core sends it (`ostena-tunnel`).
+    #[test]
+    fn the_application_of_the_core_is_read() {
+        let read = |app: &str| {
+            let json = format!(
+                r#"{{"account":"adm","mode":"restricted_admin","width":1280,"height":720,"remote_app":{app}}}"#
+            );
+            serde_json::from_str::<RdpSessionParams>(&json)
+        };
+        let params = read(r#"{"program":"||mmc","arguments":"/s"}"#).unwrap();
+        params.validate().unwrap();
+        assert_eq!(params.remote_app.unwrap().program, "||mmc");
+        assert!(read(r#"{"program":" "}"#).unwrap().validate().is_err());
+        assert!(read(r#"{"program":"a","directory":"C:"}"#).is_err());
     }
 
     #[test]

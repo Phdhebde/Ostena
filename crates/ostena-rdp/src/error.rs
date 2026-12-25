@@ -157,6 +157,9 @@ pub enum RdpError {
     /// joined, or refuses (ADR-0049, section 2).
     #[error("[RDP-E039] passerelle RD Gateway en amont : {0}")]
     UpstreamGateway(String),
+    /// The target did not open the application asked for (ADR-0048).
+    #[error("[RDP-E040] application publiée non ouverte : {0}")]
+    RemoteApp(String),
     /// A dependency panicked; the session is cut, the agent goes on.
     #[error("[RDP-E099] erreur interne du driver RDP : session coupée")]
     Internal,
@@ -204,6 +207,7 @@ impl RdpError {
             Self::RedirectionScope(_) => "RDP-E037",
             Self::RedirectionLoop(_) => "RDP-E038",
             Self::UpstreamGateway(_) => "RDP-E039",
+            Self::RemoteApp(_) => "RDP-E040",
             Self::Internal => "RDP-E099",
         }
     }
@@ -247,6 +251,7 @@ impl RdpError {
                 "rdp.redirection_refused"
             }
             Self::UpstreamGateway(_) => "rdp.upstream_gateway_failed",
+            Self::RemoteApp(_) => "rdp.remote_app_failed",
             Self::Internal => "rdp.internal_error",
         }
     }
@@ -300,6 +305,7 @@ mod tests {
             RdpError::RedirectionScope("x".into()),
             RdpError::RedirectionLoop("x".into()),
             RdpError::UpstreamGateway("x".into()),
+            RdpError::RemoteApp("x".into()),
             RdpError::Internal,
         ];
         let mut codes = std::collections::HashSet::new();
