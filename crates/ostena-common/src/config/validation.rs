@@ -222,11 +222,14 @@ pub enum Code {
     Webiso,
     /// Isolated browser that compiles JavaScript on the fly (ADR-0013).
     WebisoJit,
+    /// Invalid `[metrics]` (address that others reach, port, role without
+    /// metrics; ADR-0051).
+    Metrics,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 73] = [
+    pub const ALL: [Self; 74] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -300,6 +303,7 @@ impl Code {
         Self::EmergencyUnwatched,
         Self::Webiso,
         Self::WebisoJit,
+        Self::Metrics,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -380,6 +384,7 @@ impl Code {
             Self::EmergencyUnwatched => "CFG-P040",
             Self::Webiso => "CFG-V031",
             Self::WebisoJit => "CFG-P041",
+            Self::Metrics => "CFG-V032",
         }
     }
 
@@ -516,6 +521,14 @@ fn separate_services(config: &Config, out: &mut Vec<Violation>) {
         ];
         let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
         super::webiso::consistency(webiso, other, out);
+    }
+    if let Some(metrics) = &config.metrics {
+        let other = [
+            ("witness", config.witness.is_some()),
+            ("webiso", config.webiso.is_some()),
+        ];
+        let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
+        super::metrics::consistency(metrics, other, out);
     }
 }
 

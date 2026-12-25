@@ -150,7 +150,7 @@ fn codes_are_stable_and_unique() {
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
         "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039", "CFG-V030",
-        "CFG-P040", "CFG-V031", "CFG-P041",
+        "CFG-P040", "CFG-V031", "CFG-P041", "CFG-V032",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -610,6 +610,7 @@ fn config() -> impl Strategy<Value = Config> {
                 pair: None,
                 witness: None,
                 webiso: None,
+                metrics: None,
             },
         )
 }
@@ -4221,4 +4222,23 @@ fn v031_and_p041_isolated_browser() {
     );
     // Never a way to remove the sandbox of the browser itself.
     assert!(Config::from_toml_str("[webiso]\nno_sandbox = true\n").is_err());
+}
+
+// ---------------------------------------------------------------- [metrics]
+
+#[test]
+fn v032_metrics_stay_on_the_machine() {
+    let with = |listen: &str| core_with(&format!("[metrics]\nlisten = \"{listen}\"\n"));
+    assert!(core_with("").metrics.is_none());
+    for good in ["127.0.0.1:9464", "[::1]:9464"] {
+        assert_eq!(core_codes(&with(good)), Vec::<Code>::new(), "{good}");
+    }
+    for bad in ["0.0.0.0:9464", "10.0.0.5:9464", "[::]:9464", "127.0.0.1:0"] {
+        assert_eq!(core_codes(&with(bad)), vec![Code::Metrics], "{bad}");
+    }
+    let metrics = "[metrics]\nlisten = \"127.0.0.1:9464\"\n";
+    let beside = parse(&format!("[webiso]\n{metrics}"));
+    assert!(core_codes(&beside).contains(&Code::Metrics));
+    // No way to serve them further.
+    assert!(Config::from_toml_str(&format!("{metrics}tls = true\n")).is_err());
 }

@@ -16,6 +16,7 @@ pub mod agent;
 pub mod core;
 pub mod emergency;
 pub mod identity;
+pub mod metrics;
 pub mod notice;
 pub mod pair;
 mod permissions;
@@ -51,6 +52,7 @@ pub use identity::{
     MIN_IDP_INITIATED_JUSTIFICATION, OidcSourceConfig, RadiusSourceConfig, RadsecServer,
     SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
+pub use metrics::MetricsConfig;
 pub use notice::{CoreNoticeConfig, Notice};
 pub use pair::{
     PAIR_ACCOUNT, PairConfig, PairWitness, REPLICATION_ROLE, REPLICATION_SLOT, WitnessConfig,
@@ -96,6 +98,8 @@ pub struct Config {
     pub witness: Option<WitnessConfig>,
     /// The isolated browser (only in its own file, beside an agent).
     pub webiso: Option<WebisoConfig>,
+    /// The metrics of the core, the agent or the vault.
+    pub metrics: Option<MetricsConfig>,
 }
 
 /// Run mode. Production refuses every weakening option.
