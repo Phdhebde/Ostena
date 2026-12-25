@@ -37,7 +37,7 @@ Relevé sur `dev` le 2026-12-24.
 
 Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est vert, `dev` dans `main` avec l'accord du mainteneur du projet, trois PR au plus en même temps, jamais deux sur les mêmes points de conflit. Tant que M4 n'est pas dans `main`, **rien de M5 n'entre dans `dev`**.
 
-- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, 0051 par la PR 10, 0052 par la PR 15a, 0053 par la PR 14, 0054 par la PR 13b, 0055 par la PR 15d, 0056 par la PR 15c, prochain numéro libre 0057, attribué une PR à la fois.
+- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, 0051 par la PR 10, 0052 par la PR 15a, 0053 par la PR 14, 0054 par la PR 13b, 0055 par la PR 15d, 0056 par la PR 15c, 0057 par la PR 12a, 0058 par la PR 12b, prochain numéro libre 0059, attribué une PR à la fois.
 - Numéros d'ADR réservés : 0044 signatures durables hybrides, 0045 supervision en direct, 0046 recherche, 0047 Ostena fournisseur d'identité, 0048 RemoteApp, 0049 RD Gateway amont, Entra ID et LAPS, 0050 appliance, 0051 métriques.
 - Tout nouvel analyseur de données réseau (RAIL, assertions, CONNECT, CDP) arrive avec ses tests de propriétés et sa cible de fuzz.
 
@@ -63,8 +63,8 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 |----|-----|-----|---------|-----|-----------|------|
 | 10 | `co-session` | L14 | Session à quatre yeux : le superviseur doit être présent, sa sortie suspend la session. | 0045 | 6 | fusionnée (#232) |
 | 11 | `search` | L14 | Index des commandes SSH, titres de fenêtres et requêtes web ; droits, purge et effacement suivis ; page de recherche et rejeu à l'instant trouvé. Titres de fenêtres avec la ligne 14. | 0046 | 7 | fusionnée (#231) |
-| 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | en relecture |
-| 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | à faire |
+| 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | en relecture (#241) |
+| 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | en relecture |
 | 12c | `agent-assertion` | L17 | L'assertion portée par l'agent, pour les applications ouvertes par le proxy ou le navigateur isolé : elle n'atteint jamais le navigateur (configuration recommandée). | 0047 | 12b | à faire |
 | 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | fusionnée (#236) |
 | 13b | `isolated-browser-recording` | L17 | Enregistrement de l'écran avec les requêtes, relecture, recherche et surveillance en direct. | 0013 | 13a | fusionnée (#237) |
@@ -72,8 +72,8 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | fusionnée (#235) |
 | 15a | `laps` | L13 | Lecture d'un mot de passe Windows LAPS dans l'annuaire, à la place du secret local. | 0049 | — | fusionnée (#233) |
 | 15b | `upstream-gateway` | L13 | Client RD Gateway vers une passerelle existante du client. | 0049 | — | fusionnée (#234) |
-| 15d | `target-ends-sessions` | L13 | Fermeture des sessions Windows par la cible, là où l'agent ne le peut pas (LAPS, RD Gateway amont, Entra ID) ; attente imposée par le core. | 0026 | 15a, 15b | en relecture |
-| 15c | `rds-aad-auth` | L13 | Authentification RDS AAD vers un poste Entra ID. | 0049 | 15d | en relecture |
+| 15d | `target-ends-sessions` | L13 | Fermeture des sessions Windows par la cible, là où l'agent ne le peut pas (LAPS, RD Gateway amont, Entra ID) ; attente imposée par le core. | 0026 | 15a, 15b | fusionnée (#240) |
+| 15c | `rds-aad-auth` | L13 | Authentification RDS AAD vers un poste Entra ID. | 0049 | 15d | fusionnée (#240) |
 
 ### Vague 3 : appliance, charge, démonstration
 
