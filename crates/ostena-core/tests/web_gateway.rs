@@ -1297,6 +1297,52 @@ fn a_session_is_resumed_by_its_page_only() {
     });
 }
 
+/// A session that the core ends while its page is still writing: the page
+/// reads why, instead of a connection reset, which it would take for a lost
+/// network.
+#[test]
+fn a_page_that_writes_reads_why_its_session_ends() {
+    block_on(async {
+        let name = "a_page_that_writes_reads_why_its_session_ends";
+        let Some(b) = Bench::start(name).await else {
+            return;
+        };
+        for round in 0..5 {
+            let alice = b.login("alice").await;
+            let mut page = b.open(&alice).await;
+            let stop = Instant::now() + Duration::from_millis(400);
+            let writing = async {
+                // The answers wait: the queue to the page fills up too.
+                while Instant::now() < stop {
+                    page.ws.frame(&Payload::Ping { token: 9 }, 1).await;
+                    tokio::time::sleep(Duration::from_micros(200)).await;
+                }
+            };
+            let logout = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                b.send("DELETE", "/api/v1/session", Some(&alice), "").await
+            };
+            let ((), reply) = tokio::join!(writing, logout);
+            assert!(reply.status.is_success(), "{}", reply.code());
+            let close = loop {
+                let (opcode, payload) = page.ws.recv().await;
+                if opcode == Opcode::Close as u8 {
+                    break payload;
+                }
+            };
+            assert_eq!(close_code(&close), 1008, "tour {round}");
+            assert_eq!(&close[2..], "session de connexion révoquée".as_bytes());
+            // Its close in answer, then the core ends the connection at once.
+            page.ws.send(Opcode::Close, &close[..2]).await;
+            let answered = Instant::now();
+            let end = page.ws.io.read(&mut [0u8; 16]).await;
+            assert!(matches!(end, Ok(0) | Err(_)), "{end:?}");
+            assert!(answered.elapsed() < Duration::from_secs(1));
+        }
+        b.end().await;
+    });
+}
+
 /// ADR-0045: a supervisor sees the session of someone else, writes to its
 /// user and cuts it; the agent has the order in less than a second, again
 /// until it reports the end, and the page cannot resume the session.
