@@ -188,13 +188,27 @@ pub fn self_signed_signing(
     common_name: &str,
     validity: Validity,
 ) -> Result<CertificateDer<'static>, PkiError> {
-    let key = load_key(pkcs8)?;
+    self_signed(
+        &load_key(pkcs8)?,
+        KeyUsagePurpose::DigitalSignature,
+        common_name,
+        validity,
+    )
+}
+
+/// A self-signed end entity certificate of `key`, for `usage` only.
+pub(crate) fn self_signed(
+    key: &impl rcgen::SigningKey,
+    usage: KeyUsagePurpose,
+    common_name: &str,
+    validity: Validity,
+) -> Result<CertificateDer<'static>, PkiError> {
     let mut params = named(common_name);
-    params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+    params.key_usages = vec![usage];
     validity.apply(&mut params)?;
     params.serial_number = Some(random_serial()?);
     Ok(params
-        .self_signed(&key)
+        .self_signed(key)
         .map_err(|_| PkiError::Issuance)?
         .der()
         .clone())
