@@ -214,6 +214,20 @@ impl PgWebBackend {
             return Err(access_session_unknown());
         };
         let window = self.growing_window(session, id, from, wait).await?;
+        // The request may have waited longer than the role, or the login
+        // session, lasted.
+        if !supervision::still_supervises(
+            self.auth.pool(),
+            session.user,
+            session.login_session,
+            unix_now(),
+        )
+        .await
+        .map_err(|e| broken(&e))?
+        {
+            self.observation_over(self.observations.stop(key)).await;
+            return Err(WebCode::Role.into());
+        }
         if window.next.is_none() {
             self.observation_over(self.observations.stop(key)).await;
         }
