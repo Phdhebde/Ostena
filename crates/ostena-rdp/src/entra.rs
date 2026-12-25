@@ -420,6 +420,7 @@ mod tests {
         .into_bytes()
     }
 
+    // SECRET-EXPOSURE: test only.
     #[expect(clippy::disallowed_methods)]
     fn shown(s: &SecretString) -> &str {
         s.expose_secret()
