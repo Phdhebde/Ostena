@@ -1,0 +1,3 @@
+#!/bin/sh
+# Login shell of the account admin: the menu, whatever was asked.
+exec /usr/bin/ostena appliance console

@@ -1,0 +1,40 @@
+#!/bin/bash
+# Signs the boot files of the appliance with the key of this machine and
+# puts them on the EFI partition (ADR-0050). Run by the installer and by the
+# postinst of ostena-appliance-boot.
+#
+#   boot-install [<root of the system>]
+#
+# The former kernel stays in the menu of the boot loader, under « previous ».
+set -euo pipefail
+
+root=${1:-}
+keys=$root/etc/ostena/appliance/secure-boot
+esp=$root/efi
+source=$root/usr/lib/ostena/boot
+
+mountpoint -q "$esp" || { echo "boot-install : $esp n'est pas monté" >&2; exit 1; }
+work=$(mktemp -d "$root/run/ostena-boot.XXXXXX")
+trap 'rm -rf "$work"' EXIT
+
+sign() { # source, destination under the EFI partition
+    sbsign --key "$keys/boot.key" --cert "$keys/boot.crt" --output "$work/signed" "$1" 2>/dev/null
+    sbverify --cert "$keys/boot.crt" "$work/signed" >/dev/null
+    install -D -m 0644 "$work/signed" "$esp/$2.new"
+    sync "$esp/$2.new"
+    mv "$esp/$2.new" "$esp/$2"
+}
+
+install -d "$esp/loader" "$esp/EFI/Linux"
+now=$(sha256sum <"$source/ostena.efi" | cut -d' ' -f1)
+if [ "$(cat "$keys/installed" 2>/dev/null || true)" != "$now" ]; then
+    if [ -e "$esp/EFI/Linux/ostena.efi" ]; then
+        mv "$esp/EFI/Linux/ostena.efi" "$esp/EFI/Linux/ostena-previous.efi"
+    fi
+    sign "$source/ostena.efi" EFI/Linux/ostena.efi
+    echo "$now" >"$keys/installed"
+fi
+sign "$source/systemd-bootx64.efi" EFI/systemd/systemd-bootx64.efi
+sign "$source/systemd-bootx64.efi" EFI/BOOT/BOOTX64.EFI
+printf 'default ostena.efi\ntimeout 3\neditor no\nauto-entries no\n' >"$esp/loader/loader.conf"
+sync -f "$esp/loader/loader.conf"
