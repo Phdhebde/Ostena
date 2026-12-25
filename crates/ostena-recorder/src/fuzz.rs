@@ -274,7 +274,12 @@ pub fn search(data: &[u8]) {
     let Some(line) = whole.first().and_then(|p| p.lines.first()) else {
         return;
     };
-    assert!(!line.text.chars().any(char::is_control));
+    assert!(
+        !line
+            .text
+            .chars()
+            .any(|c| c.is_control() || crate::search::is_unseen(c))
+    );
     let quoted: String = line
         .text
         .chars()

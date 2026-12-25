@@ -100,6 +100,19 @@ fn what_was_shown_then_hidden_is_kept() {
 }
 
 #[test]
+fn a_line_reads_as_it_was_written() {
+    // Reordering marks, and marks of no width that would split a word.
+    assert_eq!(
+        shown(&["rm \u{202e}txt.elif\u{202c} pass\u{200b}wd\u{2066}\r\n"]),
+        ["rm txt.elif passwd"]
+    );
+    let note = "{\"version\":2,\"width\":80,\"height\":24,\"timestamp\":1}\n\
+                [1.000001,\"m\",\"file-write /tmp/\\u202egpj.sh\"]\n";
+    let all = passages(Source::Terminal, note.as_bytes());
+    assert_eq!(all[0].lines[0].text, "file-write /tmp/gpj.sh");
+}
+
+#[test]
 fn a_control_string_without_end_does_not_hide_the_rest() {
     let filler = "x".repeat(5000);
     let text = shown(&["\u{1b}]0;", &filler, "\r\nvisible\r\n"]).join("\n");
