@@ -28,6 +28,8 @@ pub struct InputEncoder {
     buttons: u8,
     width: u16,
     height: u16,
+    /// The last position sent.
+    at: (u16, u16),
 }
 
 fn encode(events: Vec<FastPathInputEvent>) -> Result<Vec<u8>, RdpError> {
@@ -44,6 +46,7 @@ impl InputEncoder {
             buttons: 0,
             width,
             height,
+            at: (0, 0),
         }
     }
 
@@ -106,6 +109,7 @@ impl InputEncoder {
             }
         }
         self.buttons = pointer.buttons & 0b111;
+        self.at = (x, y);
         for (delta, axis) in [
             (pointer.wheel_y, PointerFlags::VERTICAL_WHEEL),
             (pointer.wheel_x, PointerFlags::HORIZONTAL_WHEEL),
@@ -121,6 +125,35 @@ impl InputEncoder {
             }
         }
         encode(events)
+    }
+
+    /// The frame of a pointer state that must not act on the target
+    /// (ADR-0045, section 7): only the buttons let go, where the pointer was
+    /// last sent; `None` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Protocol`] if the encoding fails.
+    pub fn released(&mut self, pointer: &PointerInput) -> Result<Option<Vec<u8>>, RdpError> {
+        let let_go = self.buttons & !pointer.buttons;
+        if let_go == 0 {
+            return Ok(None);
+        }
+        self.buttons &= pointer.buttons;
+        let (x_position, y_position) = self.at;
+        let events = BUTTONS
+            .into_iter()
+            .filter(|(bit, _)| let_go & bit != 0)
+            .map(|(_, flags)| {
+                FastPathInputEvent::MouseEvent(MousePdu {
+                    flags,
+                    number_of_wheel_rotation_units: 0,
+                    x_position,
+                    y_position,
+                })
+            })
+            .collect();
+        encode(events).map(Some)
     }
 }
 

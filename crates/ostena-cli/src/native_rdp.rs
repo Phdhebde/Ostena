@@ -169,6 +169,9 @@ fn check_session(session: &Session, login: &DirectLogin) -> Result<(), RdpError>
     if session.grant.claims.protocol != ostena_grant::Protocol::Rdp {
         return Err(mismatch("protocole"));
     }
+    if crate::web_ssh::must_be_watched(session) {
+        return Err(grant_refused("ACC-E012", crate::web_ssh::PORTAL_ONLY));
+    }
     let portal = session
         .login_session
         .ok_or_else(|| mismatch("session du portail"))?;

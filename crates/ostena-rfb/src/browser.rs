@@ -41,7 +41,7 @@ use ostena_frame::{
     Decoded, FrameError, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender, SessionFunctions,
     decode_stream, negotiate,
 };
-use ostena_session::{EndReason, Word};
+use ostena_session::{EndReason, Gate, Word};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::{Mutex, mpsc};
 
@@ -236,6 +236,8 @@ pub struct Bridge<R, W> {
     recording: Option<ScreenRecording>,
     /// What the session manager has to tell the user (ADR-0045).
     words: Option<mpsc::Receiver<Word>>,
+    /// Shut while the session waits for a supervisor (ADR-0045, section 7).
+    gate: Gate,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -285,6 +287,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             clipboard: ClipboardPolicy::DENIED,
             recording: None,
             words: None,
+            gate: Gate::OPEN,
         }
     }
 
@@ -300,6 +303,15 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
     #[must_use]
     pub fn with_words(mut self, words: mpsc::Receiver<Word>) -> Self {
         self.words = Some(words);
+        self
+    }
+
+    /// The same bridge, which drops what the user does while `gate` is shut:
+    /// keys, pointer and clipboard towards the target. What was held down is
+    /// let go.
+    #[must_use]
+    pub fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = gate;
         self
     }
 
@@ -402,6 +414,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             clipboard,
             recording,
             words,
+            gate,
         } = self;
         let notices = receiver.version() >= Some(FrameType::Notice.since());
         let out = Mutex::new(out);
@@ -418,6 +431,8 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             clip_in: Vec::new(),
             clip_over: false,
             inputs: 0,
+            gate,
+            sent: (0, 0, 0),
         };
         let mut latency = Latency::default();
         let mut updates = 0u64;
@@ -670,6 +685,9 @@ struct Inbound<R> {
     clip_in: Vec<u8>,
     clip_over: bool,
     inputs: u64,
+    gate: Gate,
+    /// The buttons and the position last sent to the target.
+    sent: (u8, u16, u16),
 }
 
 /// What the bridge does with a frame of the browser, owned (the buffer is
@@ -739,6 +757,8 @@ impl<R: AsyncRead + Unpin> Inbound<R> {
             };
             self.buf.drain(..used);
             let result = match message {
+                // Dropped, never kept for later.
+                FromBrowser::Key { pressed: true, .. } if !self.gate.is_open() => Ok(()),
                 FromBrowser::Key { keysym, pressed } => {
                     activity();
                     self.inputs += 1;
@@ -747,10 +767,22 @@ impl<R: AsyncRead + Unpin> Inbound<R> {
                 FromBrowser::Scancode => Err(RfbError::Browser(
                     "touche en scancode : VNC attend des keysyms".into(),
                 )),
+                FromBrowser::Pointer(p) if !self.gate.is_open() => {
+                    // Only what is let go, where the pointer was last sent.
+                    let (held, x, y) = self.sent;
+                    let still = held & button_mask(p.buttons);
+                    self.sent.0 = still;
+                    if still == held {
+                        Ok(())
+                    } else {
+                        session.pointer(still, x, y).await
+                    }
+                }
                 FromBrowser::Pointer(p) => {
                     activity();
                     self.inputs += 1;
                     let buttons = button_mask(p.buttons);
+                    self.sent = (buttons, p.x, p.y);
                     let mut r = session.pointer(buttons, p.x, p.y).await;
                     for wheel in wheel_buttons(&p) {
                         if r.is_err() {
@@ -808,6 +840,9 @@ impl<R: AsyncRead + Unpin> Inbound<R> {
         }
         let refused = if !self.clipboard.to_target {
             Some("fonction clipboard-to-target absente du droit")
+        } else if !self.gate.is_open() {
+            self.clip_over = false;
+            Some("aucun superviseur présent")
         } else if std::mem::take(&mut self.clip_over) {
             Some("texte au-delà de la taille maximale")
         } else {

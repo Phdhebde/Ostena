@@ -64,6 +64,27 @@ pub(crate) struct WebSsh {
     pub vault: Option<Arc<AgentVault>>,
 }
 
+/// Shuts the inputs of `managed` while nobody watches it, when its grant
+/// asks for a supervisor (ADR-0045, section 7).
+pub(crate) fn supervise(session: &Session, managed: &ostena_session::Session) {
+    if must_be_watched(session) {
+        managed.supervise();
+        tracing::info!(event = "agent.session_supervised", session = %session.session_id);
+    }
+}
+
+/// Whether the grant asks for a supervisor: only the sessions of the portal
+/// can wait for one, the other doors refuse it. The core never gives them
+/// such a grant.
+pub(crate) fn must_be_watched(session: &Session) -> bool {
+    let rights = session.grant.claims.rights;
+    rights.contains(ostena_grant::Rights::SUPERVISED)
+}
+
+/// Why a door other than the portal refuses a session.
+pub(crate) const PORTAL_ONLY: &str =
+    "[ACC-E012] accès sous la surveillance d'un superviseur : par le portail seulement";
+
 fn ended(reason: impl Into<String>) -> Ended {
     Ended {
         reason: reason.into(),
@@ -103,6 +124,7 @@ impl WebSsh {
                 return ended(format!("limite atteinte ({})", e.code()));
             }
         };
+        supervise(&session, &managed);
         let Some(gateway) = self.core.gateway.get() else {
             return ended("pas de lien avec le core");
         };

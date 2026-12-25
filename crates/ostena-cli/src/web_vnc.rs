@@ -235,6 +235,7 @@ impl WebVnc {
                 return ended(format!("limite atteinte ({})", e.code()), 0);
             }
         };
+        crate::web_ssh::supervise(&session, &managed);
         let Some(gateway) = s.gateway.get() else {
             managed.finish(EndReason::Error);
             return ended("pas de lien avec le core", 0);
@@ -255,7 +256,8 @@ impl WebVnc {
         let (reader, writer) = tokio::io::split(bridge_side);
         let bridge = Bridge::new(reader, writer)
             .with_clipboard(clipboard_of(session.grant.claims.rights))
-            .with_recording(recording.screen());
+            .with_recording(recording.screen())
+            .with_gate(managed.gate());
         let (reason, end, bytes) = self
             .session(
                 bridge,

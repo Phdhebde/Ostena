@@ -565,6 +565,7 @@ impl WebRdp {
                 return ended(format!("limite atteinte ({})", e.code()));
             }
         };
+        crate::web_ssh::supervise(&session, &managed);
         let Some(gateway) = self.0.gateway.get() else {
             managed.finish(EndReason::Error);
             return ended("pas de lien avec le core");
@@ -586,7 +587,9 @@ impl WebRdp {
         let (reader, writer) = tokio::io::split(bridge_side);
         let clipboard =
             ClipboardPolicy::new(session.grant.claims.rights, self.0.clipboard_max_size);
-        let bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
+        let bridge = Bridge::new(reader, writer)
+            .with_clipboard(clipboard)
+            .with_gate(managed.gate());
 
         let mut reached = None;
         let outcome = self

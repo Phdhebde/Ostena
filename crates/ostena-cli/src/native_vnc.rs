@@ -156,6 +156,9 @@ fn check_session(session: &Session) -> Result<VncTargetParams, String> {
     if session.grant.claims.protocol != ostena_grant::Protocol::Vnc {
         return Err(mismatch("protocole"));
     }
+    if crate::web_ssh::must_be_watched(session) {
+        return Err(crate::web_ssh::PORTAL_ONLY.to_owned());
+    }
     let login = session
         .login_session
         .ok_or_else(|| mismatch("session de connexion"))?;

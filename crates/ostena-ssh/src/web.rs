@@ -653,6 +653,7 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
         "terminal web ouvert"
     );
     let activity = managed.activity();
+    let gate = managed.gate();
     let mut pump = tokio::spawn(target_to_browser(
         target_read,
         running
@@ -662,7 +663,8 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
         transcript.clone(),
         running.from_target.clone(),
     ));
-    for data in early {
+    // Typed while nobody watched: dropped, never kept for later.
+    for data in early.into_iter().filter(|_| gate.is_open()) {
         running.to_target += data.len() as u64;
         if target_write.data_bytes(data).await.is_err() {
             pump.abort();
@@ -687,7 +689,7 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
                 _ => "fermée",
             },
             event = events.recv() => {
-                let step = on_event(event, &mut running, &target_write, &transcript, &activity).await;
+                let step = on_event(event, &mut running, &target_write, &transcript, (&activity, &gate)).await;
                 if let Some(reason) = step {
                     break reason;
                 }
@@ -860,9 +862,12 @@ async fn on_event(
     running: &mut Running,
     target: &ChannelWriteHalf<client::Msg>,
     transcript: &Transcript,
-    activity: &ostena_session::Activity,
+    (activity, gate): (&ostena_session::Activity, &ostena_session::Gate),
 ) -> Option<&'static str> {
     match event {
+        // Nobody watches a supervised session (ADR-0045, section 7):
+        // dropped, never kept for later.
+        Some(Event::Input(_)) if !gate.is_open() => None,
         Some(Event::Input(data)) => {
             // Keystrokes are not recorded (ADR-0016); they are the
             // traffic of the idle delay.

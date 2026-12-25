@@ -591,6 +591,9 @@ impl WebApps {
     /// the engine.
     async fn prepare(&self, session: &Session) -> Result<(WebTargetParams, SessionSpec), Ended> {
         let session_id = session.session_id;
+        if crate::web_ssh::must_be_watched(session) {
+            return Err(ended(crate::web_ssh::PORTAL_ONLY));
+        }
         let Some(params) = session
             .web
             .clone()

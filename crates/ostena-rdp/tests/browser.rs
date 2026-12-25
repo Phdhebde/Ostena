@@ -790,3 +790,122 @@ async fn the_words_of_a_supervisor_reach_the_browser() {
         assert_eq!(ended.cause, BridgeCause::SessionEnded);
     }
 }
+
+/// ADR-0045, section 7: while nobody watches a supervised session, nothing
+/// new reaches the target; what was held down is let go where it was.
+#[tokio::test]
+async fn a_supervised_desktop_takes_nothing_while_nobody_watches() {
+    let sessions = ostena_session::SessionManager::new(ostena_session::Limits::new(1), Vec::new());
+    let id = [9; 16];
+    let claim = ostena_session::Claim {
+        protocol: ostena_session::Protocol::Rdp,
+        subject: [1; 16],
+        login_session: [2; 16],
+        target: "win-01".into(),
+    };
+    let managed = sessions.open(claim, id, Duration::from_secs(60)).unwrap();
+    managed.supervise();
+    let (bridge, _, mut browser) = negotiated_bridge(SUPPORTED_VERSIONS).await;
+    assert!(matches!(
+        browser.next().await,
+        Some((Payload::HelloAck { .. }, _, _))
+    ));
+    let (inputs, mut sent) = mpsc::channel(32);
+    let (_relay, relayed) = mpsc::channel(4);
+    let (acks, _acks) = mpsc::channel(4);
+    let (to_session, mut pasted) = mpsc::channel(4);
+    let (_copied, from_session) = mpsc::channel(4);
+    let link = BridgeLink {
+        inputs,
+        relayed,
+        acks,
+        clipboard: Some(BridgeClipboard {
+            to_session,
+            from_session,
+        }),
+    };
+    let bridge = bridge
+        .with_clipboard(policy(true, false, 1024))
+        .with_gate(managed.gate());
+    let bridged = tokio::spawn(bridge.run(link, 1280, 720));
+    let key = |code, pressed| {
+        Payload::Key(KeyInput {
+            code,
+            kind: KeyKind::Scancode,
+            pressed,
+            modifiers: 0,
+        })
+    };
+    let pointer = |x, buttons| {
+        Payload::Pointer(PointerInput {
+            x,
+            y: 3,
+            buttons,
+            wheel_x: 0,
+            wheel_y: 0,
+        })
+    };
+    // The answer comes once everything before it was handled.
+    let settled = async |browser: &mut Browser, token: u64| {
+        let mut errors = 0;
+        browser.send(&Payload::Ping { token }).await;
+        loop {
+            match browser.next().await.unwrap().0 {
+                Payload::Pong { .. } => return errors,
+                Payload::Error { code, .. } if code == CLIPBOARD_REFUSED => errors += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let mut events = || {
+        let mut events = Vec::new();
+        while let Ok(frame) = sent.try_recv() {
+            events.extend(
+                decode::<FastPathInput>(&frame)
+                    .unwrap()
+                    .input_events()
+                    .to_vec(),
+            );
+        }
+        events
+    };
+    browser.send(&key(0x1E, true)).await;
+    browser.send(&pointer(5, 1)).await;
+    browser
+        .send(&Payload::ClipboardText(Opaque::new(b"seul")))
+        .await;
+    assert_eq!(settled(&mut browser, 1).await, 1);
+    assert_eq!(events(), []);
+
+    sessions.observed(id, 1);
+    browser.send(&key(0x1F, true)).await;
+    browser.send(&pointer(7, 1)).await;
+    assert_eq!(settled(&mut browser, 2).await, 0);
+    // The key, the move, the button.
+    assert_eq!(events().len(), 3);
+
+    sessions.observed(id, 0);
+    browser.send(&key(0x20, true)).await;
+    browser.send(&key(0x1F, false)).await;
+    browser.send(&pointer(9, 1)).await;
+    browser.send(&pointer(9, 0)).await;
+    browser.send(&pointer(11, 0)).await;
+    settled(&mut browser, 3).await;
+    let events = events();
+    assert_eq!(
+        events[0],
+        FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1F)
+    );
+    let FastPathInputEvent::MouseEvent(up) = &events[1] else {
+        panic!("{events:?}");
+    };
+    assert_eq!((up.x_position, up.y_position), (7, 3));
+    assert!(
+        !up.flags
+            .contains(ironrdp_pdu::input::mouse::PointerFlags::DOWN)
+    );
+    assert_eq!(events.len(), 2);
+    assert!(pasted.try_recv().is_err());
+    browser.send(&Payload::Close { reason: 1 }).await;
+    bridged.await.unwrap().result.unwrap();
+}

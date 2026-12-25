@@ -292,7 +292,14 @@ async fn bridged(
     Arc<Mutex<Seen>>,
     tokio::task::JoinHandle<ostena_rfb::browser::BridgeEnd>,
 ) {
-    bridged_with(clipboard, recording, SUPPORTED_VERSIONS, None).await
+    bridged_with(
+        clipboard,
+        recording,
+        SUPPORTED_VERSIONS,
+        None,
+        ostena_session::Gate::OPEN,
+    )
+    .await
 }
 
 async fn bridged_with(
@@ -300,6 +307,7 @@ async fn bridged_with(
     recording: Option<ScreenRecording>,
     versions: u32,
     words: Option<mpsc::Receiver<Word>>,
+    gate: ostena_session::Gate,
 ) -> (
     Browser,
     Arc<Mutex<Seen>>,
@@ -328,7 +336,9 @@ async fn bridged_with(
     let (agent_side, browser_side) = tokio::io::duplex(256 * 1024);
     let (reader, writer) = tokio::io::split(agent_side);
     let bridge = tokio::spawn(async move {
-        let mut bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
+        let mut bridge = Bridge::new(reader, writer)
+            .with_clipboard(clipboard)
+            .with_gate(gate);
         if let Some(recording) = recording {
             bridge = bridge.with_recording(recording);
         }
@@ -459,8 +469,14 @@ async fn without_the_functions_nothing_of_the_clipboard_crosses() {
 async fn the_words_of_a_supervisor_reach_the_browser() {
     for (versions, shown) in [(0b0111, false), (0b1111, true)] {
         let (words, heard) = mpsc::channel(4);
-        let (mut b, _, bridge) =
-            bridged_with(ClipboardPolicy::DENIED, None, versions, Some(heard)).await;
+        let (mut b, _, bridge) = bridged_with(
+            ClipboardPolicy::DENIED,
+            None,
+            versions,
+            Some(heard),
+            ostena_session::Gate::OPEN,
+        )
+        .await;
         assert_eq!(b.next().await, Some(Got::HelloAck(0)));
         let text = "Coupure à 18 h.";
         words.send(Word::Message(text.into())).await.unwrap();
@@ -488,6 +504,75 @@ async fn the_words_of_a_supervisor_reach_the_browser() {
         assert_eq!(end.cause, Cause::Ended(ostena_session::EndReason::Cut));
         assert!(end.result.is_ok());
     }
+}
+
+/// ADR-0045, section 7: while nobody watches a supervised session, nothing
+/// new reaches the target; what was held down is let go where it was.
+#[tokio::test]
+async fn a_supervised_desktop_takes_nothing_while_nobody_watches() {
+    let sessions = ostena_session::SessionManager::new(ostena_session::Limits::new(1), Vec::new());
+    let id = [9; 16];
+    let claim = ostena_session::Claim {
+        protocol: ostena_session::Protocol::Vnc,
+        subject: [1; 16],
+        login_session: [2; 16],
+        target: Arc::from("kvm01"),
+    };
+    let managed = sessions.open(claim, id, Duration::from_secs(60)).unwrap();
+    managed.supervise();
+    let policy = ClipboardPolicy {
+        to_target: true,
+        from_target: false,
+        max_size: 64,
+    };
+    let (mut b, seen, bridge) =
+        bridged_with(policy, None, SUPPORTED_VERSIONS, None, managed.gate()).await;
+    let pointer = |x, buttons| {
+        Payload::Pointer(PointerInput {
+            x,
+            y: 3,
+            buttons,
+            wheel_x: 0,
+            wheel_y: 0,
+        })
+    };
+    // The answer comes once everything before it was handled.
+    let settled = async |b: &mut Browser, token: u64| {
+        let mut errors = 0;
+        b.send(&Payload::Ping { token }).await;
+        loop {
+            match b.next().await {
+                Some(Got::Pong(t)) if t == token => return errors,
+                Some(Got::Error(CLIPBOARD_REFUSED)) => errors += 1,
+                Some(_) => {}
+                None => panic!("flux fermé"),
+            }
+        }
+    };
+    assert!(matches!(b.next().await, Some(Got::HelloAck(_))));
+    b.key(0x61, true, KeyKind::Keysym).await;
+    b.send(&pointer(5, 1)).await;
+    b.send(&Payload::ClipboardText(Opaque::new(b"seul"))).await;
+    assert_eq!(settled(&mut b, 1).await, 1);
+
+    sessions.observed(id, 1);
+    b.key(0x62, true, KeyKind::Keysym).await;
+    b.send(&pointer(7, 1)).await;
+    assert_eq!(settled(&mut b, 2).await, 0);
+
+    sessions.observed(id, 0);
+    b.key(0x63, true, KeyKind::Keysym).await;
+    b.key(0x62, false, KeyKind::Keysym).await;
+    b.send(&pointer(9, 1)).await;
+    b.send(&pointer(9, 0)).await;
+    b.send(&pointer(11, 0)).await;
+    settled(&mut b, 3).await;
+    b.send(&Payload::Close { reason: 1 }).await;
+    assert!(bridge.await.unwrap().result.is_ok());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.keys, [(true, 0x62), (false, 0x62)]);
+    assert_eq!(seen.pointers, [(1, 7, 3), (0, 7, 3)]);
+    assert_eq!(seen.cut_text, Vec::<Vec<u8>>::new());
 }
 
 #[tokio::test]

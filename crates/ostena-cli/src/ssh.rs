@@ -182,6 +182,14 @@ impl Authorizer for TunnelAuthorizer {
             .open_ssh_session(&access, ostena_grant::unix_now(), self.journal.as_ref())
             .await
         {
+            Ok(session) if crate::web_ssh::must_be_watched(&session.session) => {
+                // Opened by the core: reported closed at once.
+                let reason = crate::web_ssh::PORTAL_ONLY;
+                gateway
+                    .report_closed(session.session.session_id, reason.into(), 0, 0)
+                    .await;
+                Err(refusal("ACC-E012", reason))
+            }
             Ok(session) => {
                 // The transcript stream (ADR-0016): its loss cuts the session.
                 let session_id = session.session.session_id;
@@ -709,7 +717,12 @@ pub(crate) async fn follow_orders(
                 observers,
             }) => {
                 if observers > 0 {
-                    watched.insert(session_id, tokio::time::Instant::now() + OBSERVED_FOR);
+                    let kept = if sessions.is_supervised(session_id.to_bytes()) {
+                        SUPERVISED_FOR
+                    } else {
+                        OBSERVED_FOR
+                    };
+                    watched.insert(session_id, tokio::time::Instant::now() + kept);
                 } else {
                     watched.remove(&session_id);
                 }
@@ -737,6 +750,9 @@ pub(crate) async fn follow_orders(
 /// How long a session stays watched when the core says nothing more of it
 /// (it says it every 5 s): the core stopped, or the last word was lost.
 const OBSERVED_FOR: Duration = Duration::from_secs(20);
+/// The same for a supervised session, whose inputs stop then (ADR-0045,
+/// section 7): one word lost is forgiven, not two.
+const SUPERVISED_FOR: Duration = Duration::from_secs(12);
 
 async fn sleep_until(at: Option<tokio::time::Instant>) {
     match at {
@@ -1385,6 +1401,17 @@ mod tests {
         tx.send(observed()).unwrap();
         assert_eq!(session.next().await, SessionEvent::Observed(0));
         assert_eq!(start.elapsed(), Duration::from_secs(15) + OBSERVED_FOR);
+        // Sooner when nothing may be typed without a supervisor.
+        session.supervise();
+        let gate = session.gate();
+        assert!(!gate.is_open());
+        let start = tokio::time::Instant::now();
+        tx.send(observed()).unwrap();
+        assert_eq!(session.next().await, SessionEvent::Observed(1));
+        assert!(gate.is_open());
+        assert_eq!(session.next().await, SessionEvent::Observed(0));
+        assert!(!gate.is_open());
+        assert_eq!(start.elapsed(), SUPERVISED_FOR);
     }
 
     struct Dir(std::path::PathBuf);
