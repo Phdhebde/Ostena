@@ -13,7 +13,7 @@ use super::super::{Progress, RecordingKeys, WindowRead, write_file};
 use super::*;
 
 const SESSION: Uuid = Uuid::from_bytes([0x5a; 16]);
-const FORMATS: [Format; 3] = [Format::Asciicast, Format::Mkv, Format::WebJsonl];
+const FORMATS: [Format; 4] = Format::ALL;
 
 /// What an agent sends for a session with these outputs.
 fn stream(format: Format, outputs: &[Vec<u8>]) -> Vec<u8> {
@@ -53,6 +53,31 @@ fn stream(format: Format, outputs: &[Vec<u8>]) -> Vec<u8> {
                 let mut h264 = vec![0, 0, 0, 1, 0x65];
                 h264.extend(output);
                 writer.screen(i * 900, (640, 480), &h264, &mut out);
+            }
+            writer.end(outputs.len() as u64 * 900, EndReason::Closed, &mut out);
+        }
+        Format::MkvWeb => {
+            let header = Header {
+                profile: Profile::Web,
+                session: SESSION.to_bytes(),
+                started_ms: 1_700_000_000_000,
+                width: 640,
+                height: 480,
+            };
+            let mut writer = GraphicsWriter::new(&header, &mut out);
+            for (i, output) in (0u64..).zip(outputs) {
+                // The header of a JPEG of 640 × 480.
+                let mut jpeg = vec![0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 1, 0xe0, 2, 0x80, 1];
+                jpeg.extend([1, 0x11, 0]);
+                jpeg.extend(output);
+                writer.image(i * 900, (640, 480), &jpeg, &mut out);
+                let line = format!(
+                    "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1,\"session\":\"{SESSION}\",\
+                     \"kind\":\"request\",\"origin\":\"https://bmc.lan.example\",\
+                     \"method\":\"GET\",\"path\":\"/\",\"status\":200,\"bytes_in\":0,\
+                     \"bytes_out\":0,\"duration_ms\":4}}"
+                );
+                writer.request(i * 900, line.as_bytes(), &mut out);
             }
             writer.end(outputs.len() as u64 * 900, EndReason::Closed, &mut out);
         }

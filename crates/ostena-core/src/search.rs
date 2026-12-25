@@ -83,6 +83,7 @@ const fn source_of(format: Format) -> Option<Source> {
     match format {
         Format::Asciicast => Some(Source::Terminal),
         Format::WebJsonl => Some(Source::Web),
+        Format::MkvWeb => Some(Source::WebScreen),
         Format::Mkv => None,
     }
 }
@@ -162,7 +163,7 @@ impl Indexer {
                       t.wrapped_key, t.key_kid, t.segment, s.opened_at
                FROM session_transcript t JOIN access_session s ON s.id = t.session_id
                WHERE t.indexed_at IS NULL AND t.purged_at IS NULL AND t.state <> 'recording'
-                 AND t.format IN ('asciicast', 'web-jsonl')
+                 AND t.format IN ('asciicast', 'web-jsonl', 'mkv-web')
                  AND t.session_id <> ALL ($1::text[]::uuid[])
                ORDER BY t.sealed_at DESC
                LIMIT 1"#,
@@ -388,7 +389,7 @@ fn shown_at(source: Source, opened_at: i64, line: &Line) -> u64 {
     let secs = line.at_us / 1_000_000;
     match source {
         Source::Terminal => u64::try_from(opened_at).unwrap_or(0).saturating_add(secs),
-        Source::Web => secs,
+        Source::Web | Source::WebScreen => secs,
     }
 }
 
@@ -447,7 +448,7 @@ pub(crate) async fn close_periods(pool: &PgPool, now: u64) -> Result<u64, CoreEr
              AND NOT EXISTS (SELECT 1 FROM session_transcript t
                                JOIN access_session a ON a.id = t.session_id
                               WHERE t.indexed_at IS NULL AND t.purged_at IS NULL
-                                AND t.format IN ('asciicast', 'web-jsonl')
+                                AND t.format IN ('asciicast', 'web-jsonl', 'mkv-web')
                                 AND a.opened_at / $2 = p.period)
            ORDER BY p.period"#,
         ended,
@@ -601,7 +602,7 @@ async fn pending(pool: &PgPool) -> Result<u64, CoreError> {
     let n = sqlx::query_scalar!(
         r#"SELECT count(*) AS "n!" FROM session_transcript
            WHERE indexed_at IS NULL AND purged_at IS NULL AND state <> 'recording'
-             AND format IN ('asciicast', 'web-jsonl')"#
+             AND format IN ('asciicast', 'web-jsonl', 'mkv-web')"#
     )
     .fetch_one(pool)
     .await?;
@@ -751,7 +752,7 @@ async fn check(
     let at = shown_at(source, row.opened_at, line);
     let offset_ms = match source {
         Source::Terminal => line.at_us / 1000,
-        Source::Web => (line.at_us / 1000).saturating_sub(
+        Source::Web | Source::WebScreen => (line.at_us / 1000).saturating_sub(
             u64::try_from(row.opened_at)
                 .unwrap_or(0)
                 .saturating_mul(1000),

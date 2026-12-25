@@ -459,6 +459,10 @@ pub struct AccessSessionItem {
     /// Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emergency: bool,
+    /// Web in an isolated browser (ADR-0013): its recording holds its images
+    /// too. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
 }
 
 /// Core → browser: `GET /api/v1/access-sessions`, the sessions of the
@@ -2095,6 +2099,7 @@ mod tests {
             user: None,
             display_name: None,
             emergency: false,
+            isolated: false,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),

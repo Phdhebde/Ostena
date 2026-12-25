@@ -114,12 +114,13 @@ impl MessageRequest {
 
 /// Whether a session of `protocol` opened through `channel` can show a
 /// message to its user: the native RDP and VNC clients and the web
-/// applications have nowhere to show it.
-pub const fn shows_messages(protocol: Protocol, channel: SessionChannel) -> bool {
+/// applications have nowhere to show it, but for those of the isolated
+/// browser (`isolated`), displayed by the page.
+pub const fn shows_messages(protocol: Protocol, channel: SessionChannel, isolated: bool) -> bool {
     match protocol {
         Protocol::Ssh => true,
         Protocol::Rdp | Protocol::Vnc => matches!(channel, SessionChannel::Web),
-        Protocol::Web => false,
+        Protocol::Web => isolated,
     }
 }
 
@@ -151,6 +152,9 @@ pub struct LiveSession {
     /// Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emergency: bool,
+    /// Web in an isolated browser: it can be watched. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
     /// Whether its user can be shown a message ([`shows_messages`]).
     pub messages: bool,
     /// Already cut by a supervisor, its end not reported yet.
@@ -268,12 +272,13 @@ mod tests {
     #[test]
     fn only_the_terminals_and_the_portal_show_messages() {
         use SessionChannel::{Cli, Web};
-        assert!(shows_messages(Protocol::Ssh, Cli));
-        assert!(shows_messages(Protocol::Ssh, Web));
-        assert!(shows_messages(Protocol::Rdp, Web));
-        assert!(shows_messages(Protocol::Vnc, Web));
-        assert!(!shows_messages(Protocol::Rdp, Cli));
-        assert!(!shows_messages(Protocol::Vnc, Cli));
-        assert!(!shows_messages(Protocol::Web, Web));
+        assert!(shows_messages(Protocol::Ssh, Cli, false));
+        assert!(shows_messages(Protocol::Ssh, Web, false));
+        assert!(shows_messages(Protocol::Rdp, Web, false));
+        assert!(shows_messages(Protocol::Vnc, Web, false));
+        assert!(!shows_messages(Protocol::Rdp, Cli, false));
+        assert!(!shows_messages(Protocol::Vnc, Cli, false));
+        assert!(!shows_messages(Protocol::Web, Web, false));
+        assert!(shows_messages(Protocol::Web, Web, true));
     }
 }

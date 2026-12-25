@@ -120,8 +120,9 @@ impl PgWebBackend {
                             browser: match protocol {
                                 Protocol::Ssh => n.pinned,
                                 Protocol::Rdp => n.rdp,
-                                // Nobody can watch it.
-                                Protocol::Web => n.web && !n.supervised,
+                                // Out of the isolated browser, nobody can
+                                // watch it.
+                                Protocol::Web => n.web && (n.isolated || !n.supervised),
                                 Protocol::Vnc => n.vnc,
                             },
                             max_session_secs: e.max_session_secs,
@@ -236,7 +237,8 @@ impl PgWebBackend {
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
                       CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
-                                AND ar.emergency_id IS NOT NULL) AS "emergency!"
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!",
+                      (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -267,6 +269,7 @@ impl PgWebBackend {
                     recording: r.recording,
                     user: None,
                     emergency: r.emergency,
+                    isolated: r.isolated,
                 }
                 .item()
             })
@@ -290,7 +293,8 @@ impl PgWebBackend {
                       CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
                       u.name AS "user!",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
-                                AND ar.emergency_id IS NOT NULL) AS "emergency!"
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!",
+                      (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -325,6 +329,7 @@ impl PgWebBackend {
                     recording: r.recording,
                     user: Some(r.user),
                     emergency: r.emergency,
+                    isolated: r.isolated,
                 }
                 .item()
             })
@@ -351,7 +356,8 @@ impl PgWebBackend {
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
                       t.state AS recording, u.name AS "user!",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
-                                AND ar.emergency_id IS NOT NULL) AS "emergency!"
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!",
+                      (g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -380,6 +386,7 @@ impl PgWebBackend {
                     recording: Some(r.recording),
                     user: named.then_some(r.user),
                     emergency: r.emergency,
+                    isolated: r.isolated,
                 }
                 .item()
                 .map(|item| (id, item))
@@ -763,7 +770,7 @@ const SEAL_STEP: Duration = Duration::from_millis(100);
 /// The media type of the recordings of `format`.
 const fn content_type(format: Format) -> &'static str {
     match format {
-        Format::Mkv => "video/x-matroska",
+        Format::Mkv | Format::MkvWeb => "video/x-matroska",
         Format::Asciicast => "application/x-asciicast",
         Format::WebJsonl => "application/jsonl",
     }
@@ -873,6 +880,7 @@ struct SessionRow {
     recording: Option<String>,
     user: Option<String>,
     emergency: bool,
+    isolated: bool,
 }
 
 impl SessionRow {
@@ -900,6 +908,7 @@ impl SessionRow {
             user: self.user,
             display_name: self.display_name,
             emergency: self.emergency,
+            isolated: self.isolated,
         })
     }
 }

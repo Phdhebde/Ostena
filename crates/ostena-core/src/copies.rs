@@ -80,7 +80,8 @@ const BATCH: i64 = 100;
 
 /// The format of a `content` of [`FileId`].
 fn format_of(content: u8) -> Option<Format> {
-    [Format::Asciicast, Format::Mkv, Format::WebJsonl]
+    // The two of Matroska have the same files.
+    Format::ALL
         .into_iter()
         .find(|f| f.content() as u8 == content)
 }
