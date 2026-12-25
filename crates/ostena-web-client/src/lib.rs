@@ -31,10 +31,12 @@
 
 #![forbid(unsafe_code)]
 
-use ostena_frame::payload::{Codec, MAX_TERMINAL_CELLS, Opaque, Size, TerminalSize};
+use ostena_frame::payload::{
+    Codec, FileName, MAX_TERMINAL_CELLS, Opaque, Size, TerminalSize, UNKNOWN_SIZE,
+};
 use ostena_frame::resume::{self, Acks, BROWSER_WINDOW, Window};
 use ostena_frame::{
-    Code, Direction, Flags, FrameError, FrameType, Limits, MAX_FRAGMENT, MAX_TERMINAL_INPUT,
+    Class, Code, Direction, Flags, FrameError, FrameType, Limits, MAX_FRAGMENT, MAX_TERMINAL_INPUT,
     Outgoing, Payload, Receiver, SUPPORTED_VERSIONS, Scheduler, Sender, SessionFunctions,
     decode_message,
 };
@@ -68,6 +70,8 @@ pub struct Session {
     /// Clipboard fragments being joined, then the last complete text.
     clipboard: Vec<u8>,
     clipboard_done: Option<String>,
+    /// The file that arrives, and its bytes so far.
+    arriving: Option<(u32, u64)>,
     /// Whether the agent holds the session across connections: its first
     /// frame after the `HelloAck` is then an `Ack`. `None` before it.
     resumable: Option<bool>,
@@ -99,13 +103,19 @@ pub struct Received {
     pub frame_type: u8,
     /// The token of a `Pong`, 0 otherwise.
     pub token: u64,
-    /// The reason of a `Close`, the code of an `Error`, 0 otherwise.
+    /// The reason of a `Close` or of a `FileCancel`, the code of an `Error`,
+    /// 1 for a `FileRequest` of several files, 0 otherwise.
     pub code: u16,
-    /// The bytes of a terminal output, empty otherwise.
+    /// The bytes of a terminal output or of a file, the name of a file
+    /// offered, the digest of one that ends, empty otherwise.
     pub data: Vec<u8>,
     /// The size of a `DisplaySize` (width, height), `(0, 0)` otherwise:
     /// the screen a VNC target imposes (ADR-0029, section 9).
     pub size: (u16, u16),
+    /// The number of a file, or of a request of files, 0 otherwise.
+    pub transfer: u32,
+    /// The size of a `FileOffer`, `None` if its source does not say it.
+    pub length: Option<u64>,
 }
 
 impl Session {
@@ -120,6 +130,7 @@ impl Session {
             functions: SessionFunctions::NONE,
             clipboard: Vec::new(),
             clipboard_done: None,
+            arriving: None,
             resumable: None,
             window: Window::default(),
             acks: Acks::default(),
@@ -408,9 +419,61 @@ impl Session {
             } => {
                 self.graphics_fragment(IMAGE, data.as_bytes(), frame.header.flags.more())?;
             }
-            _ => {}
+            payload => self.file(&payload, &mut received)?,
         }
         Ok(received)
+    }
+
+    /// A frame of a file, whose bytes come in order.
+    fn file(&mut self, payload: &Payload<'_>, received: &mut Received) -> Result<(), FrameError> {
+        match *payload {
+            Payload::FileRequest { request, multiple } => {
+                received.transfer = request;
+                received.code = multiple.into();
+            }
+            Payload::FileOffer {
+                transfer,
+                size,
+                name,
+            } => {
+                self.arriving = Some((transfer, 0));
+                received.transfer = transfer;
+                received.length = (size != UNKNOWN_SIZE).then_some(size);
+                received.data = name.as_str().as_bytes().to_vec();
+            }
+            Payload::FileChunk {
+                transfer,
+                offset,
+                data,
+            } => {
+                if self.arriving != Some((transfer, offset)) {
+                    return Err(FrameError {
+                        code: Code::InvalidField,
+                        reason: "morceau de fichier inattendu",
+                    });
+                }
+                let data = data.as_bytes();
+                self.arriving = Some((transfer, offset + data.len() as u64));
+                received.transfer = transfer;
+                received.data = data.to_vec();
+            }
+            Payload::FileEnd { transfer, digest } => {
+                if self.arriving.take().is_none_or(|(of, _)| of != transfer) {
+                    return Err(FrameError {
+                        code: Code::InvalidField,
+                        reason: "fin d'un fichier inconnu",
+                    });
+                }
+                received.transfer = transfer;
+                received.data = digest.to_vec();
+            }
+            Payload::FileCancel { transfer, reason } => {
+                received.transfer = transfer;
+                received.code = reason;
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// The negotiated version, 0 before the `HelloAck`.
@@ -513,6 +576,92 @@ impl Session {
             self.scheduler.push(part)?;
         }
         Ok(())
+    }
+
+    /// Whether what was pasted still waits to leave: a key sent before it
+    /// would paste the text before.
+    pub fn is_pasting(&self) -> bool {
+        self.scheduler.is_waiting(Class::Clipboard)
+    }
+
+    /// Whether frames of files still wait to leave: the page adds no more
+    /// until then.
+    pub fn is_sending_files(&self) -> bool {
+        self.scheduler.is_waiting(Class::File)
+    }
+
+    /// Queues the answer to a request of files: their number, 0 for none.
+    ///
+    /// # Errors
+    ///
+    /// Before the `HelloAck` (`FRM-E013`); the scheduler is full
+    /// (`FRM-E012`).
+    pub fn answer_files(&mut self, request: u32, count: u16) -> Result<(), FrameError> {
+        self.negotiated("fichiers avant la négociation")?;
+        self.push(&Payload::FileAnswer { request, count })
+    }
+
+    /// Queues the announcement of a file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::answer_files`]; the name is not one of a file
+    /// (`FRM-E008`).
+    pub fn offer_file(&mut self, transfer: u32, size: u64, name: &str) -> Result<(), FrameError> {
+        self.negotiated("fichiers avant la négociation")?;
+        self.push(&Payload::FileOffer {
+            transfer,
+            size,
+            name: FileName::new(name)?,
+        })
+    }
+
+    /// Queues bytes of a file, cut in frames.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::answer_files`].
+    pub fn file_bytes(
+        &mut self,
+        transfer: u32,
+        mut offset: u64,
+        data: &[u8],
+    ) -> Result<(), FrameError> {
+        self.negotiated("fichiers avant la négociation")?;
+        for data in data.chunks(MAX_FRAGMENT) {
+            self.push(&Payload::FileChunk {
+                transfer,
+                offset,
+                data: Opaque::new(data),
+            })?;
+            offset += data.len() as u64;
+        }
+        Ok(())
+    }
+
+    /// Queues the end of a file, with its SHA-256.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::answer_files`]; the digest has another length
+    /// (`FRM-E006`).
+    pub fn end_file(&mut self, transfer: u32, digest: &[u8]) -> Result<(), FrameError> {
+        self.negotiated("fichiers avant la négociation")?;
+        let digest = digest.try_into().map_err(|_| FrameError {
+            code: Code::Length,
+            reason: "empreinte SHA-256 attendue",
+        })?;
+        self.push(&Payload::FileEnd { transfer, digest })
+    }
+
+    /// Queues the abandon of a file.
+    ///
+    /// # Errors
+    ///
+    /// As [`Session::answer_files`].
+    pub fn cancel_file(&mut self, transfer: u32, reason: u16) -> Result<(), FrameError> {
+        self.negotiated("fichiers avant la négociation")?;
+        self.push(&Payload::FileCancel { transfer, reason })
     }
 
     /// The last text copied on the target, once.
@@ -733,6 +882,36 @@ pub fn display_size_type() -> u8 {
     FrameType::DisplaySize as u8
 }
 
+/// The code of the `FileRequest` frame type.
+#[wasm_bindgen(js_name = fileRequestType)]
+pub fn file_request_type() -> u8 {
+    FrameType::FileRequest as u8
+}
+
+/// The code of the `FileOffer` frame type.
+#[wasm_bindgen(js_name = fileOfferType)]
+pub fn file_offer_type() -> u8 {
+    FrameType::FileOffer as u8
+}
+
+/// The code of the `FileChunk` frame type.
+#[wasm_bindgen(js_name = fileChunkType)]
+pub fn file_chunk_type() -> u8 {
+    FrameType::FileChunk as u8
+}
+
+/// The code of the `FileEnd` frame type.
+#[wasm_bindgen(js_name = fileEndType)]
+pub fn file_end_type() -> u8 {
+    FrameType::FileEnd as u8
+}
+
+/// The code of the `FileCancel` frame type.
+#[wasm_bindgen(js_name = fileCancelType)]
+pub fn file_cancel_type() -> u8 {
+    FrameType::FileCancel as u8
+}
+
 /// The code of the `HelloAck` frame type.
 #[wasm_bindgen(js_name = helloAckType)]
 pub fn hello_ack_type() -> u8 {
@@ -946,6 +1125,84 @@ impl Client {
     #[wasm_bindgen(js_name = clipboardText)]
     pub fn clipboard_text(&mut self, text: &str) -> Result<(), String> {
         self.session.clipboard_text(text).map_err(code)
+    }
+
+    /// Whether what was pasted still waits to leave.
+    #[wasm_bindgen(js_name = isPasting)]
+    pub fn is_pasting(&self) -> bool {
+        self.session.is_pasting()
+    }
+
+    /// Whether frames of files still wait to leave.
+    #[wasm_bindgen(js_name = isSendingFiles)]
+    pub fn is_sending_files(&self) -> bool {
+        self.session.is_sending_files()
+    }
+
+    /// The number of the file, or of the request of files, of the last
+    /// frame received; 0 otherwise.
+    #[wasm_bindgen(js_name = lastTransfer)]
+    pub fn last_transfer(&self) -> u32 {
+        self.last.transfer
+    }
+
+    /// The size of the last frame received if a `FileOffer` that says it.
+    #[wasm_bindgen(js_name = lastLength)]
+    #[expect(clippy::cast_precision_loss, reason = "shown to the user")]
+    pub fn last_length(&self) -> Option<f64> {
+        self.last.length.map(|length| length as f64)
+    }
+
+    /// Queues the answer to a request of files.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = answerFiles)]
+    pub fn answer_files(&mut self, request: u32, count: u16) -> Result<(), String> {
+        self.session.answer_files(request, count).map_err(code)
+    }
+
+    /// Queues the announcement of a file.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = offerFile)]
+    pub fn offer_file(&mut self, transfer: u32, size: u64, name: &str) -> Result<(), String> {
+        self.session.offer_file(transfer, size, name).map_err(code)
+    }
+
+    /// Queues bytes of a file.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = fileBytes)]
+    pub fn file_bytes(&mut self, transfer: u32, offset: u64, data: &[u8]) -> Result<(), String> {
+        self.session
+            .file_bytes(transfer, offset, data)
+            .map_err(code)
+    }
+
+    /// Queues the end of a file, with its SHA-256.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = endFile)]
+    pub fn end_file(&mut self, transfer: u32, digest: &[u8]) -> Result<(), String> {
+        self.session.end_file(transfer, digest).map_err(code)
+    }
+
+    /// Queues the abandon of a file.
+    ///
+    /// # Errors
+    ///
+    /// The refusal code.
+    #[wasm_bindgen(js_name = cancelFile)]
+    pub fn cancel_file(&mut self, transfer: u32, reason: u16) -> Result<(), String> {
+        self.session.cancel_file(transfer, reason).map_err(code)
     }
 
     /// The last text copied on the target, or `undefined`.
