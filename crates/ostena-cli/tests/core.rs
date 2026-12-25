@@ -15,6 +15,7 @@ use std::io::{BufRead, Read as _, Write as _};
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
@@ -31,22 +32,21 @@ use ostena_crypto::totp::{TotpAlgorithm, TotpSecret, step_at};
 const GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 const WAIT: Duration = Duration::from_secs(20);
 
-/// A free TCP port on 127.0.0.1 (the login listener).
-fn free_tcp_port() -> u16 {
-    TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
-/// A free UDP port on 127.0.0.1 (QUIC listeners).
+/// A port free over TCP and over UDP: the tunnel listens on both. Below the
+/// ephemeral range, so that no outgoing connection and no port asked with 0
+/// takes it before the process under test, and never twice.
 fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let rank = std::process::id()
+            .wrapping_mul(97)
+            .wrapping_add(NEXT.fetch_add(1, Ordering::Relaxed));
+        let port = 20_000 + u16::try_from(rank % 12_000).unwrap();
+        let address = (Ipv4Addr::LOCALHOST, port);
+        if TcpListener::bind(address).is_ok() && UdpSocket::bind(address).is_ok() {
+            return port;
+        }
+    }
 }
 
 fn write_private(path: &Path, bytes: &[u8]) {
@@ -292,8 +292,8 @@ fn lab(db: &TestDb) -> Lab {
     let totp_key: [u8; 32] = ostena_crypto::rand::array().unwrap();
     write_private(&dir.join("credentials/totp.key"), &totp_key);
 
-    let (tunnel, enrollment, login_port) = (free_port(), free_port(), free_tcp_port());
-    let (core_metrics, agent_metrics) = (free_tcp_port(), free_tcp_port());
+    let (tunnel, enrollment, login_port) = (free_port(), free_port(), free_port());
+    let (core_metrics, agent_metrics) = (free_port(), free_port());
     let p = |name: &str| dir.join(name).display().to_string();
     let database = &db.config;
     let connection = match &database.tcp {
