@@ -166,11 +166,13 @@ jobs:
           sudo install -d -o "$USER" "$PLAYWRIGHT_BROWSERS_PATH"
           cd portal/e2e
           npm ci --ignore-scripts --no-audit --no-fund
-          npx --no-install playwright install --with-deps chromium
+          # Its libraries are those of the browsers of the image.
+          npx --no-install playwright install chromium
           OSTENA_TEST_BROWSER="$(node -p 'require("@playwright/test").chromium.executablePath()')"
           export OSTENA_TEST_BROWSER
           cd ../..
-          cargo test --locked -p ostena-cli --test webiso --test webiso_browser
+          # The whole workspace: the features, so the binaries, of the tests above.
+          cargo test --locked --workspace --test webiso --test webiso_browser
           test="$(find target/debug/deps -name 'webiso_browser-*' -type f -perm -u+x)"
           sudo --preserve-env=OSTENA_TEST_SANDBOX,OSTENA_TEST_BROWSER "$test" agent::
       # The patched copy of sspi (third_party/sspi/OSTENA-PATCH.md, ADR-0019
