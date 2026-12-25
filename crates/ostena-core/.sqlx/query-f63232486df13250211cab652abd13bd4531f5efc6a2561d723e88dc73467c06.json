@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.rdp_port,\n                  r.rdp_certificate_sha256 IS NOT NULL AS \"pinned!\",\n                  r.rdp_load_balance_info, g.policy\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           WHERE r.name = $1 AND r.disabled_at IS NULL FOR UPDATE OF r",
+  "query": "SELECT r.id::text AS \"id!\", r.rdp_port,\n                  coalesce(r.rdp_mode = 'entra', false) AS \"entra!\",\n                  r.rdp_certificate_sha256 IS NOT NULL AS \"pinned!\",\n                  r.rdp_load_balance_info, g.policy\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           WHERE r.name = $1 AND r.disabled_at IS NULL FOR UPDATE OF r",
   "describe": {
     "columns": [
       {
@@ -22,12 +22,18 @@
       },
       {
         "ordinal": 2,
-        "name": "pinned!",
+        "name": "entra!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
         "ordinal": 3,
+        "name": "pinned!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
         "name": "rdp_load_balance_info",
         "type_info": "Text",
         "origin": {
@@ -38,7 +44,7 @@
         }
       },
       {
-        "ordinal": 4,
+        "ordinal": 5,
         "name": "policy",
         "type_info": "Text",
         "origin": {
@@ -58,9 +64,10 @@
       null,
       true,
       null,
+      null,
       true,
       true
     ]
   },
-  "hash": "b626d26b4ab1bcb2d94cf7b9a0f68f0c0374ebc1b7b1c8fbbb0c35da2f29fc68"
+  "hash": "f63232486df13250211cab652abd13bd4531f5efc6a2561d723e88dc73467c06"
 }

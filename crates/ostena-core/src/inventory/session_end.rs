@@ -26,6 +26,7 @@ pub async fn set_target_ends_sessions(
     // Locked: no access decision meanwhile.
     let row = sqlx::query!(
         r#"SELECT id::text AS "id!", rdp_port, rdp_target_ends_sessions,
+                  coalesce(rdp_mode = 'entra', false) AS "entra!",
                   EXISTS (SELECT 1 FROM rdp_farm_member m WHERE m.resource_id = r.id) AS "farm!"
            FROM resource r WHERE name = $1 AND disabled_at IS NULL FOR UPDATE"#,
         resource
@@ -39,6 +40,11 @@ pub async fn set_target_ends_sessions(
     if by_target && row.farm {
         return Err(invalid(format!(
             "« {resource} » est une ferme : l'agent y ferme lui-même les sessions"
+        )));
+    }
+    if !by_target && row.entra {
+        return Err(invalid(format!(
+            "« {resource} » est jointe à Entra ID : l'agent ne peut pas y fermer les sessions"
         )));
     }
     if row.rdp_target_ends_sessions == by_target {

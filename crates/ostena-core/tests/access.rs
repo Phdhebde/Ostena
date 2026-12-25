@@ -2738,6 +2738,150 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
     });
 }
 
+/// ADR-0049, section 3: the user signs in to Entra ID, in the portal only,
+/// and the target ends the sessions itself.
+#[test]
+fn a_machine_of_entra_id_opens_in_the_portal_only() {
+    use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, ResourceRdp};
+    use ostena_common::api::web::AccessChannel;
+    use ostena_core::inventory::{
+        Admin, Custody, NewRule, NewTarget, RdpSettings, RuleEffect, RuleSubject, RuleTarget,
+        set_account_custody, set_farm_member, set_target_ends_sessions,
+    };
+
+    block_on(async {
+        let Some(f) = fixture("a_machine_of_entra_id_opens_in_the_portal_only").await else {
+            return;
+        };
+        let settings = |target_name: Option<&str>| {
+            RdpSettings::of(&ResourceRdp {
+                port: 3389,
+                target_name: target_name.map(str::to_owned),
+                certificate_sha256: Some("ab".repeat(32)),
+                mode: RdpMode::Entra,
+            })
+        };
+        // Entra ID knows the machine by its name.
+        assert_eq!(settings(None).unwrap_err().code(), "CORE-E012");
+        let rdp = settings(Some("pc7.corp.example")).unwrap();
+        inventory::add_resource_by(
+            &f.pool,
+            Admin::Database,
+            &NewTarget {
+                name: "pc7",
+                host: "10.20.0.47",
+                port: 22,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: Some(&rdp),
+                web: None,
+                vnc: None,
+            },
+        )
+        .await
+        .unwrap();
+        for account in ["Admin", "CORP\\alice", "@corp.example", "a@b@c"] {
+            let refused = inventory::add_account(&f.pool, "pc7", account).await;
+            assert_eq!(refused.unwrap_err().code(), "CORE-E012", "{account}");
+        }
+        let account = "alice@corp.example";
+        inventory::add_account(&f.pool, "pc7", account)
+            .await
+            .unwrap();
+        for custody in [Custody::Vault, Custody::Laps] {
+            let by = Admin::Database;
+            let refused = set_account_custody(&f.pool, by, "pc7", account, custody).await;
+            assert_eq!(refused.unwrap_err().code(), "CORE-E012", "{custody:?}");
+        }
+        let fingerprint = "cd".repeat(32);
+        let farm = set_farm_member(
+            &f.pool,
+            "pc7",
+            "sh1.corp.example",
+            Some(&fingerprint),
+            false,
+        )
+        .await;
+        assert_eq!(farm.unwrap_err().code(), "CORE-E012");
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: "pc7",
+                    account,
+                },
+                protocols: vec![ostena_policy::Protocol::Rdp],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            },
+        )
+        .await
+        .unwrap();
+        let grant = |channel: AccessChannel| {
+            let f = &f;
+            async move {
+                access::web_grant(
+                    &f.pool,
+                    &f.policies,
+                    &f.authority,
+                    &access::WebRequest {
+                        subject: f.user,
+                        login_session: f.login,
+                        account: account.into(),
+                        resource: "pc7".into(),
+                        protocol: AccessProtocol::Rdp,
+                        desktop: (channel == AccessChannel::Web).then_some(
+                            ostena_common::api::web::Desktop {
+                                width: 1280,
+                                height: 720,
+                            },
+                        ),
+                        channel,
+                        client_address: "192.0.2.7:443".into(),
+                    },
+                    |_| Some(AGENT),
+                    now(),
+                )
+                .await
+            }
+        };
+        // Nobody could end the Windows session.
+        assert_eq!(
+            grant(AccessChannel::Web).await.unwrap_err().code,
+            "INV-E006"
+        );
+        set_target_ends_sessions(&f.pool, "pc7", true)
+            .await
+            .unwrap();
+        let native = grant(AccessChannel::RdpDirect).await.unwrap_err();
+        assert_eq!(native.code, "ACC-E015");
+        let issued = grant(AccessChannel::Web).await.unwrap();
+        // As the gateway does when the page presents it.
+        sqlx::query("UPDATE access_grant SET presented_at = issued_at")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let session = f.open(&issued.grant).await.unwrap();
+        let CoreMessage::SessionParams { rdp: Some(rdp), .. } = &session.params else {
+            panic!("pas des paramètres RDP");
+        };
+        assert_eq!(rdp["mode"], "entra");
+        assert_eq!(rdp["account"], account);
+        assert_eq!(rdp["target_name"], "pc7.corp.example");
+        assert_eq!(rdp["target_ends_sessions"], true);
+        // The way back would leave the sessions open.
+        let refused = set_target_ends_sessions(&f.pool, "pc7", false).await;
+        assert_eq!(refused.unwrap_err().code(), "CORE-E012");
+    });
+}
+
 /// ADR-0026, section 8: where the target ends its Windows sessions itself,
 /// nobody else gets the account until it has had the time to.
 #[test]

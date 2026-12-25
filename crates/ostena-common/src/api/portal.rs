@@ -99,6 +99,10 @@ pub struct CatalogAccess {
     /// portal as a desktop (ADR-0013). Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub isolated: bool,
+    /// RDP: a machine joined to Entra ID (ADR-0049, section 3). The user
+    /// signs in at each session, in the portal only. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entra: bool,
 }
 
 /// One account of a resource in the catalogue.
@@ -649,6 +653,12 @@ impl ResourceRdp {
         }
         if self.target_name.as_deref().is_some_and(|n| !is_dns_name(n)) {
             return Err(WireError::Field("rdp.target_name", "nom DNS attendu"));
+        }
+        if self.mode == RdpMode::Entra && self.target_name.is_none() {
+            return Err(WireError::Field(
+                "rdp.target_name",
+                "obligatoire en mode entra : le nom de la machine dans Entra ID",
+            ));
         }
         if self
             .certificate_sha256
@@ -1556,6 +1566,7 @@ mod tests {
             window_closed: false,
             emergency_secs: None,
             isolated: false,
+            entra: false,
         }
     }
 
@@ -2109,6 +2120,7 @@ mod tests {
             display_name: None,
             emergency: false,
             isolated: false,
+            entra: false,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),

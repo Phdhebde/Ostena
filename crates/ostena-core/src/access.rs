@@ -131,6 +131,7 @@ pub fn label(code: &str) -> &'static str {
         SUPERVISED_ONLY => "accès sous la surveillance d'un superviseur : par le portail seulement",
         SUPERVISION_NEEDED => "surveillance par un superviseur exigée depuis le grant",
         TARGET_HELD => "compte encore tenu par la session d'une autre personne",
+        ENTRA_PORTAL_ONLY => "machine jointe à Entra ID : par le portail seulement",
         NO_APPS_DOMAIN => "domaine des applications web non configuré (core.web.apps_domain)",
         _ => "accès refusé",
     }
@@ -168,6 +169,9 @@ pub const SUPERVISION_NEEDED: &str = "ACC-E013";
 /// `ACC-E014`: the target may still hold the Windows session that someone
 /// else had with this account ([`crate::target_hold`]).
 pub const TARGET_HELD: &str = "ACC-E014";
+/// `ACC-E015`: a machine joined to Entra ID, where only the portal has the
+/// user sign in (ADR-0049, section 3).
+pub const ENTRA_PORTAL_ONLY: &str = "ACC-E015";
 /// `GTW-E003`: no agent of the group connected to the core (ADR-0020).
 pub const NO_AGENT: &str = "GTW-E003";
 /// `GTW-E001`: grant presented on the gateway absent, unknown, expired,
@@ -307,6 +311,17 @@ pub struct Allowed {
 }
 
 impl Allowed {
+    /// A machine where the user signs in to Entra ID.
+    fn is_entra(&self) -> bool {
+        matches!(
+            self.target,
+            Target::Rdp {
+                mode: RdpMode::Entra,
+                ..
+            }
+        )
+    }
+
     /// Refuses a door where nobody can be asked to wait for a supervisor.
     fn unsupervised(self, door: &str) -> Result<Self, Refusal> {
         if !self.supervised {
@@ -588,6 +603,21 @@ async fn allowed(
         }
         (custody, _) => custody,
     };
+    if let Target::Rdp {
+        mode: RdpMode::Entra,
+        farm,
+        target_ends_sessions,
+        ..
+    } = &target
+        && let Some(why) =
+            crate::inventory::entra_refusal(account, custody, farm.is_some(), *target_ends_sessions)
+    {
+        return Err(Refusal::new(
+            RDP_NOT_CONFIGURED,
+            format!("« {}@{resource} », Entra ID : {why}", truncate(account)),
+        )
+        .version(Some(right.pdp_version)));
+    }
     if let Target::Rdp {
         target_name,
         target_ends_sessions: true,
@@ -1520,6 +1550,16 @@ async fn issue_web<P: Into<Picked>>(
         allowed.unsupervised(request.channel.as_str())?
     };
     let native = request.channel != AccessChannel::Web;
+    if native && allowed.is_entra() {
+        return Err(Refusal::new(
+            ENTRA_PORTAL_ONLY,
+            format!(
+                "machine jointe à Entra ID : accès {} refusé",
+                request.channel.as_str()
+            ),
+        )
+        .version(Some(allowed.pdp_version)));
+    }
     let functions = granted_rights(&allowed, request.protocol, request.channel);
     let rights = if allowed.supervised {
         functions.with(Rights::SUPERVISED)

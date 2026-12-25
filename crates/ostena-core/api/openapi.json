@@ -3468,7 +3468,7 @@
         }
       },
       "AccessRefused": {
-        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), ACC-E012 (superviseur exigé : portail seulement), ACC-E013 (superviseur exigé depuis l'émission), ACC-E014 (session d'une autre personne encore tenue par la machine), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
+        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), ACC-E012 (superviseur exigé : portail seulement), ACC-E013 (superviseur exigé depuis l'émission), ACC-E014 (session d'une autre personne encore tenue par la machine), ACC-E015 (machine jointe à Entra ID : portail seulement), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
         "content": {
           "application/json": {
             "schema": {
@@ -4969,6 +4969,10 @@
           "isolated": {
             "type": "boolean",
             "description": "Web : ouvert dans un navigateur isolé de l'agent et montré dans le portail comme un bureau (ADR-0013). Absent si faux."
+          },
+          "entra": {
+            "type": "boolean",
+            "description": "RDP : machine jointe à Entra ID (ADR-0049). La personne se connecte à chaque session, dans le portail seulement. Absent si faux."
           }
         },
         "examples": [
@@ -4983,6 +4987,13 @@
             "browser": false,
             "max_session_secs": 7200,
             "valid_until": 1800086400
+          },
+          {
+            "protocol": "rdp",
+            "browser": true,
+            "max_session_secs": 3600,
+            "valid_until": 1800086400,
+            "entra": true
           },
           {
             "protocol": "ssh",
@@ -5003,7 +5014,8 @@
         "x-ostena-optional": [
           "window_closed",
           "emergency_secs",
-          "isolated"
+          "isolated",
+          "entra"
         ]
       },
       "CatalogItem": {
@@ -6030,12 +6042,14 @@
         "type": "string",
         "enum": [
           "delegation",
-          "restricted_admin"
+          "restricted_admin",
+          "entra"
         ],
-        "description": "Authentification de l'agent sur la cible RDP : délégation du mot de passe du compte, ou Restricted Admin (aucun mot de passe ne parvient à la cible).",
+        "description": "Authentification de l'agent sur la cible RDP : délégation du mot de passe du compte, Restricted Admin (aucun mot de passe ne parvient à la cible), ou entra pour une machine jointe à Entra ID (la personne se connecte à chaque session, dans le portail seulement ; ADR-0049 ; target_name est alors obligatoire).",
         "examples": [
           "delegation",
-          "restricted_admin"
+          "restricted_admin",
+          "entra"
         ]
       },
       "ResourceRdp": {
