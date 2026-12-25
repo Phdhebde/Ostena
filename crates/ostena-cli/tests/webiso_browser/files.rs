@@ -1,6 +1,6 @@
 //! The clipboard and the files, between the person and a real page.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ostena_crypto::sha256;
 use ostena_crypto::tls::target::testing::Versions;
@@ -262,7 +262,8 @@ async fn nothing_remains_of_a_session() {
         return;
     };
     let before = site.service.written();
-    assert_eq!(site.service.programs(), 0);
+    // It listens before the browser has told its version.
+    site.service.idle().await;
     let mut opened = visit(site, how(ALL)).await;
     let (portal, asked) = (&mut opened.portal, &opened.asked);
     portal.until(asked, "found,,,").await;
@@ -290,22 +291,18 @@ async fn nothing_remains_of_a_session() {
     } = opened;
     drop(portal);
     running.await.unwrap();
-    let since = Instant::now();
-    while site.service.programs() > 0 {
-        assert!(since.elapsed() < Duration::from_secs(10));
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
+    site.service.idle().await;
     assert_eq!(site.service.written(), before);
 
     let seen = site.asked.all().len();
     let mut opened = visit(site, how(ALL)).await;
     let (portal, asked) = (&mut opened.portal, &opened.asked);
-    portal
-        .reach("page", |_| asked.all()[seen..].iter().any(|a| a == "ready"))
-        .await;
+    portal.until_after(asked, seen, "ready").await;
     portal.image_after(0).await;
     portal.control(0x76).await;
-    portal.until(asked, "pasted-").await;
+    portal.until_after(asked, seen, "pasted-").await;
+    // The page looks everywhere before it says what it found.
+    portal.until_after(asked, seen, "found,,,").await;
     let found: Vec<_> = asked.all()[seen..]
         .iter()
         .filter(|line| line.starts_with("found"))

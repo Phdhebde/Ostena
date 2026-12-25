@@ -127,9 +127,10 @@ impl Asked {
         self.0.lock().unwrap().clone()
     }
 
-    pub(crate) async fn wait(&self, what: &str) {
+    /// Waits for `what` after the first `seen` lines.
+    pub(crate) async fn wait_after(&self, seen: usize, what: &str) {
         let since = Instant::now();
-        while !self.all().iter().any(|line| line == what) {
+        while !self.all()[seen..].iter().any(|line| line == what) {
             assert!(
                 since.elapsed() < Duration::from_secs(15),
                 "no « {what} » in {:?}",
@@ -259,6 +260,15 @@ impl Service {
                 after.split(' ').nth(2) == Some(own.as_str())
             })
             .count()
+    }
+
+    /// Waits until none of them runs.
+    pub(crate) async fn idle(&self) {
+        let since = Instant::now();
+        while self.programs() > 0 {
+            assert!(since.elapsed() < Duration::from_secs(10));
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
     }
 
     /// What is written on the machine, besides the other tests.
@@ -472,8 +482,13 @@ impl Portal {
 
     /// Reads while `asked` waits for `what`: the images must flow.
     pub(crate) async fn until(&mut self, asked: &Asked, what: &str) {
+        self.until_after(asked, 0, what).await;
+    }
+
+    /// The same, after the first `seen` lines of `asked`.
+    pub(crate) async fn until_after(&mut self, asked: &Asked, seen: usize, what: &str) {
         tokio::select! {
-            () = asked.wait(what) => {}
+            () = asked.wait_after(seen, what) => {}
             () = async { while self.read().await {} } => panic!("closed before {what}"),
         }
     }
