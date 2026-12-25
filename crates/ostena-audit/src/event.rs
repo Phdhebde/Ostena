@@ -241,6 +241,24 @@ event_kinds! {
     ScimGroupLinked => "scim.group_linked",
     /// A group of the provider is no longer tied. Protective.
     ScimGroupUnlinked => "scim.group_unlinked",
+    /// A person entered an application that trusts Ostena, under one of its
+    /// accounts: the grant is consumed by the core (ADR-0047). Granting.
+    FederationAsserted => "federation.asserted",
+    /// A request of such an application, or of the person it sent, was
+    /// refused (code, reason). Best effort.
+    FederationRefused => "federation.refused",
+    /// An application exchanged its code for the tokens of a session. Best
+    /// effort.
+    FederationTokenIssued => "federation.token_issued",
+    /// A code already used was presented again: the access token it gave is
+    /// revoked. Protective.
+    FederationCodeReplayed => "federation.code_replayed",
+    /// An application was told of the end of a session, or could not be.
+    /// Best effort.
+    FederationLogoutSent => "federation.logout_sent",
+    /// An application that trusts Ostena was declared, changed or removed;
+    /// never its secret. Granting.
+    FederationClientChanged => "federation.client_changed",
     /// A group of users was created for a group rule of a source.
     UserGroupCreated => "user_group.created",
     /// A user joined a group of users (rule of a source).
@@ -1217,8 +1235,22 @@ pub mod field {
     /// provider asserts at their logins.
     pub const RELEASED: &str = "released";
 
+    /// An application that trusts Ostena (`federation.*`, ADR-0047): its
+    /// `client_id`.
+    pub const FEDERATION_CLIENT: &str = "federation_client";
+    /// What changed of it: `added`, `secret`, `removed`.
+    pub const FEDERATION_CHANGE: &str = "federation_change";
+    /// The addresses it gets its codes at, space separated.
+    pub const REDIRECT_URIS: &str = "redirect_uris";
+    /// Whether it must prove that it made the request (PKCE).
+    pub const PKCE_REQUIRED: &str = "pkce_required";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
+        FEDERATION_CLIENT,
+        FEDERATION_CHANGE,
+        REDIRECT_URIS,
+        PKCE_REQUIRED,
         CAMPAIGN_ID,
         REVIEWED_RIGHTS,
         UNDECIDED,
@@ -1627,7 +1659,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 227);
+        assert_eq!(names.len(), 233);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())
