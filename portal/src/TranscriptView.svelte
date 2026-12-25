@@ -23,10 +23,12 @@
     /** The reason given by the audit role for the session of another
      *  user (plan M3, R8); `undefined` for the user's own. */
     reason?: string | undefined;
+    /** Where the replay opens, ms: a result of the search (ADR-0046). */
+    from?: number;
     onLeave: () => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, reason, onLeave, onFailure }: Props = $props();
+  let { session, reason, from = 0, onLeave, onFailure }: Props = $props();
 
   let screen: HTMLElement;
   let terminal: ReplayTerminal | null = null;
@@ -66,7 +68,7 @@
       const opened = terminal;
       player = await players.CastPlayer.start(
         opened,
-        () => players.windowFeed((from) => recordingWindow(session.id, from, reason), FIRST_WINDOW),
+        () => players.windowFeed((at) => recordingWindow(session.id, at, reason), FIRST_WINDOW),
         session.recording === "sealed",
       );
       if (destroyed) {
@@ -91,6 +93,7 @@
         playing = false;
       };
       phase = "ready";
+      player.skipTo(from);
       toggle();
     } catch (e) {
       if (e instanceof ApiError) {

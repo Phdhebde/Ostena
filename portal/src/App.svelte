@@ -37,6 +37,7 @@
   import Ring from "./Ring.svelte";
   import SessionView from "./SessionView.svelte";
   import type { Ending } from "./gateway";
+  import SearchView from "./SearchView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import SupervisionView from "./SupervisionView.svelte";
   import VaultView from "./VaultView.svelte";
@@ -57,6 +58,7 @@
     "emergencies",
     "passwords",
     "sessions",
+    "search",
     "live",
     "audit",
     "account",
@@ -130,7 +132,9 @@
   ]);
   const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
   /** The entry of the navigation a view belongs to. */
-  let section = $derived<View>(shown === "request" ? "requests" : shown);
+  let section = $derived<View>(
+    shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,
+  );
 
   /** The account asked for from the home page, for the request form. */
   let draft = $state<{ resource: string; account: string; protocol: Protocol } | null>(null);
@@ -736,6 +740,8 @@
         {/key}
       {:else if shown === "sessions"}
         <SessionsView onFailure={failed} />
+      {:else if shown === "search"}
+        <SearchView audit={has("audit")} me={session.username} onFailure={failed} />
       {:else if shown === "live"}
         <SupervisionView onFailure={failed} />
       {:else if shown === "audit"}

@@ -68,6 +68,8 @@ export class CastPlayer {
   private position = 0;
   private origin = 0;
   private speed = 1;
+  /** Everything before this position is written at once ([`skipTo`]). */
+  private skip = 0;
   private ended: Ending | null = null;
   private readonly ticker: Ticker;
   /** Follows a session in progress (ADR-0045): every event is shown as
@@ -163,9 +165,17 @@ export class CastPlayer {
     this.origin = this.clock.now() - this.position / speed;
   }
 
+  /** Goes forward to `at` ms: what the terminal showed until then is
+   *  written as fast as it can show it, then the replay takes its speed
+   *  back. Nothing goes backwards: see `restart`. */
+  skipTo(at: number): void {
+    this.skip = Math.max(0, at);
+  }
+
   /** Back to the beginning, paused. */
   restart(): void {
     this.pause();
+    this.skip = 0;
     this.feed.close();
     this.generation += 1;
     this.feed = this.open();
@@ -229,10 +239,11 @@ export class CastPlayer {
 
   private tick(): boolean {
     const now = this.clock.now();
-    const target = this.live ? Infinity : (now - this.origin) * this.speed;
+    const skipping = this.position < this.skip;
+    const target = this.live ? Infinity : skipping ? this.skip : (now - this.origin) * this.speed;
     const deadline = now + SLICE_MS;
     let out = "";
-    if (this.live && (this.screen.unwritten?.() ?? 0) > MAX_UNWRITTEN) {
+    if ((this.live || skipping) && (this.screen.unwritten?.() ?? 0) > MAX_UNWRITTEN) {
       // A long past to go through: the terminal first shows what it has.
       return true;
     }
@@ -255,6 +266,9 @@ export class CastPlayer {
       }
       if (event.at > target) {
         this.position = target;
+        if (skipping) {
+          this.origin = this.clock.now() - this.position / this.speed;
+        }
         break;
       }
       if (this.clock.now() > deadline) {

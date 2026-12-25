@@ -392,3 +392,47 @@ test("a session followed live never outruns the terminal", async () => {
   await time.advance(16);
   assert.ok(s.calls.length > 2);
 });
+
+test("a replay opened at a moment writes what came before at once, then plays", async () => {
+  const time = manual();
+  const s = screen();
+  const text = `${header}\n[1.0, "o", "un"]\n[3600.0, "o", "deux"]\n[3601.0, "o", "trois"]\n`;
+  const player = await CastPlayer.start(s, () => bytesFeed(bytes(text)), true, time.clock);
+  const written = () => s.calls.filter((c) => c[0] === "write").map((c) => c[1]).join("");
+  let position = 0;
+  player.onProgress = (p) => {
+    position = p;
+  };
+  player.skipTo(3599_500);
+  player.play();
+  for (let i = 0; i < 5; i += 1) {
+    await time.advance(16);
+  }
+  assert.equal(written(), "un");
+  assert.ok(position >= 3599_500 && position < 3599_700, String(position));
+  // At its own speed from there on.
+  await time.advance(500);
+  assert.equal(written(), "undeux");
+  await time.advance(1000);
+  assert.equal(written(), "undeuxtrois");
+  // Back to the beginning: nothing is skipped any more.
+  player.restart();
+  s.calls.length = 0;
+  player.play();
+  await time.advance(16);
+  assert.equal(written(), "");
+});
+
+test("the past written at once never outruns the terminal", async () => {
+  const time = manual();
+  const s = screen();
+  s.unwritten = () => 2 << 20;
+  const player = await CastPlayer.start(s, () => bytesFeed(bytes(cast)), true, time.clock);
+  player.skipTo(60_000);
+  player.play();
+  await time.advance(16);
+  assert.equal(s.calls.length, 2);
+  s.unwritten = () => 0;
+  await time.advance(16);
+  assert.ok(s.calls.length > 2);
+});
