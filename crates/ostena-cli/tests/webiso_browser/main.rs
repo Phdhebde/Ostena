@@ -23,6 +23,7 @@ use std::os::unix::fs::PermissionsExt as _;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ostena_crypto::tls::target::testing::Versions;
 use ostena_frame::payload::Payload;
 use ostena_webproxy::isolated::bridge::{Bridge, BridgeEnd, Cause, Session};
 use ostena_webproxy::isolated::control::Rules;
@@ -30,7 +31,9 @@ use ostena_webproxy::isolated::link::{self, Answer, Open};
 use ostena_webproxy::{AppOrigin, MemoryJournal};
 use tokio::net::{UnixListener, UnixStream};
 
-use crate::support::{APP, APP_IP, Asked, Portal, SIZE, Service, application, egress, service};
+use crate::support::{
+    APP, APP_IP, Asked, Portal, SIZE, Service, application_with, egress, service,
+};
 
 struct Opened {
     service: Service,
@@ -42,9 +45,13 @@ struct Opened {
 
 /// Opens the application in a browser, as the agent does.
 async fn open(name: &str, read_only: bool) -> Option<Opened> {
+    open_with(name, read_only, Versions::Tls13, false).await
+}
+
+async fn open_with(name: &str, read_only: bool, versions: Versions, tls12: bool) -> Option<Opened> {
     let service = service(name).await?;
     let asked = Asked::default();
-    let (port, pin) = application(asked.clone(), APP_IP.into()).await;
+    let (port, pin) = application_with(asked.clone(), APP_IP.into(), versions).await;
     let socket = service.dir.join("egress.sock");
     let listener = UnixListener::bind(&socket).unwrap();
     std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o666)).unwrap();
@@ -64,7 +71,7 @@ async fn open(name: &str, read_only: bool) -> Option<Opened> {
         origins: vec![origin.clone()],
         pins: vec![pin],
         authorities: Vec::new(),
-        tls12: false,
+        tls12,
         egress: socket,
         width: SIZE.0,
         height: SIZE.1,
@@ -235,4 +242,47 @@ async fn reading_changes_nothing() {
     while portal.read().await {}
     assert!(portal.closed.is_some());
     assert_eq!(opened.running.await.unwrap().cause, Cause::BrowserStopped);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn tls12_is_for_the_applications_declared_so() {
+    // One session at a time: each has its service.
+    let Some(mut admitted) = open_with("tls12", false, Versions::Tls12, true).await else {
+        return;
+    };
+    admitted.portal.until(&admitted.asked, "ready").await;
+    let mut refused = open_with("tls13", false, Versions::Tls12, false)
+        .await
+        .unwrap();
+    // The page of the browser that says so is an image like another.
+    refused.portal.image_after(0).await;
+    let more = tokio::time::timeout(Duration::from_secs(2), async {
+        while refused.portal.read().await {}
+    });
+    assert!(more.await.is_err(), "the session goes on");
+    assert_eq!(refused.asked.all(), Vec::<String>::new());
+}
+
+/// What the application of a person waits for: from a key sent by the page
+/// of the portal to the image that shows it, the network apart.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measure, on demand"]
+async fn latency_of_a_key() {
+    let Some(opened) = open("latency", false).await else {
+        return;
+    };
+    let mut portal = opened.portal;
+    portal.until(&opened.asked, "post-200").await;
+    let mut waits = Vec::new();
+    for _ in 0..200 {
+        // Quiet first: the caret of the field blinks.
+        let quiet = async { while portal.read().await {} };
+        let _ = tokio::time::timeout(Duration::from_millis(100), quiet).await;
+        let (before, start) = (portal.images, std::time::Instant::now());
+        portal.key(0x61).await;
+        portal.image_after(before).await;
+        waits.push(start.elapsed());
+    }
+    waits.sort();
+    println!("key to image: p50 {:?}, p99 {:?}", waits[100], waits[198]);
 }

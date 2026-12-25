@@ -95,9 +95,17 @@ impl Asked {
 
 /// The application, its port and the pin of its key.
 pub(crate) async fn application(asked: Asked, ip: IpAddr) -> (u16, String) {
+    application_with(asked, ip, Versions::Tls13).await
+}
+
+pub(crate) async fn application_with(
+    asked: Asked,
+    ip: IpAddr,
+    versions: Versions,
+) -> (u16, String) {
     let id = self_signed(KeyKind::EcdsaP256, APP).unwrap();
     let pin = STANDARD.encode(spki_sha256(id.certificate.as_ref()).unwrap());
-    let acceptor = TlsAcceptor::from(server_config(&id, Versions::Tls13).unwrap());
+    let acceptor = TlsAcceptor::from(server_config(&id, versions).unwrap());
     let listener = TcpListener::bind((ip, 0)).await.unwrap();
     let port = listener.local_addr().unwrap().port();
     tokio::spawn(async move {
