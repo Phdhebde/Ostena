@@ -16,6 +16,7 @@
 // Needs qemu-system-x86_64, OVMF, swtpm, mtools, e2fsprogs. Never part of the
 // product.
 import { execFileSync, spawn } from "node:child_process";
+import { connect } from "node:net";
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -33,6 +34,9 @@ const SLOW = KVM ? 1 : 12;
 const PASSWORD = "console de l'appliance 42";
 const NODE = "bastion.exemple.lan";
 const LIMIT_SECS = 30 * 60;
+// The SSH of the agent, that the firewall lets in, and a port it does not.
+const OPEN = { port: 2222, host: 42222 };
+const SHUT = { port: 9999, host: 49999 };
 
 mkdirSync(work, { recursive: true });
 const disk = join(work, "disk.img");
@@ -83,8 +87,8 @@ class Machine {
           ...["-device", "qemu-xhci"],
           ...(stick ? [...drive("stick", stick, ",readonly=on"), "-device", "usb-storage,drive=stick,bootindex=1"] : []),
           ...(existsSync(transfer) && !stick ? [...drive("transfer", transfer), "-device", "usb-storage,drive=transfer"] : []),
-          // The machine reaches nothing.
-          ...["-nic", "user,model=virtio-net-pci,restrict=on"],
+          // The machine reaches nothing; two of its ports are reached.
+          ...["-nic", `user,model=virtio-net-pci,restrict=on,hostfwd=tcp:127.0.0.1:${OPEN.host}-:${OPEN.port},hostfwd=tcp:127.0.0.1:${SHUT.host}-:${SHUT.port}`],
           // A restart ends this process: the next one is another start.
           ...["-no-reboot", "-display", "none", "-serial", "stdio", "-monitor", "none"],
         ],
@@ -413,6 +417,72 @@ async function updated(m) {
   check(denied.trim() === "", `AppArmor refused nothing they need: ${denied}`);
 }
 
+/** What a port of the machine says first, seen from outside. */
+function greeting(port) {
+  return new Promise((heard) => {
+    let text = "";
+    const socket = connect(port, "127.0.0.1");
+    const over = () => {
+      socket.destroy();
+      heard(text);
+    };
+    socket.setTimeout(5000 * SLOW, over);
+    socket.on("data", (data) => {
+      text += data;
+      over();
+    });
+    socket.on("error", over);
+    socket.on("close", over);
+  });
+}
+
+/** From inside the running system (grid D10 of the penetration test). */
+async function intrusions(m) {
+  // A service taken over: confined whatever its rights, here those of root.
+  const key = (at) => `/usr/bin/ostena release key new --use test --key-out ${at}.key --public-out ${at}.pub`;
+  await m.sh(`${key("/etc/free")} && rm /etc/free.key /etc/free.pub`);
+  for (const profile of ["ostena-core", "ostena-agent"]) {
+    const tried = await m.sh(`aa-exec -p ${profile} -- ${key("/etc/taken")}; echo "write $?"; aa-exec -p ${profile} -- /bin/sh -c 'echo it runs'; echo "run $?"; aa-exec -p ${profile} -- /usr/bin/ostena audit verify --key /etc/shadow /etc/shadow; echo "read $?"; test ! -e /etc/taken.key -a ! -e /etc/taken.pub || echo written; true`);
+    check(!/^(it runs|written|(write|run|read) 0)$/m.test(tried), `${profile} neither writes elsewhere, nor starts a program, nor reads the passwords: ${tried}`);
+  }
+
+  // A service that nobody planned: heard on the machine, not from outside.
+  await m.sh(`systemd-run --quiet --unit=unplanned systemd-socket-activate --inetd -a -l 0.0.0.0:${SHUT.port} /bin/echo unplanned; sleep 1; timeout 5 cat < /dev/tcp/127.0.0.1/${SHUT.port} | grep unplanned`);
+  check((await greeting(OPEN.host)).startsWith("SSH-2.0-"), "the port of the agent answers from outside");
+  check((await greeting(SHUT.host)) === "", "a port that is not planned does not");
+  await m.sh("systemctl stop unplanned");
+
+  // An update altered on its way.
+  await m.sh("rm -rf /root/altered && cp -r /root/next /root/altered && cd /root/altered && printf X | dd of=$(ls *.tar) bs=1 seek=100000000 conv=notrunc status=none");
+  const altered = await m.sh("cd /root/altered && ostena update open $(ls *.manifest) --to /opt/altered; echo status $?; ls -d /opt/altered; true", 300);
+  check(/UPD-E006/.test(altered) && !/status 0/.test(altered) && !/^\/opt\/altered$/m.test(altered), `an altered update is refused: ${altered}`);
+
+  // The account of the console, by another way than its menu.
+  const other = await m.sh("runuser -u admin -- sudo -n /bin/sh -c 'echo it runs'; runuser -u admin -- sudo -n /usr/bin/ostena appliance intervention; runuser -u admin -- sudo -n /usr/bin/ostena appliance status --help; su admin -c 'echo it runs' < /dev/null; true");
+  check(!/^it runs$|Shell root/m.test(other), `the account of the console has its menu only: ${other}`);
+
+  // The menu itself.
+  m.type("exit");
+  await m.until(/Choix : /);
+  for (const line of ["!sh", "1; /bin/sh -c 'echo it runs'", "$(/bin/echo it runs)", "`id`", "../../bin/sh", "\x1a", "7 "]) {
+    m.type(line);
+    if (line === "7 ") {
+      // The way in, but not without the password, three times.
+      for (let i = 0; i < 3; i += 1) {
+        await m.answer(/password for admin: /, "not the password");
+      }
+    }
+    const [text] = await m.until(/[\s\S]*?Choix : /);
+    check(!/^it runs|uid=|Shell root/m.test(text), `the menu does not run ${JSON.stringify(line)}`);
+  }
+  // Interrupted: back to the login, never to a shell.
+  m.qemu.stdin.write("\x03");
+  await m.answer(/login: /, "admin");
+  await m.answer(/Password: /, PASSWORD);
+  await m.until(/Choix : /);
+  console.log("ok: an interrupted menu gives back the login");
+}
+
 async function attacks(recovery) {
   // Another TPM: a disk taken away.
   let m = await boot("another TPM", { tpm: "tpm-other" });
@@ -460,7 +530,9 @@ try {
   await hardened(machine);
   await guide(machine);
   await updated(machine);
-  machine.type("systemctl poweroff");
+  await intrusions(machine);
+  machine.type("9");
+  await machine.answer(/password for admin: /, PASSWORD);
   await machine.stopped(400);
   await machine.kill();
   await attacks(recovery);
