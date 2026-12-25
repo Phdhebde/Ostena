@@ -69,7 +69,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 13b | `isolated-browser-files` | L17 | Presse-papiers, téléchargements, impression, enregistrement vidéo ; preuve que rien ne subsiste. | 0013 | 13a | à faire |
 | 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | en relecture |
 | 15a | `laps` | L13 | Lecture d'un mot de passe Windows LAPS dans l'annuaire, à la place du secret local. | 0049 | — | fusionnée (#233) |
-| 15b | `upstream-gateway` | L13 | Client RD Gateway vers une passerelle existante du client. | 0049 | — | en relecture (#234) |
+| 15b | `upstream-gateway` | L13 | Client RD Gateway vers une passerelle existante du client. | 0049 | — | fusionnée (#234) |
 | 15c | `rds-aad-auth` | L13 | Authentification RDS AAD vers un poste Entra ID. | 0049 | 15a | à faire |
 
 ### Vague 3 : appliance, charge, démonstration
