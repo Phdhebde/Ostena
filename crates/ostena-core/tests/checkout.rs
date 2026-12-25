@@ -635,7 +635,15 @@ fn requirements_ends_and_the_database_hold() {
             code(f.show("alice", late, t + USABLE_SECS).await.map(|_| ())),
             CheckoutCode::NotUsable
         );
-        assert_eq!(f.checkouts.sweep(t + USABLE_SECS).await.unwrap(), 1);
+        // The refusal above gives its lock on the row back in the background,
+        // and the sweep leaves a locked row for its next turn.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        let mut ended = f.checkouts.sweep(t + USABLE_SECS).await.unwrap();
+        while ended == 0 && tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            ended = f.checkouts.sweep(t + USABLE_SECS).await.unwrap();
+        }
+        assert_eq!(ended, 1);
         assert_eq!(f.state("alice", late, t).await, CheckoutState::Expired);
 
         // An erased account leaves nothing of its requests; the approver's
