@@ -96,7 +96,7 @@ Certains serveurs ne se joignent que par la **RD Gateway** que le client a déj�
 
 Un poste Windows joint à Entra ID, sans domaine, ne connaît ni Kerberos ni compte de domaine. Windows accepte alors un jeton d'Entra ID à la place d'un mot de passe ([MS-RDPBCGR], section 5.4.5.4). Exigences de Microsoft : Windows 10 20H2, Windows 11 ou Windows Server 2022, avec les mises à jour d'octobre 2022.
 
-**La personne s'authentifie elle-même chez Microsoft.** À l'ouverture, le portail lui propose un bouton « Se connecter avec Microsoft » qui ouvre une fenêtre. Le second facteur et l'accès conditionnel du client s'appliquent donc à chaque session, et aucun mot de passe n'est confié à Ostena. Garder un jeton de rafraîchissement ou un mot de passe d'Entra ID dans l'agent a été écarté : ce serait un secret durable qui contourne le second facteur.
+**La personne s'authentifie elle-même chez Microsoft.** À l'ouverture, le portail lui propose un bouton « Ouvrir la page de Microsoft », dans une fenêtre à part. Le second facteur et l'accès conditionnel du client s'appliquent donc à chaque session, et aucun mot de passe n'est confié à Ostena. Garder un jeton de rafraîchissement ou un mot de passe d'Entra ID dans l'agent a été écarté : ce serait un secret durable qui contourne le second facteur.
 
 ```text
 agent      crée la clé RSA-2048 de la connexion, le vérificateur PKCE et l'état
@@ -125,7 +125,7 @@ agent   -> poste      TLS épinglé, puis l'assertion signée (jeton, nonces, cl
 
 **Erreurs.** `RDP-E041` couvre la connexion chez Microsoft, avec sa cause ; `RDP-E003` un poste qui n'offre pas RDS AAD Auth ; `RDP-E005` un poste qui refuse l'assertion.
 
-**Audit et journaux.** Le mode `entra` est écrit dans l'audit avec la ressource. L'agent écrit `rdp.entra_signed_in` (compte, locataire, identifiant de l'objet), et `rdp.entra_failed`. Ni le code, ni le jeton, ni l'adresse complète n'y figurent.
+**Audit et journaux.** Le mode `entra` est écrit dans l'audit avec la ressource. L'agent écrit `rdp.entra_signed_in` (compte, identifiant de l'objet de la personne, machine), et `rdp.entra_failed`. Ni le code, ni le jeton, ni l'adresse complète n'y figurent.
 
 **Écarté** : le gestionnaire de comptes de Windows (WAM), qui utiliserait l'identité de la machine de l'agent ; le code d'appareil, que les stratégies d'accès conditionnel interdisent souvent parce qu'il se prête à l'hameçonnage.
 

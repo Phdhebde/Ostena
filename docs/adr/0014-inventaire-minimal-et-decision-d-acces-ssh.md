@@ -3,6 +3,7 @@
 - **Statut** : Accepté. Implémenté dans le lot M1, PR 5b.
 - **Date** : 2026-11-25
 - **Révision** : 2026-12-25, mot de passe d'un compte dans Windows LAPS (migration `0052_laps_source`, réversible) et `INV-E011` (jalon M5, ligne 15a, [ADR-0049](0049-acces-aux-parcs-windows-existants.md))
+- **Révision** : 2026-12-25, mode RDP `entra` (migration `0056_rdp_entra`, réversible) et `ACC-E015` (jalon M5, ligne 15c, [ADR-0049](0049-acces-aux-parcs-windows-existants.md), section 3)
 - **Révision** : 2026-12-25, fermeture des sessions Windows par la cible (migration `0055_target_ends_sessions`, réversible) et `ACC-E014` (jalon M5, ligne 15d, [ADR-0026](0026-fermeture-des-sessions-windows.md), section 8)
 - **Révision** : 2026-12-25, application publiée d'une ressource RDP (migration `0053_remote_app`, réversible tant qu'aucune ressource n'en ouvre une) (jalon M5, ligne 14, [ADR-0048](0048-remoteapp.md))
 - **Révision** : 2026-12-07, réglages VNC d'une ressource (migration `0024_vnc_targets`, réversible) et `INV-E009` (jalon M3, PR 6b1, ADR-0029)
@@ -121,6 +122,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `ACC-E012` | un superviseur doit suivre ces sessions : elles s'ouvrent depuis le portail seulement (ADR-0045, section 7) |
 | `ACC-E013` | un superviseur est exigé depuis l'émission de ce grant, qui ne le dit pas |
 | `ACC-E014` | la cible peut encore tenir la session Windows d'une autre personne sur ce compte (ADR-0026, section 8) |
+| `ACC-E015` | machine jointe à Entra ID : la personne s'y connecte dans le portail seulement (ADR-0049, section 3) |
 | `INV-E001` | ressource inconnue |
 | `INV-E002` | ressource d'un autre groupe de passerelles |
 | `INV-E003` | compte inconnu sur la ressource |
