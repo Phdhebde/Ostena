@@ -51,8 +51,8 @@ pub struct CoreNoticeConfig {
 }
 
 /// A Unicode bidirectional control or invisible mark: it could make the
-/// notice read differently from what it says.
-pub(crate) const fn is_disguising(c: char) -> bool {
+/// text (a notice, the name of a file) read differently from what it says.
+pub const fn is_disguising(c: char) -> bool {
     matches!(
         c,
         '\u{061C}'

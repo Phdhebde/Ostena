@@ -5,6 +5,7 @@
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hyper::header::{self, HeaderMap};
+use ostena_common::config::notice::is_disguising;
 use ostena_frame::payload::{FileName, UNKNOWN_SIZE};
 use serde_json::Value;
 
@@ -110,7 +111,8 @@ pub fn clean_name(name: &str, other: &str) -> String {
     let mut out = String::new();
     for c in name.trim().chars() {
         let c = match c {
-            c if c.is_control() => continue,
+            // Nor what would show `exe.pdf` for `fdp.exe`.
+            c if c.is_control() || is_disguising(c) => continue,
             '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '_',
             c => c,
         };
@@ -308,6 +310,10 @@ mod tests {
                 "attachment; filename=\"../../etc/passwd\"",
                 ".._.._etc_passwd",
             ),
+            (
+                "attachment; filename*=UTF-8''facture%E2%80%AEfdp%E2%80%8B.exe",
+                "facturefdp.exe",
+            ),
             ("attachment; filename=\"CON\"", "_CON"),
             ("attachment; filename=\"...\"", "fichier"),
             ("attachment", "f 1.bin"),
@@ -360,6 +366,7 @@ mod tests {
         fn any_name_becomes_a_valid_one(name in "\\PC{0,300}|[ .a/\\\\:]{0,8}|con|LPT1.txt") {
             let clean = clean_name(&name, "fichier");
             prop_assert!(FileName::new(&clean).is_ok(), "{clean:?}");
+            prop_assert!(!clean.chars().any(is_disguising), "{clean:?}");
         }
 
         #[test]
