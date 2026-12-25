@@ -37,8 +37,8 @@ Relevé sur `dev` le 2026-12-24.
 
 Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est vert, `dev` dans `main` avec l'accord du mainteneur du projet, trois PR au plus en même temps, jamais deux sur les mêmes points de conflit. Tant que M4 n'est pas dans `main`, **rien de M5 n'entre dans `dev`**.
 
-- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, 0051 par la PR 10, 0052 par la PR 15a, 0053 par la PR 14, prochain numéro libre 0054, attribué une PR à la fois.
-- Numéros d'ADR réservés : 0044 signatures durables hybrides, 0045 supervision en direct, 0046 recherche, 0047 Ostena fournisseur d'identité, 0048 RemoteApp, 0049 RD Gateway amont, Entra ID et LAPS, 0050 appliance.
+- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, 0050 par la PR 11, 0051 par la PR 10, 0052 par la PR 15a, 0053 par la PR 14, 0054 par la PR 13b, prochain numéro libre 0055, attribué une PR à la fois.
+- Numéros d'ADR réservés : 0044 signatures durables hybrides, 0045 supervision en direct, 0046 recherche, 0047 Ostena fournisseur d'identité, 0048 RemoteApp, 0049 RD Gateway amont, Entra ID et LAPS, 0050 appliance, 0051 métriques.
 - Tout nouvel analyseur de données réseau (RAIL, assertions, CONNECT, CDP) arrive avec ses tests de propriétés et sa cible de fuzz.
 
 ## Découpage
@@ -67,7 +67,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | à faire |
 | 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | fusionnée (#236) |
 | 13b | `isolated-browser-recording` | L17 | Enregistrement de l'écran avec les requêtes, relecture, recherche et surveillance en direct. | 0013 | 13a | fusionnée (#237) |
-| 13c | `isolated-browser-files` | L17 | Presse-papiers, envoi, téléchargement, impression ; preuve que rien ne subsiste. | 0013 | 13b | en relecture |
+| 13c | `isolated-browser-files` | L17 | Presse-papiers, envoi, téléchargement, impression ; preuve que rien ne subsiste. | 0013 | 13b | fusionnée (#238) |
 | 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | fusionnée (#235) |
 | 15a | `laps` | L13 | Lecture d'un mot de passe Windows LAPS dans l'annuaire, à la place du secret local. | 0049 | — | fusionnée (#233) |
 | 15b | `upstream-gateway` | L13 | Client RD Gateway vers une passerelle existante du client. | 0049 | — | fusionnée (#234) |
@@ -78,7 +78,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | PR | Nom | Lot | Contenu | ADR | Dépend de | État |
 |----|-----|-----|---------|-----|-----------|------|
 | 16 | `appliance` | L15 | Image Debian durcie : démarrage sécurisé, LUKS et TPM, contrôle d'accès obligatoire, console limitée ; construite hors ligne et de façon reproductible. | 0050 | — | à faire |
-| 17 | `metrics` | L15 | Métriques Prometheus en lecture seule, sans nom de personne. | — | — | à faire |
+| 17 | `metrics` | L15 | Métriques Prometheus en lecture seule, sans nom de personne. | 0051 | — | en relecture |
 | 18 | `load-8h` | L15 | Banc de charge de 8 h, passerelle et tout-en-un ; correction de ce qu'il montre. | — | — | à faire |
 | 19 | `offline-docs` | L15 | Documentation embarquée dans le portail ; durcissement Windows et Intune. | — | 15c, 16 | à faire |
 | 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | à faire |
