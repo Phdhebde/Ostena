@@ -15,7 +15,8 @@ function ticks(pid: number): number {
   return [11, 12].reduce((sum, i) => sum + Number(fields[i]), 0);
 }
 
-function kib(pid: number, field: string): number {
+/** A field of the status of a process, in KiB. */
+export function kib(pid: number, field: string): number {
   return Number(new RegExp(`^${field}:\\s+(\\d+) kB`, "m").exec(readFileSync(`/proc/${pid}/status`, "utf8"))?.[1]);
 }
 

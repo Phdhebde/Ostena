@@ -14,6 +14,11 @@ on:
   schedule:
     - cron: "43 5 * * *"
   workflow_dispatch:
+    inputs:
+      endurance-minutes:
+        description: Only the endurance benches, for this long (330 at most; 0, the nightly benches)
+        type: number
+        default: 0
   workflow_call:
     inputs:
       browser:
@@ -31,7 +36,7 @@ env:
 jobs:
   native:
     # Not in forks.
-    if: github.repository == 'Phdhebde/Ostena'
+    if: github.repository == 'Phdhebde/Ostena' && !inputs.endurance-minutes
     strategy:
       fail-fast: false
       matrix:
@@ -94,6 +99,7 @@ jobs:
   # up to 64 sessions at once: two machines, the measures do not mix.
   portal:
     needs: binaries
+    if: ${{ !inputs.endurance-minutes }}
     strategy:
       fail-fast: false
       matrix:
@@ -144,7 +150,7 @@ jobs:
   # start. At night only.
   rdp:
     needs: binaries
-    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    if: (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && !inputs.endurance-minutes
     permissions:
       contents: read
       actions: read
@@ -153,3 +159,63 @@ jobs:
       artifacts: bench-ostena-linux bench-ostena-windows
       command: bash lab/bench-rdp-ci.sh
       outputs-name: bench-rdp
+
+  # Hours under load (NF-05), on demand: 5,000 native SSH sessions through one
+  # agent, and 50 mixed sessions on a node of 2 processors and 3 GiB. A
+  # hosted runner stops a job after 6 hours.
+  endurance:
+    needs: binaries
+    if: ${{ inputs.endurance-minutes > 0 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        bench: [gateway, node]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+    env:
+      OSTENA_TEST_DB_SOCKET: /var/run/postgresql
+      OSTENA_BIN: ${{ github.workspace }}/bin/ostena
+      MINUTES: ${{ inputs.endurance-minutes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: bench-ostena-linux
+          path: bin
+      - run: chmod +x bin/ostena && rustup toolchain install
+      - name: PostgreSQL 16, local connections by peer only; OpenSSH server (terminal target)
+        run: |
+          [ "$MINUTES" -le 330 ]
+          sudo systemctl start postgresql.service
+          psql --version | grep -q ' 16\.'
+          sudo -u postgres createuser --createdb --createrole "$USER"
+          echo "OSTENA_TEST_DB_USER=$USER" >> "$GITHUB_ENV"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends openssh-server
+      - if: matrix.bench == 'gateway'
+        run: |
+          cargo build --release --locked -p ostena-ssh --example capacity
+          sudo prlimit --pid $$ --nofile=65536:65536
+          tests/bench/capacity.sh 5000 $((MINUTES * 60)) target/bench
+      - if: matrix.bench == 'node'
+        working-directory: portal/e2e
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright install --with-deps chromium
+      - if: matrix.bench == 'node'
+        run: cargo xtask bench endurance $((MINUTES * 60))
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: bench-endurance-${{ matrix.bench }}
+          path: |
+            target/bench/*.jsonl
+            target/bench/*.csv
+            target/bench/*.md
+          if-no-files-found: ignore
+          retention-days: 90

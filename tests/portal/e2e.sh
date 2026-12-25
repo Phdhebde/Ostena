@@ -118,6 +118,13 @@ cleanup() {
       $SUDO kill "$(cat "$work/target/$pid.pid")" 2>/dev/null || true
     fi
   done
+  # PostgreSQL outlives the bench: out of the limits of the node.
+  if [ -n "${node_group:-}" ] && [ -d "$node_group" ]; then
+    while read -r pid; do
+      echo "$pid" | $SUDO tee "/sys/fs/cgroup$node_home/cgroup.procs" > /dev/null 2>&1 || true
+    done < "$node_group/cgroup.procs"
+    $SUDO rmdir "$node_group" 2>/dev/null || true
+  fi
   if [ -n "$netns_made" ]; then
     $SUDO ip link del "${veth}a" 2>/dev/null || true
     $SUDO ip netns del "$ns" 2>/dev/null || true

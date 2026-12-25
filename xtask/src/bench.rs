@@ -42,6 +42,9 @@ pub(crate) enum Suite {
     Portal,
     /// The same with up to 64 sessions at once.
     Load,
+    /// 50 mixed sessions for hours, on the machine of an all-in-one node.
+    /// Judged by the bench itself, not on latency (docs/bancs.md).
+    Endurance,
     /// The RDP desktop of the portal through the Windows agent, in the
     /// laboratory (lab/bench-rdp.sh).
     Rdp,
