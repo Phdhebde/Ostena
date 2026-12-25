@@ -205,10 +205,14 @@ fn status() -> io::Result<()> {
     );
     println!("TPM                 {tpm}");
     println!("En marche depuis    {}", output("uptime", &["-s"]));
+    let synced = output(
+        "timedatectl",
+        &["show", "--property=NTPSynchronized", "--value"],
+    );
     println!(
         "Heure               {}, synchronisée : {}",
         output("date", &["+%F %T %Z"]),
-        output("timedatectl", &["show", "-P", "NTPSynchronized"])
+        if synced == "yes" { "oui" } else { "non" }
     );
     for service in SERVICES {
         println!(
