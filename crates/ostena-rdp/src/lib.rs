@@ -35,6 +35,7 @@ pub mod target_sessions;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod transport;
+pub mod upstream;
 pub mod zgfx;
 
 pub use error::RdpError;
