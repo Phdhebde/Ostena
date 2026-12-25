@@ -57,9 +57,10 @@ use tokio::task::JoinHandle;
 
 use crate::cliprdr::{Clipboard, ClipboardPolicy};
 use crate::connect::PhaseMeasure;
-use crate::connect::{Attempt, ConnectParams, ConnectReport, Established, Route, connect};
+use crate::connect::{Attempt, ConnectParams, ConnectReport, Established, Logon, Route, connect};
 use crate::credssp::{Authentication, Kdcs, Mechanism};
 use crate::egfx::{Egfx, GraphicsObserver};
+use crate::entra::EntraLogon;
 use crate::error::RdpError;
 use crate::farm::{Farm, Trail};
 use crate::keyboard::KeyboardLayout;
@@ -91,6 +92,9 @@ pub enum RdpMode {
     Delegation,
     /// CredSSP `CredentialLess` with `RESTRICTED_ADMIN_MODE_REQUIRED`.
     RestrictedAdmin,
+    /// RDS AAD Auth: a machine joined to Entra ID, where the user signs in
+    /// (ADR-0049, section 3).
+    Entra,
 }
 
 /// The RDP part of `session_params`, sent by the core.
@@ -168,6 +172,16 @@ impl RdpSessionParams {
                 || self.account.contains(['\\', '@']))
         {
             return bad("laps");
+        }
+        // One machine, found by the name it has in Entra ID, for a person
+        // named by the inventory; nothing there lets the agent log off.
+        if self.mode == RdpMode::Entra
+            && (self.target_name.is_none()
+                || self.farm.is_some()
+                || !self.target_ends_sessions
+                || !self.account.contains('@'))
+        {
+            return bad("mode entra");
         }
         // The machines of a farm belong to a domain.
         if self.target_ends_sessions && self.farm.is_some() {
@@ -266,6 +280,7 @@ pub fn mechanism(policy: &RdpPolicy, params: &RdpSessionParams) -> Result<Mechan
         .as_ref()
         .and_then(|_| kdcs_of(&policy.realms, &params.account).cloned());
     let ntlm = match params.mode {
+        RdpMode::Entra => return Err(RdpError::Params("mode entra".into())),
         RdpMode::RestrictedAdmin => policy.ntlm_fallback,
         RdpMode::Delegation => {
             if !policy.password_delegation {
@@ -300,6 +315,8 @@ pub struct TargetParams {
     /// The graphics pipeline relayed to a browser; `None` for a session
     /// without image (native passthrough, probes).
     pub graphics: Option<Graphics>,
+    /// The user signed in to Entra ID, for [`RdpMode::Entra`] only.
+    pub entra: Option<Arc<EntraLogon>>,
 }
 
 impl std::fmt::Debug for TargetParams {
@@ -309,6 +326,7 @@ impl std::fmt::Debug for TargetParams {
             .field("keyboard", &self.keyboard)
             .field("label", &self.label)
             .field("graphics", &self.graphics.is_some())
+            .field("entra", &self.entra)
             .finish()
     }
 }
@@ -539,7 +557,6 @@ impl RdpDriver {
                 TargetTrust::Pki(anchors.clone())
             }
         };
-        let mechanism = mechanism(&self.policy, &session)?;
         let server_name = session
             .target_name
             .clone()
@@ -547,19 +564,28 @@ impl RdpDriver {
             .or_else(|| target.addrs().first().map(|a| a.ip().to_string()))
             .ok_or_else(|| RdpError::Params("cible sans nom ni adresse".into()))?;
         let spn = format!("TERMSRV/{server_name}");
-        let password = self.secrets.password(&session.account)?;
+        let auth = match (session.mode, params.entra) {
+            (RdpMode::Entra, Some(logon)) if logon.username == session.account => {
+                Logon::Entra(logon)
+            }
+            (RdpMode::Entra, _) => {
+                return Err(RdpError::Entra("personne ne s'est connecté".into()));
+            }
+            (mode, _) => Authentication {
+                mechanism: mechanism(&self.policy, &session)?,
+                password: self.secrets.password(&session.account)?,
+                username: session.account,
+                spn,
+                restricted_admin: mode == RdpMode::RestrictedAdmin,
+                workstation: self.policy.workstation.clone(),
+            }
+            .into(),
+        };
         let (client_name, hardware_id) = client_identity(&self.policy.identity_key, &server_name);
         Ok(ConnectParams {
             server_name,
             trust,
-            auth: Authentication {
-                username: session.account,
-                password,
-                spn,
-                mechanism,
-                restricted_admin: session.mode == RdpMode::RestrictedAdmin,
-                workstation: self.policy.workstation.clone(),
-            },
+            auth,
             desktop: DesktopSize {
                 width: session.width,
                 height: session.height,
@@ -768,6 +794,7 @@ struct Opening {
     keyboard: KeyboardLayout,
     label: String,
     channels: Channels,
+    entra: Option<Arc<EntraLogon>>,
 }
 
 impl Opening {
@@ -788,6 +815,7 @@ impl Opening {
                 keyboard: self.keyboard,
                 label: self.label.clone(),
                 graphics: None,
+                entra: self.entra.clone(),
             },
         )?;
         params.graphics = self.channels.graphics;
@@ -948,6 +976,7 @@ impl Driver for RdpDriver {
             keyboard: params.keyboard,
             label: params.label,
             channels: Channels::of(graphics.as_ref()),
+            entra: params.entra,
         };
         let planned = opening.plan(
             opening.session.clone(),

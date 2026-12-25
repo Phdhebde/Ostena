@@ -96,6 +96,7 @@ async fn play(target: &Target, program: &str, native: bool) -> Result<Ended, Rdp
                 pointer_cache: 32,
             }),
         }),
+        entra: None,
     };
     let pinned = loopback(target.addr.port()).await;
     let connection = driver()

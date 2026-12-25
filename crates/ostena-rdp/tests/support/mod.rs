@@ -35,7 +35,9 @@ use ironrdp_connector::sspi::{AuthIdentity, NegotiateConfig, Username};
 use ironrdp_core::{WriteBuf, decode, encode_vec};
 use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
 use ironrdp_pdu::mcs::{ConnectInitial, McsMessage, SendDataIndication};
-use ironrdp_pdu::nego::{ConnectionConfirm, ConnectionRequest, ResponseFlags, SecurityProtocol};
+use ironrdp_pdu::nego::{
+    ConnectionConfirm, ConnectionRequest, RequestFlags, ResponseFlags, SecurityProtocol,
+};
 use ironrdp_pdu::rdp::autodetect::{
     AutoDetectReqPdu, AutoDetectRequest, AutoDetectResponse, AutoDetectRspPdu, BW_START_LOSSY_UDP,
     BW_START_RELIABLE_UDP, BW_STOP_RELIABLE_UDP, RTT_REQUEST_CONTINUOUS,
@@ -160,6 +162,9 @@ pub struct Options {
     pub misbehave: Misbehave,
     /// Session script.
     pub script: Script,
+    /// A machine joined to Entra ID: RDS AAD Auth only, answering every
+    /// assertion with this code ([MS-RDPBCGR] 2.2.18.3).
+    pub entra: Option<u32>,
     /// Announce `RESTRICTED_ADMIN_MODE_SUPPORTED`.
     pub restricted_admin: bool,
     /// The clipboard script waits for a text of the client to paste before
@@ -180,6 +185,7 @@ impl Default for Options {
         Self {
             misbehave: Misbehave::None,
             script: Script::Logoff,
+            entra: None,
             restricted_admin: false,
             clipboard_paste: false,
             first_picture: false,
@@ -206,6 +212,8 @@ pub struct Seen {
     pub client_name: String,
     /// The keyboard layout in the Connect Initial.
     pub keyboard_layout: u32,
+    /// The assertion received, compact.
+    pub assertion: Option<String>,
     /// CredSSP finished.
     pub credssp_done: bool,
     /// Bytes received after TLS, before the end of CredSSP.
@@ -543,7 +551,7 @@ fn serve(
         width: 1280,
         height: 720,
     };
-    let security = if options.misbehave == Misbehave::NoNla {
+    let security = if options.misbehave == Misbehave::NoNla || options.entra.is_some() {
         SecurityProtocol::SSL
     } else {
         SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
@@ -589,12 +597,34 @@ fn serve(
     if let Ok(X224(r)) = decode::<X224<ConnectionRequest>>(&request) {
         seen.requested_protocols = r.protocol.bits();
     }
+    // The acceptor does not know RDS AAD Auth: for it, TLS alone.
+    let request = if options.entra.is_some() {
+        if seen.requested_protocols != SecurityProtocol::RDSAAD.bits() {
+            return Err("Entra ID non demandé".into());
+        }
+        encode_vec(&X224(ConnectionRequest {
+            nego_data: None,
+            flags: RequestFlags::empty(),
+            protocol: SecurityProtocol::SSL,
+            correlation_info: None,
+        }))
+        .unwrap()
+    } else {
+        request
+    };
     acceptor
         .step(&request, None, &mut buf)
         .map_err(|e| err("X.224", e))?;
     buf.clear();
     let confirm = acceptor.step_no_input(&mut buf);
     let mut out = buf.filled().to_vec();
+    if options.entra.is_some() {
+        out = encode_vec(&X224(ConnectionConfirm::Response {
+            flags: ResponseFlags::empty(),
+            protocol: SecurityProtocol::RDSAAD,
+        }))
+        .unwrap();
+    }
     if options.restricted_admin
         && let Ok(X224(ConnectionConfirm::Response { flags, protocol })) =
             decode::<X224<ConnectionConfirm>>(&out)
@@ -622,6 +652,13 @@ fn serve(
     stream.tls = Some(tls);
     acceptor.mark_security_upgrade_as_done();
     let start = stream.received;
+
+    if let Some(code) = options.entra {
+        return match entra(stream, code, seen)? {
+            0 => sequence(stream, options, seen, acceptor),
+            _ => Err("Entra ID refusé (scénario)".into()),
+        };
+    }
 
     // CredSSP, NTLM.
     let public_key = ostena_crypto::tls::target::subject_public_key(identity.certificate.as_ref())
@@ -691,7 +728,35 @@ fn serve(
     }
     seen.credssp_done = true;
     acceptor.mark_credssp_as_done();
+    sequence(stream, options, seen, acceptor)
+}
 
+/// The messages of RDS AAD Auth, with their final zero as Windows sends them.
+fn entra(stream: &mut Stream, code: u32, seen: &mut Seen) -> Result<u32, String> {
+    stream
+        .write_all(b"{\"ts_nonce\":\"server-nonce\"}\0")
+        .map_err(|e| err("nonce", e))?;
+    let request = stream
+        .read(|b| b.iter().position(|c| *c == 0).map(|i| i + 1))
+        .map_err(|e| err("assertion", e))?;
+    let request: serde_json::Value =
+        serde_json::from_slice(&request[..request.len() - 1]).map_err(|e| err("assertion", e))?;
+    seen.assertion = request["rdp_assertion"].as_str().map(str::to_owned);
+    stream
+        .write_all(format!("{{\"authentication_result\":\"{code}\"}}\0").as_bytes())
+        .map_err(|e| err("résultat", e))?;
+    Ok(code)
+}
+
+/// After the authentication: the sequence, then the script.
+#[expect(clippy::too_many_lines, reason = "one step after the other")]
+fn sequence(
+    stream: &mut Stream,
+    options: Options,
+    seen: &mut Seen,
+    mut acceptor: Acceptor,
+) -> Result<(), String> {
+    let mut buf = WriteBuf::new();
     // MCS, licences, capabilities, finalization.
     let result = loop {
         if let Some(result) = acceptor.get_result() {

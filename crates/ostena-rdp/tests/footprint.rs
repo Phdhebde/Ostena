@@ -139,6 +139,7 @@ async fn memory_per_session() {
                 keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
                 label: "footprint".into(),
                 graphics: None,
+                entra: None,
             };
             driver
                 .connect(&pinned, params, Duration::from_secs(20))

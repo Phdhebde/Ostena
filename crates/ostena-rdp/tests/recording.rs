@@ -220,6 +220,7 @@ async fn recorded_session_with(
             clipboard: ClipboardPolicy::DENIED,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))

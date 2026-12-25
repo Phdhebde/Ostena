@@ -26,6 +26,10 @@
 //!   (`rdp.clipboard_refused`) and answered by `Error` (code
 //!   [`CLIPBOARD_REFUSED`], the type in detail); the session goes on.
 //!
+//! - **Sign-in** (frame version 5, ADR-0049 section 3): in front of a
+//!   machine joined to Entra ID, [`Bridge::sign_in`] shows the browser where
+//!   the user signs in, and waits for what the provider answered.
+//!
 //! The bridge measures the latency it adds: from the complete message of
 //! the target to the last byte written to the browser stream
 //! ([`Latency`]).
@@ -34,7 +38,7 @@ use std::time::Duration;
 
 use ostena_common::secret::SecretString;
 use ostena_frame::header::{Direction, Flags, FrameType};
-use ostena_frame::payload::{NoticeText, Opaque, Payload, close_reason};
+use ostena_frame::payload::{NoticeText, Opaque, Payload, SignInText, close_reason};
 use ostena_frame::{
     Decoded, DecoderCapabilities, FrameError, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender,
     decode_stream, negotiate,
@@ -420,6 +424,65 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         };
         self.buf.drain(..len);
         Ok(layout)
+    }
+
+    /// Shows the browser `address`, where the user signs in, and gives what
+    /// the provider answered to the page, once `negotiated`. A refusal closes
+    /// nothing here: the caller ends the session.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Entra`] for a browser of an earlier version, an address
+    /// out of bounds, or nothing within `delay`; [`RdpError::Unreachable`]
+    /// when the browser left; [`RdpError::Protocol`] for a malformed frame.
+    pub async fn sign_in(
+        &mut self,
+        negotiated: &Negotiated,
+        address: &str,
+        delay: Duration,
+    ) -> Result<SecretString, RdpError> {
+        if negotiated.version < FrameType::SignIn.since() {
+            return Err(RdpError::Entra(
+                "page du portail trop ancienne : rechargez-la".into(),
+            ));
+        }
+        let address = SignInText::address(address)
+            .map_err(|_| RdpError::Entra("adresse de connexion trop longue".into()))?;
+        self.write(&Payload::SignIn(address), 0).await?;
+        tokio::time::timeout(delay, self.signed_in())
+            .await
+            .map_err(|_| RdpError::Entra("personne ne s'est connecté dans le délai".into()))?
+    }
+
+    async fn signed_in(&mut self) -> Result<SecretString, RdpError> {
+        let left = || RdpError::Unreachable("flux navigateur fermé".into());
+        loop {
+            let len = self.next_frame_len().await?.ok_or_else(left)?;
+            let (answer, frame) = match decode_stream(&self.buf[..len], Direction::ToGateway) {
+                Ok(Decoded::Frame(frame, _)) => {
+                    self.receiver.accept(&frame).map_err(|e| frame_error(&e))?;
+                    match frame.payload {
+                        Payload::SignInAnswer(text) => (
+                            Some(SecretString::from(text.as_str().to_owned())),
+                            FromBrowser::Ignored,
+                        ),
+                        ref other => (None, to_owned(other)),
+                    }
+                }
+                _ => return Err(RdpError::Protocol("flux navigateur : trame".into())),
+            };
+            self.buf[..len].fill(0);
+            self.buf.drain(..len);
+            if let Some(answer) = answer {
+                return Ok(answer);
+            }
+            match frame {
+                FromBrowser::Ping(token) => self.write(&Payload::Pong { token }, 0).await?,
+                FromBrowser::Close(_) => return Err(left()),
+                // Nothing is typed before there is a screen.
+                _ => {}
+            }
+        }
     }
 
     /// Writes one EGFX message as graphics frames.

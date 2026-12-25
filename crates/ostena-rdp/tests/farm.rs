@@ -370,6 +370,7 @@ impl Setup {
             keyboard: KeyboardLayout::UNSPECIFIED,
             label: "admin@farm".into(),
             graphics,
+            entra: None,
         };
         driver
             .connect(&pinned, params, Duration::from_secs(20))
@@ -788,6 +789,7 @@ async fn the_delay_covers_every_connection() {
         keyboard: KeyboardLayout::UNSPECIFIED,
         label: "admin@farm".into(),
         graphics: None,
+        entra: None,
     };
     let started = std::time::Instant::now();
     let error = setup

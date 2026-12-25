@@ -158,6 +158,7 @@ fn params(lab: &Lab, mode: RdpMode, sha256: &str) -> TargetParams {
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: format!("{}@windows", lab.user),
         graphics: None,
+        entra: None,
     }
 }
 

@@ -266,6 +266,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             clipboard: ClipboardPolicy::DENIED,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))
@@ -450,6 +451,7 @@ async fn clipboard_session(
             clipboard: policy,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))
