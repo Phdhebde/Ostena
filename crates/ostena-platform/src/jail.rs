@@ -172,6 +172,7 @@ fn inside(jail: &Jail) -> io::Result<i32> {
             ("TMPDIR", HOME),
             ("PATH", "/usr/bin"),
             ("LANG", "C.UTF-8"),
+            ("LANGUAGE", "fr"),
             ("TZ", "UTC"),
         ])
         .current_dir(HOME)

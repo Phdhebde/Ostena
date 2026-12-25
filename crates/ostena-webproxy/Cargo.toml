@@ -19,7 +19,10 @@ hyper-util.workspace = true
 # Secret<…> of the account secrets the agent plays (PR 7b2).
 ostena-common.workspace = true
 ostena-crypto.workspace = true
+# Frames of the portal and sessions of the agent, for the isolated browser.
+ostena-frame.workspace = true
 ostena-scope.workspace = true
+ostena-session.workspace = true
 # Messages with the isolated browser service, and its DevTools protocol
 # (ADR-0013).
 serde.workspace = true
