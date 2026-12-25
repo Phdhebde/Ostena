@@ -128,7 +128,7 @@ cleanup() {
       -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" > /dev/null 2>&1 || true
   fi
   if [ "$status" -ne 0 ]; then
-    for log in core agent; do
+    for log in core agent webiso; do
       if [ -f "$work/$log.log" ]; then
         printf '\n--- fin du journal %s ---\n' "$log" >&2
         tail -n 30 "$work/$log.log" >&2
