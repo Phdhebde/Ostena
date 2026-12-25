@@ -2094,17 +2094,25 @@ fn a_web_journal_is_written_as_received_and_sealed() {
             .unwrap();
         drop(tx);
         assert!(pumped.await.unwrap().is_err(), "the agent sees the refusal");
+        // The stream is cut first, then the refusal is written to the chain.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let refusals = loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM audit_record WHERE event = 'transcript.refused'
+                 AND position('REC-E002'::bytea IN body) > 0",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if count > 0 || tokio::time::Instant::now() >= deadline {
+                break count;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(refusals, 1);
         assert_eq!(transcript_state(&pool, foreign).await, None);
         let path = transcripts.path(foreign, ostena_core::transcripts::Format::WebJsonl);
         assert!(!path.exists(), "nothing written");
-        let count: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM audit_record WHERE event = 'transcript.refused'
-             AND position('REC-E002'::bytea IN body) > 0",
-        )
-        .fetch_one(&pool)
-        .await
-        .unwrap();
-        assert_eq!(count, 1);
 
         drop(gateway);
         core.stop().await;

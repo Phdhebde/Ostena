@@ -98,7 +98,7 @@ pub fn browser(data: &[u8]) {
             }
             Err(_) => continue,
         };
-        let command = match control.decide(&params) {
+        let command = match control.decide("", &params) {
             control::Outcome::Go((command, _)) | control::Outcome::Denied((command, _), _) => {
                 command
             }

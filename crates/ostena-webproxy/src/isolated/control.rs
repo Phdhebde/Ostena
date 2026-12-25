@@ -54,8 +54,8 @@ pub struct Rules {
 pub struct Control {
     rules: Rules,
     journal: Arc<dyn Journal>,
-    /// When the requests in progress left.
-    left: HashMap<String, Instant>,
+    /// The requests in progress, by tab and number, and when they left.
+    left: HashMap<(String, String), (Instant, WebEvent)>,
     /// The address that takes the assertion just given: asked once, whatever
     /// the paths and the methods of the session.
     returning: Option<String>,
@@ -140,6 +140,21 @@ fn headers(value: &Value) -> HeaderMap {
     out
 }
 
+/// At the end of the session, whatever ends it: the requests in progress.
+impl Drop for Control {
+    fn drop(&mut self) {
+        let mut left: Vec<_> = std::mem::take(&mut self.left).into_values().collect();
+        left.sort_by_key(|(left, _)| *left);
+        for (left, event) in left {
+            self.unanswered(left, event);
+        }
+    }
+}
+
+fn since(left: Instant) -> u64 {
+    u64::try_from(left.elapsed().as_millis()).unwrap_or(u64::MAX)
+}
+
 impl Control {
     /// The control of a session, which writes each request in `journal`.
     pub fn new(rules: Rules, journal: Arc<dyn Journal>) -> Self {
@@ -174,8 +189,8 @@ impl Control {
             .is_ok()
     }
 
-    /// Decides on a `Fetch.requestPaused`.
-    pub fn decide(&mut self, params: &Value) -> Outcome {
+    /// Decides on a `Fetch.requestPaused` of the tab `tab`.
+    pub fn decide(&mut self, tab: &str, params: &Value) -> Outcome {
         let go = |method, params| Outcome::Go((method, params));
         let id = params["requestId"].clone();
         let request = &params["request"];
@@ -229,7 +244,8 @@ impl Control {
             scope_code: None,
             sha256: None,
         };
-        let key = params["networkId"].as_str().unwrap_or_default();
+        // The same at both stops; `networkId` is only there with `Network`.
+        let key = (tab.to_owned(), text(params, "requestId").to_owned());
         if status.is_none() && error.is_none() {
             if let Some(asked) = self.asked(method, url, params) {
                 return Outcome::Assert(asked);
@@ -243,15 +259,27 @@ impl Control {
                     return Outcome::Go(self.refuse(event, &denial, &id));
                 }
             }
-            if !key.is_empty() && self.left.len() < MAX_FOLLOWED {
-                self.left.insert(key.to_owned(), Instant::now());
+            let now = Instant::now();
+            if self.left.len() >= MAX_FOLLOWED {
+                // Written at once, and again with its response: never lost.
+                self.unanswered(now, event);
+            } else if let Some((left, before)) = self.left.insert(key, (now, event)) {
+                self.unanswered(left, before);
             }
             return go("Fetch.continueRequest", json!({ "requestId": id }));
         }
-        event.duration_ms = self.left.remove(key).map_or(0, |left| {
-            u64::try_from(left.elapsed().as_millis()).unwrap_or(u64::MAX)
-        });
+        event.duration_ms = self.left.remove(&key).map_or(0, |(left, _)| since(left));
         self.answered(event, params)
+    }
+
+    /// Writes a request that left and whose response did not come: the
+    /// application may have acted on it.
+    fn unanswered(&self, left: Instant, mut event: WebEvent) {
+        event.ts_ms = now_ms();
+        event.duration_ms = since(left);
+        event.status = Code::Upstream.status().as_u16();
+        event.code = Some(Code::Upstream.as_str());
+        self.journal.record(&event);
     }
 
     fn asked(&self, method: &str, url: &str, params: &Value) -> Option<Asked> {
@@ -478,13 +506,12 @@ mod tests {
     fn asked(method: &str, url: &str) -> Value {
         json!({
             "requestId": "r1",
-            "networkId": "n1",
             "request": { "method": method, "url": url, "headers": {} },
         })
     }
 
     fn told(control: &mut Control, params: &Value) -> Decision {
-        match control.decide(params) {
+        match control.decide("", params) {
             Outcome::Go(decision) | Outcome::Denied(decision, _) => decision,
             other => panic!("{other:?}"),
         }
@@ -589,7 +616,7 @@ mod tests {
             { "name": "Content-Type", "value": "application/pdf" },
             { "name": "Content-Length", "value": "12" },
         ]);
-        let refused = control.decide(&response);
+        let refused = control.decide("", &response);
         assert!(matches!(refused, Outcome::Denied(_, frame) if frame == "F"));
         control.rules.download = true;
         let taken = Taken {
@@ -598,7 +625,7 @@ mod tests {
             name: "a b.pdf".into(),
             size: 12,
         };
-        assert_eq!(control.decide(&response), Outcome::File(taken));
+        assert_eq!(control.decide("", &response), Outcome::File(taken));
         // The answer of a script, and an error, are the business of the page.
         response["resourceType"] = "XHR".into();
         assert_eq!(told(&mut control, &response).0, "Fetch.continueRequest");
@@ -625,6 +652,43 @@ mod tests {
         ] {
             assert!(!control.may_fetch(url), "{url}");
         }
+    }
+
+    #[test]
+    fn a_request_without_response_is_written_at_the_end() {
+        let (mut control, journal) = control(false, &[]);
+        let mut post = asked("POST", "https://app.lan.example/delete?id=1");
+        post["requestId"] = "r1".into();
+        let mut get = asked("GET", "https://app.lan.example/list");
+        get["requestId"] = "r2".into();
+        told(&mut control, &post);
+        told(&mut control, &get);
+        get["responseStatusCode"] = 200.into();
+        told(&mut control, &get);
+        assert_eq!(lines(&journal).len(), 1, "only what is answered");
+        drop(control);
+        let lines = lines(&journal);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[1]["kind"], "request");
+        assert_eq!(lines[1]["method"], "POST");
+        assert_eq!(lines[1]["path"], "/delete");
+        assert_eq!(lines[1]["status"], 502);
+        assert_eq!(lines[1]["code"], "WPX-E008");
+    }
+
+    #[test]
+    fn a_request_beyond_those_followed_is_written_at_once() {
+        let (mut control, journal) = control(false, &[]);
+        for i in 0..=MAX_FOLLOWED {
+            let mut request = asked("GET", &format!("https://app.lan.example/{i}"));
+            request["requestId"] = i.to_string().into();
+            told(&mut control, &request);
+        }
+        let last = lines(&journal);
+        assert_eq!(last.len(), 1);
+        assert_eq!(last[0]["path"], format!("/{MAX_FOLLOWED}"));
+        drop(control);
+        assert_eq!(lines(&journal).len(), MAX_FOLLOWED + 1);
     }
 
     #[test]
@@ -658,7 +722,7 @@ mod tests {
             url: "https://bastion.example/sso".into(),
             provider: Arc::new(Nobody),
         });
-        let mut asking = |params: &Value| match control.decide(params) {
+        let mut asking = |params: &Value| match control.decide("", params) {
             Outcome::Assert(asked) => asked,
             other => panic!("{other:?}"),
         };

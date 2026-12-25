@@ -974,33 +974,34 @@ impl<E: AsyncRead + Unpin> Browser<E> {
     ) -> Result<bool, Stop> {
         match method {
             "Fetch.requestPaused" => {
-                let (method, params) = match self.control.decide(params) {
-                    Outcome::Go(decision) => decision,
-                    Outcome::Denied(decision, frame) => {
-                        let mut out = shared.out.lock().await;
-                        out.say(transfer::NO_DOWNLOAD)
-                            .await
-                            .map_err(|_| Stop::Portal)?;
-                        drop(out);
-                        shared.command(session, decision.0, decision.1).await?;
-                        transfer::close_unused(shared, &frame).await?;
-                        return Ok(true);
-                    }
-                    Outcome::File(taken) => {
-                        let session = session.map(ToOwned::to_owned);
-                        transfer::ask(shared, Job::Response { session, taken }).await?;
-                        return Ok(true);
-                    }
-                    Outcome::Assert(asked) => {
-                        let given = match self.control.identity() {
-                            Some(identity) => {
-                                identity.ask(asked.post, asked.parameters.clone()).await
-                            }
-                            None => Err(Denial::new(Code::Assertion, "fournisseur absent")),
-                        };
-                        self.control.answer(&asked, given)
-                    }
-                };
+                let (method, params) =
+                    match self.control.decide(session.unwrap_or_default(), params) {
+                        Outcome::Go(decision) => decision,
+                        Outcome::Denied(decision, frame) => {
+                            let mut out = shared.out.lock().await;
+                            out.say(transfer::NO_DOWNLOAD)
+                                .await
+                                .map_err(|_| Stop::Portal)?;
+                            drop(out);
+                            shared.command(session, decision.0, decision.1).await?;
+                            transfer::close_unused(shared, &frame).await?;
+                            return Ok(true);
+                        }
+                        Outcome::File(taken) => {
+                            let session = session.map(ToOwned::to_owned);
+                            transfer::ask(shared, Job::Response { session, taken }).await?;
+                            return Ok(true);
+                        }
+                        Outcome::Assert(asked) => {
+                            let given = match self.control.identity() {
+                                Some(identity) => {
+                                    identity.ask(asked.post, asked.parameters.clone()).await
+                                }
+                                None => Err(Denial::new(Code::Assertion, "fournisseur absent")),
+                            };
+                            self.control.answer(&asked, given)
+                        }
+                    };
                 shared.command(session, method, params).await?;
             }
             "Page.frameNavigated" => {
