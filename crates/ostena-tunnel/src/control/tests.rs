@@ -297,7 +297,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 6);
+    assert_eq!(MESSAGES_VERSION, 7);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -321,6 +321,7 @@ fn the_messages_of_this_version_are_frozen() {
             "session_deadline: session_id deadline_secs code",
             "session_cut: session_id",
             "session_message: session_id text",
+            "session_observed: session_id observers",
             "report_ack: report_id",
             "notice: banner",
         ]
@@ -616,6 +617,10 @@ fn ssh_messages_round_trip() {
         CoreMessage::SessionMessage {
             session_id: GROUP.into(),
             text: "Merci d'enregistrer : coupure à 18 h.".into(),
+        },
+        CoreMessage::SessionObserved {
+            session_id: GROUP.into(),
+            observers: 1,
         },
         CoreMessage::ReportAck { report_id: 7 },
         CoreMessage::Notice {

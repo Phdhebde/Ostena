@@ -673,6 +673,13 @@ pub enum SupervisorOrder {
         /// One line, checked at the decoding.
         text: Arc<str>,
     },
+    /// Tell its user how many supervisors watch it.
+    Observed {
+        /// The session.
+        session_id: Uuid,
+        /// Supervisors; 0 once the last one left.
+        observers: u16,
+    },
 }
 
 impl SupervisorOrder {
@@ -685,6 +692,13 @@ impl SupervisorOrder {
             CoreMessage::SessionMessage { session_id, text } => Some(Self::Tell {
                 session_id: Uuid::parse(session_id)?,
                 text: text.as_str().into(),
+            }),
+            CoreMessage::SessionObserved {
+                session_id,
+                observers,
+            } => Some(Self::Observed {
+                session_id: Uuid::parse(session_id)?,
+                observers: *observers,
             }),
             _ => None,
         }
@@ -1408,7 +1422,8 @@ async fn dispatch(
             }
             CoreMessage::SessionDeadline { .. }
             | CoreMessage::SessionCut { .. }
-            | CoreMessage::SessionMessage { .. } => told.of_session(&message),
+            | CoreMessage::SessionMessage { .. }
+            | CoreMessage::SessionObserved { .. } => told.of_session(&message),
             message @ (CoreMessage::RdpDirectGrant { .. }
             | CoreMessage::RdpListenerCertificate { .. }) => told.rdp.apply(message),
             CoreMessage::SessionParams { request_id, .. }

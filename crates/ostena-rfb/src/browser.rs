@@ -481,6 +481,15 @@ async fn tell<W: AsyncWrite + Unpin>(
                     return (Cause::Browser, Err(e));
                 }
             }
+            Some(Word::Observed(observers)) => {
+                let presence = Payload::ObserverPresence {
+                    observers,
+                    recording: true,
+                };
+                if let Err(e) = out.lock().await.write(&presence).await {
+                    return (Cause::Browser, Err(e));
+                }
+            }
             Some(Word::End(reason)) => return (Cause::Ended(reason), Ok(())),
             None => return std::future::pending().await,
         }

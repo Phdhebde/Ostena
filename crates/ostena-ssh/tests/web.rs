@@ -77,6 +77,7 @@ impl Browser {
                     Payload::TerminalOutput(data) => (0, data.as_bytes().to_vec()),
                     Payload::Pong { token } => (0, token.to_be_bytes().to_vec()),
                     Payload::Notice(text) => (0, text.as_str().as_bytes().to_vec()),
+                    Payload::ObserverPresence { observers, .. } => (observers, Vec::new()),
                     _ => (0, Vec::new()),
                 };
                 self.pending.drain(..used);
@@ -514,6 +515,12 @@ fn a_supervisor_writes_to_a_terminal_then_cuts_it() {
             } else {
                 let (kind, _, data) = browser.next().await.unwrap();
                 assert_eq!((kind, data), (0x51, text.as_bytes().to_vec()));
+            }
+            // Who watches: a frame every browser knows.
+            for observers in [1, 0] {
+                assert_eq!(sessions.observed(id, observers), Some(true));
+                let (kind, code, _) = browser.next().await.unwrap();
+                assert_eq!((kind, code), (0x50, observers));
             }
             let asked = Instant::now();
             assert_eq!(

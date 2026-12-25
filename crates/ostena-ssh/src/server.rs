@@ -2214,23 +2214,33 @@ pub fn message_text(text: &str) -> String {
     format!("\r\n[ostena] Message d'un superviseur : {text}\r\n")
 }
 
-/// Shows the user the message of a supervisor, as [`warn_user`].
+/// What the user is told when the first supervisor starts to watch the
+/// session, and when the last one leaves (ADR-0045).
+pub fn observed_text(observers: u16) -> &'static str {
+    if observers > 0 {
+        "\r\n[ostena] Un superviseur observe cette session en direct.\r\n"
+    } else {
+        "\r\n[ostena] Plus aucun superviseur n'observe cette session.\r\n"
+    }
+}
+
+/// Shows the user a line about their supervision (`event`), as
+/// [`warn_user`].
 async fn tell_user(
     handle: &russh::server::Handle,
     conn: &Conn,
-    text: &str,
+    (event, text): (&'static str, String),
     session: &str,
     listener: SocketAddr,
 ) {
     let channel = conn.session_channel.lock().ok().and_then(|c| *c);
     tracing::info!(
-        event = "ssh.supervisor_message",
+        event,
         session = %session,
         listener = %listener,
         told = channel.is_some(),
     );
     if let Some(channel) = channel {
-        let text = message_text(text);
         let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
     }
 }
@@ -2380,6 +2390,7 @@ async fn connection<A: Authorizer>(
     let reason = if ended {
         "fermée"
     } else {
+        let mut observers = 0;
         loop {
             tokio::select! {
                 // A revocation that arrived during the authorisation is seen here
@@ -2390,7 +2401,16 @@ async fn connection<A: Authorizer>(
                         warn_user(&handle, &conn, warning, &session_text).await;
                     }
                     SessionEvent::Message(text) => {
-                        tell_user(&handle, &conn, &text, &session_text, listener).await;
+                        let line = ("ssh.supervisor_message", message_text(&text));
+                        tell_user(&handle, &conn, line, &session_text, listener).await;
+                    }
+                    SessionEvent::Observed(now) => {
+                        // Said once, whatever their number.
+                        if (now > 0) != (observers > 0) {
+                            let line = ("ssh.supervisor_observes", observed_text(now).to_owned());
+                            tell_user(&handle, &conn, line, &session_text, listener).await;
+                        }
+                        observers = now;
                     }
                     SessionEvent::Ended(end) => break match end {
                     SessionEnd::Cut => {

@@ -711,6 +711,17 @@ async fn on_managed(
         SessionEvent::Ended(end) => return Some(managed_reason(end, session)),
         SessionEvent::Warning(warning) => warn_browser(running, warning, session).await,
         SessionEvent::Message(text) => tell_browser(running, &text, version, session).await,
+        SessionEvent::Observed(observers) => {
+            tracing::info!(event = "ssh.web_supervisor_observes", session = %session, observers);
+            let presence = Payload::ObserverPresence {
+                observers,
+                recording: true,
+            };
+            if let Some(frame) = control(&presence) {
+                // The end of the relay shows on the next send.
+                let _ = running.controls.send(frame).await;
+            }
+        }
     }
     None
 }

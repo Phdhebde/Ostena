@@ -373,6 +373,7 @@ impl Session {
             }
             Payload::Pong { token } => received.token = token,
             Payload::Close { reason } => received.code = reason,
+            Payload::ObserverPresence { observers, .. } => received.code = observers,
             Payload::Error { code, .. } => received.code = code,
             Payload::TerminalOutput(data) => received.data = data.as_bytes().to_vec(),
             Payload::Notice(text) => received.data = text.as_str().as_bytes().to_vec(),
@@ -653,6 +654,12 @@ pub fn notice_type() -> u8 {
     FrameType::Notice as u8
 }
 
+/// The code of the `ObserverPresence` frame type.
+#[wasm_bindgen(js_name = observerPresenceType)]
+pub fn observer_presence_type() -> u8 {
+    FrameType::ObserverPresence as u8
+}
+
 /// The code of the `Close` frame type.
 #[wasm_bindgen(js_name = closeType)]
 pub fn close_type() -> u8 {
@@ -812,7 +819,8 @@ impl Client {
     }
 
     /// The reason of the last frame received if a `Close`, its code if an
-    /// `Error`, 0 otherwise.
+    /// `Error`, the number of supervisors who watch the session if an
+    /// `ObserverPresence`, 0 otherwise.
     #[wasm_bindgen(js_name = lastCode)]
     pub fn last_code(&self) -> u16 {
         self.last.code

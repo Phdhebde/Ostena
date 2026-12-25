@@ -619,6 +619,12 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                             break (Err(e), BridgeCause::Error);
                         }
                     }
+                    Word::Observed(observers) => {
+                        let presence = Payload::ObserverPresence { observers, recording: true };
+                        if let Err(e) = self.write(&presence, 0).await {
+                            break (Err(e), BridgeCause::Error);
+                        }
+                    }
                     Word::End(reason) => {
                         let _ = self.write(&Payload::Close { reason: close_code(reason) }, 0).await;
                         break (Ok(()), BridgeCause::SessionEnded);

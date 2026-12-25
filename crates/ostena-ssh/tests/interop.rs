@@ -749,6 +749,13 @@ fn a_supervisor_writes_to_a_native_session_then_cuts_it() {
         }
     }
     assert!(shown);
+    // Said when the first one comes and when the last one leaves.
+    for (observers, lines) in [(1, 1), (2, 1), (0, 2)] {
+        assert_eq!(manager.observed(id, observers), Some(true));
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        let said = events_on(n.agent.addr, "ssh.supervisor_observes");
+        assert_eq!(said.len(), lines, "{observers}");
+    }
     let asked = std::time::Instant::now();
     assert_eq!(
         manager.cut_where(|s| s.session_id == Some(id), ostena_session::EndReason::Cut),
@@ -761,6 +768,10 @@ fn a_supervisor_writes_to_a_native_session_then_cuts_it() {
     let said = stderr(&out);
     assert!(
         said.contains("[ostena] Message d'un superviseur : Coupure à 18 h."),
+        "{said}"
+    );
+    assert!(
+        said.contains("[ostena] Un superviseur observe cette session en direct."),
         "{said}"
     );
     assert!(!said.contains("sera coupée"), "{said}");
