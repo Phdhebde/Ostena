@@ -32,7 +32,7 @@ use ostena_webproxy::isolated::bridge::{Bridge, BridgeEnd, Cause, Functions, Ses
 use ostena_webproxy::isolated::control::Rules;
 use ostena_webproxy::isolated::link::{self, Answer, Open};
 use ostena_webproxy::{AppOrigin, MemoryJournal};
-use tokio::net::{UnixListener, UnixStream};
+use tokio::net::{TcpListener, UdpSocket, UnixListener, UnixStream};
 
 use crate::support::{
     APP, APP_IP, Asked, Portal, SIZE, Service, application_with, egress, service,
@@ -402,6 +402,46 @@ async fn reading_changes_nothing() {
     while portal.read().await {}
     assert!(portal.closed.is_some());
     assert_eq!(opened.running.await.unwrap().cause, Cause::BrowserStopped);
+}
+
+/// A page that tries every way out: another address, port or name, a
+/// redirection, WebRTC, the files and the settings of the browser.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_hostile_page_goes_nowhere() {
+    // What the page aims at on this machine.
+    let tcp = TcpListener::bind((APP_IP, 0)).await.unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    let same = TcpListener::bind(("127.0.0.1", port)).await.unwrap();
+    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let path = format!("/hostile#{port},{}", udp.local_addr().unwrap().port());
+    let how = How {
+        path: path.leak(),
+        ..How::default()
+    };
+    let Some(opened) = open("hostile", how).await else {
+        return;
+    };
+    let mut portal = opened.portal;
+    portal.until(&opened.asked, "tried").await;
+    let asked = opened.asked.all();
+    let held = asked.iter().filter(|a| a.ends_with("-in")).count();
+    let out: Vec<_> = asked.iter().filter(|a| a.ends_with("-out")).collect();
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(held, 13, "{asked:?}");
+    // The page then goes away itself: the browser stays where it was.
+    let more = async { while portal.read().await {} };
+    let _ = tokio::time::timeout(Duration::from_secs(1), more).await;
+    let nobody = Duration::from_millis(100);
+    let mut byte = [0];
+    assert!(tokio::time::timeout(nobody, tcp.accept()).await.is_err());
+    assert!(tokio::time::timeout(nobody, same.accept()).await.is_err());
+    let heard = tokio::time::timeout(nobody, udp.recv(&mut byte)).await;
+    assert!(heard.is_err(), "WebRTC goes out");
+    let lines = opened.journal.lines();
+    for tried in ["169.254.169.254", "127.0.0.1", "secret.other.example"] {
+        let told = |line: &&String| line.contains(tried) && line.contains("WPX-E002");
+        assert!(lines.iter().find(told).is_some(), "{tried}: {lines:?}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

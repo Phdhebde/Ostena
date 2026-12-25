@@ -1240,3 +1240,358 @@ fn an_agent_carries_a_saml_assertion() {
         f.end().await;
     });
 }
+
+/// Internal pentest of M5 (docs/securite/grille-test-intrusion-m5.md), D3.1:
+/// the address of return is the declared one, to the byte.
+#[test]
+fn a_neighbouring_address_of_return_gets_nothing() {
+    block_on(async {
+        let Some(f) = fixture("federation_pt_address").await else {
+            return;
+        };
+        for near in [
+            "https://wiki.example/callback/",
+            "https://wiki.example/callback?x=1",
+            "https://wiki.example/callback#x",
+            "https://wiki.example/callback/../evil",
+            "https://wiki.example/Callback",
+            "https://WIKI.example/callback",
+            "https://wiki.example:443/callback",
+            "https://wiki.example:8443/callback",
+            "https://wiki.example./callback",
+            "https://wiki.example/",
+            "https://wiki.example",
+            "http://wiki.example/callback",
+            "https://wiki.example@evil.example/callback",
+            "https://wiki.example.evil.example/callback",
+            "https://evil.example/https://wiki.example/callback",
+            "javascript:alert(1)//https://wiki.example/callback",
+            "",
+        ] {
+            let query = ostena_authn::form::body(&[
+                ("client_id", &f.client_id),
+                ("redirect_uri", near),
+                ("response_type", "code"),
+                ("scope", "openid"),
+                ("nonce", "n1"),
+            ]);
+            // Also when it comes beside the good one.
+            let good = ostena_authn::form::body(&[("redirect_uri", APP)]);
+            for query in [
+                query.clone(),
+                format!("{query}&{good}"),
+                format!("{good}&{query}"),
+            ] {
+                let path = format!("/api/v1/federation/oidc/authorize?{query}");
+                let reply = f.send(bare("GET", &path, None)).await;
+                assert_eq!(reply.status, StatusCode::SEE_OTHER, "{near}");
+                let location = reply.headers["location"].to_str().unwrap();
+                assert!(
+                    location.starts_with("/#federation_error=FED-E00"),
+                    "{near} : {location}"
+                );
+            }
+        }
+        let kept: i64 = sqlx::query_scalar("SELECT count(*) FROM federation_request")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, 0);
+        f.end().await;
+    });
+}
+
+/// D3.2 and D3.3: a stolen code serves neither another application, nor
+/// without its verifier; presented many times at once, it gives one token,
+/// which the others revoke.
+#[test]
+fn a_stolen_code_gives_nothing_and_a_replay_revokes() {
+    block_on(async {
+        let Some(f) = fixture("federation_pt_code").await else {
+            return;
+        };
+        f.right(everything()).await;
+        let (thief, thief_secret) = clients::add(
+            &f.pool,
+            &NewClient {
+                resource: "thief",
+                reached: Reached::Directly {
+                    group: "apps",
+                    start_url: "https://thief.example/",
+                },
+                redirect_uris: &["https://thief.example/callback".to_owned()],
+                logout_url: None,
+                key: None,
+                pkce_required: false,
+                rsa: false,
+                attributes: &[],
+            },
+        )
+        .await
+        .unwrap();
+        // SECRET-EXPOSURE: the test plays the other application.
+        #[expect(clippy::disallowed_methods)]
+        let thief_secret = thief_secret.unwrap().expose_secret().to_owned();
+        let cookie = f.login().await;
+        let code = f.code(&cookie).await;
+        let from: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let thief = thief.to_string();
+        let own = (f.client_id.as_str(), f.secret.as_str());
+        for ((client, secret), address, verifier) in [
+            ((thief.as_str(), thief_secret.as_str()), APP, Some(VERIFIER)),
+            (own, "https://thief.example/callback", Some(VERIFIER)),
+            (own, APP, None),
+        ] {
+            let mut fields = vec![
+                ("grant_type", "authorization_code"),
+                ("code", code.as_str()),
+                ("redirect_uri", address),
+                ("client_id", client),
+                ("client_secret", secret),
+            ];
+            fields.extend(verifier.map(|v| ("code_verifier", v)));
+            let body = ostena_authn::form::body(&fields);
+            let got = f.federation.token(&body, None, from).await;
+            assert!(got.is_err(), "{client} {address}");
+        }
+        assert_eq!(f.events("federation.token_issued").await, 0);
+
+        let body = ostena_authn::form::body(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", APP),
+            ("code_verifier", VERIFIER),
+            ("client_id", &f.client_id),
+            ("client_secret", &f.secret),
+        ]);
+        let mut racing = tokio::task::JoinSet::new();
+        for _ in 0..8 {
+            let (federation, body) = (f.federation.clone(), body.clone());
+            racing.spawn(async move {
+                let tokens = federation.token(&body, None, from).await.ok()?;
+                Some(tokens.body()["access_token"].as_str().unwrap().to_owned())
+            });
+        }
+        let tokens: Vec<_> = racing.join_all().await.into_iter().flatten().collect();
+        assert_eq!(tokens.len(), 1);
+        assert_eq!(f.userinfo(&tokens[0]).await, StatusCode::UNAUTHORIZED);
+        assert_eq!(f.events("federation.token_issued").await, 1);
+        assert_eq!(f.events("federation.code_replayed").await, 7);
+        f.end().await;
+    });
+}
+
+/// D3.4: the proof of an application that signs is its own, and serves once.
+#[test]
+fn a_signed_proof_serves_once() {
+    block_on(async {
+        let Some(f) = fixture("federation_pt_proof").await else {
+            return;
+        };
+        let (key, pkcs8) = SigningKey::generate().unwrap();
+        let signer = AssertionSigner::from_p256(SigningKey::from_pkcs8(&pkcs8).unwrap()).unwrap();
+        let (id, none) = clients::add(
+            &f.pool,
+            &NewClient {
+                resource: "signs",
+                reached: Reached::Directly {
+                    group: "apps",
+                    start_url: "https://signs.example/",
+                },
+                redirect_uris: &["https://signs.example/callback".to_owned()],
+                logout_url: None,
+                key: Some(&key.verifying_key()),
+                pkce_required: false,
+                rsa: false,
+                attributes: &[],
+            },
+        )
+        .await
+        .unwrap();
+        assert!(none.is_none(), "no secret beside the key");
+        let id = id.to_string();
+        let jwt = |alg: &str, jti: &str| {
+            let part = |v: Value| URL_SAFE_NO_PAD.encode(v.to_string());
+            let text = format!(
+                "{}.{}",
+                part(serde_json::json!({ "alg": alg })),
+                part(serde_json::json!({"iss": id, "sub": id, "aud": ORIGIN,
+                                        "exp": now() + 60, "jti": jti}))
+            );
+            let signature = match alg {
+                "none" => String::new(),
+                _ => URL_SAFE_NO_PAD.encode(signer.sign(text.as_bytes()).unwrap()),
+            };
+            format!("{text}.{signature}")
+        };
+        let from: SocketAddr = "127.0.0.1:9".parse().unwrap();
+        let present = async |proof: &[(&str, &str)]| {
+            let mut fields = vec![
+                ("grant_type", "authorization_code"),
+                ("code", "unknown"),
+                ("redirect_uri", "https://signs.example/callback"),
+                ("client_id", id.as_str()),
+            ];
+            fields.extend(proof);
+            let body = ostena_authn::form::body(&fields);
+            f.federation.token(&body, None, from).await.err().unwrap()
+        };
+        let assertion = async |token: &str| {
+            present(&[
+                (
+                    "client_assertion_type",
+                    "urn:ietf:params:oauth:client-assertion-type:jwt-bearer",
+                ),
+                ("client_assertion", token),
+            ])
+            .await
+            .to_string()
+        };
+        // Taken: only the code is wrong. Then the same one again.
+        let good = jwt("ES256", "j1");
+        let taken = assertion(&good).await;
+        let refused = assertion(&good).await;
+        assert_ne!(taken, refused);
+        assert_eq!(assertion(&jwt("ES256", "j2")).await, taken);
+        // Another algorithm, no signature, or a secret instead of the key.
+        for alg in ["none", "HS256", "RS256"] {
+            assert_eq!(assertion(&jwt(alg, alg)).await, refused, "{alg}");
+        }
+        let secret = present(&[("client_secret", "x")]).await;
+        assert_eq!(secret.to_string(), refused);
+        f.end().await;
+    });
+}
+
+/// D3.7: a page of another origin neither answers for the person nor shows
+/// them the portal in a frame.
+#[test]
+fn a_hostile_page_answers_nothing_for_the_person() {
+    block_on(async {
+        let Some(f) = fixture("federation_pt_page").await else {
+            return;
+        };
+        f.right(everything()).await;
+        let cookie = f.login().await;
+        let id = f.asked("").await;
+        let path = format!("/api/v1/federation/requests/{id}");
+        for (method, body) in [("POST", r#"{"account":"amartin"}"#), ("DELETE", "")] {
+            for origin in [Some("https://evil.example"), Some("null"), None] {
+                let mut hostile = request(method, &path, Some(&cookie), body);
+                hostile.headers_mut().remove("origin");
+                hostile.headers_mut().remove("sec-fetch-site");
+                if let Some(origin) = origin {
+                    let value = hyper::header::HeaderValue::from_static(origin);
+                    hostile.headers_mut().insert("origin", value);
+                }
+                let reply = f.send(hostile).await;
+                assert_eq!(reply.code(), "WEB-E002", "{method} {origin:?}");
+            }
+        }
+        assert_eq!(f.events("federation.asserted").await, 0);
+        let reply = f.send(bare("GET", "/", None)).await;
+        let policy = reply.headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("frame-ancestors 'none'"), "{policy}");
+        // Still there for the person.
+        let reply = f.answer(&cookie, &id, "amartin").await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        f.end().await;
+    });
+}
+
+/// D3.8: the requests nobody answers are bounded, and those who are already
+/// in do not suffer from it.
+#[test]
+fn too_many_requests_leave_the_open_sessions_alone() {
+    block_on(async {
+        let Some(f) = fixture("federation_pt_flood").await else {
+            return;
+        };
+        f.right(everything()).await;
+        let cookie = f.login().await;
+        let code = f.code(&cookie).await;
+        f.db.execute(&format!(
+            "INSERT INTO federation_request (id, client_id, redirect_uri, nonce, created_at,
+                                             expires_at)
+             SELECT gen_random_uuid(), '{}', '{APP}', 'n', {at}, {at} + 600
+               FROM generate_series(1, 4096)",
+            f.client_id,
+            at = now(),
+        ))
+        .await;
+        assert_eq!(f.authorize("").await, "/#federation_error=FED-E008");
+        let (status, body) = f.exchange(&code, &f.secret, VERIFIER).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let token = body["access_token"].as_str().unwrap();
+        assert_eq!(f.userinfo(token).await, StatusCode::OK);
+        // They leave by themselves.
+        f.db.execute("UPDATE federation_request SET created_at = 1, expires_at = 2")
+            .await;
+        f.asked("").await;
+        f.end().await;
+    });
+}
+
+/// D4.3 and D4.5: an answer goes to the declared address only, and what the
+/// request says is text in the page of Ostena.
+#[test]
+fn a_hostile_saml_request_neither_moves_nor_writes_the_answer() {
+    block_on(async {
+        let Some(f) = fixture("federation_pt_saml").await else {
+            return;
+        };
+        let forge = Forge::declare(&f).await;
+        clients::renew_request_key(&f.pool, "forge", None)
+            .await
+            .unwrap();
+        let ask = async |xml: &str, relay: &str| {
+            let url = saml::redirect_url(SSO, "SAMLRequest", xml, Some(relay));
+            let query = url.strip_prefix("https://core.test").unwrap().to_owned();
+            f.send(bare("GET", &query, None)).await
+        };
+        let good = saml::authn_request("_r1", now(), ENTITY, ACS, SSO, false);
+        for (from, to) in [
+            (ACS, "https://evil.example/acs"),
+            (ACS, "https://forge.example/acs2"),
+            (SSO, "https://evil.example/sso"),
+        ] {
+            let moved = good.replace(from, to);
+            assert_ne!(moved, good);
+            let reply = ask(&moved, "x").await;
+            let location = reply.headers["location"].to_str().unwrap();
+            assert!(
+                location.starts_with("/#federation_error=FED-E00"),
+                "{to} : {location}"
+            );
+        }
+        // The page is served at once for a silent request.
+        let passive = saml::authn_request("_r2", now(), ENTITY, ACS, SSO, true)
+            .replace("ForceAuthn", "IsPassive");
+        let relay = r#""><script>alert(1)</script><input name="x' onfocus=a"#;
+        let reply = ask(&passive, relay).await;
+        assert_eq!(reply.status, StatusCode::OK);
+        let page = std::str::from_utf8(&reply.body).unwrap();
+        assert_eq!(page.matches("<script>").count(), 1, "{page}");
+        assert_eq!(page.matches("<input").count(), 2, "{page}");
+        let policy = reply.headers["content-security-policy"].to_str().unwrap();
+        assert!(policy.contains("default-src 'none'"), "{policy}");
+        assert!(!policy.contains("unsafe"), "{policy}");
+        // An identifier that would be markup is no identifier.
+        let marked = passive.replace("_r2", "_r&quot;&gt;&lt;x");
+        assert_ne!(marked, passive);
+        let reply = ask(&marked, "x").await;
+        if reply.status == StatusCode::OK {
+            let page = std::str::from_utf8(&reply.body).unwrap();
+            assert!(!page.contains("<x"), "{page}");
+            let response = hidden(page, "SAMLResponse").unwrap();
+            assert!(matches!(
+                forge.response(&response),
+                Err(saml::SamlError::Status(_))
+            ));
+        } else {
+            let location = reply.headers["location"].to_str().unwrap();
+            assert!(location.starts_with("/#federation_error="), "{location}");
+        }
+        f.end().await;
+    });
+}

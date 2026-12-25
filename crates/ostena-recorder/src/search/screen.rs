@@ -2,6 +2,8 @@
 //! with its corrections (backspace, moves and erasures within the line);
 //! any other move ends it. A line written over is given before it goes.
 
+use super::is_unseen;
+
 /// Longest line kept, in characters: beyond, it is cut in two.
 const MAX_LINE: usize = 1024;
 /// Most characters of a control string (title, device string) skipped: one
@@ -76,7 +78,7 @@ impl Screen {
             }
             '\u{8}' => self.column = self.column.saturating_sub(1),
             '\t' => self.put(' ', out),
-            c if c.is_control() => {}
+            c if c.is_control() || is_unseen(c) => {}
             c => self.put(c, out),
         }
         State::Ground

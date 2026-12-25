@@ -175,6 +175,32 @@ pub struct Watched {
     pub supervised: bool,
 }
 
+/// Whether `user` still holds the role, in the login session `login`.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn still_supervises(
+    pool: &PgPool,
+    user: Uuid,
+    login: Uuid,
+    now: u64,
+) -> Result<bool, CoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM login_session l
+               JOIN app_user u ON u.id = l.user_id AND u.disabled_at IS NULL
+               JOIN user_role r ON r.user_id = u.id AND r.role = 'supervisor'
+               WHERE l.id = $1::text::uuid AND l.user_id = $2::text::uuid
+                 AND l.revoked_at IS NULL AND l.expires_at > $3) AS "holds!""#,
+        login.to_string(),
+        user.to_string(),
+        i64_of(now),
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
 /// The session `id`, if it is in progress; locked until the end of `tx`:
 /// its end, its resumption and an act come one after the other.
 async fn watched(

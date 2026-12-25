@@ -291,6 +291,36 @@ fn what_the_sessions_showed_is_found() {
     });
 }
 
+/// What is searched is only words: no syntax of SQL, `LIKE`, or a regular
+/// expression means anything.
+#[test]
+fn a_hostile_query_is_only_words() {
+    block_on(async {
+        let Some(f) = Fixture::new("search_hostile").await else {
+            return;
+        };
+        let shell = cast(&["root@fw:~# iptables -F", "a%b 50% done"]);
+        f.session(1, ALICE, DAY, Format::Asciicast, &shell).await;
+        assert_eq!(f.index().await, 1);
+        for nothing in [
+            "'; DROP TABLE access_session; --",
+            "iptables' OR '1'='1",
+            "iptab%",
+            "iptabl_s",
+            "iptables.*",
+            "(a+)+$ b",
+        ] {
+            assert!(f.found(nothing).await.is_empty(), "{nothing}");
+        }
+        assert_eq!(f.found("iptables").await, [session(1)]);
+        let many = "a b c d e f g h i j k l m n o p q";
+        for wrong in ["", "%'\"--", many, &"a".repeat(129)] {
+            assert!(Query::parse(wrong).is_err(), "{wrong}");
+        }
+        f.end().await;
+    });
+}
+
 /// Long recordings: passages in later chunks are found where they are, and
 /// a frequent word gives the last ones, without end.
 #[test]

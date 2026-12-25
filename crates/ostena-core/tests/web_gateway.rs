@@ -1959,3 +1959,99 @@ fn an_isolated_application_is_shown_by_the_page() {
         bench.end().await;
     });
 }
+
+/// Internal pentest of M5 (docs/securite/grille-test-intrusion-m5.md),
+/// D1.5: who loses the role stops watching at once, and the person is told.
+#[test]
+fn a_withdrawn_role_ends_the_observation() {
+    block_on(async {
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::{Event, Frame, encode};
+        use ostena_tunnel::gateway::SupervisorOrder;
+
+        let Some(b) = Bench::start("a_withdrawn_role_ends_the_observation").await else {
+            return;
+        };
+        inventory::grant_role(&b.pool, "bob", Role::Supervisor, Separation::Strict)
+            .await
+            .unwrap();
+        let gateway = b.gateway.clone().unwrap();
+        let mut orders = gateway.subscribe_supervisor_orders();
+        let alice = b.login("alice").await;
+        let _page = b.open(&alice).await;
+        let bob = b.login("bob").await;
+        let id: String =
+            sqlx::query_scalar("SELECT id::text FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&b.pool)
+                .await
+                .unwrap();
+        let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+        let stream = gateway
+            .open_recording(Uuid::parse(&id).unwrap())
+            .await
+            .unwrap();
+        tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+        let show = async |at_us: u64, event: Event| {
+            let mut bytes = Vec::new();
+            encode(&Frame { at_us, event }, &mut bytes).unwrap();
+            frames.send(bytes).await.unwrap();
+        };
+        let start = Event::Start {
+            cols: 80,
+            rows: 24,
+            started_ms: 1_800_000_000_000,
+            term: "xterm-256color".into(),
+            command: None,
+        };
+        show(0, start).await;
+        let path = format!("/api/v1/supervision/sessions/{id}/watch");
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+            let reply = b.send("POST", &path, Some(&bob), reason).await;
+            if reply.status == StatusCode::NO_CONTENT {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{}", reply.code());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let read = async |from: &str| {
+            b.send("GET", &format!("{path}?from={from}"), Some(&bob), "")
+                .await
+        };
+        let first = read("0.0").await;
+        assert_eq!(first.status, StatusCode::OK);
+        let next = first.headers["ostena-recording-next"].to_str().unwrap();
+
+        // Withdrawn while a request waits for what comes next.
+        let (waiting, ()) = tokio::join!(read(next), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            inventory::revoke_role(&b.pool, "bob", Role::Supervisor)
+                .await
+                .unwrap();
+            show(1000, Event::Output(b"secret".to_vec())).await;
+        });
+        assert_eq!(waiting.status, StatusCode::FORBIDDEN, "still shown");
+        show(2000, Event::Output(b"secret".to_vec())).await;
+        let reply = read("0.0").await;
+        assert!(
+            [StatusCode::FORBIDDEN, StatusCode::UNAUTHORIZED].contains(&reply.status),
+            "{}",
+            reply.status
+        );
+        // The person no longer sees anyone, and the chain has its end.
+        loop {
+            let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+            if let SupervisorOrder::Observed { observers: 0, .. } = order.unwrap() {
+                break;
+            }
+        }
+        let deadline = Instant::now() + WAIT;
+        while b.count("access.session_observation_ended").await < 1 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        b.end().await;
+    });
+}

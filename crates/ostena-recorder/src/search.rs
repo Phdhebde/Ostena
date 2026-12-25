@@ -326,9 +326,25 @@ fn element(bytes: &[u8]) -> Element {
     Element::Request(start + 5..end)
 }
 
-/// `text` without its control characters, on one line.
+/// A character that a screen shows as nothing, or that reorders what is
+/// around it.
+pub(crate) const fn is_unseen(c: char) -> bool {
+    matches!(
+        c,
+        '\u{061c}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{2066}'..='\u{2069}'
+            | '\u{feff}'
+    )
+}
+
+/// `text` without its control characters, on one line, nor anything that
+/// would make it read differently from what it says.
 fn printable(text: &str) -> String {
     text.chars()
+        .filter(|c| !is_unseen(*c))
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect()
 }
