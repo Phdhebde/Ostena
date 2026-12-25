@@ -16,6 +16,8 @@ readonly VOLUME=0a5e7a00-6f73-4e61-8000-6c756b733220
 readonly VARS=/sys/firmware/efi/efivars
 readonly MIN_GIB=40
 readonly T=/mnt/ostena
+# The lock of the installer stays open: not worth a line per command.
+export LVM_SUPPRESS_FD_WARNINGS=1
 
 say() { printf '%s\n' "$*"; }
 stop() {
@@ -85,8 +87,11 @@ while :; do
     password=$REPLY
     [ "${#password}" -ge 12 ] || { say "Trop court."; continue; }
     ask_secret "Encore une fois"
-    [ "$REPLY" != "$password" ] || break
-    say "Les deux saisies diffèrent."
+    [ "$REPLY" = "$password" ] || { say "Les deux saisies diffèrent."; continue; }
+    # The rules of the system, asked on the running medium: a refusal must
+    # come before the disk is erased.
+    ! why=$(printf 'admin:%s\n' "$password" | LC_ALL=C.UTF-8 chpasswd 2>&1) || break
+    say "Refusé : ${why%%$'\n'*}"
 done
 
 say "" "TOUT ce que contient $disk ($size Gio) sera effacé."

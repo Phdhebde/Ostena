@@ -106,9 +106,10 @@ class Machine {
         this.seen = this.seen.slice(found.index + found[0].length);
         return found;
       }
-      if (this.gone || Date.now() - since > seconds * 1000 * SLOW) {
+      const refused = /ERREUR : /.test(this.seen);
+      if (this.gone || refused || Date.now() - since > seconds * 1000 * SLOW) {
         const tail = this.seen.slice(-3000).replaceAll("\r", "");
-        throw new Error(`${this.name}: ${this.gone ? "stopped" : "nothing"} before ${pattern}:\n${tail}`);
+        throw new Error(`${this.name}: ${this.gone ? "stopped" : refused ? "refused" : "nothing"} before ${pattern}:\n${tail}`);
       }
       await sleep(30);
     }

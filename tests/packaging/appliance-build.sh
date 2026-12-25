@@ -33,6 +33,16 @@ build() { # output directory
     "${as_root[@]}" bash "$appliance/build-image.sh" "${final%.tar}" "$dir/deb/ostena-installer.efi" "$dir/ostena-appliance.img"
     rm -rf "${final%.tar}"
 }
+# What the system of a medium holds: to say which file differs.
+listing() { # image
+    local dir start
+    dir=$(mktemp -d)
+    start=$(sgdisk -i 2 "$1" | awk '/^First sector/ {print $3}')
+    "${as_root[@]}" unsquashfs -quiet -no-progress -offset $((start * 512)) -dest "$dir/system" "$1" >/dev/null 2>&1 || true
+    # shellcheck disable=SC2016 # $1 is the inner one
+    "${as_root[@]}" bash -c 'cd "$1" && find . -printf "%P %y %m %U:%G %n %T@ %s %l\n" && find . -type f -exec sha256sum {} +' - "$dir/system" | sort
+    "${as_root[@]}" rm -rf "$dir"
+}
 
 mkdir -p "$out"
 build "$out"
@@ -46,6 +56,7 @@ for file in deb/ostena-installer.efi ostena-appliance.img; do
     }
 done
 (cd "$out/bundle" && for tar in *.tar; do cmp "$tar" "../again/bundle/$tar" || exit 1; done) || status=1
+[ "$status" = 0 ] || diff <(listing "$out/ostena-appliance.img") <(listing "$out/again/ostena-appliance.img") | head -n 40 || true
 [ "$status" = 0 ] || { echo "::error::appliance: two builds differ"; exit 1; }
 "${as_root[@]}" rm -rf "$out/again"
 bash "$here/sign-bundle.sh" "$out"/bundle/*.tar "$out/keys"
