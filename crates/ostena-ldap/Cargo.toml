@@ -15,18 +15,22 @@ testing = []
 # The only write operation: the replacement of one attribute, for the vault
 # (ADR-0038, section 12). The core does not enable it.
 modify = []
+# The values of Windows LAPS (ADR-0049), for the Windows agent.
+laps = ["dep:serde", "dep:serde_json"]
 
 # No TLS here: the core opens the LDAPS connection with the directory profile
 # of ostena-crypto and hands the stream over (ADR-0021).
 [dependencies]
 ostena-common.workspace = true
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror.workspace = true
 tokio.workspace = true
 # Wipes the encoded bind request, which carries the password.
 zeroize.workspace = true
 
 [dev-dependencies]
-ostena-ldap = { path = ".", features = ["testing", "modify"] }
+ostena-ldap = { path = ".", features = ["testing", "modify", "laps"] }
 proptest.workspace = true
 
 [lints]

@@ -20,7 +20,7 @@ ostena-crypto = { path = "../crates/ostena-crypto" }
 ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
 ostena-kerberos = { path = "../crates/ostena-kerberos" }
-ostena-ldap = { path = "../crates/ostena-ldap" }
+ostena-ldap = { path = "../crates/ostena-ldap", features = ["laps"] }
 ostena-vault-proto = { path = "../crates/ostena-vault-proto" }
 ostena-pair = { path = "../crates/ostena-pair" }
 ostena-radius = { path = "../crates/ostena-radius" }
@@ -115,6 +115,13 @@ bench = false
 [[bin]]
 name = "ldap_message"
 path = "fuzz_targets/ldap_message.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "ldap_laps"
+path = "fuzz_targets/ldap_laps.rs"
 test = false
 doc = false
 bench = false
