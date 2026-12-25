@@ -41,7 +41,7 @@ use crate::audit::{self, Appended, Tx};
 use crate::error::CoreError;
 use crate::functions::{Function, Functions};
 use crate::grant_keys::GrantAuthority;
-use crate::inventory::with_file_limit;
+use crate::inventory::{Custody, with_file_limit};
 use crate::policy::{self, Policies};
 use crate::rdp_file::RdpFiles;
 use crate::store::{i64_of, truncate, uuid};
@@ -125,6 +125,7 @@ pub fn label(code: &str) -> &'static str {
         POLICY_UNAVAILABLE => "politique d'accès indisponible",
         OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
         WEB_NOT_CONFIGURED => "ressource non servie comme application web",
+        LAPS_NOT_USABLE => "mot de passe dans LAPS : non utilisable pour cet accès",
         WEB_ISOLATED => "application web en mode isolé : non disponible dans cette version",
         SUPERVISED_ONLY => "accès sous la surveillance d'un superviseur : par le portail seulement",
         SUPERVISION_NEEDED => "surveillance par un superviseur exigée depuis le grant",
@@ -194,6 +195,9 @@ pub const WEB_NOT_CONFIGURED: &str = "INV-E007";
 /// `INV-E008`: the web application asks for the isolated browser (mode 3),
 /// which does not exist yet (ADR-0030).
 pub const WEB_ISOLATED: &str = "INV-E008";
+/// `INV-E011`: the password is in Windows LAPS, which serves neither this
+/// protocol nor these settings (ADR-0049).
+pub const LAPS_NOT_USABLE: &str = "INV-E011";
 /// `GTW-E007`: no domain of the web applications (`core.web.apps_domain`).
 pub const NO_APPS_DOMAIN: &str = "GTW-E007";
 
@@ -287,8 +291,8 @@ pub struct Allowed {
     /// When the rule has a window (ADR-0031): the end of the window open
     /// now, which bounds `max_session_secs`.
     pub window_until: Option<u64>,
-    /// The vault keeps the password of the account (ADR-0038, section 10).
-    pub vault: bool,
+    /// Who keeps the secret that the agent plays.
+    pub custody: Custody,
     /// The emergency access the rule comes from (ADR-0039).
     pub emergency: Option<Uuid>,
     /// Nothing typed reaches the target without a supervisor (ADR-0045,
@@ -494,7 +498,7 @@ async fn allowed(
         ),
     )?;
     let Some(found) = sqlx::query!(
-        r#"SELECT id::text AS "id!", secret_source = 'vault' AS "vault!" FROM target_account
+        r#"SELECT id::text AS "id!", secret_source FROM target_account
            WHERE resource_id = $1::text::uuid AND name = $2 AND disabled_at IS NULL FOR SHARE"#,
         r.id,
         account,
@@ -526,6 +530,46 @@ async fn allowed(
         &format!("{}@{resource}", truncate(account)),
     )
     .await?;
+    // For SSH, a certificate made for the session (ADR-0038, section 11),
+    // and never the key of the gateway: LAPS keeps nothing for it.
+    let custody = match Custody::parse(&found.secret_source) {
+        Some(custody) if plays_secret => custody,
+        Some(_) => Custody::Local,
+        None => return Err(Refusal::new(LAPS_NOT_USABLE, "source de secret inconnue")),
+    };
+    let custody = match (custody, &target) {
+        (Custody::Laps, Target::Ssh { .. }) => Custody::Local,
+        (
+            Custody::Laps,
+            Target::Rdp {
+                target_name,
+                mode,
+                farm,
+                ..
+            },
+        ) if crate::inventory::laps_admits(
+            account,
+            *mode,
+            target_name.as_deref(),
+            farm.is_some(),
+        ) =>
+        {
+            Custody::Laps
+        }
+        // Never the file of the gateway instead.
+        (Custody::Laps, _) => {
+            return Err(Refusal::new(
+                LAPS_NOT_USABLE,
+                format!(
+                    "compte « {}@{resource} » : mot de passe dans LAPS, pour RDP en Restricted \
+                     Admin seulement, avec le nom DNS de la machine et hors d'une ferme",
+                    truncate(account)
+                ),
+            )
+            .version(Some(right.pdp_version)));
+        }
+        (custody, _) => custody,
+    };
     // Changed with the version of nothing: read in the same transaction.
     let supervised = right.emergency.is_none()
         && crate::inventory::supervision_required(tx, account_uuid).await?;
@@ -547,9 +591,7 @@ async fn allowed(
         max_file_mib: right.max_file_mib,
         pdp_version: right.pdp_version,
         window_until: right.window_until,
-        // For SSH, a certificate made for the session (ADR-0038, section
-        // 11), and never the key of the gateway.
-        vault: found.vault && plays_secret,
+        custody,
         emergency: right.emergency,
         supervised,
     })
@@ -2112,10 +2154,10 @@ pub async fn open_session(
     let event = with_file_limit(allowed.record(event), checked.claims.max_file_mib);
     let event = with_supervision(event, checked.claims.rights);
     // What `ostena audit reconcile` expects a release of the vault for.
-    let event = if allowed.vault {
-        event.text(field::CUSTODY, "vault")
-    } else {
+    let event = if allowed.custody == Custody::Local {
         event
+    } else {
+        event.text(field::CUSTODY, allowed.custody.as_str())
     };
     // Granting, last statement before the commit.
     let appended = audit::append(&mut tx, event).await?;
@@ -2123,7 +2165,7 @@ pub async fn open_session(
         .await
         .map_err(|e| Refusal::new("CORE-E010", e.to_string()))?;
     let opening = Opening::of(
-        (&row.channel, allowed.vault),
+        (&row.channel, allowed.custody == Custody::Vault),
         (row.desktop_width, row.desktop_height),
         login,
         resource_name,
@@ -2248,7 +2290,7 @@ fn session_params(
                     .to_value(),
                 ),
                 vnc: None,
-                vault: allowed.vault,
+                vault: allowed.custody == Custody::Vault,
                 vault_grant: None,
             }
         }
@@ -2265,7 +2307,7 @@ fn session_params(
             login_session: opening.login_session,
             web: None,
             vnc: None,
-            vault: allowed.vault,
+            vault: allowed.custody == Custody::Vault,
             vault_grant: None,
         },
         // The account and the target travel in the RDP part, which the
@@ -2293,13 +2335,14 @@ fn session_params(
                     width: desktop_side(opening.desktop.0),
                     height: desktop_side(opening.desktop.1),
                     farm,
+                    laps: allowed.custody == Custody::Laps,
                 }
                 .to_value(),
             ),
             login_session: opening.login_session,
             web: None,
             vnc: None,
-            vault: allowed.vault,
+            vault: allowed.custody == Custody::Vault,
             vault_grant: None,
         },
         // The account names the secret the agent reads itself; the resource
@@ -2328,7 +2371,7 @@ fn session_params(
                 }
                 .to_value(),
             ),
-            vault: allowed.vault,
+            vault: allowed.custody == Custody::Vault,
             vault_grant: None,
         },
     }

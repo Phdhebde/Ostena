@@ -201,6 +201,7 @@ async fn recorded_session_with(
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: "admin@target".into(),

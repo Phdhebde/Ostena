@@ -686,6 +686,8 @@ pub struct ResourceRow {
     pub accounts: Vec<String>,
     /// Those whose password the vault keeps (ADR-0038).
     pub at_vault: Vec<String>,
+    /// Those whose password Windows LAPS keeps (ADR-0049).
+    pub in_laps: Vec<String>,
     /// Its display name, when it has one.
     pub display_name: Option<String>,
 }
@@ -1298,25 +1300,70 @@ pub async fn add_account_by(
     Ok(id)
 }
 
-/// Has the vault (`vault`), or the gateways, keep the password of `account`
-/// on `resource`: from the next session on. Returns whether it changed.
-/// There is no fallback from one to the other.
+/// Who keeps the password of a target account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Custody {
+    /// The gateways, in a file of their own.
+    Local,
+    /// The vault (ADR-0038, section 10).
+    Vault,
+    /// Windows LAPS, where the gateway reads it at each session (ADR-0049).
+    Laps,
+}
+
+impl Custody {
+    /// As stored, and as the audit names it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Vault => "vault",
+            Self::Laps => "laps",
+        }
+    }
+
+    /// The value stored.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Local, Self::Vault, Self::Laps]
+            .into_iter()
+            .find(|c| c.as_str() == text)
+    }
+}
+
+/// Whether the password of `account` may come from LAPS for a target with
+/// these RDP settings: LAPS keeps the one of a local account of one machine,
+/// found by its DNS name, and the password never leaves the gateway.
+#[must_use]
+pub fn laps_admits(account: &str, mode: RdpMode, target_name: Option<&str>, in_farm: bool) -> bool {
+    mode == RdpMode::RestrictedAdmin
+        && target_name.is_some()
+        && !in_farm
+        && !account.contains(['\\', '@'])
+}
+
+/// Has `custody` keep the password of `account` on `resource`: from the next
+/// session on. Returns whether it changed. There is no fallback from one to
+/// the other.
 ///
 /// # Errors
 ///
-/// [`CoreError::NotFound`], [`CoreError::AuditWrite`].
-pub async fn set_account_in_vault(
+/// [`CoreError::NotFound`], [`CoreError::Invalid`] for LAPS on a resource
+/// it cannot serve ([`laps_admits`]; checked again at each session),
+/// [`CoreError::AuditWrite`].
+pub async fn set_account_custody(
     pool: &PgPool,
     by: Admin,
     resource: &str,
     account: &str,
-    vault: bool,
+    custody: Custody,
 ) -> Result<bool, CoreError> {
-    let source = if vault { "vault" } else { "local" };
+    let source = custody.as_str();
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let row = sqlx::query!(
-        r#"SELECT a.id::text AS "id!", r.id::text AS "resource!", a.secret_source
+        r#"SELECT a.id::text AS "id!", r.id::text AS "resource!", a.secret_source,
+                  r.rdp_mode, r.rdp_target_name
              FROM target_account a JOIN resource r ON r.id = a.resource_id
             WHERE r.name = $1 AND a.name = $2
               AND r.disabled_at IS NULL AND a.disabled_at IS NULL FOR UPDATE OF a"#,
@@ -1329,6 +1376,20 @@ pub async fn set_account_in_vault(
     if row.secret_source == source {
         tx.rollback().await?;
         return Ok(false);
+    }
+    if custody == Custody::Laps {
+        let in_farm = !members_of(&mut tx, &row.resource)
+            .await
+            .map_err(|e| invalid(e.to_string()))?
+            .is_empty();
+        let name = row.rdp_target_name.as_deref();
+        let mode = row.rdp_mode.as_deref().and_then(RdpMode::parse);
+        if !mode.is_some_and(|mode| laps_admits(account, mode, name, in_farm)) {
+            return Err(invalid(
+                "LAPS : compte local sans domaine, sur une ressource RDP en mode Restricted \
+                 Admin, avec son nom DNS et hors d'une ferme",
+            ));
+        }
     }
     sqlx::query!(
         "UPDATE target_account SET secret_source = $2 WHERE id = $1::text::uuid",
@@ -1345,7 +1406,11 @@ pub async fn set_account_in_vault(
         .text(field::ACCOUNT, truncate(account))
         .text(field::CUSTODY, source);
     commit_granting(tx, event).await?;
-    tracing::info!(event = "target_account.custody_set", resource, vault);
+    tracing::info!(
+        event = "target_account.custody_set",
+        resource,
+        custody = source
+    );
     Ok(true)
 }
 
@@ -1366,6 +1431,9 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.secret_source = 'vault' AND a.disabled_at IS NULL),
                            '{}') AS "at_vault!",
+                  coalesce(array_agg(a.name ORDER BY a.name)
+                           FILTER (WHERE a.secret_source = 'laps' AND a.disabled_at IS NULL),
+                           '{}') AS "in_laps!",
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -1414,6 +1482,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                 .map(|v| v.view()),
                 accounts: r.accounts,
                 at_vault: r.at_vault,
+                in_laps: r.in_laps,
                 display_name: r.display_name,
             })
         })

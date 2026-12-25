@@ -490,6 +490,9 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     let mut out = Vec::new();
     if let Some(agent) = &config.agent {
         super::agent::consistency(agent, &mut out);
+        if let Some(laps) = agent.rdp.as_ref().and_then(|rdp| rdp.laps.as_ref()) {
+            super::agent::laps_consistency(laps, config.rdp.ntlm_fallback, &mut out);
+        }
     }
     if let Some(core) = &config.core {
         super::core::consistency(core, &mut out);

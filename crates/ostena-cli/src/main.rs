@@ -28,8 +28,12 @@ mod core_link;
 mod core_term;
 #[cfg(target_os = "linux")]
 mod core_vault;
+#[cfg(any(target_os = "linux", all(windows, feature = "rdp")))]
+mod directory_tls;
 mod enroll;
 mod keyset_state;
+#[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
+mod laps;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
 mod listener_cert;
 mod login;
@@ -871,7 +875,7 @@ enum CoreAccountCommand {
         resource: String,
         /// Account on the target.
         name: String,
-        /// `local` or `vault`.
+        /// `local`, `vault` or `laps`.
         source: SecretSourceArg,
     },
 }
@@ -884,6 +888,19 @@ enum SecretSourceArg {
     Local,
     /// The vault.
     Vault,
+    /// Windows LAPS, read by the gateways at each session (ADR-0049).
+    Laps,
+}
+
+#[cfg(target_os = "linux")]
+impl From<SecretSourceArg> for ostena_core::inventory::Custody {
+    fn from(arg: SecretSourceArg) -> Self {
+        match arg {
+            SecretSourceArg::Local => Self::Local,
+            SecretSourceArg::Vault => Self::Vault,
+            SecretSourceArg::Laps => Self::Laps,
+        }
+    }
 }
 
 /// `ostena core right grant`.
@@ -2838,7 +2855,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                 resource,
                 name,
                 source,
-            } => inv::account_source(&config, &resource, &name, source == SecretSourceArg::Vault),
+            } => inv::account_source(&config, &resource, &name, source.into()),
         },
         CoreCommand::Right { command } => run_right(command),
         CoreCommand::Rule { command } => run_rule(command),

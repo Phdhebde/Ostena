@@ -3068,6 +3068,44 @@ fn v022_rdp_bounds_realms_and_kdcs() {
 }
 
 #[test]
+fn laps_needs_ldaps_servers_and_ntlm() {
+    let laps = |extra: &str| {
+        parse(&format!(
+            "{AGENT}{RDP}[agent.rdp.laps]\n\
+             servers = [\"dc1.corp.example.test:636\"]\n\
+             base_dn = \"DC=corp,DC=example,DC=test\"\n\
+             bind = \"laps@corp.example.test\"\n\
+             ca_bundle = \"/etc/ostena/ad-ca.pem\"\n{extra}\n[rdp]\nntlm_fallback = true\npassword_delegation = false\n"
+        ))
+    };
+    let mut c = laps("");
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), []);
+    let read = c.agent.as_ref().unwrap().rdp.as_ref().unwrap();
+    assert_eq!(read.laps.as_ref().unwrap().timeout_secs, 5);
+    // A local account has no Kerberos: without NTLM no session would open.
+    c.rdp.ntlm_fallback = false;
+    assert_eq!(agent_codes(&c), vec![Code::AgentRdp]);
+    assert_eq!(
+        agent_codes(&laps("timeout_secs = 31")),
+        vec![Code::AgentRdp]
+    );
+    let c = laps("tls_min_version = \"1.2\"");
+    assert!(c.validate_for_production().is_ok());
+    assert!(tolerated_codes(&c).contains(&Code::DirectoryTls12));
+    let mut c = laps("");
+    let edit = c.agent.as_mut().unwrap().rdp.as_mut().unwrap();
+    let edit = edit.laps.as_mut().unwrap();
+    edit.servers = vec!["ldaps://dc1".into()];
+    edit.bind.clear();
+    edit.ca_bundle = "ad-ca.pem".into();
+    assert_eq!(
+        agent_codes(&c),
+        vec![Code::RelativePath, Code::AgentRdp, Code::AgentRdp]
+    );
+}
+
+#[test]
 fn p028_secrets_in_clear() {
     let c = agent_rdp("secret_storage = \"plain\"\n");
     assert!(c.validate().is_ok());

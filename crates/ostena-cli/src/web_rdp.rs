@@ -38,6 +38,7 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::agent_vault::{self, AgentVault};
+use crate::laps::{LapsReader, Pinned, Scoped};
 use ostena_common::config::{self, AgentConfig, CertificateValidation, SecretStorage};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
@@ -146,22 +147,34 @@ fn clipboard_links(policy: ClipboardPolicy) -> (Option<ClipboardLink>, Option<Br
 struct AccountSecrets {
     dir: PathBuf,
     protection: Protection,
+    /// The account that reads LAPS: it opens no session.
+    reader: Option<String>,
+}
+
+impl AccountSecrets {
+    fn read(&self, account: &str) -> Result<SecretString, String> {
+        // DPAPI: no systemd credentials on Windows.
+        account_secrets::read(&self.dir, None, account, self.protection).map_err(|e| e.to_string())
+    }
 }
 
 impl SecretSource for AccountSecrets {
     fn password(&self, account: &str) -> Result<SecretString, RdpError> {
-        account_secrets::read(
-            &self.dir,
-            // DPAPI: no systemd credentials on Windows.
-            None,
-            account,
-            self.protection,
-        )
-        .map_err(|e| RdpError::Secret(e.to_string()))
+        if self
+            .reader
+            .as_ref()
+            .is_some_and(|reader| reader.eq_ignore_ascii_case(account))
+        {
+            return Err(RdpError::Secret(
+                "compte de lecture de LAPS : il n'ouvre aucune session".into(),
+            ));
+        }
+        self.read(account).map_err(RdpError::Secret)
     }
 }
 
-/// The secret the vault released for one session. It is kept until its end,
+/// The secret the vault released, or the password read in LAPS, for one
+/// session. It is kept until its end,
 /// not only until the authentication: a redirection to a host of the farm
 /// authenticates again, and the Windows session is logged off at the end
 /// with the same account (ADR-0026). Erased with the session.
@@ -208,6 +221,15 @@ impl TargetNames for GatewayNames {
     }
 }
 
+impl Scoped for Gateway {
+    fn pin<'a>(&'a self, host: &'a str, port: u16) -> Pinned<'a> {
+        Box::pin(async move {
+            let pinned = self.state().pin(host, port).await;
+            pinned.map_err(|e| e.to_string())
+        })
+    }
+}
+
 /// What every RDP session of the agent shares.
 struct Shared {
     production: bool,
@@ -221,6 +243,7 @@ struct Shared {
     workstation: String,
     secrets: Arc<AccountSecrets>,
     vault: Option<Arc<AgentVault>>,
+    laps: Option<LapsReader>,
     names: Arc<GatewayNames>,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
@@ -301,6 +324,12 @@ pub(crate) fn start(
         agent.state_dir().join(LICENSES_DIR),
         HmacKey::new(&identity_key).map_err(|e| failed(e.to_string()))?,
     );
+    let laps = rdp
+        .laps
+        .as_ref()
+        .map(LapsReader::load)
+        .transpose()
+        .map_err(|e| failed(format!("agent.rdp.laps.ca_bundle {e}")))?;
     let protection = match rdp.secret_storage {
         SecretStorage::Platform => Protection::Platform,
         SecretStorage::Plain => Protection::Plain,
@@ -319,8 +348,10 @@ pub(crate) fn start(
         secrets: Arc::new(AccountSecrets {
             dir: rdp.accounts_dir.clone(),
             protection,
+            reader: rdp.laps.as_ref().map(|laps| laps.bind.clone()),
         }),
         vault,
+        laps,
         names,
         gateway,
         sessions,
@@ -333,6 +364,7 @@ pub(crate) fn start(
         accounts_dir = %rdp.accounts_dir.display(),
         secret_storage = ?rdp.secret_storage,
         realms = rdp.kerberos.len(),
+        laps = rdp.laps.is_some(),
         "sessions RDP du portail servies"
     );
     Ok(Some(WebRdp(Arc::new(shared))))
@@ -485,8 +517,23 @@ impl WebRdp {
 
     /// Where the secret of `session` comes from: the core says it, and
     /// there is no fallback from one to the other (ADR-0038, section 10).
-    async fn secrets_of(&self, session: &Session) -> Result<Arc<dyn SecretSource>, RdpError> {
+    async fn secrets_of(
+        &self,
+        session: &Session,
+        params: &RdpSessionParams,
+    ) -> Result<Arc<dyn SecretSource>, RdpError> {
         let s = &self.0;
+        if params.laps {
+            // One source: the core never says both.
+            if session.vault {
+                return Err(RdpError::Params("laps".into()));
+            }
+            let secret = self.laps_password(params).await.map_err(|e| {
+                RdpError::Secret(format!("compte « {} », LAPS : {e}", params.account))
+            })?;
+            let account = params.account.clone();
+            return Ok(Arc::new(Released { account, secret }));
+        }
         if !session.vault {
             return Ok(s.secrets.clone());
         }
@@ -495,6 +542,22 @@ impl WebRdp {
             .await
             .map_err(|e| RdpError::Secret(e.logged(session.session_id).to_string()))?;
         Ok(Arc::new(Released { account, secret }))
+    }
+
+    /// The password that LAPS keeps now for the account of `params`.
+    async fn laps_password(&self, params: &RdpSessionParams) -> Result<SecretString, String> {
+        let s = &self.0;
+        let laps = s
+            .laps
+            .as_ref()
+            .ok_or("[agent.rdp.laps] absent de la configuration de l'agent")?;
+        let gateway = s.gateway.get().ok_or("pas de lien avec le core")?;
+        let computer = params.target_name.as_deref().ok_or("cible sans nom DNS")?;
+        let password = s.secrets.read(laps.reader())?;
+        laps.password(gateway, &password, (computer, &params.account), |sealed| {
+            ostena_platform::protected_secret::unprotect(sealed).map_err(|e| e.to_string())
+        })
+        .await
     }
 
     fn driver(
@@ -536,7 +599,7 @@ impl WebRdp {
             }
         };
         // While the grant is fresh: the vault refuses an expired one.
-        let secrets = match self.secrets_of(&session).await {
+        let secrets = match self.secrets_of(&session, &params).await {
             Ok(secrets) => secrets,
             Err(e) => return refused(session_id, &e),
         };
@@ -836,7 +899,7 @@ impl WebRdp {
             Ok(params) => params,
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
-        let secrets = match self.secrets_of(session).await {
+        let secrets = match self.secrets_of(session, &params).await {
             Ok(secrets) => secrets,
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
@@ -1159,6 +1222,7 @@ mod tests {
                 width: 1280,
                 height: 720,
                 farm: None,
+                laps: false,
             };
             let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
             read.validate().unwrap();
@@ -1179,6 +1243,7 @@ mod tests {
             width: 200,
             height: 8192,
             farm: None,
+            laps: false,
         };
         let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
         read.validate().unwrap();

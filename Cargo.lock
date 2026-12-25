@@ -2293,6 +2293,8 @@ dependencies = [
  "ostena-common",
  "ostena-ldap",
  "proptest",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "zeroize",

@@ -32,6 +32,7 @@
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `vault.listen`, `[core.vault]` et `[agent.vault]` (ADR-0038, PR 8)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.limits]` et `agent.vault.via` (ADR-0038, PR 9a)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.rotation]` et `[vault.scope]` ; `CFG-P021` s'applique aussi à `vault.rotation.directory_tls_min_version` (ADR-0038, PR 11)
+- **Révisé** : 2026-12-25 — `CFG-V022` couvre `[agent.rdp.laps]` ; `CFG-P021` s'applique aussi à `agent.rdp.laps.tls_min_version` (ADR-0049)
 - **Révisé** : 2026-12-24 — bornes de `[core.rights_review]` sous `CFG-V012` (ADR-0040, section 10)
 - **Révisé** : 2026-12-24 — `core.audit.siem_names` ; avec `siem_pseudonym_key`, refusé sous `CFG-V012` (ADR-0036)
 

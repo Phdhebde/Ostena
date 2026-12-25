@@ -11,7 +11,7 @@
 
 use ostena_common::secret::SecretString;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::LdapError;
 use crate::ber;
@@ -103,7 +103,8 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
         if len > self.limits.max_message {
             return Err(LdapError::TooLong(len));
         }
-        let mut bytes = Vec::with_capacity(head + len);
+        // An entry may hold a password (`msLAPS-Password`).
+        let mut bytes = Zeroizing::new(Vec::with_capacity(head + len));
         bytes.extend_from_slice(&header[..head]);
         bytes.resize(head + len, 0);
         self.stream.read_exact(&mut bytes[head..]).await?;

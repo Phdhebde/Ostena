@@ -266,7 +266,7 @@ L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait
 
 **Bascule compte par compte.** Les paramètres de session disent d'où vient le secret (`local`, le défaut, ou `vault`). Déplacer un compte : le déposer au coffre, basculer sa source au core, vérifier une session, puis supprimer le fichier sur les agents. **Aucun repli** du coffre vers le fichier local : un repli automatique rendrait le coffre contournable en le rendant injoignable. Le core pouvant mentir sur la source, la protection vient de la **suppression** du fichier local ; `ostena agent status` liste ceux qui restent.
 
-**Mise en œuvre (PR 9a).** `ostena core account source <compte> vault --resource <ressource>` (colonne `target_account.secret_source`, migration 40, réversible tant qu'aucun compte n'est au coffre). L'événement `target_account.custody_set` est accordant. Le réglage vaut dès la session suivante ; les sessions ouvertes ne sont pas touchées.
+**Mise en œuvre (PR 9a).** `ostena core account source <compte> vault --resource <ressource>` (colonne `target_account.secret_source`, migration 40, réversible tant qu'aucun compte n'est au coffre). L'événement `target_account.custody_set` est accordant. Le réglage vaut dès la session suivante ; les sessions ouvertes ne sont pas touchées. Depuis M5, une troisième source existe, `laps` ([ADR-0049](0049-acces-aux-parcs-windows-existants.md)) : le coffre n'y a aucun rôle.
 
 - RDP et VNC : natif et navigateur. L'agent dont `[agent.vault]` manque refuse la session (`VLT-E012`) ; il ne cherche pas de fichier.
 - **Application web** : `Basic`, en-tête et formulaire (PR 9b). `INV-E010`, qui les refusait en attendant, est retiré et ne sera pas réemployé.
