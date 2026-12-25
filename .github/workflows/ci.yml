@@ -156,6 +156,12 @@ jobs:
       # The patched copy of sspi (third_party/sspi/OSTENA-PATCH.md, ADR-0019
       # section 13): its regression tests, outside the workspace.
       - run: cargo test --locked --manifest-path third_party/sspi/Cargo.toml --lib ostena_patch
+      # The Kerberos ticket of the agent for an RD Gateway of the customer
+      # (ADR-0049), against a Samba domain controller and MIT Kerberos.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends samba samba-ad-dc samba-ad-provision python3-gssapi
+          tests/kerberos/gateway-ticket.sh
       # The protocol core of the browser client (ADR-0020): ostena-frame and
       # its WebAssembly binding; their tests run natively above.
       - run: cargo build --locked --release -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown
