@@ -48,6 +48,7 @@ pub mod scim;
 pub mod server;
 pub mod ssh_ca;
 pub mod store;
+pub mod supervision;
 #[cfg(feature = "testing")]
 pub mod testing;
 pub mod ticket_webhook;

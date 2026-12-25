@@ -4,6 +4,7 @@
 - **Date** : 2026-11-11
 - **Révision** : 2026-11-30, PR 12 (SSH web) et PR 13 (RDP navigateur) : version 2, trois types pour le terminal et deux pour le graphique (« Types v2 »)
 - **Révision** : 2026-11-30, PR 17 (canaux RDP) : type v2 `0x32` pour le presse-papiers texte, et fonctions de la session dans le HelloAck v2 (« Types v2 (presse-papiers texte) »)
+- **Révision** : 2026-12-24 — version 4, un type pour le message d'un superviseur (« Types v4 »)
 - **Révision** : 2026-12-22 — version 3, un type pour la disposition du clavier d'une session RDP (« Types v3 »)
 
 ## Contexte
@@ -118,6 +119,17 @@ La version 3 ajoute un type, avec les mêmes règles de version d'apparition : u
 - **Place** : première trame du navigateur après le HelloAck d'une session RDP. L'agent l'attend avant de joindre la cible, qui reçoit la disposition à la connexion et plus ensuite.
 - **Compatibilité** : un agent resté en v2 ne reçoit rien ; un navigateur resté en v2 n'est pas attendu. Dans les deux cas la cible garde sa disposition, comme avant.
 - **Contrôle** : la trame accepte tout u32 ; la liste admise est appliquée par l'agent (ADR-0019, section 14).
+
+### Types v4 (message d'un superviseur)
+
+La version 4 ajoute un type : un `0x51` dans une trame v1 à v3 est refusé (`FRM-E003`).
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x51` | Message d'un superviseur : une ligne de texte UTF-8, sans caractère de contrôle (`FRM-E008` sinon) | passerelle → navigateur | 1 Kio | audit |
+
+- **Compatibilité** : l'agent n'envoie rien à un navigateur resté en v3 ; dans un terminal, il écrit alors le message dans le flux affiché (ADR-0045, section 3).
+- **Fermeture** : la raison 9 de la trame Close dit qu'un superviseur a coupé la session. Elle ne demande pas la version 4 : un portail plus ancien affiche une fin de session sans autre précision.
 
 ### Fragmentation
 

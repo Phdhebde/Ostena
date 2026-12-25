@@ -2205,6 +2205,36 @@ pub fn warning_text(warning: Warning) -> String {
     )
 }
 
+/// The end of a session a supervisor cut, as reported to the core.
+pub(crate) const CUT: &str = "coupée par un superviseur";
+
+/// The message of a supervisor written to the user (ADR-0045), on its own
+/// line. The text has no control character (checked at its decoding).
+pub fn message_text(text: &str) -> String {
+    format!("\r\n[ostena] Message d'un superviseur : {text}\r\n")
+}
+
+/// Shows the user the message of a supervisor, as [`warn_user`].
+async fn tell_user(
+    handle: &russh::server::Handle,
+    conn: &Conn,
+    text: &str,
+    session: &str,
+    listener: SocketAddr,
+) {
+    let channel = conn.session_channel.lock().ok().and_then(|c| *c);
+    tracing::info!(
+        event = "ssh.supervisor_message",
+        session = %session,
+        listener = %listener,
+        told = channel.is_some(),
+    );
+    if let Some(channel) = channel {
+        let text = message_text(text);
+        let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
+    }
+}
+
 /// Tells the user that the session ends soon: on the standard error of the
 /// session channel (not the standard output, which a transfer uses for its
 /// protocol). Best effort: a session without a relayed channel yet, or a
@@ -2359,7 +2389,21 @@ async fn connection<A: Authorizer>(
                     SessionEvent::Warning(warning) => {
                         warn_user(&handle, &conn, warning, &session_text).await;
                     }
+                    SessionEvent::Message(text) => {
+                        tell_user(&handle, &conn, &text, &session_text, listener).await;
+                    }
                     SessionEvent::Ended(end) => break match end {
+                    SessionEnd::Cut => {
+                        tracing::warn!(
+                            event = "ssh.session_cut",
+                            session = %session_text,
+                            peer = %peer,
+                            listener = %listener,
+                            "session coupée par un superviseur"
+                        );
+                        disconnect(&handle, "session coupée par un superviseur").await;
+                        CUT
+                    }
                     SessionEnd::Revoked => {
                         tracing::warn!(
                             event = "ssh.session_revoked",
@@ -2438,6 +2482,8 @@ async fn connection<A: Authorizer>(
     // reached a limit of the agent, as an expired one.
     let (end, managed_end) = match reason {
         "révoquée" => (EndReason::Revoked, SessionEnd::Revoked),
+        // The transcript has no reason of its own for it (ADR-0045).
+        CUT => (EndReason::Revoked, SessionEnd::Cut),
         "expirée" => (EndReason::Expired, SessionEnd::Expired),
         IDLE => (EndReason::Expired, SessionEnd::Idle),
         "arrêt" => (EndReason::Shutdown, SessionEnd::Shutdown),

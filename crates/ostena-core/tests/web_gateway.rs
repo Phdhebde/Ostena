@@ -1277,3 +1277,181 @@ fn a_session_is_resumed_by_its_page_only() {
         b.end().await;
     });
 }
+
+/// ADR-0045: a supervisor sees the session of someone else, writes to its
+/// user and cuts it; the agent has the order in less than a second, again
+/// until it reports the end, and the page cannot resume the session.
+#[test]
+fn a_supervisor_writes_to_a_session_and_cuts_it() {
+    block_on(async {
+        use ostena_common::api::supervision::{CutAnswer, LiveSessionList};
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_tunnel::gateway::SupervisorOrder;
+
+        const LIST: &str = "/api/v1/supervision/sessions";
+        let Some(b) = Bench::start("a_supervisor_writes_to_a_session_and_cuts_it").await else {
+            return;
+        };
+        let mut orders = b.gateway.as_ref().unwrap().subscribe_supervisor_orders();
+        let alice = b.login("alice").await;
+        let page = b.open(&alice).await;
+
+        // Without the role: nothing, not even the list.
+        let bob = b.login("bob").await;
+        let unknown = format!("{LIST}/{}", Uuid::random().unwrap());
+        for (method, path, body) in [
+            ("GET", LIST.to_owned(), ""),
+            ("POST", format!("{unknown}/cut"), r#"{"reason":"essai"}"#),
+            ("POST", format!("{unknown}/message"), r#"{"text":"essai"}"#),
+        ] {
+            let reply = b.send(method, &path, Some(&bob), body).await;
+            assert_eq!(
+                (reply.status, reply.code()),
+                (StatusCode::FORBIDDEN, "WEB-E004".into()),
+                "{path}"
+            );
+        }
+        assert!(
+            inventory::grant_role(&b.pool, "bob", Role::Supervisor, Separation::Strict)
+                .await
+                .unwrap()
+        );
+        // Who watches does not decide the accesses.
+        for role in [Role::Admin, Role::Policy] {
+            let refused = inventory::grant_role(&b.pool, "bob", role, Separation::Strict)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), "POL-E006");
+        }
+
+        let bob = b.login("bob").await;
+        let list = async |query: &str| {
+            let reply = b
+                .send("GET", &format!("{LIST}{query}"), Some(&bob), "")
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            LiveSessionList::parse(&reply.body).unwrap().sessions
+        };
+        let live = list("?q=ALICE").await;
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            (live[0].user.as_str(), live[0].account.as_str()),
+            ("alice", "root")
+        );
+        assert!(live[0].messages && !live[0].cut && live[0].ends_at.is_some());
+        assert_eq!(list("?q=personne").await.len(), 0);
+        let id = Uuid::parse(&live[0].id).unwrap();
+        let act = async |session: &str, act: &str, body: &str| {
+            b.send("POST", &format!("{LIST}/{session}/{act}"), Some(&bob), body)
+                .await
+        };
+
+        // A message: recorded, then shown once.
+        let reply = act(&live[0].id, "message", r#"{"text":"a\u001b[2Jb"}"#).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(b.count("access.session_message_sent").await, 0);
+        let text = "Merci d'enregistrer : coupure à 18 h.";
+        let body = format!(r#"{{"text":"{text}"}}"#);
+        let reply = act(&live[0].id, "message", &body).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(b.count("access.session_message_sent").await, 1);
+        let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+        assert_eq!(
+            order.unwrap(),
+            SupervisorOrder::Tell {
+                session_id: id,
+                text: text.into()
+            }
+        );
+
+        // The cut: a reason, less than a second, once in the chain.
+        let reply = act(&live[0].id, "cut", r#"{"reason":" "}"#).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        let body = r#"{"reason":"Commande inattendue"}"#;
+        let asked = Instant::now();
+        let (reply, order) = tokio::join!(act(&live[0].id, "cut", body), async {
+            let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+            (order.unwrap(), asked.elapsed())
+        });
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert!(CutAnswer::parse(&reply.body).unwrap().delivered);
+        assert_eq!(order.0, SupervisorOrder::Cut { session_id: id });
+        assert!(order.1 < Duration::from_secs(1), "{:?}", order.1);
+        println!("ordre de coupure reçu par l'agent en {:?}", order.1);
+        let reply = act(&live[0].id, "cut", body).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert_eq!(b.count("access.session_cut").await, 1);
+        assert!(list("").await[0].cut);
+        // No message to a session already cut.
+        let reply = act(&live[0].id, "message", r#"{"text":"trop tard"}"#).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+
+        // Said again with the deadlines, as the end is not reported.
+        while orders.try_recv().is_ok() {}
+        let again = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+        assert_eq!(again.unwrap(), SupervisorOrder::Cut { session_id: id });
+
+        // The page cannot take the session back.
+        let mut page = page;
+        page.cut().await;
+        let answer = b.resume(&alice, &page.ticket, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), Err((4004, "GTW-E009".to_owned())));
+
+        // The end reported: no longer in progress, no longer repeated.
+        sqlx::query("UPDATE access_session SET closed_at = opened_at WHERE id = $1::uuid")
+            .bind(id.to_string())
+            .execute(&b.pool)
+            .await
+            .unwrap();
+        assert_eq!(list("").await.len(), 0);
+        let reply = act(&live[0].id, "cut", body).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+        let pending = ostena_core::deadlines::pending(&b.pool, None, now(), |_| {
+            ostena_tunnel::control::MESSAGES_VERSION
+        })
+        .await
+        .unwrap();
+        assert!(pending.is_empty(), "{pending:?}");
+
+        // No agent: a message is refused, a cut waits for its connection.
+        let mut page = b.open(&alice).await;
+        page.ping(2).await;
+        let live = list("").await;
+        b.gateway.as_ref().unwrap().link().stop().await;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = act(&live[0].id, "message", r#"{"text":"bonjour"}"#).await;
+            if reply.status == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!(reply.code(), "SUP-E001");
+                break;
+            }
+            assert!(Instant::now() < deadline, "agent toujours connecté");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let reply = act(&live[0].id, "cut", body).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert!(!CutAnswer::parse(&reply.body).unwrap().delivered);
+        let pending = ostena_core::deadlines::pending(&b.pool, None, now(), |_| 5)
+            .await
+            .unwrap();
+        // An agent of the version before is told in words it knows.
+        assert!(matches!(
+            pending.as_slice(),
+            [(
+                _,
+                ostena_tunnel::control::CoreMessage::SessionDeadline {
+                    deadline_secs: 1,
+                    ..
+                }
+            )]
+        ));
+        b.end().await;
+    });
+}

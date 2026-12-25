@@ -434,6 +434,7 @@ pub const PERSONAL: &[&str] = &[
     field::ACCOUNT,
     field::DIRECTORY_DN,
     field::DISPLAY_NAME,
+    field::MESSAGE,
     field::NAME,
     field::PRINCIPAL,
     field::REASON,

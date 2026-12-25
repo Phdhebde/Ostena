@@ -130,6 +130,12 @@ pub enum Handler {
     Recording,
     /// The sessions of every user, for the audit role (plan M3, R8).
     AuditSessions,
+    /// `GET /api/v1/supervision/sessions` (ADR-0045).
+    LiveSessions,
+    /// `POST /api/v1/supervision/sessions/{id}/cut`.
+    CutSession,
+    /// `POST /api/v1/supervision/sessions/{id}/message`.
+    TellSession,
     /// The minimal inventory, for its administration.
     AdminInventory,
     /// Adds a resource.
@@ -494,6 +500,27 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/audit/access-sessions",
         Access::Role(Role::Audit),
         Handler::AuditSessions,
+    ),
+    // The sessions in progress of every user (ADR-0045). A cut only takes
+    // away, and is urgent; a message grants nothing: neither asks for a
+    // fresh authentication.
+    route(
+        Verb::Get,
+        "/api/v1/supervision/sessions",
+        Access::Role(Role::Supervisor),
+        Handler::LiveSessions,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/supervision/sessions/{id}/cut",
+        Access::Role(Role::Supervisor),
+        Handler::CutSession,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/supervision/sessions/{id}/message",
+        Access::Role(Role::Supervisor),
+        Handler::TellSession,
     ),
     route(
         Verb::Get,

@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc 06793b3aba30f2596727e5664618d9efdc8cbb036a3443a24f2716a69d358342 # shrinks to o = Owned { kind: 195, a: 0, b: 0, c: 0, d: 0, e: 0, data: [], name: "f.txt" }, channel = 0, seq = 0

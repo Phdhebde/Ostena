@@ -173,6 +173,10 @@ Commandes : **Lecture**, **Pause**, **Recommencer** et **Vitesse** (1×, 2×, 4�
 
 **Audit** (rôle `audit` seulement, depuis votre compte) ouvre **Toutes les sessions** : les dernières sessions de tout le monde, avec une recherche par personne, compte ou machine. Revoir la session d'une autre personne demande une **raison** de 10 à 256 caractères (référence d'incident, de demande ou de contrôle), puis **Revoir avec cette raison**. La raison est écrite en clair dans le journal d'audit, comme chaque relecture, et elle est visible de la personne concernée.
 
+**En cours** (rôle `supervisor` seulement) liste les sessions ouvertes en ce moment, pour tout le monde. **Écrire** affiche une ligne dans la session de la personne ; **Couper** y met fin aussitôt, avec une raison gardée dans le journal d'audit. La personne garde son droit d'accès : elle peut ouvrir une autre session.
+
+Si un superviseur vous écrit, son message s'affiche au bas de votre session, ou dans votre terminal avec un client SSH natif. S'il coupe votre session, la page vous le dit ; la raison n'est pas affichée, demandez-la à votre équipe de sécurité.
+
 ## 3. Clients natifs
 
 Les clients natifs sont ceux que vous utilisez déjà : OpenSSH, le client Bureau à distance de Windows (`mstsc`), un client VNC qui sait VeNCrypt. Aucun module n'est à installer, à part le binaire `ostena` pour SSH.

@@ -50,7 +50,7 @@ use std::sync::atomic::{AtomicU16, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ostena_crypto::p256::VerifyingKey;
-use ostena_frame::payload::{Opaque, TerminalSize, close_reason};
+use ostena_frame::payload::{NoticeText, Opaque, TerminalSize, close_reason};
 use ostena_frame::{
     Code, Decoded, Direction, Flags, FrameError, FrameType, MAX_FRAGMENT, Outgoing, Payload,
     Receiver, SUPPORTED_VERSIONS, Sender, decode_stream, negotiate,
@@ -65,6 +65,7 @@ use tokio::task::JoinHandle;
 use crate::cert::format_uuid;
 use crate::driver::{Credentials, SshDriver, TargetParams, TargetSession};
 use crate::error::SshError;
+use crate::server::CUT;
 use crate::transcript::{Terminal, Transcript};
 
 /// The terminal type asked of the target: the one the terminal of the
@@ -396,6 +397,8 @@ fn ends(reason: &'static str) -> (EndReason, SessionEnd, u16) {
             SessionEnd::Revoked,
             close_reason::REVOKED,
         ),
+        // The transcript has no reason of its own for it (ADR-0045).
+        CUT => (EndReason::Revoked, SessionEnd::Cut, close_reason::CUT),
         "expirée" => (
             EndReason::Expired,
             SessionEnd::Expired,
@@ -431,6 +434,15 @@ fn managed_reason(end: SessionEnd, session: &str) -> &'static str {
                 "session révoquée"
             );
             "révoquée"
+        }
+        SessionEnd::Cut => {
+            tracing::warn!(
+                event = "ssh.session_cut",
+                session,
+                channel = "web",
+                "session coupée par un superviseur"
+            );
+            CUT
         }
         SessionEnd::Expired => {
             tracing::warn!(
@@ -661,12 +673,11 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
     let reason = loop {
         tokio::select! {
             biased;
-            event = managed.next() => match event {
-                SessionEvent::Ended(end) => break managed_reason(end, &session),
-                SessionEvent::Warning(warning) => {
-                    warn_browser(&running, warning, &session).await;
+            event = managed.next() => {
+                if let Some(reason) = on_managed(event, &running, version, &session).await {
+                    break reason;
                 }
-            },
+            }
             () = transcript.closed() => break transcript_lost(
                 &session,
                 &SshError::TranscriptLost("flux vers le core perdu".into()),
@@ -688,6 +699,22 @@ pub async fn run<R: BrowserRecv, W: BrowserSend>(
     end(params, managed, running, Some(target), reason).await
 }
 
+/// Handles an event of the session manager; the reason of the end, if it is
+/// one.
+async fn on_managed(
+    event: SessionEvent,
+    running: &Running,
+    version: u8,
+    session: &str,
+) -> Option<&'static str> {
+    match event {
+        SessionEvent::Ended(end) => return Some(managed_reason(end, session)),
+        SessionEvent::Warning(warning) => warn_browser(running, warning, session).await,
+        SessionEvent::Message(text) => tell_browser(running, &text, version, session).await,
+    }
+    None
+}
+
 /// Tells the browser that the session ends soon (ADR-0031): the text of
 /// the native access, written in the terminal (not recorded: it does not
 /// come from the target).
@@ -698,10 +725,31 @@ async fn warn_browser(running: &Running, warning: ostena_session::Warning, sessi
         remaining_secs = warning.remaining.as_secs(),
         reason = warning.reason.as_str(),
     );
+    write_terminal(running, &crate::server::warning_text(warning)).await;
+}
+
+/// Shows the message of a supervisor (ADR-0045): a frame the portal shows
+/// apart, or the text of the native access in the terminal of a browser
+/// that does not know it.
+async fn tell_browser(running: &Running, text: &str, version: u8, session: &str) {
+    tracing::info!(event = "ssh.web_supervisor_message", session = %session);
+    if version >= FrameType::Notice.since()
+        && let Some(frame) = NoticeText::new(text)
+            .ok()
+            .and_then(|text| control(&Payload::Notice(text)))
+    {
+        // Never waits: a browser that no longer reads loses the message.
+        let _ = running.controls.try_send(frame);
+    } else {
+        write_terminal(running, &crate::server::message_text(text)).await;
+    }
+}
+
+/// Writes `text` in the terminal of the browser, outside the recording.
+async fn write_terminal(running: &Running, text: &str) {
     let Some(outputs) = &running.outputs else {
         return;
     };
-    let text = crate::server::warning_text(warning);
     let Ok(parts) = Outgoing::fragments(
         &Payload::TerminalOutput(Opaque::new(text.as_bytes())),
         Direction::ToBrowser,

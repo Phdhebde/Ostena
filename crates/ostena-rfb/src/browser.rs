@@ -34,13 +34,16 @@ use std::sync::Mutex as SyncMutex;
 use std::time::{Duration, Instant};
 
 use ostena_frame::header::{Direction, Flags, FrameType, MAX_FRAGMENT};
-use ostena_frame::payload::{GraphicsKind, KeyKind, Opaque, Payload, PointerInput, Size};
+use ostena_frame::payload::{
+    GraphicsKind, KeyKind, NoticeText, Opaque, Payload, PointerInput, Size, close_reason,
+};
 use ostena_frame::{
     Decoded, FrameError, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender, SessionFunctions,
     decode_stream, negotiate,
 };
+use ostena_session::{EndReason, Word};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, mpsc};
 
 use crate::RfbError;
 use crate::framebuffer::{Framebuffer, Rect};
@@ -59,8 +62,18 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 /// goes on), as for RDP; its detail is the type `ClipboardText`.
 pub const CLIPBOARD_REFUSED: u16 = 0x0100;
 
-/// Close reason of an orderly end by the agent.
-const CLOSE_NORMAL: u16 = 1;
+/// The reason of the `Close` frame for an end decided by the agent.
+const fn close_code(reason: EndReason) -> u16 {
+    match reason {
+        EndReason::Closed => close_reason::CLOSED,
+        EndReason::Revoked => close_reason::REVOKED,
+        EndReason::Cut => close_reason::CUT,
+        EndReason::Expired => close_reason::EXPIRED,
+        EndReason::Idle => close_reason::IDLE,
+        EndReason::Shutdown => close_reason::SHUTDOWN,
+        EndReason::Error => close_reason::ERROR,
+    }
+}
 
 /// Side of the tiles of a bitmap update: 64 × 64 × 4 bytes fit the 16-bit
 /// length of a `TS_BITMAP_DATA`.
@@ -128,6 +141,8 @@ pub enum Cause {
     Browser,
     /// The recording of the screen was lost (`RFB-E016`).
     Recording,
+    /// The session manager ended the session, for this reason.
+    Ended(EndReason),
 }
 
 impl Cause {
@@ -139,6 +154,7 @@ impl Cause {
             Self::Target => "target",
             Self::Browser => "browser",
             Self::Recording => "recording",
+            Self::Ended(_) => "ended",
         }
     }
 }
@@ -218,6 +234,8 @@ pub struct Bridge<R, W> {
     out: Out<W>,
     clipboard: ClipboardPolicy,
     recording: Option<ScreenRecording>,
+    /// What the session manager has to tell the user (ADR-0045).
+    words: Option<mpsc::Receiver<Word>>,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -266,6 +284,7 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             },
             clipboard: ClipboardPolicy::DENIED,
             recording: None,
+            words: None,
         }
     }
 
@@ -273,6 +292,14 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
     #[must_use]
     pub fn with_clipboard(mut self, policy: ClipboardPolicy) -> Self {
         self.clipboard = policy;
+        self
+    }
+
+    /// The same bridge, which shows the browser what comes in `words`, and
+    /// stops at the end it announces.
+    #[must_use]
+    pub fn with_words(mut self, words: mpsc::Receiver<Word>) -> Self {
+        self.words = Some(words);
         self
     }
 
@@ -374,7 +401,9 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             out,
             clipboard,
             recording,
+            words,
         } = self;
+        let notices = receiver.version() >= Some(FrameType::Notice.since());
         let out = Mutex::new(out);
         let screen = SyncMutex::new(Screen {
             full: true,
@@ -408,16 +437,17 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             tokio::select! {
                 r = inbound.run(session, &out, &activity) => r,
                 r = from_target(&target, &mut latency, &mut updates) => r,
+                r = tell(&out, words, notices) => r,
                 r = recording::ask_for_pictures(session, recording.as_ref()) => (Cause::Target, Err(r)),
             }
         };
         let mut out = out.into_inner();
         if !matches!(cause, Cause::Browser | Cause::BrowserLeft) {
-            let _ = out
-                .write(&Payload::Close {
-                    reason: CLOSE_NORMAL,
-                })
-                .await;
+            let reason = match cause {
+                Cause::Ended(reason) => close_code(reason),
+                _ => close_reason::CLOSED,
+            };
+            let _ = out.write(&Payload::Close { reason }).await;
         }
         let _ = out.writer.shutdown().await;
         BridgeEnd {
@@ -427,6 +457,32 @@ impl<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send> Bridge<R, W> {
             inputs: inbound.inputs,
             bytes_to_browser: out.bytes,
             latency,
+        }
+    }
+}
+
+/// Shows the browser what comes in `words` (`notices`: it knows the
+/// frame), until the end announced there.
+async fn tell<W: AsyncWrite + Unpin>(
+    out: &Mutex<Out<W>>,
+    words: Option<mpsc::Receiver<Word>>,
+    notices: bool,
+) -> (Cause, Result<(), RfbError>) {
+    let Some(mut words) = words else {
+        return std::future::pending().await;
+    };
+    loop {
+        match words.recv().await {
+            Some(Word::Message(text)) => {
+                if let Ok(text) = NoticeText::new(&text)
+                    && notices
+                    && let Err(e) = out.lock().await.write(&Payload::Notice(text)).await
+                {
+                    return (Cause::Browser, Err(e));
+                }
+            }
+            Some(Word::End(reason)) => return (Cause::Ended(reason), Ok(())),
+            None => return std::future::pending().await,
         }
     }
 }

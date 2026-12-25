@@ -41,7 +41,7 @@ pub use codec::{Decoded, Frame, decode_message, decode_stream, encode};
 pub use error::{Code, FrameError};
 pub use header::{
     CURRENT_VERSION, Class, Direction, Flags, FrameType, HEADER_LEN, Header, MAX_FRAGMENT,
-    MAX_TERMINAL_INPUT,
+    MAX_NOTICE, MAX_TERMINAL_INPUT,
 };
 pub use payload::{DecoderCapabilities, GraphicsAck, GraphicsKind, Payload, SessionFunctions};
 pub use reassembly::{Message, Reassembler};

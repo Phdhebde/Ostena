@@ -37,7 +37,7 @@ Relevé sur `dev` le 2026-12-24.
 
 Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est vert, `dev` dans `main` avec l'accord du mainteneur du projet, trois PR au plus en même temps, jamais deux sur les mêmes points de conflit. Tant que M4 n'est pas dans `main`, **rien de M5 n'entre dans `dev`**.
 
-- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, prochain numéro libre 0049, attribué une PR à la fois.
+- Migrations du core : 0047 prise par la PR 1, 0048 par la PR 4, 0049 par la PR 5, prochain numéro libre 0050, attribué une PR à la fois.
 - Numéros d'ADR réservés : 0044 signatures durables hybrides, 0045 supervision en direct, 0046 recherche, 0047 Ostena fournisseur d'identité, 0048 RemoteApp, 0049 RD Gateway amont, Entra ID et LAPS, 0050 appliance.
 - Tout nouvel analyseur de données réseau (RAIL, assertions, CONNECT, CDP) arrive avec ses tests de propriétés et sa cible de fuzz.
 
@@ -51,7 +51,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 2 | `hybrid-vault-heads` | PQ | La même chose pour la chaîne du coffre, avec passage de l'ancienne clé à la nouvelle. | 0044 | 1 | fusionnée (#225) |
 | 3 | `hybrid-release` | PQ | Manifeste v2 en double signature, clé de publication hybride, approbation de clé. | 0017 (amendement), 0044 | — | écrite et testée |
 | 4 | `hybrid-grants` | PQ | Grant v3 en double signature pour SSH, le portail et le coffre ; décision pour la porte RDP directe ; mesure du coût. | 0004 (amendement), 0044 | 1 | écrite et testée |
-| 5 | `live-control` | L14 | Rôle de superviseur ; sessions en cours ; coupure et message à l'utilisateur ; audit de chaque acte. | 0045 | — | à faire |
+| 5 | `live-control` | L14 | Rôle de superviseur ; sessions en cours ; coupure et message à l'utilisateur ; audit de chaque acte. | 0045 | — | écrite et testée |
 | 6 | `live-watch` | L14 | Observation d'un terminal, d'un bureau VNC et d'un bureau RDP par le flux de l'enregistrement ; la personne observée est prévenue. | 0045 | 5 | à faire |
 | 7 | `search-adr` | L14 | Essai de la recherche plein texte de PostgreSQL et d'un index embarqué (`tantivy`) sur 100 millions d'événements : temps, disque, mémoire, dépendances ; ADR. | 0046 | — | à faire |
 | 8 | `federation-adr` | L17 | Ostena fournisseur d'identité : OIDC et SAML, assertion liée à un grant, clés, algorithmes ; ADR. | 0047 | — | à faire |

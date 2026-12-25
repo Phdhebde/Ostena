@@ -27,7 +27,7 @@ use ostena_ssh::server::{
 use ostena_ssh::transcript::{SEND_TIMEOUT, Transcript};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::AgentMessage;
-use ostena_tunnel::gateway::{Gateway, SshAccess};
+use ostena_tunnel::gateway::{Gateway, SshAccess, SupervisorOrder};
 use ostena_tunnel::link::AgentLink;
 use ostena_tunnel::recording;
 use serde_json::{Value, json};
@@ -589,14 +589,19 @@ fn send_host_key(link: Arc<AgentLink>, host_key: SigningKey) -> JoinHandle<()> {
 }
 
 /// Follows what the core cuts: the revoked login sessions (the SSH server)
-/// and the deadlines of every session of the manager, the terminals and
-/// RDP sessions of the portal included (ADR-0031).
+/// and, for every session of the manager, the terminals and RDP sessions of
+/// the portal included, the deadlines (ADR-0031) and the orders of the
+/// supervisors (ADR-0045).
 fn follow_cuts(
     gateway: &Gateway,
     server: &SshServer<TunnelAuthorizer>,
     sessions: &ostena_session::SessionManager,
-) -> [JoinHandle<()>; 2] {
+) -> [JoinHandle<()>; 3] {
     [
+        tokio::spawn(follow_orders(
+            gateway.subscribe_supervisor_orders(),
+            sessions.clone(),
+        )),
         tokio::spawn(follow_revocations(
             gateway.subscribe_login_revocations(),
             server.clone(),
@@ -641,6 +646,47 @@ pub(crate) async fn follow_deadlines(
                     event = "agent.session_deadlines_lagged",
                     lost,
                     "échéances de session en retard : le core les répète"
+                );
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
+/// Follows the orders of the supervisors (ADR-0045), every protocol: a cut
+/// ends the session at once, a message goes to the driver that can show it.
+/// A cut lost by a lagging receiver comes back: the core repeats it every
+/// 5 s until the session ends.
+pub(crate) async fn follow_orders(
+    mut orders: broadcast::Receiver<SupervisorOrder>,
+    sessions: ostena_session::SessionManager,
+) {
+    loop {
+        match orders.recv().await {
+            Ok(SupervisorOrder::Cut { session_id }) => {
+                let id = session_id.to_bytes();
+                let cut = sessions
+                    .cut_where(|s| s.session_id == Some(id), ostena_session::EndReason::Cut);
+                tracing::warn!(
+                    event = "agent.session_cut_by_supervisor",
+                    session = %session_id,
+                    open = cut > 0,
+                    "session coupée par un superviseur"
+                );
+            }
+            Ok(SupervisorOrder::Tell { session_id, text }) => {
+                let told = sessions.tell(session_id.to_bytes(), text);
+                tracing::info!(
+                    event = "agent.supervisor_message",
+                    session = %session_id,
+                    told,
+                );
+            }
+            Err(broadcast::error::RecvError::Lagged(lost)) => {
+                tracing::warn!(
+                    event = "agent.supervisor_orders_lagged",
+                    lost,
+                    "ordres d'un superviseur en retard : le core répète les coupures"
                 );
             }
             Err(broadcast::error::RecvError::Closed) => return,
@@ -1215,6 +1261,42 @@ mod tests {
             assert!(elapsed >= Duration::from_secs(15), "{elapsed:?}");
             assert!(elapsed < Duration::from_secs(16), "{elapsed:?}");
         });
+    }
+
+    #[tokio::test]
+    async fn orders_of_a_supervisor_reach_their_session_only() {
+        use ostena_session::{Claim, EndReason, Limits, SessionEvent, SessionManager};
+        let sessions = SessionManager::new(Limits::new(4), Vec::new());
+        let [one, two] = [1u8, 2].map(|n| Uuid::from_bytes([n; 16]));
+        let [mut first, second] = [one, two].map(|id| {
+            let claim = Claim {
+                protocol: ostena_session::Protocol::Vnc,
+                subject: [1; 16],
+                login_session: [2; 16],
+                target: Arc::from("srv"),
+            };
+            sessions
+                .open(claim, id.to_bytes(), Duration::from_secs(3600))
+                .unwrap()
+        });
+        let (tx, rx) = broadcast::channel(8);
+        let task = tokio::spawn(follow_orders(rx, sessions.clone()));
+        let text: Arc<str> = "Coupure à 18 h.".into();
+        let tell = SupervisorOrder::Tell {
+            session_id: one,
+            text: text.clone(),
+        };
+        tx.send(tell).unwrap();
+        assert_eq!(first.next().await, SessionEvent::Message(text));
+        // Repeated by the core until the end is reported.
+        for _ in 0..2 {
+            tx.send(SupervisorOrder::Cut { session_id: one }).unwrap();
+        }
+        assert_eq!(first.next().await, SessionEvent::Ended(EndReason::Cut));
+        drop((tx, first));
+        task.await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        drop(second);
     }
 
     struct Dir(std::path::PathBuf);

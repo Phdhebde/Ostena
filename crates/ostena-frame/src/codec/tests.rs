@@ -12,6 +12,7 @@ static DATA: [u8; 64] = [0xab; 64];
 static BIG: [u8; MAX_FRAGMENT] = [7; MAX_FRAGMENT];
 
 /// One payload of every type of v1 and v2.
+#[expect(clippy::too_many_lines, reason = "one of each payload")]
 pub(crate) fn samples() -> Vec<Payload<'static>> {
     let size = Size {
         width: 1920,
@@ -112,6 +113,7 @@ pub(crate) fn samples() -> Vec<Payload<'static>> {
         Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }),
         Payload::ClipboardText(Opaque::new("copié".as_bytes())),
         Payload::KeyboardLayout { layout: 0x040c },
+        Payload::Notice(NoticeText::new("Coupure à 18 h.").unwrap()),
     ]
 }
 
@@ -366,7 +368,7 @@ fn stream_decoding() {
         .iter()
         .filter(|t| t.allowed(Direction::ToBrowser))
         .count();
-    assert_eq!((count, expected), (19, 19));
+    assert_eq!((count, expected), (20, 20));
     // An oversized header is refused before its payload arrives.
     let mut b = bytes(&samples()[4], Direction::ToBrowser);
     b[6..8].copy_from_slice(&u16::MAX.to_be_bytes());

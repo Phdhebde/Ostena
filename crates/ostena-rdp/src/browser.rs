@@ -34,11 +34,12 @@ use std::time::Duration;
 
 use ostena_common::secret::SecretString;
 use ostena_frame::header::{Direction, Flags, FrameType};
-use ostena_frame::payload::{Opaque, Payload};
+use ostena_frame::payload::{NoticeText, Opaque, Payload, close_reason};
 use ostena_frame::{
     Decoded, DecoderCapabilities, FrameError, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender,
     decode_stream, negotiate,
 };
+use ostena_session::{EndReason, Word};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
@@ -59,8 +60,18 @@ const RELAYED: DecoderCapabilities = DecoderCapabilities::AVC420
 /// Delay for the browser's `Hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Close reason of an orderly end by the agent.
-const CLOSE_NORMAL: u16 = 1;
+/// The reason of the `Close` frame for an end decided by the agent.
+const fn close_code(reason: EndReason) -> u16 {
+    match reason {
+        EndReason::Closed => close_reason::CLOSED,
+        EndReason::Revoked => close_reason::REVOKED,
+        EndReason::Cut => close_reason::CUT,
+        EndReason::Expired => close_reason::EXPIRED,
+        EndReason::Idle => close_reason::IDLE,
+        EndReason::Shutdown => close_reason::SHUTDOWN,
+        EndReason::Error => close_reason::ERROR,
+    }
+}
 
 /// Code of the `Error` frame that refuses a clipboard text (the session
 /// goes on); its detail is the type `ClipboardText`. Outside the numbers
@@ -205,6 +216,8 @@ pub struct Bridge<R, W> {
     clip_in: Vec<u8>,
     /// The text in progress went over the bound: dropped at its end.
     clip_over: bool,
+    /// What the session manager has to tell the user (ADR-0045).
+    words: Option<mpsc::Receiver<Word>>,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -226,6 +239,26 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             clipboard: ClipboardPolicy::DENIED,
             clip_in: Vec::new(),
             clip_over: false,
+            words: None,
+        }
+    }
+
+    /// The same bridge, which shows the browser what comes in `words`, and
+    /// stops at the end it announces.
+    #[must_use]
+    pub fn with_words(mut self, words: mpsc::Receiver<Word>) -> Self {
+        self.words = Some(words);
+        self
+    }
+
+    /// Shows the message of a supervisor; a browser that does not know the
+    /// frame is told nothing.
+    async fn tell(&mut self, text: &str) -> Result<(), RdpError> {
+        match NoticeText::new(text) {
+            Ok(text) if self.receiver.version() >= Some(FrameType::Notice.since()) => {
+                self.write(&Payload::Notice(text), 0).await
+            }
+            _ => Ok(()),
         }
     }
 
@@ -580,6 +613,17 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                     Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                     Err(e) => break (Err(io_error(&e)), BridgeCause::Error),
                 },
+                Some(word) = next_word(&mut self.words) => match word {
+                    Word::Message(text) => {
+                        if let Err(e) = self.tell(&text).await {
+                            break (Err(e), BridgeCause::Error);
+                        }
+                    }
+                    Word::End(reason) => {
+                        let _ = self.write(&Payload::Close { reason: close_code(reason) }, 0).await;
+                        break (Ok(()), BridgeCause::SessionEnded);
+                    }
+                },
                 Some(text) = next_copied(&mut link.clipboard) => {
                     if let Err(e) = self.copy_to_browser(&text).await {
                         break (Err(e), BridgeCause::Error);
@@ -588,7 +632,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                 relayed = link.relayed.recv() => {
                     let Some(relayed) = relayed else {
                         // The session loop ended.
-                        let _ = self.write(&Payload::Close { reason: CLOSE_NORMAL }, 0).await;
+                        let _ = self.write(&Payload::Close { reason: close_reason::CLOSED }, 0).await;
                         break (Ok(()), BridgeCause::SessionEnded);
                     };
                     if let Err(e) = self.relay(&relayed).await {
@@ -609,6 +653,13 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             bytes_to_browser: bytes,
             relayed: relayed_count,
         }
+    }
+}
+
+async fn next_word(words: &mut Option<mpsc::Receiver<Word>>) -> Option<Word> {
+    match words {
+        Some(words) => words.recv().await,
+        None => std::future::pending().await,
     }
 }
 

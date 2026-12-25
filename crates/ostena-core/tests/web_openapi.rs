@@ -197,7 +197,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         _ => {
             return emergency_round_trip(name, bytes)
                 .or_else(|| review_round_trip(name, bytes))
-                .or_else(|| vault_round_trip(name, bytes));
+                .or_else(|| vault_round_trip(name, bytes))
+                .or_else(|| supervision_round_trip(name, bytes));
         }
     })
 }
@@ -231,6 +232,33 @@ fn emergency_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "EmergencyState" => strict::<EmergencyState>(bytes),
         "TicketCheck" => strict::<TicketCheck>(bytes),
         "Verdict" => strict::<Verdict>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the supervision (ADR-0045).
+fn supervision_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::supervision::{
+        CutAnswer, CutRequest, LiveSession, LiveSessionList, MessageRequest,
+    };
+    Some(match name {
+        "CutRequest" => serde_json::to_value(CutRequest::parse(bytes).unwrap()).unwrap(),
+        "CutAnswer" => serde_json::to_value(CutAnswer::parse(bytes).unwrap()).unwrap(),
+        "MessageRequest" => serde_json::to_value(MessageRequest::parse(bytes).unwrap()).unwrap(),
+        "LiveSessionList" => serde_json::to_value(LiveSessionList::parse(bytes).unwrap()).unwrap(),
+        "LiveSession" => {
+            let item: LiveSession = serde_json::from_slice(bytes).unwrap();
+            // Checked as a list of one.
+            LiveSessionList::parse(
+                &serde_json::to_vec(&LiveSessionList {
+                    sessions: vec![item.clone()],
+                    truncated: false,
+                })
+                .unwrap(),
+            )
+            .unwrap();
+            serde_json::to_value(item).unwrap()
+        }
         _ => return None,
     })
 }

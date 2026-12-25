@@ -168,7 +168,8 @@ async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate
                   g.protocol, g.rights, g.max_file_mib,
                   coalesce(g.right_id, g.rule_id)::text AS "rule?",
                   s.closed_at IS NOT NULL AS "closed!",
-                  s.deadline_at, s.deadline_refused, s.deadline_code
+                  s.deadline_at, s.deadline_refused, s.deadline_code,
+                  s.cut_at IS NOT NULL AS "cut!"
            FROM access_session s
            JOIN access_grant g ON g.jti = s.jti
            JOIN login_session l ON l.id = g.login_session_id
@@ -184,6 +185,12 @@ async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate
         return Err(Refused::over(
             SESSION_OVER,
             format!("session {session} terminée"),
+        ));
+    }
+    if row.cut {
+        return Err(Refused::over(
+            SESSION_OVER,
+            format!("session {session} coupée par un superviseur"),
         ));
     }
     let deadline_at = row.deadline_at.and_then(|d| u64::try_from(d).ok());

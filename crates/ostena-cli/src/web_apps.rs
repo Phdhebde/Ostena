@@ -248,6 +248,7 @@ fn end_text(reason: EndReason) -> &'static str {
     match reason {
         EndReason::Closed => "session fermée par le core",
         EndReason::Revoked => "session révoquée",
+        EndReason::Cut => "coupée par un superviseur",
         EndReason::Expired => "durée maximale atteinte",
         EndReason::Idle => "inactivité",
         EndReason::Shutdown => "arrêt de l'agent",
@@ -259,7 +260,8 @@ fn end_text(reason: EndReason) -> &'static str {
 fn journal_end(reason: EndReason) -> End {
     match reason {
         EndReason::Closed => End::Closed,
-        EndReason::Revoked => End::Revoked,
+        // The journal has no reason of its own for a cut (ADR-0045).
+        EndReason::Revoked | EndReason::Cut => End::Revoked,
         EndReason::Expired | EndReason::Idle => End::Expired,
         EndReason::Shutdown => End::Shutdown,
         EndReason::Error => End::Error,

@@ -354,7 +354,7 @@ export async function catalog(filter = ""): Promise<Catalog> {
 }
 
 /** Why a session ended. */
-export type SessionEnd = "closed" | "expired" | "idle" | "revoked" | "shutdown" | "error" | "other";
+export type SessionEnd = "closed" | "expired" | "idle" | "revoked" | "cut" | "shutdown" | "error" | "other";
 
 /** One session of the user. */
 export interface AccessSession {
@@ -396,6 +396,51 @@ export async function auditSessions(filter: string): Promise<AccessSession[]> {
   const body = (await response.json()) as { sessions: AccessSession[] };
   return body.sessions;
 }
+
+/** One session in progress, as the role supervisor sees it (ADR-0045). */
+export interface LiveSession {
+  id: string;
+  user: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocol: Protocol;
+  channel: "cli" | "web";
+  opened_at: number;
+  /** When it ends at the latest, if the core knows it. */
+  ends_at: number | null;
+  emergency?: boolean;
+  /** Its user can be shown a message. */
+  messages: boolean;
+  /** Already cut, its end not reported yet. */
+  cut: boolean;
+}
+
+/** Bounds of a message to a user and of the reason of a cut, as the core
+ *  checks them: characters, and bytes of UTF-8. */
+export const SUPERVISION_TEXT_MAX = 200;
+export const SUPERVISION_TEXT_BYTES = 256;
+
+const LIVE = "/api/v1/supervision/sessions";
+
+/** The supervision of the sessions in progress (role supervisor). */
+export const supervision = {
+  live: (filter: string, background = false) =>
+    read<{ sessions: LiveSession[]; truncated: boolean }>(
+      filter === "" ? LIVE : `${LIVE}?${new URLSearchParams({ q: filter }).toString()}`,
+      background,
+    ),
+  /** Cuts a session at once; `delivered` false: its agent is away, the
+   *  order waits for it. */
+  cut: async (id: string, reason: string): Promise<{ delivered: boolean }> => {
+    const response = await call("POST", `${LIVE}/${encodeURIComponent(id)}/cut`, { reason });
+    if (!response.ok) {
+      throw await refusal(response);
+    }
+    return (await response.json()) as { delivered: boolean };
+  },
+  tell: (id: string, text: string) => change("POST", `${LIVE}/${encodeURIComponent(id)}/message`, { text }),
+};
 
 /** A window of a recording (plan M3, PR 14b): its bytes, and the
  *  position of the next one (`null` after the last). */

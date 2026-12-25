@@ -332,6 +332,7 @@ pub(crate) fn end_reason(reason: EndReason) -> &'static str {
     match reason {
         EndReason::Closed => "session fermée",
         EndReason::Revoked => "session révoquée",
+        EndReason::Cut => "coupée par un superviseur",
         EndReason::Expired => "durée maximale atteinte",
         EndReason::Idle => "inactivité",
         EndReason::Shutdown => "arrêt de l'agent",

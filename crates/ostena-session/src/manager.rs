@@ -7,12 +7,12 @@
 //! nor an observer call; it is not on the data path (the relay only
 //! touches an atomic flag, [`Activity::touch`]).
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use tokio::sync::{Notify, watch};
+use tokio::sync::{Notify, mpsc, watch};
 use tokio::time::Instant;
 
 use crate::error::SessionError;
@@ -71,6 +71,10 @@ pub const MAX_END_WARNING: Duration = Duration::from_secs(300);
 /// revocation.
 pub const MAX_REVOCATION_WARNING: Duration = Duration::from_secs(25);
 
+/// Most messages of a supervisor waiting for the driver of one session
+/// (ADR-0045).
+pub const MAX_MESSAGES: usize = 4;
+
 impl Limits {
     /// `max_sessions` at once, no other bound.
     pub fn new(max_sessions: usize) -> Self {
@@ -120,6 +124,8 @@ pub enum EndReason {
     Closed,
     /// Its login session or its right was revoked.
     Revoked,
+    /// A supervisor cut it (ADR-0045).
+    Cut,
     /// Its maximum length was reached.
     Expired,
     /// No traffic for the idle delay.
@@ -136,6 +142,7 @@ impl EndReason {
         match self {
             Self::Closed => "closed",
             Self::Revoked => "revoked",
+            Self::Cut => "cut",
             Self::Expired => "expired",
             Self::Idle => "idle",
             Self::Shutdown => "shutdown",
@@ -167,12 +174,15 @@ pub enum Shortened {
 }
 
 /// What [`Session::next`] tells.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SessionEvent {
     /// The session will end soon: tell the user. Given once per deadline,
     /// [`Limits::end_warning`] before it (at once when the deadline is
     /// nearer).
     Warning(Warning),
+    /// A supervisor writes to the user ([`SessionManager::tell`]): show
+    /// this text.
+    Message(Arc<str>),
     /// The session must end, for this reason.
     Ended(EndReason),
 }
@@ -184,6 +194,16 @@ pub struct Warning {
     pub remaining: Duration,
     /// The reason of the end to come.
     pub reason: EndReason,
+}
+
+/// What a driver that relays in a task of its own must show its user, in
+/// the order of the queue ([`Session::follow`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Word {
+    /// A message of a supervisor.
+    Message(Arc<str>),
+    /// The session ends now, for this reason: say it, then stop.
+    End(EndReason),
 }
 
 /// How a session ended, for observers.
@@ -215,6 +235,9 @@ struct SlotShared {
     deadline: watch::Sender<Option<Deadline>>,
     /// Traffic since the last idle check.
     active: AtomicBool,
+    /// The messages of a supervisor not yet given to the driver, oldest
+    /// first, at most [`MAX_MESSAGES`].
+    messages: watch::Sender<VecDeque<Arc<str>>>,
 }
 
 impl SlotShared {
@@ -327,6 +350,7 @@ impl SessionManager {
                     cut,
                     deadline,
                     active: AtomicBool::new(false),
+                    messages: watch::channel(VecDeque::new()).0,
                 });
                 let key = state.next;
                 state.next += 1;
@@ -442,6 +466,27 @@ impl SessionManager {
             },
         };
         self.shorten(session_id, deadline)
+    }
+
+    /// Gives `text`, written by a supervisor, to the driver of the open
+    /// session `session_id` ([`SessionEvent::Message`]); `false` if there is
+    /// none, or if [`MAX_MESSAGES`] already wait: the text is dropped.
+    pub fn tell(&self, session_id: [u8; 16], text: Arc<str>) -> bool {
+        let state = self.inner.state();
+        let Some(slot) = state
+            .slots
+            .values()
+            .find(|s| s.info.session_id == Some(session_id))
+        else {
+            return false;
+        };
+        slot.shared.messages.send_if_modified(|waiting| {
+            let room = waiting.len() < MAX_MESSAGES;
+            if room {
+                waiting.push_back(text);
+            }
+            room
+        })
     }
 
     /// Slots, reserved or open, that `select` designates.
@@ -595,11 +640,13 @@ impl Reservation {
         }
         let cut = self.shared.cut.subscribe();
         let deadline = self.shared.deadline.subscribe();
+        let messages = self.shared.messages.subscribe();
         Ok(Session {
             guard: self.guard,
             shared: self.shared,
             cut,
             deadline,
+            messages,
             info,
             opened: now,
             idle: limits.idle_timeout,
@@ -611,13 +658,21 @@ impl Reservation {
     }
 }
 
-/// Waits until either receiver sees a change.
-async fn either_changed<A, B>(a: &mut watch::Receiver<A>, b: &mut watch::Receiver<B>) {
+/// Waits until one of the receivers sees a change.
+async fn any_changed<A, B, C>(
+    a: &mut watch::Receiver<A>,
+    b: &mut watch::Receiver<B>,
+    c: &mut watch::Receiver<C>,
+) {
     use std::future::Future as _;
     let mut a = std::pin::pin!(a.changed());
     let mut b = std::pin::pin!(b.changed());
+    let mut c = std::pin::pin!(c.changed());
     std::future::poll_fn(|cx| {
-        if a.as_mut().poll(cx).is_ready() || b.as_mut().poll(cx).is_ready() {
+        if a.as_mut().poll(cx).is_ready()
+            || b.as_mut().poll(cx).is_ready()
+            || c.as_mut().poll(cx).is_ready()
+        {
             std::task::Poll::Ready(())
         } else {
             std::task::Poll::Pending
@@ -656,6 +711,7 @@ pub struct Session {
     shared: Arc<SlotShared>,
     cut: watch::Receiver<Option<EndReason>>,
     deadline: watch::Receiver<Option<Deadline>>,
+    messages: watch::Receiver<VecDeque<Arc<str>>>,
     info: SessionInfo,
     opened: Instant,
     idle: Option<Duration>,
@@ -703,7 +759,7 @@ impl Session {
 
     /// Waits until the session must end, and tells why: a cut (revocation,
     /// stop, lost recording), its deadline, or its idle delay. The first
-    /// cause wins and is kept. Warnings are skipped: a driver that can tell
+    /// cause wins and is kept. Warnings and messages are skipped: a driver that can tell
     /// the user uses [`Session::next`]. Cancel safe.
     pub async fn ended(&mut self) -> EndReason {
         loop {
@@ -713,9 +769,27 @@ impl Session {
         }
     }
 
+    /// As [`Session::ended`], passing to `words` what the user must be
+    /// told meanwhile, then the end itself. A full or closed queue loses a
+    /// message, never delays the end. Cancel safe.
+    pub async fn follow(&mut self, words: &mpsc::Sender<Word>) -> EndReason {
+        loop {
+            match self.next().await {
+                SessionEvent::Message(text) => {
+                    let _ = words.try_send(Word::Message(text));
+                }
+                SessionEvent::Warning(_) => {}
+                SessionEvent::Ended(reason) => {
+                    let _ = words.try_send(Word::End(reason));
+                    return reason;
+                }
+            }
+        }
+    }
+
     /// Waits for the next event of the session: a warning before its
-    /// deadline ([`Limits::end_warning`] before it, once per deadline), or
-    /// its end, as [`Session::ended`]. Cancel safe.
+    /// deadline ([`Limits::end_warning`] before it, once per deadline), a
+    /// message of a supervisor, or its end, as [`Session::ended`]. Cancel safe.
     pub async fn next(&mut self) -> SessionEvent {
         let period = self
             .idle
@@ -754,10 +828,27 @@ impl Session {
                 }
                 wake = wake.min(now + period);
             }
-            let (cut, deadline) = (&mut self.cut, &mut self.deadline);
+            if let Some(text) = self.message() {
+                return SessionEvent::Message(text);
+            }
             // The senders live in `shared`, held here: `changed` fails never.
-            let _ = tokio::time::timeout_at(wake, either_changed(cut, deadline)).await;
+            let changed = any_changed(&mut self.cut, &mut self.deadline, &mut self.messages);
+            let _ = tokio::time::timeout_at(wake, changed).await;
         }
+    }
+
+    /// The oldest message waiting, taken.
+    fn message(&mut self) -> Option<Arc<str>> {
+        if self.messages.borrow_and_update().is_empty() {
+            return None;
+        }
+        let mut oldest = None;
+        self.shared.messages.send_if_modified(|waiting| {
+            oldest = waiting.pop_front();
+            // Only the driver, here, waits for a change.
+            false
+        });
+        oldest
     }
 
     fn end(&self, reason: EndReason) {
@@ -1130,6 +1221,64 @@ mod tests {
             );
             assert_eq!(s.ended().await, EndReason::Revoked);
             assert_eq!(Instant::now(), start + 15 * SECOND);
+        });
+    }
+
+    #[test]
+    fn messages_reach_the_driver_in_order_and_are_bounded() {
+        paused().block_on(async {
+            let m = SessionManager::new(Limits::new(8), Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), HOUR).unwrap();
+            assert!(!m.tell(id(2), "inconnue".into()));
+            for n in 0..MAX_MESSAGES {
+                assert!(m.tell(id(1), n.to_string().into()));
+            }
+            assert!(!m.tell(id(1), "de trop".into()));
+            for n in 0..MAX_MESSAGES {
+                assert_eq!(
+                    s.next().await,
+                    SessionEvent::Message(n.to_string().as_str().into())
+                );
+            }
+            // One that arrives while the driver waits wakes it at once.
+            let start = Instant::now();
+            let teller = m.clone();
+            let told = tokio::spawn(async move {
+                tokio::time::sleep(SECOND).await;
+                teller.tell(id(1), "plus tard".into())
+            });
+            assert_eq!(s.next().await, SessionEvent::Message("plus tard".into()));
+            assert_eq!(Instant::now(), start + SECOND);
+            assert!(told.await.unwrap());
+            // A driver that shows nothing skips them; the cut comes first.
+            assert!(m.tell(id(1), "ignoré".into()));
+            assert_eq!(
+                m.cut_where(|i| i.session_id == Some(id(1)), EndReason::Cut),
+                1
+            );
+            assert_eq!(s.next().await, SessionEvent::Ended(EndReason::Cut));
+            assert_eq!(s.ended().await, EndReason::Cut);
+            assert_eq!(Instant::now(), start + SECOND);
+        });
+    }
+
+    #[test]
+    fn a_driver_in_a_task_is_told_the_words_then_the_end() {
+        paused().block_on(async {
+            let limits = Limits {
+                end_warning: 15 * SECOND,
+                ..Limits::new(8)
+            };
+            let m = SessionManager::new(limits, Vec::new());
+            let mut s = m.open(claim(1, "a"), id(1), 60 * SECOND).unwrap();
+            let (words, mut heard) = mpsc::channel(MAX_MESSAGES);
+            assert!(m.tell(id(1), "un".into()));
+            assert_eq!(s.follow(&words).await, EndReason::Expired);
+            assert_eq!(heard.recv().await, Some(Word::Message("un".into())));
+            assert_eq!(heard.recv().await, Some(Word::End(EndReason::Expired)));
+            // Nobody listens: the end comes all the same.
+            drop(heard);
+            assert_eq!(s.follow(&words).await, EndReason::Expired);
         });
     }
 

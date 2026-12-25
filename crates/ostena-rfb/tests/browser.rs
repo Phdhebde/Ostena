@@ -23,9 +23,10 @@ use ostena_rfb::handshake::{Credentials, Legacy};
 use ostena_rfb::recording::{self, EndReason, Options, ScreenRecording};
 use ostena_rfb::server::{ClientMessage, ClientProgress, parse_client_message};
 use ostena_rfb::{Limits, TargetParams, VncDriver, VncPolicy};
-use ostena_session::Driver;
+use ostena_session::{Driver, Word};
 use tokio::io::{AsyncReadExt, AsyncWriteExt, DuplexStream};
 use tokio::net::TcpListener;
+use tokio::sync::mpsc;
 
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 20;
@@ -178,6 +179,7 @@ enum Got {
     Clipboard(Vec<u8>),
     Pong(u64),
     Error(u16),
+    Notice(String),
     Close(u16),
 }
 
@@ -216,6 +218,7 @@ impl Browser {
                         }
                         Payload::Pong { token } => Some(Got::Pong(token)),
                         Payload::Error { code, .. } => Some(Got::Error(code)),
+                        Payload::Notice(text) => Some(Got::Notice(text.as_str().into())),
                         Payload::Close { reason } => Some(Got::Close(reason)),
                         other => panic!("trame inattendue : {other:?}"),
                     };
@@ -285,6 +288,19 @@ async fn bridged(
     Arc<Mutex<Seen>>,
     tokio::task::JoinHandle<ostena_rfb::browser::BridgeEnd>,
 ) {
+    bridged_with(clipboard, recording, SUPPORTED_VERSIONS, None).await
+}
+
+async fn bridged_with(
+    clipboard: ClipboardPolicy,
+    recording: Option<ScreenRecording>,
+    versions: u32,
+    words: Option<mpsc::Receiver<Word>>,
+) -> (
+    Browser,
+    Arc<Mutex<Seen>>,
+    tokio::task::JoinHandle<ostena_rfb::browser::BridgeEnd>,
+) {
     let seen = Arc::new(Mutex::new(Seen::default()));
     let port = target(seen.clone()).await;
     let driver = VncDriver::new(VncPolicy {
@@ -312,6 +328,9 @@ async fn bridged(
         if let Some(recording) = recording {
             bridge = bridge.with_recording(recording);
         }
+        if let Some(words) = words {
+            bridge = bridge.with_words(words);
+        }
         bridge.negotiate().await.unwrap();
         bridge.run(&session, || {}).await
     });
@@ -325,7 +344,7 @@ async fn bridged(
     };
     browser
         .send(&Payload::Hello {
-            versions: SUPPORTED_VERSIONS,
+            versions,
             capabilities: 4,
         })
         .await;
@@ -430,6 +449,38 @@ async fn without_the_functions_nothing_of_the_clipboard_crosses() {
     assert_eq!(seen.lock().unwrap().cut_text, Vec::<Vec<u8>>::new());
 }
 
+/// ADR-0045: the message of a supervisor to a browser that knows the frame
+/// (nothing to an older one), then the end with its reason.
+#[tokio::test]
+async fn the_words_of_a_supervisor_reach_the_browser() {
+    for (versions, shown) in [(0b0111, false), (0b1111, true)] {
+        let (words, heard) = mpsc::channel(4);
+        let (mut b, _, bridge) =
+            bridged_with(ClipboardPolicy::DENIED, None, versions, Some(heard)).await;
+        assert_eq!(b.next().await, Some(Got::HelloAck(0)));
+        let text = "Coupure à 18 h.";
+        words.send(Word::Message(text.into())).await.unwrap();
+        words
+            .send(Word::End(ostena_session::EndReason::Cut))
+            .await
+            .unwrap();
+        let mut notices = Vec::new();
+        let reason = loop {
+            match b.next().await {
+                Some(Got::Notice(text)) => notices.push(text),
+                Some(Got::Close(reason)) => break reason,
+                Some(_) => {}
+                None => panic!("flux fermé"),
+            }
+        };
+        assert_eq!(notices, if shown { vec![text.to_owned()] } else { vec![] });
+        assert_eq!(reason, ostena_frame::payload::close_reason::CUT);
+        let end = bridge.await.unwrap();
+        assert_eq!(end.cause, Cause::Ended(ostena_session::EndReason::Cut));
+        assert!(end.result.is_ok());
+    }
+}
+
 #[tokio::test]
 async fn the_screen_is_recorded_after_the_browser() {
     let (recording, feed) = ScreenRecording::start(Options {
@@ -438,7 +489,7 @@ async fn the_screen_is_recorded_after_the_browser() {
         budget: recording::BUDGET,
         freeze: recording::FREEZE,
     });
-    let (to_pump, mut pieces) = tokio::sync::mpsc::channel(64);
+    let (to_pump, mut pieces) = mpsc::channel(64);
     let forward = tokio::spawn(feed.forward(to_pump));
     let (mut b, _, bridge) = bridged(ClipboardPolicy::DENIED, Some(recording.clone())).await;
     assert_eq!(b.next().await, Some(Got::HelloAck(0)));

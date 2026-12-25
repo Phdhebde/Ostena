@@ -359,6 +359,8 @@ pub enum SessionEnd {
     Idle,
     /// Its login session or its authorisation was revoked.
     Revoked,
+    /// Cut by a supervisor (ADR-0045).
+    Cut,
     /// The agent stopped.
     Shutdown,
     /// The relay, the target or the recording failed.
@@ -374,12 +376,18 @@ impl SessionEnd {
     /// of `ostena-session` (`closed`, `expired`…); anything else is
     /// [`Self::Other`].
     pub fn of_reason(reason: &str) -> Self {
+        // The desktops write `coupée (expired)`.
+        let reason = reason
+            .strip_prefix("coupée (")
+            .and_then(|r| r.strip_suffix(')'))
+            .unwrap_or(reason);
         match reason {
-            "closed" | "fermée" => Self::Closed,
-            "expired" | "expirée" => Self::Expired,
-            "idle" | "inactive" => Self::Idle,
-            "revoked" | "révoquée" => Self::Revoked,
-            "shutdown" | "arrêt" => Self::Shutdown,
+            "closed" | "fermée" | "session fermée" => Self::Closed,
+            "expired" | "expirée" | "durée maximale atteinte" => Self::Expired,
+            "idle" | "inactive" | "inactivité" => Self::Idle,
+            "revoked" | "révoquée" | "session révoquée" => Self::Revoked,
+            "cut" | "coupée par un superviseur" => Self::Cut,
+            "shutdown" | "arrêt" | "arrêt de l'agent" => Self::Shutdown,
             "error" | "coupée" | "refusée" | "injoignable" => Self::Error,
             _ => Self::Other,
         }
@@ -2115,6 +2123,19 @@ mod tests {
         assert_eq!(SessionEnd::of_reason("révoquée"), SessionEnd::Revoked);
         assert_eq!(SessionEnd::of_reason("inactive"), SessionEnd::Idle);
         assert_eq!(SessionEnd::of_reason("fin normale"), SessionEnd::Other);
+        assert_eq!(
+            SessionEnd::of_reason("coupée par un superviseur"),
+            SessionEnd::Cut
+        );
+        assert_eq!(SessionEnd::of_reason("coupée (cut)"), SessionEnd::Cut);
+        assert_eq!(
+            SessionEnd::of_reason("coupée (expired)"),
+            SessionEnd::Expired
+        );
+        assert_eq!(
+            SessionEnd::of_reason("durée maximale atteinte"),
+            SessionEnd::Expired
+        );
         assert_eq!(Recording::parse("sealed"), Some(Recording::Sealed));
         assert_eq!(Recording::parse("x"), None);
         for p in Protocol::ALL {

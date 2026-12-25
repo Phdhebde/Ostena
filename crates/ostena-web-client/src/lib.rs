@@ -375,6 +375,7 @@ impl Session {
             Payload::Close { reason } => received.code = reason,
             Payload::Error { code, .. } => received.code = code,
             Payload::TerminalOutput(data) => received.data = data.as_bytes().to_vec(),
+            Payload::Notice(text) => received.data = text.as_str().as_bytes().to_vec(),
             Payload::DisplaySize(size) => received.size = (size.width, size.height),
             Payload::GraphicsPdu { kind, data } => {
                 if self.graphics.len() + data.as_bytes().len() > MAX_GRAPHICS {
@@ -646,6 +647,12 @@ pub fn terminal_output_type() -> u8 {
     FrameType::TerminalOutput as u8
 }
 
+/// The code of the `Notice` frame type (v4): a message of a supervisor.
+#[wasm_bindgen(js_name = noticeType)]
+pub fn notice_type() -> u8 {
+    FrameType::Notice as u8
+}
+
 /// The code of the `Close` frame type.
 #[wasm_bindgen(js_name = closeType)]
 pub fn close_type() -> u8 {
@@ -818,7 +825,8 @@ impl Client {
         (u32::from(self.last.size.0) << 16) | u32::from(self.last.size.1)
     }
 
-    /// The terminal output of the last frame received (taken: a second
+    /// The terminal output, or the text of a `Notice` (UTF-8, one line), of
+    /// the last frame received (taken: a second
     /// call returns nothing).
     #[wasm_bindgen(js_name = takeData)]
     pub fn take_data(&mut self) -> Vec<u8> {

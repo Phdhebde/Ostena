@@ -127,6 +127,7 @@ fn write_seed_corpus() {
             rows: 43,
         }),
         Payload::KeyboardLayout { layout: 0x040c },
+        Payload::Notice(NoticeText::new("Coupure à 18 h.").unwrap()),
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
     let mut stream = Vec::new();

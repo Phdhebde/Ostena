@@ -2890,13 +2890,22 @@ async fn reevaluate_sessions(shared: &Shared) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Sends again the deadlines not yet followed by a report of the end
-/// (ADR-0031), to `only` or to every connected agent.
+/// Sends again the deadlines and the cuts not yet followed by a report of
+/// the end (ADR-0031, ADR-0045), to `only` or to every connected agent.
 async fn send_pending_deadlines(only: Option<(Uuid, &CoreTunnel)>, shared: &Shared) {
+    let tunnels = connected(shared);
+    let version = |agent| match only {
+        Some((_, tunnel)) => tunnel.peer_messages(),
+        None => tunnels
+            .iter()
+            .find(|(a, _, _)| *a == agent)
+            .map_or(0, |(_, _, tunnel)| tunnel.peer_messages()),
+    };
     let pending = match crate::deadlines::pending(
         shared.store.pool(),
         only.map(|(a, _)| a),
         unix_now(),
+        version,
     )
     .await
     {
@@ -2906,18 +2915,15 @@ async fn send_pending_deadlines(only: Option<(Uuid, &CoreTunnel)>, shared: &Shar
             return;
         }
     };
-    if pending.is_empty() {
-        return;
-    }
     if let Some((agent, tunnel)) = only {
         for (_, message) in &pending {
             send(tunnel, agent, message).await;
         }
         return;
     }
-    for (agent, _, tunnel) in connected(shared) {
-        for (_, message) in pending.iter().filter(|(a, _)| *a == agent) {
-            send(&tunnel, agent, message).await;
+    for (agent, _, tunnel) in &tunnels {
+        for (_, message) in pending.iter().filter(|(a, _)| a == agent) {
+            send(tunnel, *agent, message).await;
         }
     }
 }
