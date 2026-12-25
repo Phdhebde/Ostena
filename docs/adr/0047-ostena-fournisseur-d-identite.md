@@ -1,6 +1,6 @@
 # ADR-0047 : Ostena fournisseur d'identité pour les applications web
 
-- **Statut** : Proposé. Deux écarts à l'[ADR-0009](0009-choix-cryptographiques.md) (section 7) attendent la décision du mainteneur du projet ; rien ne les met en œuvre avant.
+- **Statut** : Proposé. Les deux écarts à l'[ADR-0009](0009-choix-cryptographiques.md) de la section 7 sont acceptés (décision du responsable du projet, 2026-12-25)
 - **Date** : 2026-12-25
 - **Portée** : jalon M5, lignes 8 (cet ADR), 12a (OIDC) et 12b (SAML) de [plan-m5.md](../plan-m5.md)
 - **Complète** : [ADR-0030](0030-applications-web-par-proxy-isole.md) (applications web), [ADR-0004](0004-format-des-grants.md) (grants), [ADR-0021](0021-identites-multi-sources.md) (Ostena client d'un fournisseur), [ADR-0045](0045-supervision-des-sessions-en-direct.md) (coupure)
@@ -80,17 +80,19 @@ L'inventaire rappelle à l'administrateur de fermer les comptes locaux de l'appl
 - Une paire de nœuds partage la clé par l'enveloppe des clés communes (ADR-0041).
 - **Pas de signature post-quantique ici.** ML-DSA est normalisé pour JOSE (RFC 9964), mais une application ne la vérifie pas encore. Une assertion vit de deux à cinq minutes : la forger plus tard ne sert à rien. À revoir quand les applications suivent.
 
-### 7. Deux écarts à décider
+### 7. Deux écarts, acceptés le 2026-12-25
+
+Le responsable du projet a accepté les deux, **application par application** pour le premier. Ils sont inscrits dans l'[ADR-0009](0009-choix-cryptographiques.md).
 
 **a. Signer en RSA pour les applications qui ne savent vérifier que cela.** ECDSA P-256 (`ES256`, `ecdsa-sha256`) reste le défaut. Or `RS256` est l'algorithme par défaut d'OpenID Connect, le seul que certaines applications connaissent, et beaucoup de produits SAML ne vérifient que `rsa-sha256`. Sans RSA, une part des applications ne se fédère pas.
 
-*Proposition* : une seconde clé, RSA-3072, PKCS#1 v1.5 avec SHA-256, par `aws-lc-rs`, admise **application par application**, journalisée à chaque démarrage et écrite dans l'audit. SHA-1 reste refusé.
+**Retenu** : une seconde clé, RSA-3072, PKCS#1 v1.5 avec SHA-256, par `aws-lc-rs`, admise **application par application**, journalisée à chaque démarrage et écrite dans l'audit. SHA-1 reste refusé.
 
 **b. Un échange TLS classique pour les serveurs des applications.** En OIDC, c'est le **serveur** de l'application qui vient chercher les jetons. L'écouteur du portail n'accepte que des échanges hybrides, que peu de bibliothèques de serveur proposent aujourd'hui. SAML n'a pas ce besoin.
 
-*Proposition* : un écouteur séparé (`core.federation.listen`), désactivé par défaut, qui ne sert que les quatre routes appelées par des serveurs (découverte, clés, jetons, `/userinfo`) : TLS 1.3 seulement, hybride d'abord, P-256 et P-384 en repli, comme pour les annuaires LDAPS. L'écouteur du portail ne change pas.
+**Retenu** : un écouteur séparé (`core.federation.listen`), désactivé par défaut, qui ne sert que les quatre routes appelées par des serveurs (découverte, clés, jetons, `/userinfo`) : TLS 1.3 seulement, hybride d'abord, P-256 et P-384 en repli, comme pour les annuaires LDAPS. L'écouteur du portail ne change pas.
 
-**Sans ces écarts**, la fédération se limite aux applications qui vérifient `ES256` et dont le serveur propose un groupe hybride ; les autres restent en mode 1 ou 3.
+Sans eux, la fédération se limiterait aux applications qui vérifient `ES256` et dont le serveur propose un groupe hybride.
 
 ### 8. Audit et codes
 
