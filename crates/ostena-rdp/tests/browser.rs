@@ -26,7 +26,7 @@ use ostena_common::config::DisconnectedSessions;
 use ostena_common::secret::SecretString;
 use ostena_crypto::hmac::HmacKey;
 use ostena_frame::header::{Direction, Flags};
-use ostena_frame::payload::{KeyInput, KeyKind, Opaque, PointerInput};
+use ostena_frame::payload::{KeyInput, KeyKind, Opaque, PointerInput, close_reason};
 use ostena_frame::{
     CURRENT_VERSION, Decoded, DecoderCapabilities, GraphicsAck, GraphicsKind, Outgoing, Payload,
     Receiver, SUPPORTED_VERSIONS, Sender, decode_stream,
@@ -44,7 +44,7 @@ use ostena_rdp::keyboard::KeyboardLayout;
 use ostena_rdp::profile::to_hex;
 use ostena_rdp::session::{BrowserLink, ClipboardLink};
 use ostena_rdp::target_sessions::TargetNames;
-use ostena_session::{Driver, DriverConnection};
+use ostena_session::{Driver, DriverConnection, EndReason, Word};
 use support::{
     GRAPHICS_FRAMES, Options, PASSWORD, Script, Seen, TARGET_TEXT, Target, USER, loopback,
 };
@@ -130,6 +130,20 @@ impl Browser {
                         ),
                         Payload::Close { reason } => (Payload::Close { reason }, Vec::new()),
                         Payload::Pong { token } => (Payload::Pong { token }, Vec::new()),
+                        Payload::ObserverPresence {
+                            observers,
+                            recording,
+                        } => (
+                            Payload::ObserverPresence {
+                                observers,
+                                recording,
+                            },
+                            Vec::new(),
+                        ),
+                        Payload::Notice(text) => (
+                            Payload::ClipboardText(Opaque::new(&[])),
+                            text.as_str().as_bytes().to_vec(),
+                        ),
                         Payload::ClipboardText(text) => (
                             Payload::ClipboardText(Opaque::new(&[])),
                             text.as_bytes().to_vec(),
@@ -233,6 +247,9 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
+            remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard,
         label: "admin@target".into(),
@@ -249,6 +266,7 @@ async fn graphics_pipeline_reaches_the_browser_and_inputs_the_target() {
             clipboard: ClipboardPolicy::DENIED,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))
@@ -411,6 +429,9 @@ async fn clipboard_session(
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
+            remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard: KeyboardLayout::UNSPECIFIED,
         label: "admin@target".into(),
@@ -430,6 +451,7 @@ async fn clipboard_session(
             clipboard: policy,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))
@@ -728,4 +750,170 @@ async fn the_bridge_tells_what_ended_it() {
         .unwrap();
     ended.result.unwrap();
     assert_eq!(ended.cause, BridgeCause::SessionEnded);
+}
+
+/// ADR-0045: the message of a supervisor to a browser that knows the frame
+/// (nothing to an older one), then the end with its reason.
+#[tokio::test]
+async fn the_words_of_a_supervisor_reach_the_browser() {
+    for (versions, shown) in [(0b0111, false), (0b1111, true)] {
+        let (bridge, _, mut browser) = negotiated_bridge(versions).await;
+        assert!(matches!(
+            browser.next().await,
+            Some((Payload::HelloAck { .. }, _, _))
+        ));
+        let (words, heard) = mpsc::channel(4);
+        let (inputs, _inputs) = mpsc::channel(4);
+        let (_relay, relayed) = mpsc::channel(4);
+        let (acks, _acks) = mpsc::channel(4);
+        let link = BridgeLink {
+            inputs,
+            relayed,
+            acks,
+            clipboard: None,
+        };
+        let bridged = tokio::spawn(bridge.with_words(heard).run(link, 1280, 720));
+        let text = "Coupure à 18 h.";
+        words.send(Word::Message(text.into())).await.unwrap();
+        words.send(Word::Observed(1)).await.unwrap();
+        words.send(Word::End(EndReason::Cut)).await.unwrap();
+        if shown {
+            let (_, _, data) = browser.next().await.unwrap();
+            assert_eq!(data, text.as_bytes());
+        }
+        // Every browser knows who watches.
+        assert!(matches!(
+            browser.next().await,
+            Some((Payload::ObserverPresence { observers: 1, .. }, _, _))
+        ));
+        let (Payload::Close { reason }, _, _) = browser.next().await.unwrap() else {
+            panic!("Close expected");
+        };
+        assert_eq!(reason, close_reason::CUT);
+        let ended = tokio::time::timeout(Duration::from_secs(10), bridged)
+            .await
+            .unwrap()
+            .unwrap();
+        ended.result.unwrap();
+        assert_eq!(ended.cause, BridgeCause::SessionEnded);
+    }
+}
+
+/// ADR-0045, section 7: while nobody watches a supervised session, nothing
+/// new reaches the target; what was held down is let go where it was.
+#[tokio::test]
+async fn a_supervised_desktop_takes_nothing_while_nobody_watches() {
+    let sessions = ostena_session::SessionManager::new(ostena_session::Limits::new(1), Vec::new());
+    let id = [9; 16];
+    let claim = ostena_session::Claim {
+        protocol: ostena_session::Protocol::Rdp,
+        subject: [1; 16],
+        login_session: [2; 16],
+        target: "win-01".into(),
+    };
+    let managed = sessions.open(claim, id, Duration::from_secs(60)).unwrap();
+    managed.supervise();
+    let (bridge, _, mut browser) = negotiated_bridge(SUPPORTED_VERSIONS).await;
+    assert!(matches!(
+        browser.next().await,
+        Some((Payload::HelloAck { .. }, _, _))
+    ));
+    let (inputs, mut sent) = mpsc::channel(32);
+    let (_relay, relayed) = mpsc::channel(4);
+    let (acks, _acks) = mpsc::channel(4);
+    let (to_session, mut pasted) = mpsc::channel(4);
+    let (_copied, from_session) = mpsc::channel(4);
+    let link = BridgeLink {
+        inputs,
+        relayed,
+        acks,
+        clipboard: Some(BridgeClipboard {
+            to_session,
+            from_session,
+        }),
+    };
+    let bridge = bridge
+        .with_clipboard(policy(true, false, 1024))
+        .with_gate(managed.gate());
+    let bridged = tokio::spawn(bridge.run(link, 1280, 720));
+    let key = |code, pressed| {
+        Payload::Key(KeyInput {
+            code,
+            kind: KeyKind::Scancode,
+            pressed,
+            modifiers: 0,
+        })
+    };
+    let pointer = |x, buttons| {
+        Payload::Pointer(PointerInput {
+            x,
+            y: 3,
+            buttons,
+            wheel_x: 0,
+            wheel_y: 0,
+        })
+    };
+    // The answer comes once everything before it was handled.
+    let settled = async |browser: &mut Browser, token: u64| {
+        let mut errors = 0;
+        browser.send(&Payload::Ping { token }).await;
+        loop {
+            match browser.next().await.unwrap().0 {
+                Payload::Pong { .. } => return errors,
+                Payload::Error { code, .. } if code == CLIPBOARD_REFUSED => errors += 1,
+                other => panic!("{other:?}"),
+            }
+        }
+    };
+    let mut events = || {
+        let mut events = Vec::new();
+        while let Ok(frame) = sent.try_recv() {
+            events.extend(
+                decode::<FastPathInput>(&frame)
+                    .unwrap()
+                    .input_events()
+                    .to_vec(),
+            );
+        }
+        events
+    };
+    browser.send(&key(0x1E, true)).await;
+    browser.send(&pointer(5, 1)).await;
+    browser
+        .send(&Payload::ClipboardText(Opaque::new(b"seul")))
+        .await;
+    assert_eq!(settled(&mut browser, 1).await, 1);
+    assert_eq!(events(), []);
+
+    sessions.observed(id, 1);
+    browser.send(&key(0x1F, true)).await;
+    browser.send(&pointer(7, 1)).await;
+    assert_eq!(settled(&mut browser, 2).await, 0);
+    // The key, the move, the button.
+    assert_eq!(events().len(), 3);
+
+    sessions.observed(id, 0);
+    browser.send(&key(0x20, true)).await;
+    browser.send(&key(0x1F, false)).await;
+    browser.send(&pointer(9, 1)).await;
+    browser.send(&pointer(9, 0)).await;
+    browser.send(&pointer(11, 0)).await;
+    settled(&mut browser, 3).await;
+    let events = events();
+    assert_eq!(
+        events[0],
+        FastPathInputEvent::KeyboardEvent(KeyboardFlags::RELEASE, 0x1F)
+    );
+    let FastPathInputEvent::MouseEvent(up) = &events[1] else {
+        panic!("{events:?}");
+    };
+    assert_eq!((up.x_position, up.y_position), (7, 3));
+    assert!(
+        !up.flags
+            .contains(ironrdp_pdu::input::mouse::PointerFlags::DOWN)
+    );
+    assert_eq!(events.len(), 2);
+    assert!(pasted.try_recv().is_err());
+    browser.send(&Payload::Close { reason: 1 }).await;
+    bridged.await.unwrap().result.unwrap();
 }

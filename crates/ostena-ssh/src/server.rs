@@ -2205,6 +2205,46 @@ pub fn warning_text(warning: Warning) -> String {
     )
 }
 
+/// The end of a session a supervisor cut, as reported to the core.
+pub(crate) const CUT: &str = "coupée par un superviseur";
+
+/// The message of a supervisor written to the user (ADR-0045), on its own
+/// line. The text has no control character (checked at its decoding).
+pub fn message_text(text: &str) -> String {
+    format!("\r\n[ostena] Message d'un superviseur : {text}\r\n")
+}
+
+/// What the user is told when the first supervisor starts to watch the
+/// session, and when the last one leaves (ADR-0045).
+pub fn observed_text(observers: u16) -> &'static str {
+    if observers > 0 {
+        "\r\n[ostena] Un superviseur observe cette session en direct.\r\n"
+    } else {
+        "\r\n[ostena] Plus aucun superviseur n'observe cette session.\r\n"
+    }
+}
+
+/// Shows the user a line about their supervision (`event`), as
+/// [`warn_user`].
+async fn tell_user(
+    handle: &russh::server::Handle,
+    conn: &Conn,
+    (event, text): (&'static str, String),
+    session: &str,
+    listener: SocketAddr,
+) {
+    let channel = conn.session_channel.lock().ok().and_then(|c| *c);
+    tracing::info!(
+        event,
+        session = %session,
+        listener = %listener,
+        told = channel.is_some(),
+    );
+    if let Some(channel) = channel {
+        let _ = handle.extended_data(channel, 1, text.into_bytes()).await;
+    }
+}
+
 /// Tells the user that the session ends soon: on the standard error of the
 /// session channel (not the standard output, which a transfer uses for its
 /// protocol). Best effort: a session without a relayed channel yet, or a
@@ -2350,6 +2390,7 @@ async fn connection<A: Authorizer>(
     let reason = if ended {
         "fermée"
     } else {
+        let mut observers = 0;
         loop {
             tokio::select! {
                 // A revocation that arrived during the authorisation is seen here
@@ -2359,7 +2400,30 @@ async fn connection<A: Authorizer>(
                     SessionEvent::Warning(warning) => {
                         warn_user(&handle, &conn, warning, &session_text).await;
                     }
+                    SessionEvent::Message(text) => {
+                        let line = ("ssh.supervisor_message", message_text(&text));
+                        tell_user(&handle, &conn, line, &session_text, listener).await;
+                    }
+                    SessionEvent::Observed(now) => {
+                        // Said once, whatever their number.
+                        if (now > 0) != (observers > 0) {
+                            let line = ("ssh.supervisor_observes", observed_text(now).to_owned());
+                            tell_user(&handle, &conn, line, &session_text, listener).await;
+                        }
+                        observers = now;
+                    }
                     SessionEvent::Ended(end) => break match end {
+                    SessionEnd::Cut => {
+                        tracing::warn!(
+                            event = "ssh.session_cut",
+                            session = %session_text,
+                            peer = %peer,
+                            listener = %listener,
+                            "session coupée par un superviseur"
+                        );
+                        disconnect(&handle, "session coupée par un superviseur").await;
+                        CUT
+                    }
                     SessionEnd::Revoked => {
                         tracing::warn!(
                             event = "ssh.session_revoked",
@@ -2438,6 +2502,8 @@ async fn connection<A: Authorizer>(
     // reached a limit of the agent, as an expired one.
     let (end, managed_end) = match reason {
         "révoquée" => (EndReason::Revoked, SessionEnd::Revoked),
+        // The transcript has no reason of its own for it (ADR-0045).
+        CUT => (EndReason::Revoked, SessionEnd::Cut),
         "expirée" => (EndReason::Expired, SessionEnd::Expired),
         IDLE => (EndReason::Expired, SessionEnd::Idle),
         "arrêt" => (EndReason::Shutdown, SessionEnd::Shutdown),

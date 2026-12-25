@@ -8,13 +8,11 @@
 //! The proof of a password is an authentication on the **same** server: a
 //! simple bind, or a password authentication, and nothing done with it.
 
-use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use ostena_common::config::{DirectoryTlsVersion, Mode, VaultConfig, VaultRotationConfig};
+use ostena_common::config::{Mode, VaultConfig};
 use ostena_common::secret::{SecretBytes, SecretString};
-use ostena_crypto::tls::directory::{DirectoryTls, anchors_from_pem, directory_client_config};
 use ostena_crypto::tls::{ClientConfig, ServerName};
 use ostena_ldap::{Connection, LdapError, Limits};
 use ostena_scope::{
@@ -120,7 +118,7 @@ impl VaultTargets {
         let directory = rotation
             .directory_ca
             .as_deref()
-            .map(|ca| directory_config(ca, rotation))
+            .map(|ca| crate::directory_tls::client_config(ca, rotation.directory_tls_min_version))
             .transpose()?;
         Ok(Some(Self {
             scope,
@@ -192,20 +190,6 @@ impl VaultTargets {
         }
         Err(last)
     }
-}
-
-fn directory_config(
-    ca: &Path,
-    rotation: &VaultRotationConfig,
-) -> Result<Arc<ClientConfig>, String> {
-    let shown = |e: &dyn std::fmt::Display| format!("{} : {e}", ca.display());
-    let pem = std::fs::read(ca).map_err(|e| shown(&e))?;
-    let anchors = anchors_from_pem(&pem).map_err(|e| shown(&e))?;
-    let tls = match rotation.directory_tls_min_version {
-        DirectoryTlsVersion::Tls13 => DirectoryTls::Tls13,
-        DirectoryTlsVersion::Tls12 => DirectoryTls::AllowTls12,
-    };
-    directory_client_config(&anchors, tls).map_err(|e| shown(&e))
 }
 
 /// A directory open with the rotation account.

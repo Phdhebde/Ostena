@@ -2,9 +2,10 @@
 //! next lots services and local IPC.
 //!
 //! This is the only crate allowed to contain `unsafe` code, confined to the
-//! Windows FFI modules (DPAPI of [`account_secrets`] among them), the
-//! terminal modes ([`tty`]) and the file
-//! attributes of [`worm`]. Every `unsafe`
+//! Windows FFI modules (DPAPI of [`account_secrets`] and
+//! [`protected_secret`] among them), the
+//! terminal modes ([`tty`]), the file attributes of [`worm`] and the sandbox
+//! of the isolated browser (`jail`). Every `unsafe`
 //! block carries a `// SAFETY:` comment (enforced by
 //! `clippy::undocumented_unsafe_blocks`) and is exercised by a test.
 
@@ -14,8 +15,11 @@ pub mod account_secrets;
 pub mod acl;
 pub mod control;
 mod error;
+#[cfg(target_os = "linux")]
+pub mod jail;
 pub mod memory;
 pub mod private_file;
+pub mod protected_secret;
 pub mod service;
 pub mod tty;
 pub mod worm;

@@ -26,6 +26,10 @@
 //!   (`rdp.clipboard_refused`) and answered by `Error` (code
 //!   [`CLIPBOARD_REFUSED`], the type in detail); the session goes on.
 //!
+//! - **Sign-in** (frame version 5, ADR-0049 section 3): in front of a
+//!   machine joined to Entra ID, [`Bridge::sign_in`] shows the browser where
+//!   the user signs in, and waits for what the provider answered.
+//!
 //! The bridge measures the latency it adds: from the complete message of
 //! the target to the last byte written to the browser stream
 //! ([`Latency`]).
@@ -34,11 +38,12 @@ use std::time::Duration;
 
 use ostena_common::secret::SecretString;
 use ostena_frame::header::{Direction, Flags, FrameType};
-use ostena_frame::payload::{Opaque, Payload};
+use ostena_frame::payload::{NoticeText, Opaque, Payload, SignInText, close_reason};
 use ostena_frame::{
     Decoded, DecoderCapabilities, FrameError, Outgoing, Receiver, SUPPORTED_VERSIONS, Sender,
     decode_stream, negotiate,
 };
+use ostena_session::{EndReason, Gate, Word};
 use tokio::io::{AsyncRead, AsyncReadExt as _, AsyncWrite, AsyncWriteExt as _};
 use tokio::sync::mpsc;
 
@@ -59,8 +64,18 @@ const RELAYED: DecoderCapabilities = DecoderCapabilities::AVC420
 /// Delay for the browser's `Hello`.
 pub const HELLO_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// Close reason of an orderly end by the agent.
-const CLOSE_NORMAL: u16 = 1;
+/// The reason of the `Close` frame for an end decided by the agent.
+const fn close_code(reason: EndReason) -> u16 {
+    match reason {
+        EndReason::Closed => close_reason::CLOSED,
+        EndReason::Revoked => close_reason::REVOKED,
+        EndReason::Cut => close_reason::CUT,
+        EndReason::Expired => close_reason::EXPIRED,
+        EndReason::Idle => close_reason::IDLE,
+        EndReason::Shutdown => close_reason::SHUTDOWN,
+        EndReason::Error => close_reason::ERROR,
+    }
+}
 
 /// Code of the `Error` frame that refuses a clipboard text (the session
 /// goes on); its detail is the type `ClipboardText`. Outside the numbers
@@ -205,6 +220,10 @@ pub struct Bridge<R, W> {
     clip_in: Vec<u8>,
     /// The text in progress went over the bound: dropped at its end.
     clip_over: bool,
+    /// What the session manager has to tell the user (ADR-0045).
+    words: Option<mpsc::Receiver<Word>>,
+    /// Shut while the session waits for a supervisor (ADR-0045, section 7).
+    gate: Gate,
 }
 
 impl<R, W> std::fmt::Debug for Bridge<R, W> {
@@ -226,6 +245,36 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             clipboard: ClipboardPolicy::DENIED,
             clip_in: Vec::new(),
             clip_over: false,
+            words: None,
+            gate: Gate::OPEN,
+        }
+    }
+
+    /// The same bridge, which shows the browser what comes in `words`, and
+    /// stops at the end it announces.
+    #[must_use]
+    pub fn with_words(mut self, words: mpsc::Receiver<Word>) -> Self {
+        self.words = Some(words);
+        self
+    }
+
+    /// The same bridge, which drops what the user does while `gate` is shut:
+    /// keys, pointer and clipboard towards the target. What was held down is
+    /// let go.
+    #[must_use]
+    pub fn with_gate(mut self, gate: Gate) -> Self {
+        self.gate = gate;
+        self
+    }
+
+    /// Shows the message of a supervisor; a browser that does not know the
+    /// frame is told nothing.
+    async fn tell(&mut self, text: &str) -> Result<(), RdpError> {
+        match NoticeText::new(text) {
+            Ok(text) if self.receiver.version() >= Some(FrameType::Notice.since()) => {
+                self.write(&Payload::Notice(text), 0).await
+            }
+            _ => Ok(()),
         }
     }
 
@@ -377,6 +426,65 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
         Ok(layout)
     }
 
+    /// Shows the browser `address`, where the user signs in, and gives what
+    /// the provider answered to the page, once `negotiated`. A refusal closes
+    /// nothing here: the caller ends the session.
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::Entra`] for a browser of an earlier version, an address
+    /// out of bounds, or nothing within `delay`; [`RdpError::Unreachable`]
+    /// when the browser left; [`RdpError::Protocol`] for a malformed frame.
+    pub async fn sign_in(
+        &mut self,
+        negotiated: &Negotiated,
+        address: &str,
+        delay: Duration,
+    ) -> Result<SecretString, RdpError> {
+        if negotiated.version < FrameType::SignIn.since() {
+            return Err(RdpError::Entra(
+                "page du portail trop ancienne : rechargez-la".into(),
+            ));
+        }
+        let address = SignInText::address(address)
+            .map_err(|_| RdpError::Entra("adresse de connexion trop longue".into()))?;
+        self.write(&Payload::SignIn(address), 0).await?;
+        tokio::time::timeout(delay, self.signed_in())
+            .await
+            .map_err(|_| RdpError::Entra("personne ne s'est connecté dans le délai".into()))?
+    }
+
+    async fn signed_in(&mut self) -> Result<SecretString, RdpError> {
+        let left = || RdpError::Unreachable("flux navigateur fermé".into());
+        loop {
+            let len = self.next_frame_len().await?.ok_or_else(left)?;
+            let (answer, frame) = match decode_stream(&self.buf[..len], Direction::ToGateway) {
+                Ok(Decoded::Frame(frame, _)) => {
+                    self.receiver.accept(&frame).map_err(|e| frame_error(&e))?;
+                    match frame.payload {
+                        Payload::SignInAnswer(text) => (
+                            Some(SecretString::from(text.as_str().to_owned())),
+                            FromBrowser::Ignored,
+                        ),
+                        ref other => (None, to_owned(other)),
+                    }
+                }
+                _ => return Err(RdpError::Protocol("flux navigateur : trame".into())),
+            };
+            self.buf[..len].fill(0);
+            self.buf.drain(..len);
+            if let Some(answer) = answer {
+                return Ok(answer);
+            }
+            match frame {
+                FromBrowser::Ping(token) => self.write(&Payload::Pong { token }, 0).await?,
+                FromBrowser::Close(_) => return Err(left()),
+                // Nothing is typed before there is a screen.
+                _ => {}
+            }
+        }
+    }
+
     /// Writes one EGFX message as graphics frames.
     async fn relay(&mut self, relayed: &Relayed) -> Result<(), RdpError> {
         let payload = Payload::GraphicsPdu {
@@ -479,6 +587,12 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                 .refuse_clipboard("fonction clipboard-to-target absente du droit")
                 .await;
         }
+        if !self.gate.is_open() {
+            self.clip_over = false;
+            self.clip_in.fill(0);
+            self.clip_in.clear();
+            return self.refuse_clipboard("aucun superviseur présent").await;
+        }
         if std::mem::take(&mut self.clip_over) {
             return self
                 .refuse_clipboard("texte au-delà de la taille maximale")
@@ -532,8 +646,15 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             };
             self.buf.drain(..used);
             match payload {
+                // Dropped, never kept for later.
+                FromBrowser::Key(key) if key.pressed && !self.gate.is_open() => {}
                 FromBrowser::Key(key) => {
                     if let Some(frame) = encoder.key(&key)? {
+                        send_input(link, frame).await?;
+                    }
+                }
+                FromBrowser::Pointer(pointer) if !self.gate.is_open() => {
+                    if let Some(frame) = encoder.released(&pointer)? {
                         send_input(link, frame).await?;
                     }
                 }
@@ -580,6 +701,23 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                     Ok(n) => self.buf.extend_from_slice(&chunk[..n]),
                     Err(e) => break (Err(io_error(&e)), BridgeCause::Error),
                 },
+                Some(word) = next_word(&mut self.words) => match word {
+                    Word::Message(text) => {
+                        if let Err(e) = self.tell(&text).await {
+                            break (Err(e), BridgeCause::Error);
+                        }
+                    }
+                    Word::Observed(observers) => {
+                        let presence = Payload::ObserverPresence { observers, recording: true };
+                        if let Err(e) = self.write(&presence, 0).await {
+                            break (Err(e), BridgeCause::Error);
+                        }
+                    }
+                    Word::End(reason) => {
+                        let _ = self.write(&Payload::Close { reason: close_code(reason) }, 0).await;
+                        break (Ok(()), BridgeCause::SessionEnded);
+                    }
+                },
                 Some(text) = next_copied(&mut link.clipboard) => {
                     if let Err(e) = self.copy_to_browser(&text).await {
                         break (Err(e), BridgeCause::Error);
@@ -588,7 +726,7 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
                 relayed = link.relayed.recv() => {
                     let Some(relayed) = relayed else {
                         // The session loop ended.
-                        let _ = self.write(&Payload::Close { reason: CLOSE_NORMAL }, 0).await;
+                        let _ = self.write(&Payload::Close { reason: close_reason::CLOSED }, 0).await;
                         break (Ok(()), BridgeCause::SessionEnded);
                     };
                     if let Err(e) = self.relay(&relayed).await {
@@ -609,6 +747,13 @@ impl<R: AsyncRead + Unpin, W: AsyncWrite + Unpin> Bridge<R, W> {
             bytes_to_browser: bytes,
             relayed: relayed_count,
         }
+    }
+}
+
+async fn next_word(words: &mut Option<mpsc::Receiver<Word>>) -> Option<Word> {
+    match words {
+        Some(words) => words.recv().await,
+        None => std::future::pending().await,
     }
 }
 

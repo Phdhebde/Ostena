@@ -428,13 +428,16 @@ pub enum Role {
     /// Administration of the access rules and the rights (ADR-0022).
     Policy,
     /// Reading of the audit chain, the sessions and their transcripts;
-    /// incompatible with the two others (ADR-0022).
+    /// incompatible with the two that widen an access (ADR-0022).
     Audit,
+    /// The sessions in progress of every user: see them, write to their
+    /// user, cut them; incompatible with the same two (ADR-0045).
+    Supervisor,
 }
 
 impl Role {
     /// Every role.
-    pub const ALL: [Self; 3] = [Self::Admin, Self::Policy, Self::Audit];
+    pub const ALL: [Self; 4] = [Self::Admin, Self::Policy, Self::Audit, Self::Supervisor];
 
     /// The name stored and sent, e.g. `admin`.
     pub const fn as_str(self) -> &'static str {
@@ -442,6 +445,7 @@ impl Role {
             Self::Admin => "admin",
             Self::Policy => "policy",
             Self::Audit => "audit",
+            Self::Supervisor => "supervisor",
         }
     }
 
@@ -633,9 +637,10 @@ impl RevokeRequest {
     }
 }
 
-/// Length of the text form of a grant (ADR-0004): 184 bytes in base64url
-/// without padding. It travels as the subprotocol `ostena-grant.<grant>`.
-pub const GRANT_TEXT_LEN: usize = 246;
+/// Length of the text form of a grant (ADR-0004), v2 then v3: 184 and 3501
+/// bytes in base64url without padding. It travels as the subprotocol
+/// `ostena-grant.<grant>`.
+pub const GRANT_TEXT_LENS: [usize; 2] = [246, 4668];
 
 /// The protocols a browser session may ask for (ADR-0020, § 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -807,7 +812,7 @@ impl AccessRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AccessGrant {
-    /// The grant, text form ([`GRANT_TEXT_LEN`] base64url characters). It
+    /// The grant, text form ([`GRANT_TEXT_LENS`] base64url characters). It
     /// carries the authorisation, never a secret of the target.
     pub grant: String,
     /// The resource.
@@ -830,6 +835,14 @@ pub struct AccessGrant {
     /// only in RD Gateway mode; on the direct door, the grant is pasted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rdp_file: Option<String>,
+    /// Nothing typed reaches the target while no supervisor watches the
+    /// session (ADR-0045, section 7). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supervised: bool,
+    /// Web in an isolated browser (ADR-0013): no `launch`, the page presents
+    /// the grant and receives images, as for a desktop. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
 }
 
 impl AccessGrant {
@@ -840,7 +853,7 @@ impl AccessGrant {
     /// [`WireError`].
     pub fn parse(body: &[u8]) -> Result<Self, WireError> {
         let grant: Self = parse_json(body)?;
-        if grant.grant.len() != GRANT_TEXT_LEN
+        if !GRANT_TEXT_LENS.contains(&grant.grant.len())
             || !grant
                 .grant
                 .bytes()
@@ -848,7 +861,7 @@ impl AccessGrant {
         {
             return Err(WireError::Field(
                 "grant",
-                "246 caractères base64url attendus",
+                "246 ou 4668 caractères base64url attendus",
             ));
         }
         if !is_resource(&grant.resource) || !is_account(&grant.account) {
@@ -860,7 +873,11 @@ impl AccessGrant {
                 "échéance et durée non nulles",
             ));
         }
-        if (grant.protocol == AccessProtocol::Web) != grant.launch.is_some()
+        if grant.isolated && grant.protocol != AccessProtocol::Web {
+            return Err(WireError::Field("isolated", "pour le web seulement"));
+        }
+        let launched = grant.protocol == AccessProtocol::Web && !grant.isolated;
+        if launched != grant.launch.is_some()
             || grant.launch.as_deref().is_some_and(|l| {
                 !l.starts_with("https://")
                     || l.len() > 512
@@ -869,7 +886,7 @@ impl AccessGrant {
         {
             return Err(WireError::Field(
                 "launch",
-                "URL de lancement https pour le web seulement",
+                "URL de lancement https pour le web du proxy seulement",
             ));
         }
         Ok(grant)
@@ -923,6 +940,9 @@ impl ErrorBody {
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
     super::webauthn::fuzz(data);
+    super::supervision::fuzz(data);
+    super::search::fuzz(data);
+    super::federation::fuzz(data);
     if let Ok(r) = SessionInfo::parse(data) {
         let again = serde_json::to_vec(&r).ok();
         assert_eq!(again.and_then(|b| SessionInfo::parse(&b).ok()), Some(r));
@@ -1189,7 +1209,7 @@ mod tests {
             );
         }
         let grant = AccessGrant {
-            grant: "A".repeat(GRANT_TEXT_LEN),
+            grant: "A".repeat(GRANT_TEXT_LENS[0]),
             resource: "srv-01".into(),
             account: "root".into(),
             protocol: AccessProtocol::Ssh,
@@ -1197,6 +1217,8 @@ mod tests {
             max_session_secs: 3600,
             launch: None,
             rdp_file: None,
+            supervised: false,
+            isolated: false,
         };
         let body = serde_json::to_vec(&grant).unwrap();
         assert_eq!(AccessGrant::parse(&body).unwrap(), grant);

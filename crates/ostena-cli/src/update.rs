@@ -31,7 +31,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use ostena_common::config::{LoggingConfig, Output};
-use ostena_crypto::p256::VerifyingKey;
+use ostena_crypto::hybrid::signature::VerifyingKey;
 use ostena_crypto::release::{self, MAX_MANIFEST_LEN, MAX_SIGNATURE_LEN, Manifest};
 use ostena_crypto::release_key::{self, KeyUse, ReleaseKey};
 
@@ -326,7 +326,7 @@ fn trusted(root: &Path) -> Result<Vec<VerifyingKey>> {
     {
         return Err(UpdateError::TestKey(release::hex(&test.kid())));
     }
-    Ok(keys.iter().map(|(_, k)| *k.key()).collect())
+    Ok(keys.iter().map(|(_, k)| k.key().clone()).collect())
 }
 
 fn own_uid() -> Result<u32> {

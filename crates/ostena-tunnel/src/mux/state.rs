@@ -611,13 +611,18 @@ impl State {
         self.streams.remove(&stream);
         self.release_conn(unread);
         if by_peer {
-            self.local_max_total = self.local_max_total.saturating_add(1);
-            self.max_streams_due = true;
-            self.writer.notify_one();
+            self.allow_more(1);
         }
     }
 
     // ---- local operations ----
+
+    /// Lets the peer open `more` streams beyond its limit.
+    pub fn allow_more(&mut self, more: u32) {
+        self.local_max_total = self.local_max_total.saturating_add(more);
+        self.max_streams_due = true;
+        self.writer.notify_one();
+    }
 
     /// Opens a local stream; `None` while the peer's stream limit is
     /// reached (or its settings not received).

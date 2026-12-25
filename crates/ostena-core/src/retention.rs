@@ -10,7 +10,8 @@
 //!   never gone without a seal of its removal, which `ostena audit verify
 //!   --transcripts` checks (a file absent without it stays a break). The
 //!   wrapped key of an encrypted recording is destroyed in the same
-//!   transaction (crypto-erasure, ADR-0035, `crypto_erased`).
+//!   transaction (crypto-erasure, ADR-0035, `crypto_erased`), and what the search
+//!   knew of it deleted ([`crate::search`], ADR-0046).
 //! - **Operational rows** (`sessions_days`, from their end): access
 //!   sessions whose recording is gone (or that have none), then grants
 //!   without session, then login sessions without grant, with their portal
@@ -106,6 +107,8 @@ pub struct Purged {
     pub accounts: u64,
     /// Emptied rows deleted, once nothing referred to them.
     pub emptied_rows: u64,
+    /// Periods of the search left empty, removed with their key (ADR-0046).
+    pub search_periods: u64,
 }
 
 /// The purge of a core.
@@ -259,6 +262,7 @@ impl Retention {
                 }
             }
         }
+        purged.search_periods = crate::search::close_periods(&self.pool, self.now()).await?;
         loop {
             let n = self.purge_sessions(&mut purged).await?;
             if n < BATCH {
@@ -282,6 +286,7 @@ impl Retention {
                 factors = purged.factors,
                 accounts = purged.accounts,
                 emptied_rows = purged.emptied_rows,
+                search_periods = purged.search_periods,
                 "purge de conservation"
             );
         }
@@ -393,6 +398,8 @@ impl Retention {
             )
             .execute(&mut *tx)
             .await?;
+            // Nothing of it is found any more (ADR-0046).
+            crate::search::forget(&mut tx, session).await?;
             for file in &files {
                 events.push(self.purged_event(session, format, file, segments, limit));
                 tracing::info!(

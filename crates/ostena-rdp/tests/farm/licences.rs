@@ -74,16 +74,26 @@ fn licensing(presented: Presented, issues: Option<&'static [u8]>) -> Options {
     }
 }
 
-/// One session, through `setup`, closed at once: its report.
+/// One session, through `setup`, closed at once: its report. What it does
+/// to the files, aside, is over on return: two instances on one directory
+/// do not wait for each other.
 async fn session(
     setup: &Setup,
     state: &State,
     farm: Option<Farm>,
 ) -> Result<ostena_rdp::connect::ConnectReport, RdpError> {
-    let driver = setup.driver().with_license_files(state.files(setup));
+    let files = state.files(setup);
+    let driver = setup.driver().with_license_files(files.clone());
     let connection = setup.connect_by(driver, farm, None).await?;
     let report = connection.report().clone();
     connection.close().await;
+    for _ in 0..500 {
+        if Arc::strong_count(&files) == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(Arc::strong_count(&files), 1, "files still in use");
     Ok(report)
 }
 

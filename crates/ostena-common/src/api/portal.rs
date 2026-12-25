@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use super::login::{is_account, is_resource, is_username, is_uuid};
 use super::web::WireError;
+use crate::config::identity::parse_https_url;
 
 /// Most entries of a catalogue: beyond, the core sets `truncated` and the
 /// user narrows the list with a filter.
@@ -75,11 +76,12 @@ impl Protocol {
 /// One protocol of a catalogue entry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[expect(clippy::struct_excessive_bools, reason = "flags of the JSON document")]
 pub struct CatalogAccess {
     /// The protocol.
     pub protocol: Protocol,
-    /// The portal can open it in the browser now (`POST /api/v1/access`);
-    /// otherwise only a native client can.
+    /// The portal can open it in the browser now (`POST /api/v1/access`, or
+    /// the `start_url` of the item for its protocol `web`); otherwise only a native client can.
     pub browser: bool,
     /// Longest session now, seconds.
     pub max_session_secs: u32,
@@ -95,6 +97,14 @@ pub struct CatalogAccess {
     /// ADR-0039). Absent: not under this rule.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub emergency_secs: Option<u32>,
+    /// Web: opened in an isolated browser of the agent, displayed in the
+    /// portal as a desktop (ADR-0013). Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
+    /// RDP: a machine joined to Entra ID (ADR-0049, section 3). The user
+    /// signs in at each session, in the portal only. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub entra: bool,
 }
 
 /// One account of a resource in the catalogue.
@@ -110,6 +120,15 @@ pub struct CatalogItem {
     /// The display name of the resource, when it has one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+    /// A supervisor must watch its sessions (ADR-0045, section 7): in the
+    /// portal only, except under an emergency access. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supervised: bool,
+    /// The application trusts Ostena (ADR-0047): the portal opens this
+    /// address, `https`, and the application sends the browser back for an
+    /// assertion. Absent for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_url: Option<String>,
 }
 
 /// Core → browser: `GET /api/v1/catalog`, the accounts the user may open
@@ -142,6 +161,13 @@ impl Catalog {
                 return Err(WireError::Field("items", "ressource ou compte invalide"));
             }
             check_display_name(item.display_name.as_deref())?;
+            if item
+                .start_url
+                .as_deref()
+                .is_some_and(|u| u.len() > 1024 || parse_https_url(u).is_err())
+            {
+                return Err(WireError::Field("start_url", "adresse https:// attendue"));
+            }
             if item.accesses.is_empty()
                 || item
                     .accesses
@@ -301,7 +327,7 @@ fn window_position(value: &str) -> Option<(u64, u64)> {
     Some((number(offset)?, number(index)?))
 }
 
-fn checked_reason(raw: &str) -> Result<Option<String>, WireError> {
+pub(super) fn checked_reason(raw: &str) -> Result<Option<String>, WireError> {
     let reason = raw.trim();
     if reason.is_empty() {
         return Ok(None);
@@ -345,6 +371,9 @@ pub enum SessionChannel {
     Cli,
     /// The portal, in the browser.
     Web,
+    /// An application that trusts Ostena, opened by the browser itself
+    /// (ADR-0047).
+    Federation,
 }
 
 /// Why a session ended, as the agent reported it.
@@ -359,6 +388,8 @@ pub enum SessionEnd {
     Idle,
     /// Its login session or its authorisation was revoked.
     Revoked,
+    /// Cut by a supervisor (ADR-0045).
+    Cut,
     /// The agent stopped.
     Shutdown,
     /// The relay, the target or the recording failed.
@@ -374,12 +405,18 @@ impl SessionEnd {
     /// of `ostena-session` (`closed`, `expired`…); anything else is
     /// [`Self::Other`].
     pub fn of_reason(reason: &str) -> Self {
+        // The desktops write `coupée (expired)`.
+        let reason = reason
+            .strip_prefix("coupée (")
+            .and_then(|r| r.strip_suffix(')'))
+            .unwrap_or(reason);
         match reason {
-            "closed" | "fermée" => Self::Closed,
-            "expired" | "expirée" => Self::Expired,
-            "idle" | "inactive" => Self::Idle,
-            "revoked" | "révoquée" => Self::Revoked,
-            "shutdown" | "arrêt" => Self::Shutdown,
+            "closed" | "renewed" | "fermée" | "session fermée" => Self::Closed,
+            "expired" | "expirée" | "durée maximale atteinte" => Self::Expired,
+            "idle" | "inactive" | "inactivité" => Self::Idle,
+            "revoked" | "révoquée" | "session révoquée" => Self::Revoked,
+            "cut" | "coupée par un superviseur" => Self::Cut,
+            "shutdown" | "arrêt" | "arrêt de l'agent" => Self::Shutdown,
             "error" | "coupée" | "refusée" | "injoignable" => Self::Error,
             _ => Self::Other,
         }
@@ -443,6 +480,10 @@ pub struct AccessSessionItem {
     /// Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub emergency: bool,
+    /// Web in an isolated browser (ADR-0013): its recording holds its images
+    /// too. Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
 }
 
 /// Core → browser: `GET /api/v1/access-sessions`, the sessions of the
@@ -462,10 +503,16 @@ impl AccessSessionList {
     /// [`WireError`].
     pub fn parse(body: &[u8]) -> Result<Self, WireError> {
         let list: Self = parse_bounded(body, MAX_ACCESS_SESSIONS_BODY)?;
-        if list.sessions.len() > MAX_ACCESS_SESSIONS {
+        list.check()?;
+        Ok(list)
+    }
+
+    /// Checks each session.
+    pub(super) fn check(&self) -> Result<(), WireError> {
+        if self.sessions.len() > MAX_ACCESS_SESSIONS {
             return Err(WireError::Field("sessions", "100 sessions au plus"));
         }
-        for s in &list.sessions {
+        for s in &self.sessions {
             if !is_uuid(&s.id) {
                 return Err(WireError::Field("id", "UUID canonique attendu"));
             }
@@ -485,7 +532,7 @@ impl AccessSessionList {
                 ));
             }
         }
-        Ok(list)
+        Ok(())
     }
 }
 
@@ -543,7 +590,8 @@ pub fn is_host(s: &str) -> bool {
 }
 
 /// How the agent authenticates on an RDP target (ADR-0019): it delegates
-/// the password of the account, or uses Restricted Admin.
+/// the password of the account, uses Restricted Admin, or has the user sign
+/// in to Entra ID (ADR-0049, section 3).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RdpMode {
@@ -551,6 +599,9 @@ pub enum RdpMode {
     Delegation,
     /// Restricted Admin: no password reaches the target.
     RestrictedAdmin,
+    /// A machine joined to Entra ID: the user signs in at each session, in
+    /// the portal only.
+    Entra,
 }
 
 impl RdpMode {
@@ -559,12 +610,13 @@ impl RdpMode {
         match self {
             Self::Delegation => "delegation",
             Self::RestrictedAdmin => "restricted_admin",
+            Self::Entra => "entra",
         }
     }
 
     /// The mode of `name`.
     pub fn parse(name: &str) -> Option<Self> {
-        [Self::Delegation, Self::RestrictedAdmin]
+        [Self::Delegation, Self::RestrictedAdmin, Self::Entra]
             .into_iter()
             .find(|m| m.as_str() == name)
     }
@@ -618,6 +670,12 @@ impl ResourceRdp {
         }
         if self.target_name.as_deref().is_some_and(|n| !is_dns_name(n)) {
             return Err(WireError::Field("rdp.target_name", "nom DNS attendu"));
+        }
+        if self.mode == RdpMode::Entra && self.target_name.is_none() {
+            return Err(WireError::Field(
+                "rdp.target_name",
+                "obligatoire en mode entra : le nom de la machine dans Entra ID",
+            ));
         }
         if self
             .certificate_sha256
@@ -838,8 +896,8 @@ pub enum WebMode {
     /// administrator, under an origin of its own.
     #[default]
     Proxy,
-    /// Mode 3: the isolated browser (v1); until it exists, an application
-    /// in this mode cannot be opened.
+    /// Mode 3: the isolated browser of a Debian agent (ADR-0013); the
+    /// person receives images.
     Isolated,
 }
 
@@ -1108,6 +1166,12 @@ impl ResourceWeb {
             return Err(WireError::Field(
                 "web.paths",
                 "32 chemins au plus, chacun commençant par /",
+            ));
+        }
+        if self.mode == WebMode::Isolated && self.auth != (WebAuth::None {}) {
+            return Err(WireError::Field(
+                "web.auth",
+                "none avec le navigateur isolé : aucun secret n'y entre",
             ));
         }
         self.auth.check()
@@ -1518,6 +1582,8 @@ mod tests {
             valid_until: 1_800_000_000,
             window_closed: false,
             emergency_secs: None,
+            isolated: false,
+            entra: false,
         }
     }
 
@@ -1689,6 +1755,8 @@ mod tests {
                 account: "root".into(),
                 accesses: vec![access(Protocol::Ssh), access(Protocol::Rdp)],
                 display_name: Some("Serveur du laboratoire".into()),
+                supervised: false,
+                start_url: None,
             }],
             truncated: false,
             policy_version: 7,
@@ -1857,7 +1925,11 @@ mod tests {
         ] {
             assert!(NewResource::parse(bad.as_bytes()).is_err(), "{bad}");
         }
-        for m in [RdpMode::Delegation, RdpMode::RestrictedAdmin] {
+        for m in [
+            RdpMode::Delegation,
+            RdpMode::RestrictedAdmin,
+            RdpMode::Entra,
+        ] {
             assert_eq!(RdpMode::parse(m.as_str()), Some(m));
         }
         for bad in [
@@ -1889,6 +1961,10 @@ mod tests {
         );
         assert!(Created::parse(format!(r#"{{"id":"{ID}"}}"#).as_bytes()).is_ok());
         assert!(Created::parse(br#"{"id":"x"}"#).is_err());
+    }
+
+    #[test]
+    fn the_inventory_is_checked() {
         let view = InventoryView {
             gateway_groups: vec!["lab".into()],
             resources: vec![ResourceItem {
@@ -2019,6 +2095,8 @@ mod tests {
                         account: "root".into(),
                         accesses: vec![access],
                         display_name: None,
+                        supervised: false,
+                        start_url: None,
                     }],
                     truncated: false,
                     policy_version: 1,
@@ -2064,6 +2142,7 @@ mod tests {
             user: None,
             display_name: None,
             emergency: false,
+            isolated: false,
         };
         let closed = AccessSessionItem {
             closed_at: Some(160),
@@ -2115,6 +2194,19 @@ mod tests {
         assert_eq!(SessionEnd::of_reason("révoquée"), SessionEnd::Revoked);
         assert_eq!(SessionEnd::of_reason("inactive"), SessionEnd::Idle);
         assert_eq!(SessionEnd::of_reason("fin normale"), SessionEnd::Other);
+        assert_eq!(
+            SessionEnd::of_reason("coupée par un superviseur"),
+            SessionEnd::Cut
+        );
+        assert_eq!(SessionEnd::of_reason("coupée (cut)"), SessionEnd::Cut);
+        assert_eq!(
+            SessionEnd::of_reason("coupée (expired)"),
+            SessionEnd::Expired
+        );
+        assert_eq!(
+            SessionEnd::of_reason("durée maximale atteinte"),
+            SessionEnd::Expired
+        );
         assert_eq!(Recording::parse("sealed"), Some(Recording::Sealed));
         assert_eq!(Recording::parse("x"), None);
         for p in Protocol::ALL {

@@ -319,12 +319,14 @@ fn an_account_of_a_directory_is_rotated_whatever_kills_the_vault() {
         assert!(controller.is_old());
         set(&credential);
         bench.rotated(&["run", &id, "--wait", "30"]);
-        // Its first draw went with the former settings, unsent.
-        assert_eq!(bench.versions(), (3, 3));
+        // Its first draw went with the former settings, unsent. The order
+        // still pending may be carried out before this one: one more.
+        let mut version = bench.versions().0;
+        assert!((3..=4).contains(&version), "{version}");
+        assert_eq!(bench.versions(), (version, version));
         assert!(!controller.is_old());
         bench.is_valid();
 
-        let mut version = 3;
         for step in [
             Step::Preparing,
             Step::Joining,

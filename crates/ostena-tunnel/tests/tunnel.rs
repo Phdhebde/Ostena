@@ -141,6 +141,44 @@ fn a_channel_is_a_byte_stream_through_the_pipe() {
     });
 }
 
+/// Many more sessions than there is room for at first (NF-05).
+#[test]
+fn the_room_grows_with_the_sessions() {
+    run(async {
+        let limits = Limits {
+            max_sessions: 64,
+            first_sessions: 1,
+            ..fast()
+        };
+        let core = TestCore::start(limits, Behaviour::default()).unwrap();
+        let id = core.agent_identity(group(), valid(), true).unwrap();
+        let (tunnel, _) = connect(&core.agent_config(&id, group(), limits).unwrap())
+            .await
+            .unwrap();
+        let mut open = Vec::new();
+        for _ in 0..64 * 4 {
+            let mut channel = tokio::time::timeout(
+                Duration::from_secs(5),
+                tunnel.open_channel(Uuid::random().unwrap(), StreamClass::Interactive),
+            )
+            .await
+            .expect("no room")
+            .unwrap();
+            channel.send.write_all(b"ping").await.unwrap();
+            let mut echo = [0; 4];
+            channel.recv.read_exact(&mut echo).await.unwrap();
+            assert_eq!(&echo, b"ping");
+            open.push(channel);
+        }
+        let extra = tokio::time::timeout(
+            Duration::from_millis(500),
+            tunnel.open_channel(Uuid::random().unwrap(), StreamClass::Interactive),
+        )
+        .await;
+        assert!(extra.is_err(), "beyond the bound");
+    });
+}
+
 #[test]
 fn stream_limit_is_enforced_by_the_peer() {
     run(async {
@@ -396,6 +434,7 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
             tunnel.peer_messages(),
             ostena_tunnel::control::MESSAGES_VERSION
         );
+        core.opened(1).await;
         core.broadcast(&shutdown).await;
         let got = tokio::time::timeout(Duration::from_secs(2), tunnel.recv())
             .await
@@ -410,11 +449,37 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
                 public_key: "AA".into(),
                 retire_at: None,
             }],
+            hybrid_keys: vec![],
         };
         core.broadcast(&bad).await;
         let why = tokio::time::timeout(Duration::from_secs(2), tunnel.closed())
             .await
             .unwrap();
         assert_eq!(why.code(), "TUN-E010", "{why}");
+    });
+}
+
+/// A peer that starts a QUIC handshake and says nothing more holds its own
+/// place only: an agent that comes after connects at once.
+#[test]
+fn a_stalled_handshake_delays_nobody_else() {
+    run(async {
+        let core = core();
+        let id = core.agent_identity(group(), valid(), true).unwrap();
+        let config = core.agent_config(&id, group(), fast()).unwrap();
+        // Only the first datagram of the stalled peer reaches the core.
+        let relay = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let mut stalled = config.clone();
+        stalled.core = relay.local_addr().unwrap();
+        let stalled = tokio::spawn(async move { connect(&stalled).await });
+        let mut datagram = [0u8; 2048];
+        let (n, _) = relay.recv_from(&mut datagram).await.unwrap();
+        relay.send_to(&datagram[..n], config.core).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+
+        let up = tokio::time::timeout(Duration::from_secs(2), connect(&config)).await;
+        assert!(up.expect("held up by the stalled peer").is_ok());
+        assert!(!stalled.is_finished());
+        stalled.abort();
     });
 }

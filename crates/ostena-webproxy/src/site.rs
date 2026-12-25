@@ -170,6 +170,8 @@ pub struct SessionSpec {
     pub limits: Limits,
     /// How the agent authenticates to the application (PR 7b2).
     pub auth: crate::auth::AppAuth,
+    /// The application trusts Ostena as its identity provider (ADR-0047).
+    pub identity: Option<crate::identity::Identity>,
 }
 
 impl SessionSpec {

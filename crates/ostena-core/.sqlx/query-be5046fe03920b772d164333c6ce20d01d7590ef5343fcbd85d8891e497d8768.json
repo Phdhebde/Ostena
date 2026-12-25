@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n             SELECT 1 FROM federation_session f\n             JOIN federation_client c ON c.id = f.client_id\n             WHERE f.session_id = $1::text::uuid AND c.logout_url IS NOT NULL\n           ) AS \"told!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "told!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "be5046fe03920b772d164333c6ce20d01d7590ef5343fcbd85d8891e497d8768"
+}

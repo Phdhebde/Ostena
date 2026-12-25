@@ -118,7 +118,7 @@ pub fn carries_ntlm(token: &[u8]) -> bool {
     token.windows(NTLMSSP.len()).any(|w| w == NTLMSSP)
 }
 
-fn auth_error(e: &sspi::Error) -> RdpError {
+pub(crate) fn auth_error(e: &sspi::Error) -> RdpError {
     use sspi::ErrorKind as K;
     match e.error_type {
         K::NoAuthenticatingAuthority
@@ -129,12 +129,15 @@ fn auth_error(e: &sspi::Error) -> RdpError {
     }
 }
 
-fn credentials(auth: &Authentication) -> Result<Credentials, RdpError> {
-    let username = Username::parse(&auth.username)
-        .map_err(|e| RdpError::Params(format!("nom de compte : {e}")))?;
+pub(crate) fn credentials(
+    username: &str,
+    password: &ostena_common::secret::SecretString,
+) -> Result<Credentials, RdpError> {
+    let username =
+        Username::parse(username).map_err(|e| RdpError::Params(format!("nom de compte : {e}")))?;
     // SECRET-EXPOSURE: the password goes to sspi only, in its own Secret.
     #[expect(clippy::disallowed_methods)]
-    let password = auth.password.expose_secret().to_owned();
+    let password = password.expose_secret().to_owned();
     Ok(Credentials::AuthIdentity(AuthIdentity {
         username,
         password: sspi::Secret::new(password),
@@ -144,10 +147,14 @@ fn credentials(auth: &Authentication) -> Result<Credentials, RdpError> {
 fn client_mode(auth: &Authentication) -> Result<ClientMode, RdpError> {
     let (protocol_config, packages): (Box<dyn sspi::negotiate::ProtocolConfig>, &str) =
         match &auth.mechanism {
-            Mechanism::Kerberos(kdcs) => (Box::new(kerberos_config(kdcs, auth)?), "kerberos,!ntlm"),
-            Mechanism::KerberosThenNtlm(kdcs) => {
-                (Box::new(kerberos_config(kdcs, auth)?), "kerberos,ntlm")
-            }
+            Mechanism::Kerberos(kdcs) => (
+                Box::new(kerberos_config(kdcs, &auth.workstation)?),
+                "kerberos,!ntlm",
+            ),
+            Mechanism::KerberosThenNtlm(kdcs) => (
+                Box::new(kerberos_config(kdcs, &auth.workstation)?),
+                "kerberos,ntlm",
+            ),
             Mechanism::Ntlm => (
                 Box::new(sspi::ntlm::NtlmConfig {
                     client_computer_name: Some(auth.workstation.clone()),
@@ -162,7 +169,7 @@ fn client_mode(auth: &Authentication) -> Result<ClientMode, RdpError> {
     }))
 }
 
-fn kerberos_config(kdcs: &Kdcs, auth: &Authentication) -> Result<KerberosConfig, RdpError> {
+pub(crate) fn kerberos_config(kdcs: &Kdcs, workstation: &str) -> Result<KerberosConfig, RdpError> {
     let (name, _) = kdcs
         .servers
         .first()
@@ -171,7 +178,7 @@ fn kerberos_config(kdcs: &Kdcs, auth: &Authentication) -> Result<KerberosConfig,
         .map_err(|e| RdpError::Params(format!("nom de KDC « {name} » : {e}")))?;
     Ok(KerberosConfig {
         kdc_url: Some(url),
-        client_computer_name: auth.workstation.clone(),
+        client_computer_name: workstation.to_owned(),
     })
 }
 
@@ -196,7 +203,7 @@ pub async fn authenticate(
     };
     let mut client = CredSspClient::new(
         public_key,
-        credentials(auth)?,
+        credentials(&auth.username, &auth.password)?,
         mode,
         client_mode(auth)?,
         auth.spn.clone(),

@@ -16,8 +16,7 @@ enum Seen {
 
 /// Parses `data` as it arrives in chunks of `chunk` bytes, as the gateway
 /// reads a socket.
-fn run(data: &[u8], chunk: usize) -> Vec<Seen> {
-    let mut parser = Parser::default();
+fn run(mut parser: Parser, data: &[u8], chunk: usize) -> Vec<Seen> {
     let mut seen = Vec::new();
     let mut buffer = Vec::new();
     for piece in data.chunks(chunk.max(1)) {
@@ -57,13 +56,14 @@ fn run(data: &[u8], chunk: usize) -> Vec<Seen> {
 /// input into reads. The same bytes are also read as the headers of an
 /// upgrade request, one `name: value` per line.
 pub fn frame(data: &[u8]) {
-    let whole = run(data, data.len());
     let chunk = usize::from(data.first().copied().unwrap_or(1) % 16) + 1;
-    assert_eq!(
-        whole,
-        run(data, chunk),
-        "events depend on the cut of the input"
-    );
+    for parser in [Parser::default(), Parser::of_server(MAX_MESSAGE)] {
+        assert_eq!(
+            run(parser.clone(), data, data.len()),
+            run(parser, data, chunk),
+            "events depend on the cut of the input"
+        );
+    }
     let headers: Vec<(&str, &[u8])> = data
         .split(|b| *b == b'\n')
         .filter_map(|line| {

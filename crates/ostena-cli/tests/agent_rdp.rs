@@ -255,6 +255,7 @@ fn ready_agent(runtime: &tokio::runtime::Runtime, core: &TestCore, name: &str, l
         core.push(&CoreMessage::KeySet {
             version: 1,
             keys: vec![core.grant_key()],
+            hybrid_keys: vec![],
         })
         .await;
         core.push(&CoreMessage::Policy {
@@ -290,6 +291,9 @@ fn grant(core: &TestCore, lab: &Lab) -> String {
             width: 1024,
             height: 768,
             farm: None,
+            laps: false,
+            remote_app: None,
+            target_ends_sessions: false,
         },
     )
     .unwrap()
@@ -541,7 +545,9 @@ fn a_portal_session_is_recorded_and_reaches_the_core() {
                 match message {
                     Message::Egfx(pdu) => egfx.extend(pdu),
                     Message::Bitmap(update) => bitmaps.extend(update),
-                    Message::Screen { .. } => panic!("image VNC dans un enregistrement RDP"),
+                    Message::Screen { .. } | Message::Image { .. } | Message::Request(_) => {
+                        panic!("bloc d'un autre protocole dans un enregistrement RDP")
+                    }
                 }
             }
             Content::End { reason, .. } => end = Some(reason),

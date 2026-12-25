@@ -32,6 +32,7 @@ use crate::access::{NO_AGENT, Presenter, Refusal};
 use crate::audit::{self, Appended};
 use crate::deadlines::{self, Change, OpenSession};
 use crate::error::CoreError;
+use crate::functions::stored_rights;
 use crate::policy::{self, Policies};
 use crate::store::{i64_of, truncate, uuid};
 
@@ -154,6 +155,7 @@ type Tx<'a> = sqlx::Transaction<'a, sqlx::Postgres>;
 /// The session, as the decision point sees it, if it is open.
 struct Candidate {
     open: OpenSession,
+    agent: Uuid,
     jti: Uuid,
     group: Uuid,
 }
@@ -168,12 +170,13 @@ async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate
                   g.protocol, g.rights, g.max_file_mib,
                   coalesce(g.right_id, g.rule_id)::text AS "rule?",
                   s.closed_at IS NOT NULL AS "closed!",
-                  s.deadline_at, s.deadline_refused, s.deadline_code
+                  s.deadline_at, s.deadline_refused, s.deadline_code,
+                  s.cut_at IS NOT NULL AS "cut!"
            FROM access_session s
            JOIN access_grant g ON g.jti = s.jti
            JOIN login_session l ON l.id = g.login_session_id
            LEFT JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account
-           WHERE s.id = $1::text::uuid
+           WHERE s.id = $1::text::uuid AND s.agent_id IS NOT NULL
            FOR UPDATE OF s"#,
         session.to_string(),
     )
@@ -184,6 +187,12 @@ async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate
         return Err(Refused::over(
             SESSION_OVER,
             format!("session {session} terminée"),
+        ));
+    }
+    if row.cut {
+        return Err(Refused::over(
+            SESSION_OVER,
+            format!("session {session} coupée par un superviseur"),
         ));
     }
     let deadline_at = row.deadline_at.and_then(|d| u64::try_from(d).ok());
@@ -200,22 +209,22 @@ async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate
             format!("échéance de la session {session} atteinte"),
         ));
     }
+    let agent = uuid(&row.agent)?;
     Ok(Candidate {
         open: OpenSession {
             session,
-            agent: uuid(&row.agent)?,
+            agent: Some(agent),
             user: uuid(&row.user)?,
             account: row.account.as_deref().map(uuid).transpose()?,
             protocol: Protocol::parse(&row.protocol),
-            functions: u32::try_from(row.rights)
-                .ok()
-                .and_then(Functions::from_bits)
+            functions: Functions::from_bits(stored_rights(row.rights).functions().bits())
                 .unwrap_or(Functions::NONE),
             max_file_mib: policy::stored_file_limit(row.max_file_mib)?,
             rule: row.rule.as_deref().map(uuid).transpose()?,
             deadline_at,
             refused: false,
         },
+        agent,
         jti: jti(&row.jti)?,
         group: uuid(&row.group)?,
     })
@@ -236,10 +245,10 @@ async fn admit(
     found: &Candidate,
 ) -> Result<Appended, Refused> {
     let open = &found.open;
-    if !(with.connected)(open.agent) {
+    if !(with.connected)(found.agent) {
         return Err(Refused::later(
             NO_AGENT,
-            format!("agent {} de la session non connecté", open.agent),
+            format!("agent {} de la session non connecté", found.agent),
         ));
     }
     let decision = deadlines::decide(with.policies, open, with.now);
@@ -269,7 +278,7 @@ async fn admit(
     .uuid(field::ACCESS_SESSION, open.session.to_bytes())
     .bytes(field::JTI, found.jti.to_bytes())
     .uuid(field::GROUP_ID, found.group.to_bytes())
-    .uuid(field::AGENT_ID, open.agent.to_bytes());
+    .uuid(field::AGENT_ID, found.agent.to_bytes());
     if let Some(version) = version {
         event = event.u64(field::PDP_VERSION, version);
     }
@@ -319,7 +328,7 @@ pub async fn take_ticket(
     Ok(Resumed {
         session,
         jti: found.jti,
-        agent: found.open.agent,
+        agent: found.agent,
         appended,
     })
 }
@@ -500,7 +509,7 @@ pub async fn take_app(
     Ok(Resumed {
         session,
         jti: found.jti,
-        agent: found.open.agent,
+        agent: found.agent,
         appended,
     })
 }

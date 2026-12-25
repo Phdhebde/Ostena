@@ -1,16 +1,18 @@
+use std::sync::Arc;
+
 use ostena_crypto::p256::SigningKey;
 
 use super::*;
 use crate::event::{ChainTip, Event, EventKind};
 use crate::export::ExportWriter;
-use crate::head::UnsignedHead;
+use crate::head::{HeadSigningKey, UnsignedHead};
 use crate::record::{ActorKind, Outcome};
 
 const HEARTBEAT: u32 = 60;
 
 /// Builds a chain: records every second from `t0`, heads on demand.
 struct Chain {
-    key: SigningKey,
+    key: HeadSigningKey,
     tip: ChainTip,
     last_head: Option<Head>,
     time_ms: u64,
@@ -27,7 +29,7 @@ enum Item {
 impl Chain {
     fn new() -> Self {
         Self {
-            key: SigningKey::generate().unwrap().0,
+            key: Arc::new(SigningKey::generate().unwrap().0).into(),
             tip: ChainTip::empty(ChainId::from_bytes([0x5a; 16])),
             last_head: None,
             time_ms: 1_800_000_000_000,
@@ -65,10 +67,10 @@ impl Chain {
             self.time_ms,
             HEARTBEAT,
         )
-        .sign(&self.key)
+        .sign_with(&self.key)
         .unwrap();
-        self.last_head = Some(head);
-        self.heads.push(head);
+        self.last_head = Some(head.clone());
+        self.heads.push(head.clone());
         Item::Head(head)
     }
 
@@ -265,7 +267,7 @@ fn head_sequence_is_checked() {
     assert_eq!(codes(&report), ["AUD-E012"]);
     // An old head replayed at the end.
     let mut replayed = items;
-    replayed.push(Item::Head(chain.heads[0]));
+    replayed.push(Item::Head(chain.heads[0].clone()));
     let report = chain.verify(&replayed, 1, Options::default());
     assert!(report.has("AUD-E011"));
     assert!(report.has("AUD-E012"));
@@ -296,9 +298,9 @@ fn other_chain_is_refused() {
 #[test]
 fn external_heads_detect_truncation_and_forks() {
     let (chain, items) = Chain::build(6, &[3, 6]);
-    let last = chain.heads[1];
+    let last = chain.heads[1].clone();
     let options = Options {
-        external_heads: vec![last],
+        external_heads: vec![last.clone()],
         ..Options::default()
     };
     assert_eq!(chain.verify(&items, 1, options.clone()).exit_code(), 0);
@@ -319,7 +321,7 @@ fn external_heads_detect_truncation_and_forks() {
     );
     // A fork: another chain history signed by the same key.
     let mut other = Chain::new();
-    other.key = SigningKey::from_scalar(&chain.key.scalar().unwrap()).unwrap();
+    other.key = chain.key.clone();
     other.time_ms += 7;
     let mut forked = Vec::new();
     for seq in 1..=6 {
@@ -332,7 +334,7 @@ fn external_heads_detect_truncation_and_forks() {
         &forked,
         1,
         Options {
-            external_heads: vec![last],
+            external_heads: vec![last.clone()],
             ..Options::default()
         },
     );
@@ -354,7 +356,7 @@ fn external_head_must_verify() {
         &items,
         1,
         Options {
-            external_heads: vec![stranger.heads[0]],
+            external_heads: vec![stranger.heads[0].clone()],
             ..Options::default()
         },
     );
@@ -365,7 +367,7 @@ fn external_head_must_verify() {
 fn external_head_before_a_partial_export_is_ignored_unless_it_is_the_anchor() {
     let (chain, items) = Chain::build(6, &[1, 3, 6]);
     let options = Options {
-        external_heads: vec![chain.heads[0], chain.heads[1]],
+        external_heads: vec![chain.heads[0].clone(), chain.heads[1].clone()],
         ..Options::default()
     };
     // Partial export from seq 4, anchored on head 2 (record 3).
@@ -728,7 +730,7 @@ fn head_timestamps_are_verified_against_the_authority() {
     )
     .unwrap();
     let mut items = vec![chain.record(), chain.head()];
-    let head = chain.last_head.unwrap();
+    let head = chain.last_head.clone().unwrap();
     let stamp_of = |hash: &Digest, at: u64| {
         let token = tsa.token(hash, None, at, &TokenOptions::default());
         let stamp = ostena_crypto::tsp::verify(&token, hash, &tsa.trust()).unwrap();
@@ -780,4 +782,58 @@ fn head_timestamps_are_verified_against_the_authority() {
         ["AUD-E021", "AUD-W009", "AUD-E021", "AUD-E021"]
     );
     assert!(report.findings.iter().all(|f| !f.to_string().is_empty()));
+}
+
+fn hybrid_key() -> HeadSigningKey {
+    Arc::new(
+        ostena_crypto::hybrid::signature::SigningKey::generate()
+            .unwrap()
+            .0,
+    )
+    .into()
+}
+
+/// Records 1 to 6, a head after each pair, signed by the keys in turn.
+fn rotated(keys: [&HeadSigningKey; 3]) -> (Chain, Vec<Item>, TrustedKeys) {
+    let mut chain = Chain::new();
+    let (mut items, mut trusted) = (Vec::new(), TrustedKeys::new());
+    for key in keys {
+        chain.key = key.clone();
+        trusted.insert(key.verifying_key()).unwrap();
+        items.extend([chain.record(), chain.record(), chain.head()]);
+    }
+    (chain, items, trusted)
+}
+
+#[test]
+fn a_chain_goes_on_under_a_hybrid_key() {
+    let (classical, hybrid) = (Chain::new().key, hybrid_key());
+    let (chain, items, trusted) = rotated([&classical, &hybrid, &hybrid]);
+    let bytes = chain.export(&items, 1, chain.time_ms + 1000);
+    let report = verify_export(bytes.as_slice(), trusted.clone(), Options::default()).unwrap();
+    assert_eq!(codes(&report), Vec::<&str>::new());
+    assert_eq!((report.heads, report.covered_seq), (3, Some(6)));
+    // From the first hybrid head on, the former key is not needed.
+    let items: Vec<Item> = items[5..].to_vec();
+    let bytes = chain.export(&items, 5, chain.time_ms + 1000);
+    let mut only = TrustedKeys::new();
+    only.insert(hybrid.verifying_key()).unwrap();
+    let report = verify_export(bytes.as_slice(), only, Options::default()).unwrap();
+    assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+}
+
+#[test]
+fn a_classical_head_after_a_hybrid_one_is_refused() {
+    let (classical, hybrid) = (Chain::new().key, hybrid_key());
+    // The former key, still trusted, signs again: twice.
+    let (chain, items, trusted) = rotated([&hybrid, &classical, &classical]);
+    let bytes = chain.export(&items, 1, chain.time_ms + 1000);
+    let report = verify_export(bytes.as_slice(), trusted.clone(), Options::default()).unwrap();
+    assert_eq!(codes(&report), vec!["AUD-E029", "AUD-E029"]);
+    assert_eq!(report.exit_code(), 1);
+    // The same after an anchor.
+    let items: Vec<Item> = items[2..].to_vec();
+    let bytes = chain.export(&items, 3, chain.time_ms + 1000);
+    let report = verify_export(bytes.as_slice(), trusted, Options::default()).unwrap();
+    assert_eq!(codes(&report), vec!["AUD-E029", "AUD-E029"]);
 }

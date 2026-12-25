@@ -1,10 +1,13 @@
-//! Binary format v2 (ADR-0004). Big-endian, fixed layout, 184 bytes:
+//! Binary formats v2 and v3 (ADR-0004). Big-endian, fixed layouts that
+//! differ only by the signature: 184 bytes with ECDSA P-256 alone (v2), for
+//! the native clients that carry a grant in a password field; 3501 bytes in
+//! double signature, ECDSA P-256 and ML-DSA-65 (v3), everywhere else.
 //!
 //! | Offset | Size | Field |
 //! |---|---|---|
 //! | 0 | 3 | magic `OSG` |
-//! | 3 | 1 | version = 2 (version 1 is refused) |
-//! | 4 | 1 | algorithm = 2 (ECDSA P-256 / SHA-256) |
+//! | 3 | 1 | version = 2 or 3 (version 1 is refused) |
+//! | 4 | 1 | algorithm = the version: 2 (ECDSA P-256 / SHA-256), 3 (ECDSA P-256 and ML-DSA-65) |
 //! | 5 | 1 | protocol |
 //! | 6 | 2 | largest file transferred, MiB; 0 = no limit |
 //! | 8 | 8 | kid |
@@ -17,9 +20,10 @@
 //! | 88 | 8 | issued at (Unix s) |
 //! | 96 | 8 | expires at (Unix s) |
 //! | 104 | 16 | binding: login session and account ([`Binding`]) |
-//! | 120 | 64 | ECDSA P-256 / SHA-256 signature over `DOMAIN ‖ bytes[0..120]`, raw `r ‖ s`, low-S |
+//! | 120 | 64 | v2: ECDSA P-256 / SHA-256 signature over `DOMAIN ‖ bytes[0..120]`, raw `r ‖ s`, low-S |
+//! | 120 | 3381 | v3: hybrid signature over `bytes[0..120]`, context [`HYBRID_CONTEXT`] |
 //!
-//! Text form: base64url without padding, 246 characters.
+//! Text form: base64url without padding, 246 (v2) or 4668 (v3) characters.
 //!
 //! Bytes 6 and 7 were reserved, and a version that does not know the limit
 //! refuses any value but 0 there (`GRT-E001`): an agent too old to enforce
@@ -32,15 +36,20 @@ use std::num::NonZeroU16;
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
+use ostena_crypto::hybrid::signature;
 use ostena_crypto::p256::SIGNATURE_LEN;
 
 use crate::error::GrantError;
 use crate::ids::{Binding, GatewayGroupId, Jti, Kid, ResourceId, SubjectId};
 
-/// Length of an encoded grant.
+/// Length of an encoded grant v2.
 pub const GRANT_LEN: usize = 184;
-/// Length of the text form.
+/// Length of the text form of a grant v2.
 pub const TEXT_LEN: usize = 246;
+/// Length of an encoded grant v3.
+pub const HYBRID_GRANT_LEN: usize = SIGNED_LEN + signature::SIGNATURE_LEN;
+/// Length of the text form of a grant v3.
+pub const HYBRID_TEXT_LEN: usize = 4668;
 
 // The text form must fit the TS_INFO_PACKET Password field: at most 512 bytes
 // including the null terminator, UTF-16 when INFO_UNICODE is set
@@ -50,15 +59,45 @@ const _: () = assert!(TEXT_LEN * 2 + 2 <= 512);
 const _: () = assert!(SIGNED_LEN + SIGNATURE_LEN == GRANT_LEN);
 // base64url without padding: 4 characters per 3 bytes, 2 for the last byte.
 const _: () = assert!(GRANT_LEN % 3 == 1 && GRANT_LEN / 3 * 4 + 2 == TEXT_LEN);
+// 3501 is a multiple of 3: no unused bit in the last character.
+const _: () =
+    assert!(HYBRID_GRANT_LEN.is_multiple_of(3) && HYBRID_GRANT_LEN / 3 * 4 == HYBRID_TEXT_LEN);
 /// Length of the signed part (everything before the signature).
 pub(crate) const SIGNED_LEN: usize = 120;
 /// Domain separation prefix, signed but not transmitted.
 pub(crate) const DOMAIN: &[u8; 16] = b"ostena-grant-v2\0";
 
+/// The use of the hybrid signature of a grant v3.
+pub(crate) const HYBRID_CONTEXT: &[u8] = b"ostena/grant/v3";
+
 const MAGIC: [u8; 3] = *b"OSG";
-const VERSION: u8 = 2;
-/// ECDSA P-256 / SHA-256, the only accepted value.
-const ALG_ECDSA_P256_SHA256: u8 = 2;
+
+/// The two formats. The version and the algorithm are the same number, and
+/// each version has one algorithm: nothing is negotiated.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Format {
+    /// v2, ECDSA P-256 / SHA-256: fits a password field.
+    Compact = 2,
+    /// v3, ECDSA P-256 and ML-DSA-65.
+    Hybrid = 3,
+}
+
+impl Format {
+    /// Length of an encoded grant.
+    pub const fn grant_len(self) -> usize {
+        match self {
+            Self::Compact => GRANT_LEN,
+            Self::Hybrid => HYBRID_GRANT_LEN,
+        }
+    }
+
+    fn of_len(len: usize) -> Option<Self> {
+        [Self::Compact, Self::Hybrid]
+            .into_iter()
+            .find(|f| f.grant_len() == len)
+    }
+}
 
 /// Protocol a grant opens.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,10 +150,14 @@ impl Rights {
     /// Web application: methods that change state and WebSocket; without
     /// it, the session is read-only (ADR-0030).
     pub const WEB_WRITE: Self = Self(1 << 10);
+    /// Not a function but a bound: nothing typed reaches the target while
+    /// no supervisor watches the session (ADR-0045, section 7). An agent
+    /// that does not know the bit refuses the grant.
+    pub const SUPERVISED: Self = Self(1 << 11);
 
     /// No right.
     pub const NONE: Self = Self(0);
-    const KNOWN: u32 = (1 << 11) - 1;
+    const KNOWN: u32 = (1 << 12) - 1;
 
     /// Parses a bit set; `None` if an unknown bit is set.
     pub const fn from_bits(bits: u32) -> Option<Self> {
@@ -128,6 +171,12 @@ impl Rights {
     /// The raw bits.
     pub const fn bits(self) -> u32 {
         self.0
+    }
+
+    /// The functions alone, without [`Self::SUPERVISED`].
+    #[must_use]
+    pub const fn functions(self) -> Self {
+        Self(self.0 & !Self::SUPERVISED.0)
     }
 
     /// Whether every right in `other` is granted.
@@ -186,8 +235,12 @@ pub struct Grant {
 }
 
 /// An encoded, signed grant, not verified.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct SignedGrant([u8; GRANT_LEN]);
+#[derive(Clone, PartialEq, Eq)]
+pub struct SignedGrant {
+    /// Of the length of `format`.
+    bytes: Box<[u8]>,
+    format: Format,
+}
 
 impl std::fmt::Debug for SignedGrant {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -196,28 +249,31 @@ impl std::fmt::Debug for SignedGrant {
 }
 
 impl SignedGrant {
-    /// Takes exactly [`GRANT_LEN`] bytes.
+    /// Takes the bytes of a grant, of the exact length of its format.
     ///
     /// # Errors
     ///
     /// [`GrantError::Malformed`] on any other length.
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, GrantError> {
-        bytes
-            .try_into()
-            .map(Self)
-            .map_err(|_| GrantError::Malformed("longueur différente de 184 octets"))
+        let format = Format::of_len(bytes.len()).ok_or(GrantError::Malformed(
+            "longueur différente de 184 et de 3501 octets",
+        ))?;
+        Ok(Self {
+            bytes: bytes.into(),
+            format,
+        })
     }
 
     /// Parses the text form.
     ///
     /// # Errors
     ///
-    /// [`GrantError::Malformed`] unless the text is exactly 246 canonical
-    /// base64url characters, without padding.
+    /// [`GrantError::Malformed`] unless the text is exactly 246 or 4668
+    /// canonical base64url characters, without padding.
     pub fn from_text(text: &str) -> Result<Self, GrantError> {
-        if text.len() != TEXT_LEN {
+        if !matches!(text.len(), TEXT_LEN | HYBRID_TEXT_LEN) {
             return Err(GrantError::Malformed(
-                "longueur différente de 246 caractères",
+                "longueur différente de 246 et de 4668 caractères",
             ));
         }
         let bytes = URL_SAFE_NO_PAD
@@ -226,14 +282,32 @@ impl SignedGrant {
         Self::from_bytes(&bytes)
     }
 
+    /// The format its length gives; [`crate::Verifier::check`] requires the
+    /// version and the algorithm that go with it.
+    pub fn format(&self) -> Format {
+        self.format
+    }
+
     /// The binary form.
-    pub fn as_bytes(&self) -> &[u8; GRANT_LEN] {
-        &self.0
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.bytes
     }
 
     /// The text form.
     pub fn to_text(&self) -> String {
-        URL_SAFE_NO_PAD.encode(self.0)
+        URL_SAFE_NO_PAD.encode(&self.bytes)
+    }
+
+    /// The part signed.
+    pub(crate) fn signed_part(&self) -> &[u8; SIGNED_LEN] {
+        const EMPTY: &[u8; SIGNED_LEN] = &[0; SIGNED_LEN];
+        // Both lengths are above SIGNED_LEN.
+        self.bytes.first_chunk().unwrap_or(EMPTY)
+    }
+
+    /// The signature.
+    pub(crate) fn signature(&self) -> &[u8] {
+        &self.bytes[SIGNED_LEN..]
     }
 
     /// The audience written in the grant, **not verified**: it only tells
@@ -241,28 +315,28 @@ impl SignedGrant {
     /// groups, the core). Never trust it before [`crate::Verifier::check`].
     pub fn claimed_audience(&self) -> GatewayGroupId {
         let mut audience = [0u8; 16];
-        audience.copy_from_slice(&self.0[64..80]);
+        audience.copy_from_slice(&self.bytes[64..80]);
         GatewayGroupId::from_bytes(audience)
     }
 }
 
 /// Header fields checked before the key lookup.
-pub(crate) fn parse_header(bytes: &[u8; GRANT_LEN]) -> Result<Kid, GrantError> {
+pub(crate) fn parse_header(format: Format, bytes: &[u8; SIGNED_LEN]) -> Result<Kid, GrantError> {
     if bytes[0..3] != MAGIC {
         return Err(GrantError::Malformed("en-tête OSG absent"));
     }
-    if bytes[3] != VERSION {
+    if bytes[3] != format as u8 {
         return Err(GrantError::UnsupportedVersion(bytes[3]));
     }
-    if bytes[4] != ALG_ECDSA_P256_SHA256 {
+    if bytes[4] != format as u8 {
         return Err(GrantError::AlgorithmNotAllowed(bytes[4]));
     }
     Ok(Kid::from_bytes(array(bytes, 8)))
 }
 
 /// The remaining fields, read only after the signature is verified.
-pub(crate) fn parse_body(bytes: &[u8; GRANT_LEN]) -> Result<Grant, GrantError> {
-    let kid = parse_header(bytes)?;
+pub(crate) fn parse_body(format: Format, bytes: &[u8; SIGNED_LEN]) -> Result<Grant, GrantError> {
+    let kid = parse_header(format, bytes)?;
     let protocol =
         Protocol::from_u8(bytes[5]).ok_or(GrantError::InvalidField("protocole inconnu"))?;
     let rights = Rights::from_bits(u32::from_be_bytes(array(bytes, 80)))
@@ -297,11 +371,11 @@ pub(crate) fn parse_body(bytes: &[u8; GRANT_LEN]) -> Result<Grant, GrantError> {
 }
 
 /// The signed part of a grant.
-pub(crate) fn encode_unsigned(grant: &Grant) -> [u8; SIGNED_LEN] {
+pub(crate) fn encode_unsigned(format: Format, grant: &Grant) -> [u8; SIGNED_LEN] {
     let mut out = [0u8; SIGNED_LEN];
     out[0..3].copy_from_slice(&MAGIC);
-    out[3] = VERSION;
-    out[4] = ALG_ECDSA_P256_SHA256;
+    out[3] = format as u8;
+    out[4] = format as u8;
     out[5] = grant.claims.protocol as u8;
     let max_file_mib = grant.claims.max_file_mib.map_or(0, NonZeroU16::get);
     out[6..8].copy_from_slice(&max_file_mib.to_be_bytes());
@@ -318,24 +392,24 @@ pub(crate) fn encode_unsigned(grant: &Grant) -> [u8; SIGNED_LEN] {
     out
 }
 
-/// `DOMAIN ‖ signed part`: the exact message signed.
-pub(crate) fn signed_message(signed: &[u8]) -> [u8; DOMAIN.len() + SIGNED_LEN] {
+/// `DOMAIN ‖ signed part`: the exact message signed in v2.
+pub(crate) fn signed_message(signed: &[u8; SIGNED_LEN]) -> [u8; DOMAIN.len() + SIGNED_LEN] {
     let mut out = [0u8; DOMAIN.len() + SIGNED_LEN];
     out[..DOMAIN.len()].copy_from_slice(DOMAIN);
-    out[DOMAIN.len()..].copy_from_slice(&signed[..SIGNED_LEN]);
+    out[DOMAIN.len()..].copy_from_slice(signed);
     out
 }
 
 /// Assembles a signed grant.
-pub(crate) fn assemble(signed: &[u8; SIGNED_LEN], signature: &[u8; SIGNATURE_LEN]) -> SignedGrant {
-    let mut out = [0u8; GRANT_LEN];
-    out[..SIGNED_LEN].copy_from_slice(signed);
-    out[SIGNED_LEN..].copy_from_slice(signature);
-    SignedGrant(out)
+pub(crate) fn assemble(format: Format, signed: &[u8; SIGNED_LEN], signature: &[u8]) -> SignedGrant {
+    SignedGrant {
+        bytes: [&signed[..], signature].concat().into(),
+        format,
+    }
 }
 
-/// `N` bytes at `offset`; the offsets are constants within `GRANT_LEN`.
-fn array<const N: usize>(bytes: &[u8; GRANT_LEN], offset: usize) -> [u8; N] {
+/// `N` bytes at `offset`; the offsets are constants within `SIGNED_LEN`.
+fn array<const N: usize>(bytes: &[u8; SIGNED_LEN], offset: usize) -> [u8; N] {
     let mut out = [0u8; N];
     out.copy_from_slice(&bytes[offset..offset + N]);
     out
@@ -350,6 +424,11 @@ mod tests {
         assert_eq!(SIGNED_LEN + SIGNATURE_LEN, GRANT_LEN);
         assert_eq!(TEXT_LEN * 2 + 2, 494);
         assert_eq!(URL_SAFE_NO_PAD.encode([0u8; GRANT_LEN]).len(), TEXT_LEN);
+        assert_eq!(HYBRID_GRANT_LEN, 3501);
+        assert_eq!(
+            URL_SAFE_NO_PAD.encode([0u8; HYBRID_GRANT_LEN]).len(),
+            HYBRID_TEXT_LEN
+        );
     }
 
     #[test]
@@ -359,7 +438,9 @@ mod tests {
         assert!(!r.contains(Rights::FILE_UPLOAD));
         assert_eq!(Rights::from_bits(r.bits()), Some(r));
         assert_eq!(Rights::from_bits(1 << 9), Some(Rights::SSH_X11_FORWARDING));
-        assert_eq!(Rights::from_bits(1 << 11), None);
+        assert_eq!(Rights::from_bits(1 << 11), Some(Rights::SUPERVISED));
+        assert_eq!(r.with(Rights::SUPERVISED).functions(), r);
+        assert_eq!(Rights::from_bits(1 << 12), None);
         assert_eq!(Rights::from_bits(u32::MAX), None);
     }
 

@@ -79,7 +79,7 @@ Règles communes, reprises de l'enrôlement de l'ADR-0008 : jeton consommé avan
 - *Jetons* : en mémoire du coffre seulement (64 au plus), perdus quand il est refermé ou arrêté. Dépensé avant l'émission, donc perdu aussi si l'émission échoue. Un nouveau jeton pour le même agent annule le précédent. Le jeton nomme l'agent et son groupe : il ne sert à aucun autre.
 - *Registre* : une ligne par pair, étiquetée sous la clé maîtresse. Une ligne modifiée, clé d'enveloppe comprise, n'est plus acceptée. La révocation efface l'étiquette ; elle marche coffre scellé.
 - *Clé d'enveloppe* : reçue dans la demande de l'agent, sous le jeton que l'administrateur du coffre a fait pour lui. Aucun message du core n'en porte.
-- *Empreinte des clés de grant* : SHA-256 d'un domaine, de la version du jeu et des clés triées avec leur date de retrait. Après la validation, un jeu de version supérieure est admis seul et journalisé ; une version égale ou inférieure est refusée (`VLT-E021`).
+- *Empreinte des clés de grant* : SHA-256 d'un domaine, de la version du jeu et des clés triées avec leur date de retrait ; un jeu qui porte des clés hybrides a son propre domaine et les ajoute, un jeu sans clé hybride garde son empreinte. Après la validation, un jeu de version supérieure est admis seul et journalisé ; une version égale ou inférieure est refusée (`VLT-E021`).
 - *Renouvellement* : aux deux tiers de la durée, avec une nouvelle clé qui signe la demande. L'ancien certificat reste valable jusqu'au premier emploi du nouveau, puis il est refusé : une réponse perdue n'enferme personne dehors, et une clé volée ne survit pas au renouvellement.
 - *Fichiers* : l'identité du core est dans `core.vault.state_dir/identity.pem`, celle de l'agent dans `vault-identity.pem` à côté du journal des grants, en 0600. Ce ne sont pas des credentials systemd : le service les réécrit à chaque renouvellement. La base du core n'en garde rien.
 - *Révocations du core* : le core annonce ses agents révoqués, une fois par démarrage puis à chaque nouvelle révocation, dans la minute. Le coffre ne les applique que d'un core validé, et qu'à des agents.
@@ -104,7 +104,7 @@ TCP, TLS 1.3 au profil figé du tunnel (`SecP256r1MLKEM768`, AES-256-GCM, certif
 
 **Fiche d'un secret**, écrite par l'administrateur du coffre : ressources (UUID du core) et compte, type, groupes de passerelles autorisés, et **destinations** : adresse ou nom, port, et preuve d'identité de la cible (clé hôte SSH, empreinte de certificat, ou nom sous PKI).
 
-**Demande de l'agent** : le grant signé (184 octets), l'identifiant de la session de connexion, le compte, un nonce, le tout signé par sa clé. L'agent la présente après avoir vérifié et consommé le grant chez lui et reçu les paramètres de session, comme aujourd'hui.
+**Demande de l'agent** : le grant signé (184 octets, ou 3 501 en double signature : seule admise dès que le core a une clé hybride, [ADR-0004](0004-format-des-grants.md)), l'identifiant de la session de connexion, le compte, un nonce, le tout signé par sa clé. L'agent la présente après avoir vérifié et consommé le grant chez lui et reçu les paramètres de session, comme aujourd'hui.
 
 Le coffre contrôle, dans cet ordre :
 
@@ -206,7 +206,7 @@ La donnée associée interdit de déplacer un chiffré vers une autre fiche ou d
 
 ### 9. Journal du coffre
 
-- **Chaîne propre**, au format de l'ADR-0012 (`ostena-audit`), avec sa clé de signature et son identifiant. Têtes en ECDSA v1 pour M4 ; les têtes hybrides viendront pour les deux chaînes ensemble (M5).
+- **Chaîne propre**, au format de l'ADR-0012 (`ostena-audit`), avec sa clé de signature et son identifiant. Depuis le jalon M5, têtes en double signature (ECDSA P-256 et ML-DSA-65, [ADR-0044](0044-signatures-durables-hybrides.md)) ; un coffre créé avant garde sa clé P-256 jusqu'à `ostena vault audit upgrade-key`.
 - La mécanique d'écriture en base est aujourd'hui dans `ostena-core` ; la PR 7 extrait ce qui est commun plutôt que de le recopier.
 - `secret.released` est **accordant** : pas d'écriture, pas de libération. Il porte jti, agent, groupe, secret, version, session et chemin (direct ou relayé), jamais le secret ni son empreinte.
 - **Rapprochement** : `ostena audit reconcile <export du core> <export du coffre>`, hors ligne, exige que chaque libération corresponde à un grant et à une session du core, et signale les libérations sans session, les sessions sans libération et les destinations différentes. C'est ce que voit un auditeur quand un des deux côtés ment.
@@ -253,7 +253,7 @@ L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait
 
 - Ce qui est écrit coffre scellé peut être retiré par l'administrateur de la base pendant un arrêt du service, sans trace, tant qu'aucune tête ne le couvre.
 - Une chaîne tronquée **avec** ses têtes, ou une base entière restaurée, ne se voit qu'avec une tête gardée ailleurs (`AUD-E013`).
-- Qui obtient la clé maîtresse et la base a la clé de signature : seules les têtes déjà relevées le contredisent. La changer demanderait un nouveau coffre.
+- Qui obtient la clé maîtresse et la base a la clé de signature : seules les têtes déjà relevées le contredisent. Le seul changement prévu est le passage à la double signature, une fois (ADR-0044) ; la remplacer après une compromission demanderait un nouveau coffre.
 - Ni horodatage RFC 3161, ni époques ou purge : la chaîne du coffre ne fait que grandir.
 
 ### 10. Types de secrets et coexistence
@@ -266,7 +266,7 @@ L'acteur est `uid:<n>`, donné par le noyau, `vault` pour ce que le service fait
 
 **Bascule compte par compte.** Les paramètres de session disent d'où vient le secret (`local`, le défaut, ou `vault`). Déplacer un compte : le déposer au coffre, basculer sa source au core, vérifier une session, puis supprimer le fichier sur les agents. **Aucun repli** du coffre vers le fichier local : un repli automatique rendrait le coffre contournable en le rendant injoignable. Le core pouvant mentir sur la source, la protection vient de la **suppression** du fichier local ; `ostena agent status` liste ceux qui restent.
 
-**Mise en œuvre (PR 9a).** `ostena core account source <compte> vault --resource <ressource>` (colonne `target_account.secret_source`, migration 40, réversible tant qu'aucun compte n'est au coffre). L'événement `target_account.custody_set` est accordant. Le réglage vaut dès la session suivante ; les sessions ouvertes ne sont pas touchées.
+**Mise en œuvre (PR 9a).** `ostena core account source <compte> vault --resource <ressource>` (colonne `target_account.secret_source`, migration 40, réversible tant qu'aucun compte n'est au coffre). L'événement `target_account.custody_set` est accordant. Le réglage vaut dès la session suivante ; les sessions ouvertes ne sont pas touchées. Depuis M5, une troisième source existe, `laps` ([ADR-0049](0049-acces-aux-parcs-windows-existants.md)) : le coffre n'y a aucun rôle.
 
 - RDP et VNC : natif et navigateur. L'agent dont `[agent.vault]` manque refuse la session (`VLT-E012`) ; il ne cherche pas de fichier.
 - **Application web** : `Basic`, en-tête et formulaire (PR 9b). `INV-E010`, qui les refusait en attendant, est retiré et ne sera pas réemployé.
@@ -397,6 +397,7 @@ Montrer un mot de passe à une personne, pour un usage hors du bastion : console
 | `CKO-E018`, `CKO-E019` | pas utilisable (non acceptée, expirée, déjà servie) ; accords qui ne valent plus |
 | `CKO-E020` | clé de la page refusée |
 | `CKO-E021`, `CKO-E022` | coffre injoignable ou réponse invalide ; décision d'accès indisponible |
+| `CKO-E023` | un superviseur doit suivre les sessions de ce compte (ADR-0045, section 7) : son mot de passe ne s'affiche pas |
 
 ### 14. Indisponibilité, latence, sauvegarde
 

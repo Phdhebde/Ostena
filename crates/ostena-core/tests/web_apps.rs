@@ -21,7 +21,7 @@ mod common;
 mod web_stub;
 
 use std::convert::Infallible;
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -46,6 +46,7 @@ use ostena_core::inventory::{
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
+use ostena_core::testing::free_port;
 use ostena_core::transcripts::Transcripts;
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
@@ -71,14 +72,6 @@ const WAIT: Duration = Duration::from_secs(15);
 
 fn now() -> u64 {
     ostena_grant::unix_now()
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 struct Dir(PathBuf);
@@ -123,7 +116,7 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
         root: pki.root_anchor(),
         server: Identity::new(vec![server], server_pkcs8).unwrap(),
         issuing: Arc::new(pki.issuing),
-        audit: Arc::new(SigningKey::generate().unwrap().0),
+        audit: Arc::new(SigningKey::generate().unwrap().0).into(),
         grant: Arc::new(Issuer::new(SigningKey::generate().unwrap().0)),
         ssh: Some(Arc::new(
             SshAuthorities::new(
@@ -135,6 +128,7 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
         )),
         listener: None,
         rdp_files: None,
+        federation: None,
         totp: Some(totp),
         transcripts: Some(Arc::new(
             Transcripts::open(

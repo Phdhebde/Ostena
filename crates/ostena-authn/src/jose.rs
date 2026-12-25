@@ -126,6 +126,12 @@ impl Jws {
         self.kid.as_deref()
     }
 
+    /// The payload, before any verification: only to find whose key verifies
+    /// it.
+    pub(crate) fn claimed_payload(&self) -> &[u8] {
+        &self.payload
+    }
+
     /// Verifies the signature with a key of `keys` that fits the header,
     /// for an algorithm of `admitted`. Returns the algorithm and the
     /// payload.

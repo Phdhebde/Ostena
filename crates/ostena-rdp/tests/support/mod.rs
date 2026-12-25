@@ -35,15 +35,17 @@ use ironrdp_connector::sspi::{AuthIdentity, NegotiateConfig, Username};
 use ironrdp_core::{WriteBuf, decode, encode_vec};
 use ironrdp_pdu::gcc::ClientEarlyCapabilityFlags;
 use ironrdp_pdu::mcs::{ConnectInitial, McsMessage, SendDataIndication};
-use ironrdp_pdu::nego::{ConnectionConfirm, ConnectionRequest, ResponseFlags, SecurityProtocol};
+use ironrdp_pdu::nego::{
+    ConnectionConfirm, ConnectionRequest, RequestFlags, ResponseFlags, SecurityProtocol,
+};
 use ironrdp_pdu::rdp::autodetect::{
     AutoDetectReqPdu, AutoDetectRequest, AutoDetectResponse, AutoDetectRspPdu, BW_START_LOSSY_UDP,
     BW_START_RELIABLE_UDP, BW_STOP_RELIABLE_UDP, RTT_REQUEST_CONTINUOUS,
 };
 use ironrdp_pdu::rdp::capability_sets::{
     Bitmap, BitmapDrawingFlags, CapabilitySet, General, GeneralExtraFlags, Input, InputFlags,
-    MultifragmentUpdate, Order, OrderFlags, OrderSupportExFlags, Pointer, VirtualChannel,
-    VirtualChannelFlags,
+    MultifragmentUpdate, Order, OrderFlags, OrderSupportExFlags, Pointer, Rail, RailSupportLevel,
+    VirtualChannel, VirtualChannelFlags, WindowList, WindowSupportLevel,
 };
 use ironrdp_pdu::rdp::headers::{
     CompressionFlags, ShareControlHeader, ShareControlPdu, ShareDataHeader, ShareDataPdu,
@@ -119,6 +121,11 @@ pub enum Script {
     /// [`DRIVE_FILE`], reads it, tries to write it, queries it, closes it,
     /// and logs off.
     Drives,
+    /// A session host that publishes applications: offers `drdynvc` and
+    /// `rail`, opens the program asked for unless it is [`UNPUBLISHED`],
+    /// describes its window, minimises it once maximised, then logs off
+    /// once restored.
+    RemoteApp,
 }
 
 /// The I/O channel of `ironrdp-acceptor`.
@@ -126,6 +133,9 @@ const IO_CHANNEL: u16 = 1003;
 
 /// The file the drive script opens on the drive of the client.
 pub const DRIVE_FILE: &str = "\\report.txt";
+
+/// The program that [`Script::RemoteApp`] does not publish.
+pub const UNPUBLISHED: &str = "||cmd";
 
 /// The text the clipboard script copies on the target.
 pub const TARGET_TEXT: &str = "Get-Service | Where Status -eq 'Running' ✓";
@@ -152,6 +162,9 @@ pub struct Options {
     pub misbehave: Misbehave,
     /// Session script.
     pub script: Script,
+    /// A machine joined to Entra ID: RDS AAD Auth only, answering every
+    /// assertion with this code ([MS-RDPBCGR] 2.2.18.3).
+    pub entra: Option<u32>,
     /// Announce `RESTRICTED_ADMIN_MODE_SUPPORTED`.
     pub restricted_admin: bool,
     /// The clipboard script waits for a text of the client to paste before
@@ -172,6 +185,7 @@ impl Default for Options {
         Self {
             misbehave: Misbehave::None,
             script: Script::Logoff,
+            entra: None,
             restricted_admin: false,
             clipboard_paste: false,
             first_picture: false,
@@ -198,6 +212,8 @@ pub struct Seen {
     pub client_name: String,
     /// The keyboard layout in the Connect Initial.
     pub keyboard_layout: u32,
+    /// The assertion received, compact.
+    pub assertion: Option<String>,
     /// CredSSP finished.
     pub credssp_done: bool,
     /// Bytes received after TLS, before the end of CredSSP.
@@ -245,6 +261,8 @@ pub struct Seen {
     /// The responses of the client on `rdpdr`, whole, by completion
     /// identifier.
     pub drive_responses: Vec<(u32, Vec<u8>)>,
+    /// The messages of the client on `rail`.
+    pub rail: Vec<Vec<u8>>,
 }
 
 /// A running target.
@@ -432,8 +450,8 @@ impl Stream {
     }
 }
 
-fn capabilities(size: DesktopSize) -> Vec<CapabilitySet> {
-    vec![
+fn capabilities(size: DesktopSize, remote_app: bool) -> Vec<CapabilitySet> {
+    let mut sets = vec![
         CapabilitySet::General(General {
             extra_flags: GeneralExtraFlags::FASTPATH_OUTPUT_SUPPORTED,
             ..General::default()
@@ -470,7 +488,18 @@ fn capabilities(size: DesktopSize) -> Vec<CapabilitySet> {
         CapabilitySet::MultiFragmentUpdate(MultifragmentUpdate {
             max_request_size: 8 * 1024 * 1024,
         }),
-    ]
+    ];
+    if remote_app {
+        sets.push(CapabilitySet::Rail(Rail {
+            support_level: RailSupportLevel::SUPPORTED,
+        }));
+        sets.push(CapabilitySet::WindowList(WindowList {
+            support_level: WindowSupportLevel::SupportedEx,
+            num_icon_caches: 3,
+            num_icon_cache_entries: 12,
+        }));
+    }
+    sets
 }
 
 /// The single account of the target.
@@ -522,15 +551,16 @@ fn serve(
         width: 1280,
         height: 720,
     };
-    let security = if options.misbehave == Misbehave::NoNla {
+    let security = if options.misbehave == Misbehave::NoNla || options.entra.is_some() {
         SecurityProtocol::SSL
     } else {
         SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
     };
-    let mut acceptor = Acceptor::new(security, size, capabilities(size), None);
+    let remote_app = options.script == Script::RemoteApp;
+    let mut acceptor = Acceptor::new(security, size, capabilities(size, remote_app), None);
     if matches!(
         options.script,
-        Script::Graphics | Script::Echo | Script::Clipboard | Script::Drives
+        Script::Graphics | Script::Echo | Script::Clipboard | Script::Drives | Script::RemoteApp
     ) {
         assert!(acceptor.attach_dynamic_static_channel(Declared::new(DRDYNVC).unwrap()));
     }
@@ -552,6 +582,11 @@ fn serve(
             )
         );
     }
+    if remote_app {
+        assert!(acceptor.attach_dynamic_static_channel(
+            Declared::new(ostena_rdp::remote_app::CHANNEL).unwrap()
+        ));
+    }
     let mut buf = WriteBuf::new();
 
     // X.224.
@@ -562,12 +597,34 @@ fn serve(
     if let Ok(X224(r)) = decode::<X224<ConnectionRequest>>(&request) {
         seen.requested_protocols = r.protocol.bits();
     }
+    // The acceptor does not know RDS AAD Auth: for it, TLS alone.
+    let request = if options.entra.is_some() {
+        if seen.requested_protocols != SecurityProtocol::RDSAAD.bits() {
+            return Err("Entra ID non demandé".into());
+        }
+        encode_vec(&X224(ConnectionRequest {
+            nego_data: None,
+            flags: RequestFlags::empty(),
+            protocol: SecurityProtocol::SSL,
+            correlation_info: None,
+        }))
+        .unwrap()
+    } else {
+        request
+    };
     acceptor
         .step(&request, None, &mut buf)
         .map_err(|e| err("X.224", e))?;
     buf.clear();
     let confirm = acceptor.step_no_input(&mut buf);
     let mut out = buf.filled().to_vec();
+    if options.entra.is_some() {
+        out = encode_vec(&X224(ConnectionConfirm::Response {
+            flags: ResponseFlags::empty(),
+            protocol: SecurityProtocol::RDSAAD,
+        }))
+        .unwrap();
+    }
     if options.restricted_admin
         && let Ok(X224(ConnectionConfirm::Response { flags, protocol })) =
             decode::<X224<ConnectionConfirm>>(&out)
@@ -595,6 +652,13 @@ fn serve(
     stream.tls = Some(tls);
     acceptor.mark_security_upgrade_as_done();
     let start = stream.received;
+
+    if let Some(code) = options.entra {
+        return match entra(stream, code, seen)? {
+            0 => sequence(stream, options, seen, acceptor),
+            _ => Err("Entra ID refusé (scénario)".into()),
+        };
+    }
 
     // CredSSP, NTLM.
     let public_key = ostena_crypto::tls::target::subject_public_key(identity.certificate.as_ref())
@@ -664,7 +728,35 @@ fn serve(
     }
     seen.credssp_done = true;
     acceptor.mark_credssp_as_done();
+    sequence(stream, options, seen, acceptor)
+}
 
+/// The messages of RDS AAD Auth, with their final zero as Windows sends them.
+fn entra(stream: &mut Stream, code: u32, seen: &mut Seen) -> Result<u32, String> {
+    stream
+        .write_all(b"{\"ts_nonce\":\"server-nonce\"}\0")
+        .map_err(|e| err("nonce", e))?;
+    let request = stream
+        .read(|b| b.iter().position(|c| *c == 0).map(|i| i + 1))
+        .map_err(|e| err("assertion", e))?;
+    let request: serde_json::Value =
+        serde_json::from_slice(&request[..request.len() - 1]).map_err(|e| err("assertion", e))?;
+    seen.assertion = request["rdp_assertion"].as_str().map(str::to_owned);
+    stream
+        .write_all(format!("{{\"authentication_result\":\"{code}\"}}\0").as_bytes())
+        .map_err(|e| err("résultat", e))?;
+    Ok(code)
+}
+
+/// After the authentication: the sequence, then the script.
+#[expect(clippy::too_many_lines, reason = "one step after the other")]
+fn sequence(
+    stream: &mut Stream,
+    options: Options,
+    seen: &mut Seen,
+    mut acceptor: Acceptor,
+) -> Result<(), String> {
+    let mut buf = WriteBuf::new();
     // MCS, licences, capabilities, finalization.
     let result = loop {
         if let Some(result) = acceptor.get_result() {
@@ -817,6 +909,18 @@ fn serve(
                 Some(id) => drives(stream, seen, user, id)?,
                 None => wait_input(stream, seen)?,
             }
+            send(
+                stream,
+                io,
+                error_info(ProtocolIndependentCode::LogoffByUser),
+            )?;
+            stream.write_all(&ultimatum()).map_err(|e| err("fin", e))?;
+        }
+        Script::RemoteApp => {
+            let rail = ostena_rdp::channels::StaticChannels::from_set(&result.static_channels)
+                .id_of(ostena_rdp::remote_app::CHANNEL)
+                .ok_or("rail non joint")?;
+            publish(stream, seen, user, rail)?;
             send(
                 stream,
                 io,
@@ -1416,6 +1520,81 @@ fn rdpdr_next(
         let (header, _) = ostena_rdp::rdpdr::header(&message).map_err(|e| e.to_string())?;
         return Ok((header.packet, message));
     }
+}
+
+/// A fast-path frame of one window order for window 9: `fields`, then
+/// `body`.
+fn window_order(fields: u32, body: &[u8]) -> Vec<u8> {
+    use ironrdp_pdu::fast_path::{
+        EncryptionFlags, FastPathHeader, FastPathUpdatePdu, Fragmentation, UpdateCode,
+    };
+    let mut data = 1u16.to_le_bytes().to_vec();
+    data.push(0x2e);
+    data.extend_from_slice(&u16::try_from(11 + body.len()).unwrap().to_le_bytes());
+    data.extend_from_slice(&fields.to_le_bytes());
+    data.extend_from_slice(&9u32.to_le_bytes());
+    data.extend_from_slice(body);
+    let update = encode_vec(&FastPathUpdatePdu {
+        fragmentation: Fragmentation::Single,
+        update_code: UpdateCode::Orders,
+        compression_flags: None,
+        compression_type: None,
+        data: &data,
+    })
+    .unwrap();
+    let mut frame =
+        encode_vec(&FastPathHeader::new(EncryptionFlags::empty(), update.len())).unwrap();
+    frame.extend_from_slice(&update);
+    frame
+}
+
+/// The script of the published applications ([`Script::RemoteApp`]) on
+/// channel `id`.
+fn publish(stream: &mut Stream, seen: &mut Seen, user: u16, id: u16) -> Result<(), String> {
+    let mut pending = Vec::new();
+    let mut next = |stream: &mut Stream, seen: &mut Seen| loop {
+        if let Some(message) = channel_next(stream, seen, id, false, &mut pending)? {
+            seen.rail.push(message.clone());
+            return Ok::<_, String>(message);
+        }
+    };
+    // Handshake: build 17763.
+    channel_send(stream, (user, id), &[5, 0, 8, 0, 0x63, 0x45, 0, 0])?;
+    let program = loop {
+        let message = next(stream, seen)?;
+        if message[0] == 1 {
+            let length = usize::from(u16::from_le_bytes([message[6], message[7]]));
+            break message[12..12 + length].to_vec();
+        }
+    };
+    let refused = program
+        == UNPUBLISHED
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>();
+    let mut result = vec![0x80, 0, 0, 0, 0, 0, if refused { 3 } else { 0 }, 0];
+    result.extend_from_slice(&[0; 6]);
+    result.extend_from_slice(&u16::try_from(program.len()).unwrap().to_le_bytes());
+    result.extend_from_slice(&program);
+    result[2] = u8::try_from(result.len()).unwrap();
+    channel_send(stream, (user, id), &result)?;
+    if refused {
+        while stream.read_frame().is_ok() {}
+        return Ok(());
+    }
+    // A new window without owner, that can be maximised, shown.
+    let mut body = 0u32.to_le_bytes().to_vec();
+    body.extend_from_slice(&0x00cf_0000u32.to_le_bytes());
+    body.extend_from_slice(&0u32.to_le_bytes());
+    body.push(5);
+    for (fields, body) in [(0x1100_001a, &body[..]), (0x0100_0010, &[2])] {
+        stream
+            .write_all(&window_order(fields, body))
+            .map_err(|e| err("fenêtre", e))?;
+        // Maximised, then restored.
+        next(stream, seen)?;
+    }
+    Ok(())
 }
 
 /// The drive script ([`Script::Drives`]) on channel `id`.

@@ -69,7 +69,9 @@ fn an_altered_authority_opens_nothing() {
         let unsealed = async || give(&vault, Purpose::Unseal {}, &shares[..3]).await;
         db.execute(
             "CREATE TABLE kept AS SELECT * FROM ssh_authority;
-             UPDATE ssh_authority SET public = (SELECT public FROM audit_signing_key)",
+             -- The P-256 half of the key of the journal: a valid key, not its own.
+             UPDATE ssh_authority SET public =
+                 (SELECT substr(public, octet_length(public) - 64) FROM audit_signing_key)",
         )
         .await;
         refused(unsealed().await, "VLT-E009");

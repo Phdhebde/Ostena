@@ -38,7 +38,7 @@ pub use backlog::Backlog;
 pub use driver::{Driver, DriverConnection};
 pub use error::SessionError;
 pub use manager::{
-    Activity, Claim, Deadline, EndReason, Ending, Limits, MAX_END_WARNING, MAX_REVOCATION_WARNING,
-    Observer, Protocol, Reservation, Session, SessionEvent, SessionInfo, SessionManager, Shortened,
-    Warning,
+    Activity, Claim, Deadline, EndReason, Ending, Gate, Limits, MAX_END_WARNING, MAX_MESSAGES,
+    MAX_REVOCATION_WARNING, Observer, Protocol, Reservation, Session, SessionEvent, SessionInfo,
+    SessionManager, Shortened, Warning, Word,
 };

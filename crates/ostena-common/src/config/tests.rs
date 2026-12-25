@@ -150,7 +150,7 @@ fn codes_are_stable_and_unique() {
         "CFG-V022", "CFG-P028", "CFG-P034", "CFG-V023", "CFG-W001", "CFG-W002", "CFG-V024",
         "CFG-P029", "CFG-P030", "CFG-P031", "CFG-P035", "CFG-V025", "CFG-V026", "CFG-P032",
         "CFG-P033", "CFG-V027", "CFG-V028", "CFG-P037", "CFG-V029", "CFG-P039", "CFG-V030",
-        "CFG-P040",
+        "CFG-P040", "CFG-V031", "CFG-P041", "CFG-V032", "CFG-V033",
     ];
     let actual: Vec<_> = Code::ALL.iter().map(|c| c.as_str()).collect();
     assert_eq!(actual, expected);
@@ -609,6 +609,8 @@ fn config() -> impl Strategy<Value = Config> {
                 vault: None,
                 pair: None,
                 witness: None,
+                webiso: None,
+                metrics: None,
             },
         )
 }
@@ -968,8 +970,8 @@ fn sessions_section_has_safe_defaults_and_bounds() {
     assert_eq!(c.agent.unwrap().session_bounds().max_sessions, 100);
 
     for (field, bad, good) in [
-        ("max_sessions", 0, 1024),
-        ("max_sessions", 1025, 1),
+        ("max_sessions", 0, 5_000),
+        ("max_sessions", 5_001, 1),
         ("max_sessions_per_user", 0, 1),
         ("max_sessions_per_user", 257, 256),
         ("max_sessions_per_target", 0, 1),
@@ -3068,6 +3070,127 @@ fn v022_rdp_bounds_realms_and_kdcs() {
 }
 
 #[test]
+fn laps_needs_ldaps_servers_and_ntlm() {
+    let laps = |extra: &str| {
+        parse(&format!(
+            "{AGENT}{RDP}[agent.rdp.laps]\n\
+             servers = [\"dc1.corp.example.test:636\"]\n\
+             base_dn = \"DC=corp,DC=example,DC=test\"\n\
+             bind = \"laps@corp.example.test\"\n\
+             ca_bundle = \"/etc/ostena/ad-ca.pem\"\n{extra}\n[rdp]\nntlm_fallback = true\npassword_delegation = false\n"
+        ))
+    };
+    let mut c = laps("");
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), []);
+    let read = c.agent.as_ref().unwrap().rdp.as_ref().unwrap();
+    assert_eq!(read.laps.as_ref().unwrap().timeout_secs, 5);
+    // A local account has no Kerberos: without NTLM no session would open.
+    c.rdp.ntlm_fallback = false;
+    assert_eq!(agent_codes(&c), vec![Code::AgentRdp]);
+    assert_eq!(
+        agent_codes(&laps("timeout_secs = 31")),
+        vec![Code::AgentRdp]
+    );
+    let c = laps("tls_min_version = \"1.2\"");
+    assert!(c.validate_for_production().is_ok());
+    assert!(tolerated_codes(&c).contains(&Code::DirectoryTls12));
+    let mut c = laps("");
+    let edit = c.agent.as_mut().unwrap().rdp.as_mut().unwrap();
+    let edit = edit.laps.as_mut().unwrap();
+    edit.servers = vec!["ldaps://dc1".into()];
+    edit.bind.clear();
+    edit.ca_bundle = "ad-ca.pem".into();
+    assert_eq!(
+        agent_codes(&c),
+        vec![Code::RelativePath, Code::AgentRdp, Code::AgentRdp]
+    );
+}
+
+#[test]
+fn upstream_gateways_are_joined_with_kerberos_only() {
+    let gateway = |edit: fn(&mut AgentUpstreamGateway)| {
+        let mut c = agent_rdp(
+            "[[agent.rdp.kerberos]]\nrealm = \"CORP.EXAMPLE.TEST\"\n\
+             kdcs = [\"dc1.corp.example.test:88\"]\n\
+             [[agent.rdp.gateways]]\nserver = \"rdgw.corp.example.test:443\"\n\
+             account = \"ostena@corp.example.test\"\nnetworks = [\"10.20.0.0/16\", \"2001:db8::7\"]\n\
+             ca_bundle = \"/etc/ostena/ad-ca.pem\"\n",
+        );
+        edit(&mut c.agent.as_mut().unwrap().rdp.as_mut().unwrap().gateways[0]);
+        c
+    };
+    let c = gateway(|g| assert_eq!(g.target_by, UpstreamTargetBy::Address));
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), []);
+    let c = gateway(|g| g.account = "corp\\ostena".into());
+    assert_eq!(agent_codes(&c), []);
+    let c = gateway(|g| g.tls_min_version = DirectoryTlsVersion::Tls12);
+    assert!(c.validate_for_production().is_ok());
+    assert!(tolerated_codes(&c).contains(&Code::DirectoryTls12));
+    let refused: [fn(&mut AgentUpstreamGateway); 8] = [
+        |g| g.server = "10.0.0.1:443".into(),
+        |g| g.server = "rdgw.corp.example.test".into(),
+        // Without a realm, only NTLM would be left.
+        |g| g.account = "ostena".into(),
+        |g| g.account = "ostena@other.test".into(),
+        |g| g.account = "@corp.example.test".into(),
+        |g| g.networks.clear(),
+        |g| g.networks = vec!["srv1.corp.example.test".into()],
+        |g| g.networks = vec!["10.0.0.0/x".into()],
+    ];
+    for edit in refused {
+        assert_eq!(agent_codes(&gateway(edit)), vec![Code::AgentRdp]);
+    }
+    let c = gateway(|g| g.ca_bundle = "ca.pem".into());
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+}
+
+#[test]
+fn entra_id_is_an_application_of_the_tenant() {
+    let entra = |edit: fn(&mut AgentEntraConfig)| {
+        let mut c = agent_rdp(
+            "[agent.rdp.entra]\ntenant = \"11111111-2222-3333-4444-555555555555\"\n\
+             client_id = \"AAAAAAAA-bbbb-cccc-dddd-eeeeeeeeeeee\"\n\
+             redirect_uri = \"https://bastion.example.test/signin.html\"\n\
+             ca_bundle = \"/etc/ostena/entra-ca.pem\"\n",
+        );
+        let rdp = c.agent.as_mut().unwrap().rdp.as_mut().unwrap();
+        edit(rdp.entra.as_mut().unwrap());
+        c
+    };
+    let c = entra(|e| {
+        assert_eq!(e.authority, "https://login.microsoftonline.com");
+        assert_eq!(e.timeout_secs, 10);
+    });
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), []);
+    assert_eq!(
+        agent_codes(&entra(|e| e.authority = "https://login.example:8443".into())),
+        []
+    );
+    let c = entra(|e| e.tls_min_version = DirectoryTlsVersion::Tls12);
+    assert!(c.validate_for_production().is_ok());
+    assert!(tolerated_codes(&c).contains(&Code::DirectoryTls12));
+    let refused: [fn(&mut AgentEntraConfig); 8] = [
+        // Any tenant could sign in.
+        |e| e.tenant = "common".into(),
+        |e| e.client_id = "11111111-2222-3333-4444-55555555555g".into(),
+        |e| e.redirect_uri = "http://bastion.example.test/signin.html".into(),
+        |e| e.redirect_uri = "https://bastion.example.test/".into(),
+        |e| e.authority = "https://login.example/tenant".into(),
+        |e| e.authority = "https://login.example/".into(),
+        |e| e.authority = "http://login.example".into(),
+        |e| e.timeout_secs = 31,
+    ];
+    for edit in refused {
+        assert_eq!(agent_codes(&entra(edit)), vec![Code::AgentRdp]);
+    }
+    let c = entra(|e| e.ca_bundle = "ca.pem".into());
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+}
+
+#[test]
 fn p028_secrets_in_clear() {
     let c = agent_rdp("secret_storage = \"plain\"\n");
     assert!(c.validate().is_ok());
@@ -3899,6 +4022,64 @@ fn v030_scim_rules() {
     assert_eq!(core_codes(&core_with(SCIM)), vec![Code::CoreScim]);
 }
 
+// ---------------------------------------------------------------- federation
+
+const FEDERATION: &str = r#"
+[core.federation]
+signing_key = { credential = "federation.key" }
+listen = "10.0.0.5:8448"
+issuer = "https://sso.corp.example:8448"
+"#;
+
+#[test]
+fn federation_is_off_by_default_and_has_its_own_keys() {
+    assert!(core_with("").core.unwrap().federation.is_none());
+    let config = core_with(&format!(
+        "{LOGIN}{WEB}{FEDERATION}rsa_key = {{ credential = \"federation-rsa.key\" }}\n\
+         published_keys = [{{ credential = \"federation-next.key\" }}]\n"
+    ));
+    assert_eq!(core_codes(&config), Vec::new());
+    let core = config.core.unwrap();
+    let fields: Vec<_> = core.keys().into_iter().map(|(field, _)| field).collect();
+    for field in ["signing_key", "rsa_key", "published_keys"] {
+        assert!(fields.contains(&format!("core.federation.{field}").as_str()));
+    }
+}
+
+#[test]
+fn v033_federation_rules() {
+    let codes = |federation: &str| core_codes(&core_with(&format!("{LOGIN}{WEB}{federation}")));
+    assert_eq!(codes(FEDERATION), Vec::new());
+    let alone = |line: &str| {
+        let kept: Vec<&str> = FEDERATION
+            .lines()
+            .filter(|l| !l.starts_with(line))
+            .collect();
+        kept.join("\n") + "\n"
+    };
+    // The two go together, and may both be absent.
+    assert_eq!(codes(&alone("listen")), vec![Code::CoreFederation]);
+    assert_eq!(codes(&alone("issuer")), vec![Code::CoreFederation]);
+    let neither = alone("listen").replace("issuer = \"https://sso.corp.example:8448\"", "");
+    assert_eq!(codes(&neither), Vec::new());
+    for (from, to) in [
+        ("10.0.0.5:8448", "0.0.0.0:443"),
+        ("10.0.0.5:8448", "0.0.0.0:8443"),
+        ("https://sso.corp.example:8448", "https://sso.corp.example/"),
+        ("https://sso.corp.example:8448", "http://sso.corp.example"),
+    ] {
+        assert_eq!(
+            codes(&FEDERATION.replace(from, to)),
+            vec![Code::CoreFederation],
+            "{to}"
+        );
+    }
+    assert!(core_codes(&core_with(FEDERATION)).contains(&Code::CoreFederation));
+    // One key, one use.
+    let twice = format!("{FEDERATION}rsa_key = {{ credential = \"federation.key\" }}\n");
+    assert_ne!(codes(&twice), []);
+}
+
 // ---------------------------------------------------------------- pair
 
 const PAIR: &str = r#"
@@ -4076,4 +4257,90 @@ transcripts_dir = "/var/lib/ostena/transcripts"
     assert_eq!(names.len(), core.keys().len() - 1);
     assert!(!names.iter().any(|n| n == "core.tls_private_key"));
     assert!(names.contains(&"core.ssh.recording_previous_keys[1]".to_owned()));
+}
+
+#[test]
+fn the_search_is_on_unless_it_is_cut() {
+    let search = |text: &str| core_with(text).core.unwrap().search.enabled;
+    assert!(search(""));
+    assert!(search("[core.search]"));
+    assert!(!search("[core.search]\nenabled = false"));
+}
+
+// ---------------------------------------------------------------- [webiso]
+
+#[test]
+#[cfg(target_os = "linux")]
+fn v031_isolated_browser_of_the_agent() {
+    let with = |text: &str| {
+        parse(&format!(
+            "{AGENT}\n[agent.web]\n[agent.web.isolated]\n{text}"
+        ))
+    };
+    let config = with("");
+    assert_eq!(agent_codes(&config), Vec::<Code>::new());
+    let isolated = config.agent.unwrap().web.unwrap().isolated.unwrap();
+    assert_eq!(isolated.service_dir, Path::new("/run/ostena-webiso"));
+    assert_eq!(isolated.egress_dir, Path::new("/run/ostena-egress"));
+    assert_eq!(
+        agent_codes(&with("egress_dir = \"run\"\n")),
+        vec![Code::RelativePath]
+    );
+    assert_eq!(
+        agent_codes(&with("egress_dir = \"/run/ostena-webiso\"\n")),
+        vec![Code::Webiso]
+    );
+}
+
+#[test]
+#[cfg(target_os = "linux")]
+fn v031_and_p041_isolated_browser() {
+    let config = parse("[webiso]\n");
+    assert!(config.validate_for_production().is_ok());
+    let webiso = config.webiso.unwrap();
+    assert!(!webiso.allow_jit);
+    assert_eq!(webiso.memory_max_mib, 1536);
+    for refused in [
+        "agent_account = \"\"",
+        "agent_account = \"a:b\"",
+        "max_browser_age_days = 0",
+        "max_sessions = 65",
+        "memory_max_mib = 511",
+        "cpu_max_percent = 9",
+    ] {
+        let config = parse(&format!("[webiso]\n{refused}\n"));
+        assert_eq!(core_codes(&config), vec![Code::Webiso], "{refused}");
+    }
+    for relative in ["socket_dir = \"run\"", "browser_path = \"chromium\""] {
+        let config = parse(&format!("[webiso]\n{relative}\n"));
+        assert_eq!(core_codes(&config), vec![Code::RelativePath], "{relative}");
+    }
+    assert_eq!(core_codes(&core_with("[webiso]\n")), vec![Code::Webiso]);
+    let jit = parse("[webiso]\nallow_jit = true\n");
+    assert!(jit.validate().is_ok());
+    assert_eq!(
+        jit.validate_for_production().unwrap_err().codes(),
+        vec![Code::WebisoJit]
+    );
+    // Never a way to remove the sandbox of the browser itself.
+    assert!(Config::from_toml_str("[webiso]\nno_sandbox = true\n").is_err());
+}
+
+// ---------------------------------------------------------------- [metrics]
+
+#[test]
+fn v032_metrics_stay_on_the_machine() {
+    let with = |listen: &str| core_with(&format!("[metrics]\nlisten = \"{listen}\"\n"));
+    assert!(core_with("").metrics.is_none());
+    for good in ["127.0.0.1:9464", "[::1]:9464"] {
+        assert_eq!(core_codes(&with(good)), Vec::<Code>::new(), "{good}");
+    }
+    for bad in ["0.0.0.0:9464", "10.0.0.5:9464", "[::]:9464", "127.0.0.1:0"] {
+        assert_eq!(core_codes(&with(bad)), vec![Code::Metrics], "{bad}");
+    }
+    let metrics = "[metrics]\nlisten = \"127.0.0.1:9464\"\n";
+    let beside = parse(&format!("[webiso]\n{metrics}"));
+    assert!(core_codes(&beside).contains(&Code::Metrics));
+    // No way to serve them further.
+    assert!(Config::from_toml_str(&format!("{metrics}tls = true\n")).is_err());
 }

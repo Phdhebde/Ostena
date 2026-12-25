@@ -6,6 +6,8 @@ Cette page décrit comment sont mesurées la latence ajoutée par Ostena (NF-01)
 cargo xtask bench native   # SSH, RDP, VNC et tunnel, sur la boucle locale (environ 3 min)
 cargo xtask bench portal   # terminal SSH et bureau VNC du portail dans Chromium (environ 12 min)
 cargo xtask bench load     # les mêmes, et le client SSH natif, avec 1, 32 et 64 sessions (12 à 35 min)
+cargo xtask bench endurance 3600   # nœud tout-en-un : sessions mêlées pendant des heures (section 8)
+tests/bench/capacity.sh 5000 28800 # une passerelle : des milliers de sessions SSH natives (section 8)
 cargo xtask bench rdp      # bureau RDP du portail par l'agent Windows : dans le laboratoire seulement (lab/bench-rdp.sh)
 ```
 
@@ -145,7 +147,7 @@ Une autre exécution, sur d'autres modèles de processeurs ([51096714872](https:
 - **Bureau Windows réel dans le navigateur.** Le bureau RDP est mesuré de bout en bout avec le vrai agent Windows, mais contre une cible de test : un bureau Windows met de quelques millisecondes à plusieurs secondes à dessiner une frappe (section 6), et c'est lui que l'on mesurerait.
 - **Décision du core dans l'établissement natif.** Elle n'est comprise que dans la mesure du portail.
 - **Réseau réel.** Tout passe par la boucle locale, ou par le réseau virtuel d'une seule machine pour le bureau RDP : ni perte, ni gigue, ni débit limité.
-- **Charge au-delà d'un agent.** Un agent, 64 sessions au plus : ni plusieurs agents sur un core, ni plusieurs centaines de sessions, ni flux vidéo continu, ni transferts de fichiers pendant la mesure, ni client RDP natif sous charge.
+- **Charge.** La section 8 donne ce qui est tenu en sessions SSH natives. Restent sans mesure : plusieurs agents sur un core, 500 sessions RDP sur une passerelle, un flux vidéo continu, des transferts de fichiers pendant la mesure.
 - **Firefox.** Le banc du navigateur tourne dans Chromium seul.
 - **Mémoire de l'agent pour un écran VNC de 1920 × 1080** (ADR-0029) : pas encore mesurée.
 
@@ -184,3 +186,52 @@ Trois retards étaient dans la page du portail, pas dans l'agent ni le core. Ils
 | RDP : chaque image H.264 était dessinée puis relue en entier | ajout au p99 de 10,6 ms, seuil dépassé, puis 6,2 ms ([exécution 51330420484](https://github.com/Phdhebde/Ostena/actions/runs/51330420484)) ; décodage et dessin seuls : 4,3 ms au p50, puis 1,4 ms | seule la partie que la cible déclare changée est convertie et dessinée (`portal/src/rdp/viewer.ts`), pixels identiques |
 
 Tests : `portal/tests/painter.test.mjs`, `portal/tests/viewer.test.mjs`, et `the_portal_draws_only_what_changed` (`ostena-web-client`).
+
+## 8. Capacité et endurance (NF-05)
+
+L'exigence : 500 sessions RDP et 5 000 sessions SSH sur une passerelle de 16 vCPU, 50 sessions sur un tout-en-un de 2 vCPU et 3 Gio, tenues 8 h.
+
+**Passerelle, sessions SSH natives** (`tests/bench/capacity.sh`). Le vrai core, le vrai agent et PostgreSQL tournent sur la même machine que les clients et la cible, qui renvoie ce qu'elle reçoit. Chaque session a son grant et son enregistrement chiffré, et une frappe toutes les 5 s. Une session perdue ou refusée fait échouer le banc. Relevé du 2026-12-25, machine de développement (4 vCPU Xeon à 2,3 GHz, 15 Gio) :
+
+| Sessions tenues | Durée | Perdues | Frappe par Ostena, p50 / p99 / p99,9 | Directe, p50 / p99 | Mémoire du core | Mémoire de l'agent |
+|---|---|---|---|---|---|---|
+| 1 000 | 45 s | 0 | 0,35 / 0,90 / 2,82 ms | 0,15 / 0,74 ms | 75 Mio | 178 Mio |
+| 5 000 | 2 min | 0 | 0,23 / 0,48 / 1,28 ms | 0,09 / 0,22 ms | 273 Mio | 897 Mio |
+
+Relevé du même jour sur un exécuteur GitHub de 4 vCPU, 5 heures ([exécution 51783084020](https://github.com/Phdhebde/Ostena/actions/runs/51783084020)) :
+
+| Sessions tenues | Durée | Perdues | Frappes | Frappe par Ostena, p50 / p99 / p99,9 | Directe, p50 / p99 | Mémoire du core | Mémoire de l'agent |
+|---|---|---|---|---|---|---|---|
+| 5 000 | 5 h | 0 | 17 999 997 | 0,24 / 0,48 / 1,66 ms | 0,10 / 0,22 ms | 268 Mio | 901 Mio |
+
+- **Processeur**, 5 000 sessions et 1 000 frappes par seconde : environ 0,2 cœur pour l'agent et 0,1 pour le core.
+- **Mémoire** : environ 180 Kio par session dans l'agent, 50 Kio dans le core.
+- **Ouverture** : 8 sessions par seconde, le débit de grants que le core admet pour un agent. 5 000 ouvertures prennent donc un peu plus de 10 minutes. La fin simultanée des 5 000 sessions est rapportée en 6 s.
+
+**Tout-en-un** (`cargo xtask bench endurance`). Un cgroup limite le core, l'agent et PostgreSQL à 2 processeurs et 3 Gio ensemble. Les sessions sont mêlées : terminaux et bureaux VNC du portail, SSH natif. La latence et la mémoire sont relevées par fenêtres de 10 minutes, pour voir une dérive.
+
+Relevé du 2026-12-25 sur un exécuteur GitHub, 50 sessions pendant 5 heures ([exécution 51783084020](https://github.com/Phdhebde/Ostena/actions/runs/51783084020)). Aucune session perdue, aucune réponse tardive :
+
+| Sessions | Nombre | Frappes | p50 / p99 |
+|---|---|---|---|
+| Terminal du portail | 17 | 1 530 138 | 0,56 / 3,29 ms |
+| Bureau VNC du portail | 17 | 1 530 139 | 0,41 / 12,07 ms |
+| SSH natif | 16 | 1 440 130 | 0,46 / 2,18 ms |
+
+- **Mémoire, du début à la fin** : core de 51 012 à 51 240 Kio, agent de 311 164 à 311 364 Kio. Pas de dérive.
+- **Processeur** : 0,08 cœur pour le core, 0,10 pour l'agent.
+- **Lecture** : ces latences comprennent la cible et le générateur, dont le retard propre est de 1,72 ms au p99. Une frappe sur 25 demande un quart d'écran VNC, une image bien plus lourde : le p99 du bureau tombe sans doute parmi elles. Les 12,07 ms dépassent les 10 ms fixés à la part du bastion ; ce banc, sans mesure directe, ne dit pas quelle part vient de lui.
+
+**À la demande en CI** : `bench.yml` lancé avec `endurance-minutes` joue les deux, 330 minutes au plus, car un exécuteur GitHub arrête un job au bout de 6 h.
+
+| Exigence | État |
+|---|---|
+| 5 000 sessions SSH sur une passerelle | tenue 5 h sur 4 vCPU, aucune perdue ; **8 h : non mesurée** |
+| 500 sessions RDP sur une passerelle | **non mesurée** : demande un agent Windows et une machine de 16 vCPU |
+| 50 sessions sur un tout-en-un, 8 h | tenue 5 h, aucune perdue ; **8 h : non mesurée** |
+
+**Défauts trouvés par ce banc, corrigés avec lui** :
+
+- le core tenait un fil d'exécution par session enregistrée. Au-delà de 512 sessions, tous agents confondus, les suivantes étaient coupées et les connexions attendaient ;
+- la configuration d'un agent s'arrêtait à 1 024 sessions, et son service gardait la limite de fichiers ouverts du système : environ 500 sessions SSH ;
+- quand beaucoup de sessions finissaient ensemble, une partie des rapports de fin n'était pas écrite sur le disque de l'agent, et aurait été perdue s'il s'était arrêté avant de les envoyer.

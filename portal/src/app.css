@@ -1231,6 +1231,40 @@ li.line > .line-go {
   color: var(--accent);
 }
 
+/* ---- Search in the history (ADR-0046) ---- */
+
+.history-search > button {
+  align-self: flex-start;
+}
+
+.history-bounds {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, 1fr));
+  gap: 1.25rem;
+}
+
+@media (max-width: 40rem) {
+  .history-bounds {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.excerpt {
+  display: flex;
+  flex-direction: column;
+  margin-top: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.excerpt mark,
+tr.found {
+  background: var(--soft);
+  color: var(--text);
+}
+
 .card {
   display: flex;
   flex-direction: column;
@@ -1776,6 +1810,17 @@ h4:has(+ .notice-box) {
   fill: #e0688c;
 }
 
+/* Someone watches (ADR-0045): always shown, whatever the width. */
+.observed {
+  flex: none;
+  padding: 0.25rem 0.75rem;
+  border-radius: 99px;
+  background: #e0688c;
+  color: #150d10;
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
 .pill-title {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1881,6 +1926,14 @@ kbd {
   --focus: var(--accent);
 }
 
+/* Over the screen of the session, under its pill. */
+.end.sign-in {
+  position: absolute;
+  inset: 4rem 0 0;
+  z-index: 1;
+  height: auto;
+}
+
 .end .ring {
   width: 7.5rem;
   height: 7.5rem;
@@ -1888,6 +1941,42 @@ kbd {
 
 /* The connection of a session is being found again: over the screen, which
    stays as it was. */
+/* A message of a supervisor (ADR-0045): over the session, away from the
+   pill, until the user hides it. */
+.supervisor-zone {
+  position: absolute;
+  bottom: 1rem;
+  left: 50%;
+  z-index: 2;
+  width: max-content;
+  max-width: min(44rem, calc(100vw - 2rem));
+  transform: translateX(-50%);
+}
+
+.supervisor-notice {
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.75rem 0.75rem 0.75rem 1.5rem;
+  border: 1px solid var(--pill-line);
+  border-radius: 1.5rem;
+  background: var(--pill);
+  color: var(--pill-text);
+}
+
+.supervisor-notice.held {
+  padding-right: 1.5rem;
+}
+
+.supervisor-notice + .supervisor-notice {
+  margin-top: 0.5rem;
+}
+
+.supervisor-notice p {
+  flex: 1;
+  overflow-wrap: anywhere;
+}
+
 .away {
   position: absolute;
   inset: 4rem 0 0;
@@ -2174,6 +2263,7 @@ kbd {
 
 .replay-screen {
   display: grid;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   width: 100%;
   height: 100%;
   min-height: 0;
@@ -2186,6 +2276,10 @@ kbd {
   max-height: 100%;
 }
 
+.unseen {
+  visibility: hidden;
+}
+
 .replay-notes {
   display: flex;
   flex-wrap: wrap;
@@ -2194,6 +2288,18 @@ kbd {
   padding: 0.5rem 1.5rem;
   color: var(--pill-muted);
   font-size: 0.875rem;
+}
+
+.replay-notes .transcript-markers {
+  max-height: 12rem;
+  overflow: auto;
+}
+
+.replay-notes .replay-request {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .replay-notes summary {
@@ -2443,4 +2549,107 @@ progress::-moz-progress-bar {
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ---- The documentation ---- */
+
+.help {
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+}
+
+.help-back {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.help-search {
+  display: grid;
+  gap: 0.5rem;
+  max-width: 28rem;
+}
+
+.view-help nav {
+  display: grid;
+  gap: 1rem;
+}
+
+.help-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 20rem), 1fr));
+  gap: 0.25rem 1.5rem;
+}
+
+.help-list a {
+  display: block;
+  padding: 0.5rem 0;
+}
+
+.help-page {
+  min-width: 0;
+  max-width: 54rem;
+  overflow-wrap: anywhere;
+}
+
+.help-page > * + *,
+.help-page blockquote > * + *,
+.help-page li > * {
+  margin-top: 1rem;
+}
+
+.help-page h1 {
+  font-size: clamp(1.75rem, 3vw, 2.5rem);
+}
+
+.help-page h2 {
+  margin-top: 2.5rem;
+}
+
+.help-page h3,
+.help-page h4 {
+  margin-top: 1.75rem;
+}
+
+.help-page :is(h2, h3, h4) {
+  scroll-margin-top: 1rem;
+}
+
+.help-page :is(ul, ol) {
+  padding-left: 1.5rem;
+}
+
+.help-page ul {
+  list-style: disc;
+}
+
+.help-page ol {
+  list-style: decimal;
+}
+
+.help-page li + li {
+  margin-top: 0.5rem;
+}
+
+.help-page pre {
+  padding: 1rem;
+  overflow-x: auto;
+  border-radius: 0.75rem;
+  background: var(--soft);
+  overflow-wrap: normal;
+}
+
+.help-page blockquote {
+  margin-left: 0;
+  padding-left: 1rem;
+  border-left: 3px solid var(--line);
+}
+
+.help-page .table-wrap {
+  padding: 0;
+}
+
+.help-page td {
+  min-width: 9rem;
 }

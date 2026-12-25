@@ -306,8 +306,12 @@ fn functions_are_limited_to_the_protocol() {
             .with(Function::DriveRedirection)
     );
     assert_eq!(decided(Protocol::Vnc), Functions::CLIPBOARD);
-    // The clipboard means nothing to a web application; writing does.
-    assert_eq!(decided(Protocol::Web), Functions::TRANSFER);
+    // The clipboard is that of the isolated browser: the core takes it out
+    // of the grant of an application behind the proxy.
+    assert_eq!(
+        decided(Protocol::Web),
+        Functions::CLIPBOARD.union(Functions::TRANSFER)
+    );
     let write = Functions::NONE.with(Function::Write);
     assert_eq!(write.for_protocol(Protocol::Web), write);
     assert_eq!(write.for_protocol(Protocol::Ssh), Functions::NONE);

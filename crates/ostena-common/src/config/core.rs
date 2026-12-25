@@ -56,6 +56,11 @@ pub struct CoreConfig {
     pub issuing_private_key: KeySource,
     /// The P-256 key that signs the session grants (ADR-0004, ADR-0014).
     pub grant_signing_key: KeySource,
+    /// The hybrid key, ECDSA P-256 and ML-DSA-65, that signs them in double
+    /// signature wherever a grant does not travel in a password field
+    /// (ADR-0004, format v3). Absent: P-256 alone.
+    #[serde(default)]
+    pub grant_hybrid_key: Option<KeySource>,
     /// Validity of agent certificates, 1 to 90 days.
     #[serde(default = "default_certificate_days")]
     pub agent_certificate_days: u32,
@@ -114,9 +119,36 @@ pub struct CoreConfig {
     /// Inbound SCIM 2.0 (ADR-0040, section 9): absent, nothing listens.
     #[serde(default)]
     pub scim: Option<super::scim::CoreScimConfig>,
+    /// Ostena as the identity provider of web applications (ADR-0047):
+    /// absent, it is not one.
+    #[serde(default)]
+    pub federation: Option<super::federation::CoreFederationConfig>,
     /// The review of the rights (ADR-0040, section 10).
     #[serde(default)]
     pub rights_review: super::rights_review::CoreRightsReviewConfig,
+    /// The search in the history of the sessions (ADR-0046).
+    #[serde(default)]
+    pub search: CoreSearchConfig,
+}
+
+/// `[core.search]`: the index of what the sessions showed, by keyed hashes
+/// (ADR-0046). It needs `core.ssh.recording_key`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CoreSearchConfig {
+    /// Whether the recordings are indexed, and can be searched.
+    #[serde(default = "enabled")]
+    pub enabled: bool,
+}
+
+const fn enabled() -> bool {
+    true
+}
+
+impl Default for CoreSearchConfig {
+    fn default() -> Self {
+        Self { enabled: true }
+    }
 }
 
 /// Default life of an access request not decided, seconds (1 h).
@@ -903,6 +935,9 @@ impl CoreConfig {
             ("core.audit.signing_key", &self.audit.signing_key),
             ("core.grant_signing_key", &self.grant_signing_key),
         ];
+        if let Some(key) = &self.grant_hybrid_key {
+            keys.push(("core.grant_hybrid_key", key));
+        }
         if let Some(key) = &self.audit.siem_pseudonym_key {
             keys.push(("core.audit.siem_pseudonym_key", key));
         }
@@ -939,6 +974,15 @@ impl CoreConfig {
             .and_then(|i| i.saml_signing_key.as_ref())
         {
             keys.push(("core.identity.saml_signing_key", key));
+        }
+        if let Some(federation) = &self.federation {
+            keys.push(("core.federation.signing_key", &federation.signing_key));
+            if let Some(key) = &federation.rsa_key {
+                keys.push(("core.federation.rsa_key", key));
+            }
+            for key in &federation.published_keys {
+                keys.push(("core.federation.published_keys", key));
+            }
         }
         if let Some(webhook) = &self.approval.ticket_webhook {
             if let Some(key) = &webhook.hmac_key {

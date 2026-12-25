@@ -1,0 +1,152 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM federation_response p USING federation_client c, resource r\n               WHERE p.id = $1::text::uuid AND p.login_session_id = $2::text::uuid\n                 AND p.expires_at > $3 AND c.id = p.client_id AND c.removed_at IS NULL\n                 AND r.id = c.resource_id\n               RETURNING c.id::text AS \"client!\", r.name, c.rsa, c.entity_id AS \"entity_id!\",\n                         c.redirect_uris, c.start_url, c.attributes, p.session_id::text AS session,\n                         p.saml_id, p.relay_state, p.unspecified, p.auth_time",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "entity_id!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "entity_id"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "redirect_uris",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "redirect_uris"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "start_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "start_url"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "session",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "saml_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_response",
+            "name": "saml_id"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "relay_state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_response",
+            "name": "relay_state"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "unspecified",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_response",
+            "name": "unspecified"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "auth_time",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_response",
+            "name": "auth_time"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      null,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "00e9f89e6a27193c899817c1413640af9e78d2c9f613f758701f9720f6d9fafc"
+}

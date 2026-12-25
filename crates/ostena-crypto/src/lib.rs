@@ -20,6 +20,8 @@
 //! - [`vault`] — the keys and secrets of the vault at rest (ADR-0038);
 //! - [`tls`] and [`pki`] — the tunnel TLS configurations and certificates;
 //! - [`sealed`] — sealing of the offline root key, secret sharing;
+//! - [`pop`] — the RSA-2048 key of one connection to a machine joined to
+//!   Entra ID (ADR-0049, section 3), imposed by Microsoft;
 //! - [`rand`] — operating system randomness;
 //! - [`hkdf`] — HKDF-SHA-256;
 //! - [`hmac`] — HMAC-SHA-256 under a 256-bit key;
@@ -40,6 +42,7 @@
 
 pub mod aead;
 pub mod assertion;
+pub mod assertion_signer;
 pub mod backup;
 pub mod browser_envelope;
 pub mod hkdf;
@@ -50,6 +53,7 @@ pub mod legacy_vnc;
 pub mod p256;
 pub mod password;
 pub mod pki;
+pub mod pop;
 pub mod rand;
 pub mod rdp_file;
 pub mod recording;

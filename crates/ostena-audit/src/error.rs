@@ -14,8 +14,8 @@ pub enum AuditError {
     /// A record does not follow the canonical v1 encoding.
     #[error("[AUD-E001] enregistrement d'audit mal formé : {0}")]
     MalformedRecord(&'static str),
-    /// Unknown record or head version, or a head algorithm other than ECDSA
-    /// P-256 / SHA-256 (value 2).
+    /// Unknown record or head version, or a head algorithm other than the
+    /// one of its version.
     #[error("[AUD-E002] {what} non pris en charge : {value}")]
     Unsupported {
         /// What carries the value.
@@ -23,7 +23,7 @@ pub enum AuditError {
         /// The value found.
         value: u8,
     },
-    /// A head does not follow the v1 encoding (length, fields, text form).
+    /// A head does not follow the encoding of its version (length, fields, text form).
     #[error("[AUD-E003] tête de chaîne mal formée : {0}")]
     MalformedHead(&'static str),
     /// The export container is malformed or truncated.

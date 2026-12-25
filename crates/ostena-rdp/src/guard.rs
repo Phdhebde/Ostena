@@ -3,7 +3,8 @@
 //! carry security decisions.
 //!
 //! - **X.224 Connection Request** (sent): only `PROTOCOL_HYBRID` and
-//!   `PROTOCOL_HYBRID_EX` (no standard RDP security, no TLS alone), no
+//!   `PROTOCOL_HYBRID_EX`, or `PROTOCOL_RDSAAD` alone for a machine joined to
+//!   Entra ID (ADR-0049) (no standard RDP security, no TLS alone), no
 //!   `mstshash` cookie (the account never travels in clear), the
 //!   `RESTRICTED_ADMIN_MODE_REQUIRED` flag in Restricted Admin, and the
 //!   routing token of a farm, if any (ADR-0042).
@@ -83,9 +84,20 @@ pub fn allowed_early_capabilities_for(graphics: bool) -> ClientEarlyCapabilityFl
     }
 }
 
-/// The only security protocols the agent offers.
+/// The security protocols the agent offers for a password or a ticket.
 pub fn nla_protocols() -> SecurityProtocol {
     SecurityProtocol::HYBRID | SecurityProtocol::HYBRID_EX
+}
+
+/// What the connection requires of the target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Required {
+    /// NLA (CredSSP).
+    Nla,
+    /// NLA in Restricted Admin.
+    RestrictedAdmin,
+    /// RDS AAD Auth alone, without fallback (ADR-0049, section 3).
+    Entra,
 }
 
 fn protocol(context: &str, e: impl std::fmt::Display) -> RdpError {
@@ -100,15 +112,18 @@ fn protocol(context: &str, e: impl std::fmt::Display) -> RdpError {
 /// of the connector, never data from the target).
 pub fn rewrite_connection_request(
     sent: &[u8],
-    restricted_admin: bool,
+    required: Required,
     token: Option<&RoutingToken>,
 ) -> Result<Vec<u8>, RdpError> {
     let X224(mut request) = decode::<X224<ConnectionRequest>>(sent)
         .map_err(|e| protocol("requête X.224 du connecteur", e))?;
     request.nego_data = None;
     request.correlation_info = None;
-    request.protocol = nla_protocols();
-    request.flags = if restricted_admin {
+    request.protocol = match required {
+        Required::Nla | Required::RestrictedAdmin => nla_protocols(),
+        Required::Entra => SecurityProtocol::RDSAAD,
+    };
+    request.flags = if required == Required::RestrictedAdmin {
         RequestFlags::RESTRICTED_ADMIN_MODE_REQUIRED
     } else {
         RequestFlags::empty()
@@ -132,16 +147,26 @@ pub struct Confirmed {
     pub flags: ResponseFlags,
 }
 
+/// The target does not offer what is required.
+fn refused(required: Required) -> RdpError {
+    match required {
+        Required::Entra => {
+            RdpError::Entra("la cible ne propose pas l'authentification Entra ID".into())
+        }
+        Required::Nla | Required::RestrictedAdmin => RdpError::NoNla,
+    }
+}
+
 /// Checks the X.224 Connection Confirm of the target.
 ///
 /// # Errors
 ///
-/// [`RdpError::NoNla`] if the target refuses NLA or selects another
-/// protocol, [`RdpError::RestrictedAdminUnsupported`] if Restricted Admin is
+/// [`RdpError::NoNla`] (or [`RdpError::Entra`]) if the target refuses what is
+/// required or selects another protocol, [`RdpError::RestrictedAdminUnsupported`] if Restricted Admin is
 /// required and not announced, [`RdpError::Protocol`] if malformed.
 pub fn check_connection_confirm(
     received: &[u8],
-    restricted_admin: bool,
+    required: Required,
 ) -> Result<Confirmed, RdpError> {
     let X224(confirm) = decode::<X224<ConnectionConfirm>>(received)
         .map_err(|e| protocol("confirmation X.224", e))?;
@@ -150,8 +175,10 @@ pub fn check_connection_confirm(
             if code == FailureCode::SSL_NOT_ALLOWED_BY_SERVER
                 || code == FailureCode::SSL_REQUIRED_BY_SERVER
                 || code == FailureCode::SSL_WITH_USER_AUTH_REQUIRED_BY_SERVER
+                || code == FailureCode::HYBRID_REQUIRED_BY_SERVER && required == Required::Entra
+                || code == FailureCode::ENTRA_AUTH_REQUIRED_BY_SERVER
             {
-                RdpError::NoNla
+                refused(required)
             } else {
                 RdpError::Protocol(format!(
                     "négociation refusée par la cible (code {})",
@@ -161,10 +188,18 @@ pub fn check_connection_confirm(
         ),
         ConnectionConfirm::Response { flags, protocol } => {
             // Exactly one of the offered protocols.
-            if !(protocol == SecurityProtocol::HYBRID || protocol == SecurityProtocol::HYBRID_EX) {
-                return Err(RdpError::NoNla);
+            let offered = match required {
+                Required::Entra => protocol == SecurityProtocol::RDSAAD,
+                Required::Nla | Required::RestrictedAdmin => {
+                    protocol == SecurityProtocol::HYBRID || protocol == SecurityProtocol::HYBRID_EX
+                }
+            };
+            if !offered {
+                return Err(refused(required));
             }
-            if restricted_admin && !flags.contains(ResponseFlags::RESTRICTED_ADMIN_MODE_SUPPORTED) {
+            if required == Required::RestrictedAdmin
+                && !flags.contains(ResponseFlags::RESTRICTED_ADMIN_MODE_SUPPORTED)
+            {
                 return Err(RdpError::RestrictedAdminUnsupported);
             }
             Ok(Confirmed { protocol, flags })
@@ -240,15 +275,15 @@ mod tests {
             SecurityProtocol::SSL | SecurityProtocol::HYBRID,
             true,
         );
-        for restricted in [false, true] {
-            let out = rewrite_connection_request(&sent, restricted, None).unwrap();
+        for required in [Required::Nla, Required::RestrictedAdmin] {
+            let out = rewrite_connection_request(&sent, required, None).unwrap();
             let X224(r) = decode::<X224<ConnectionRequest>>(&out).unwrap();
             assert_eq!(r.protocol, nla_protocols());
             assert_eq!(r.nego_data, None);
             assert_eq!(
                 r.flags
                     .contains(RequestFlags::RESTRICTED_ADMIN_MODE_REQUIRED),
-                restricted
+                required == Required::RestrictedAdmin
             );
             // The account never travels in clear.
             assert!(!out.windows(5).any(|w| w == b"admin"));
@@ -267,7 +302,8 @@ mod tests {
             &longest,
         ] {
             let token = RoutingToken::parse(text.as_bytes()).unwrap();
-            let out = rewrite_connection_request(&sent, true, Some(&token)).unwrap();
+            let out =
+                rewrite_connection_request(&sent, Required::RestrictedAdmin, Some(&token)).unwrap();
             assert_eq!(usize::from(u16::from_be_bytes([out[2], out[3]])), out.len());
             assert_eq!(usize::from(out[4]), out.len() - 5);
             let line = format!("{text}\r\n");
@@ -287,34 +323,67 @@ mod tests {
             flags: ResponseFlags::EXTENDED_CLIENT_DATA_SUPPORTED,
             protocol: SecurityProtocol::HYBRID_EX,
         });
-        assert!(check_connection_confirm(&hybrid, false).is_ok());
+        assert!(check_connection_confirm(&hybrid, Required::Nla).is_ok());
         assert_eq!(
-            check_connection_confirm(&hybrid, true),
+            check_connection_confirm(&hybrid, Required::RestrictedAdmin),
             Err(RdpError::RestrictedAdminUnsupported)
         );
         let restricted = confirm(ConnectionConfirm::Response {
             flags: ResponseFlags::RESTRICTED_ADMIN_MODE_SUPPORTED,
             protocol: SecurityProtocol::HYBRID,
         });
-        assert!(check_connection_confirm(&restricted, true).is_ok());
+        assert!(check_connection_confirm(&restricted, Required::RestrictedAdmin).is_ok());
         for protocol in [SecurityProtocol::SSL, SecurityProtocol::empty()] {
             let tls = confirm(ConnectionConfirm::Response {
                 flags: ResponseFlags::all(),
                 protocol,
             });
-            assert_eq!(check_connection_confirm(&tls, false), Err(RdpError::NoNla));
+            assert_eq!(
+                check_connection_confirm(&tls, Required::Nla),
+                Err(RdpError::NoNla)
+            );
         }
         let refused = confirm(ConnectionConfirm::Failure {
             code: FailureCode::SSL_NOT_ALLOWED_BY_SERVER,
         });
         assert_eq!(
-            check_connection_confirm(&refused, false),
+            check_connection_confirm(&refused, Required::Nla),
             Err(RdpError::NoNla)
         );
         assert!(matches!(
-            check_connection_confirm(b"\x03\x00", false),
+            check_connection_confirm(b"\x03\x00", Required::Nla),
             Err(RdpError::Protocol(_))
         ));
+    }
+
+    /// Entra ID is asked for alone, and nothing else is taken instead.
+    #[test]
+    fn entra_id_has_no_fallback() {
+        let sent = request(RequestFlags::empty(), SecurityProtocol::RDSAAD, true);
+        let out = rewrite_connection_request(&sent, Required::Entra, None).unwrap();
+        let X224(r) = decode::<X224<ConnectionRequest>>(&out).unwrap();
+        assert_eq!(r.protocol, SecurityProtocol::RDSAAD);
+        assert_eq!((r.nego_data, r.flags), (None, RequestFlags::empty()));
+        let answer = |protocol| {
+            confirm(ConnectionConfirm::Response {
+                flags: ResponseFlags::all(),
+                protocol,
+            })
+        };
+        let check = |protocol| check_connection_confirm(&answer(protocol), Required::Entra);
+        assert!(check(SecurityProtocol::RDSAAD).is_ok());
+        for protocol in [
+            SecurityProtocol::SSL,
+            SecurityProtocol::HYBRID,
+            SecurityProtocol::HYBRID_EX,
+            SecurityProtocol::empty(),
+        ] {
+            assert!(matches!(check(protocol), Err(RdpError::Entra(_))));
+        }
+        assert_eq!(
+            check_connection_confirm(&answer(SecurityProtocol::RDSAAD), Required::Nla),
+            Err(RdpError::NoNla)
+        );
     }
 
     #[test]

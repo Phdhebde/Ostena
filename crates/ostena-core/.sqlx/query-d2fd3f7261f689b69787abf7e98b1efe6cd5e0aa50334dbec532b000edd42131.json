@@ -1,0 +1,155 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id::text AS \"id!\", u.name AS \"user!\", r.name AS resource, r.display_name,\n                  g.account, g.protocol, g.channel, s.opened_at, s.deadline_at,\n                  s.cut_at IS NOT NULL AS \"cut!\", g.rights,\n                  (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS \"isolated!\",\n                  EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id\n                            AND ar.emergency_id IS NOT NULL) AS \"emergency!\"\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           JOIN app_user u ON u.id = l.user_id\n           JOIN resource r ON r.id = g.resource_id\n           WHERE s.closed_at IS NULL AND s.opened_at > $1\n             AND ($2::text IS NULL\n                  OR strpos(lower(u.name), lower($2)) > 0\n                  OR strpos(lower(g.account || '@' || r.name), lower($2)) > 0\n                  OR strpos(lower(r.display_name), lower($2)) > 0)\n           ORDER BY (g.rights & $4) <> 0 DESC, s.opened_at DESC, s.id\n           LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "account"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "protocol",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "protocol"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "channel",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "channel"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "opened_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "opened_at"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "deadline_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "deadline_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "cut!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 10,
+        "name": "rights",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "access_grant",
+            "name": "rights"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "isolated!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "emergency!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      true,
+      null,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "d2fd3f7261f689b69787abf7e98b1efe6cd5e0aa50334dbec532b000edd42131"
+}

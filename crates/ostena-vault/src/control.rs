@@ -143,6 +143,8 @@ pub enum Request {
         /// The last reference of the page before.
         after: Option<String>,
     },
+    /// Sign the journal with a hybrid key from now on (ADR-0044).
+    JournalUpgradeKey {},
     /// Accept a break of the journal.
     JournalAcknowledge {
         /// First record in cause.

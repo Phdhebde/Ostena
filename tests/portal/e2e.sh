@@ -11,7 +11,9 @@
 # agent, a web console (tests/portal/console.py, HTTP Basic) in the same
 # namespace is opened from the catalogue by the proxy of the web
 # applications (ADR-0030): the agent authenticates with the secret of the
-# account, and the journal of the session must be sealed, encrypted.
+# account, and the journal of the session must be sealed, encrypted. With
+# OSTENA_TEST_BROWSER, the same console is also opened in the isolated
+# browser of the agent (ADR-0013) and used through the images it gives.
 #
 # Usage : tests/portal/e2e.sh [arguments de playwright test]
 #   e.g. tests/portal/e2e.sh --project chromium
@@ -34,6 +36,8 @@
 #                          (OSTENA_BENCH_VNC_TARGET) au lieu de QEMU, et sans
 #                          les contrôles propres aux tests
 #   OSTENA_E2E_BENCH_LOAD=1  prépare aussi la charge (tests/bench/load.mjs)
+#   OSTENA_TEST_BROWSER    le Chromium du navigateur isolé (le programme
+#                          lui-même) ; sans lui, son test est sauté
 #   OSTENA_E2E_VNC=0|1     bureau VNC (QEMU dans l'espace de noms de la
 #                          cible) ; par défaut, s'il y a l'agent et QEMU
 #
@@ -85,6 +89,12 @@ fi
 
 work="$(mktemp -d "${TMPDIR:-/tmp}/ostena-e2e.XXXXXX")"
 chmod 700 "$work"
+# The service of the isolated browser runs as another account when the
+# tests run as root: it may cross this directory.
+browser="${OSTENA_TEST_BROWSER:-}"
+iso="$(mktemp -d "${TMPDIR:-/tmp}/ostena-iso.XXXXXX")"
+chmod 711 "$iso"
+webiso_pid=""
 db="ostena_e2e_$$"
 ns="ostena-e2e-$$"
 veth="oe2e$$"
@@ -97,6 +107,7 @@ db_made=""
 cleanup() {
   status=$?
   [ -z "$agent_pid" ] || kill "$agent_pid" 2>/dev/null || true
+  [ -z "$webiso_pid" ] || kill "$webiso_pid" 2>/dev/null || true
   for pid in "${bench_pids[@]}"; do
     kill "$pid" 2>/dev/null || $SUDO kill "$pid" 2>/dev/null || true
   done
@@ -107,6 +118,13 @@ cleanup() {
       $SUDO kill "$(cat "$work/target/$pid.pid")" 2>/dev/null || true
     fi
   done
+  # PostgreSQL outlives the bench: out of the limits of the node.
+  if [ -n "${node_group:-}" ] && [ -d "$node_group" ]; then
+    while read -r pid; do
+      echo "$pid" | $SUDO tee "/sys/fs/cgroup$node_home/cgroup.procs" > /dev/null 2>&1 || true
+    done < "$node_group/cgroup.procs"
+    $SUDO rmdir "$node_group" 2>/dev/null || true
+  fi
   if [ -n "$netns_made" ]; then
     $SUDO ip link del "${veth}a" 2>/dev/null || true
     $SUDO ip netns del "$ns" 2>/dev/null || true
@@ -117,7 +135,7 @@ cleanup() {
       -c "DROP DATABASE IF EXISTS \"$db\" WITH (FORCE)" > /dev/null 2>&1 || true
   fi
   if [ "$status" -ne 0 ]; then
-    for log in core agent; do
+    for log in core agent webiso; do
       if [ -f "$work/$log.log" ]; then
         printf '\n--- fin du journal %s ---\n' "$log" >&2
         tail -n 30 "$work/$log.log" >&2
@@ -129,7 +147,7 @@ cleanup() {
   if [ "${OSTENA_E2E_KEEP:-}" = "1" ]; then
     printf 'Dossier conservé : %s\n' "$work"
   else
-    rm -rf "$work"
+    rm -rf "$work" "$iso"
   fi
 }
 trap cleanup EXIT
@@ -165,7 +183,7 @@ chmod 700 "$work/credentials"
     --out "$work/issuing.pem" < shares.txt > /dev/null 2>&1
   cp media1/root.pem "$work/root.pem"
 )
-for key in grant audit user_ca host_ca; do
+for key in grant audit user_ca host_ca federation; do
   "$bin" ca key new --key-out "$work/credentials/$key.key" --public-out "$work/$key.pub" > /dev/null
 done
 "$bin" ca key new-mac --out "$work/credentials/totp.key" > /dev/null
@@ -223,6 +241,10 @@ Mention d'information du laboratoire E2E.
 Vos sessions sont enregistrées."""
 en_file = "$work/notice.en.txt"
 
+# The provider of the applications that trust Ostena (ADR-0047).
+[core.federation]
+signing_key = { credential = "federation.key" }
+
 [core.audit]
 signing_key = { credential = "audit.key" }
 # The runners cannot make files append-only (CAP_LINUX_IMMUTABLE):
@@ -276,11 +298,15 @@ for project in chromium firefox; do
   # and its approvers; 26 to 28: review of the rights, its administrator,
   # its reviewer and the person reviewed; 29 and 30: emergency access and
   # its reviewer; 31 to 33: password of the vault asked for, its approver,
-  # the administrator who follows the vault
+  # the administrator who follows the vault; 34 and 35: session supervised
+  # and its supervisor; 36 and 37: desktop watched and its supervisor;
+  # 38 and 39: session that needs a supervisor, and who watches it; 40 and 41:
+  # web application in the isolated browser, and its supervisor; 42 and
+  # 43: applications that trust Ostena; 44: guides read in the portal
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
-  # keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
-  # review.spec.ts, emergency.spec.ts, vault.spec.ts).
-  for slot in $(seq 1 33); do
+  # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
+  # federation.spec.ts, review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
+  for slot in $(seq 1 44); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -314,6 +340,11 @@ for project in chromium firefox; do
   # The passwords of the vault (ADR-0038, section 13).
   core user role-grant "e2e-$project-32" policy > /dev/null
   core user role-grant "e2e-$project-33" admin > /dev/null
+  # The supervisor of the sessions in progress (ADR-0045).
+  core user role-grant "e2e-$project-35" supervisor > /dev/null
+  core user role-grant "e2e-$project-37" supervisor > /dev/null
+  core user role-grant "e2e-$project-39" supervisor > /dev/null
+  core user role-grant "e2e-$project-41" supervisor > /dev/null
   # The auditor who replays the session of another user (plan M3, R8).
   core user role-grant "e2e-$project-19" audit > /dev/null
 done
@@ -371,6 +402,34 @@ connect_timeout_secs = 5
 accounts_dir = "$work/agent/web-accounts"
 secret_storage = "plain"
 EOF
+  if [ -n "$browser" ]; then
+    cat >> "$work/agent/ostena.toml" <<EOF
+
+[agent.web.isolated]
+service_dir = "$iso/run"
+egress_dir = "$iso/egress"
+EOF
+    cat > "$iso/webiso.toml" <<EOF
+mode = "development"
+
+[webiso]
+socket_dir = "$iso/run"
+agent_account = "$target_user"
+browser_path = "$browser"
+max_sessions = 2
+EOF
+    chmod 644 "$iso/webiso.toml"
+    mkdir -m 711 "$iso/run"
+    install -m 755 "$bin" "$iso/ostena"
+    other=()
+    if [ "$(id -u)" -eq 0 ]; then
+      chown nobody "$iso/run"
+      other=(setpriv --reuid=nobody --regid=nogroup --clear-groups)
+    fi
+    "${other[@]}" "$iso/ostena" webiso run --config "$iso/webiso.toml" > "$work/webiso.log" 2>&1 &
+    webiso_pid=$!
+    wait_log webiso.started webiso
+  fi
   "$bin" agent enroll --timeout 10 --config "$work/agent/ostena.toml" --token-file "$work/token" > /dev/null
   "$bin" agent run --config "$work/agent/ostena.toml" > "$work/agent.log" 2>&1 &
   agent_pid=$!
@@ -421,10 +480,19 @@ EOF
     --host-key "$work/target/ssh_host_ecdsa_key.pub" > /dev/null
   core account add --resource srv-e2e "$target_user" > /dev/null
   for project in chromium firefox; do
-    for slot in 4 5 7 8 10; do
+    for slot in 4 5 7 8 10 34; do
       core right grant --user "e2e-$project-$slot" --resource srv-e2e --account "$target_user" \
         --days 1 --max-session-mins 30 > /dev/null
     done
+  done
+  # The same target, where a supervisor must watch (ADR-0045, section 7).
+  core resource add srv-watch --host "$target_host" --port "$target_port" --group e2e \
+    --host-key "$work/target/ssh_host_ecdsa_key.pub" > /dev/null
+  core account add --resource srv-watch "$target_user" > /dev/null
+  core supervision require --resource srv-watch > /dev/null
+  for project in chromium firefox; do
+    core right grant --user "e2e-$project-38" --resource srv-watch --account "$target_user" \
+      --days 1 --max-session-mins 30 > /dev/null
   done
   # A resource of a group without any agent: listed in the catalogue, its
   # access refused (GTW-E003).
@@ -471,7 +539,8 @@ EOF
     core rule create --user "e2e-$project-29" --account "$target_user@srv-e2e" --protocol ssh \
       --days 1 --max-session-mins 30 --schedule e2e-closed --emergency-mins 30 > /dev/null
   done
-  ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user")
+  ssh_env=(OSTENA_E2E_SSH_RESOURCE=srv-e2e OSTENA_E2E_SSH_ACCOUNT="$target_user"
+    OSTENA_E2E_WATCHED_RESOURCE=srv-watch)
   rdp_env=(OSTENA_E2E_RDP_RESOURCE=win-e2e)
   if [ "$vnc_target" = "1" ]; then
     # QEMU without disk: its BIOS writes on the standard VGA screen (720x400
@@ -487,8 +556,10 @@ EOF
       --vnc-security legacy --vnc-legacy none --vnc-credentials none > /dev/null
     core account add --resource kvm-e2e console > /dev/null
     for project in chromium firefox; do
-      core rule create --user "e2e-$project-17" --account console@kvm-e2e --protocol vnc \
-        --days 1 --max-session-mins 30 > /dev/null
+      for slot in 17 36; do
+        core rule create --user "e2e-$project-$slot" --account console@kvm-e2e --protocol vnc \
+          --days 1 --max-session-mins 30 > /dev/null
+      done
     done
     vnc_env=(OSTENA_E2E_VNC_RESOURCE=kvm-e2e)
   fi
@@ -519,6 +590,44 @@ EOF
       --days 1 --max-session-mins 30 > /dev/null
   done
   web_env=(OSTENA_E2E_WEB_RESOURCE=bmc-e2e)
+  # Applications that trust Ostena (ADR-0047): the browser goes there by
+  # itself, the test plays their servers. One account, then two.
+  for app in wiki forge; do
+    core federation add "$app-e2e" --group e2e --start-url "https://$app.example/" \
+      --redirect-uri "https://$app.example/cb" --secret-out "$work/$app.secret" > "$work/$app.client"
+    client_id="$(sed -n 's/^client_id\t//p' "$work/$app.client")"
+    [ -n "$client_id" ] || die "client_id absent pour $app-e2e"
+    printf '{"id":"%s","secret":"%s"}' "$client_id" "$(cat "$work/$app.secret")" > "$work/$app.json"
+    chmod 600 "$work/$app.json"
+  done
+  # Another by SAML 2.0.
+  core federation add-saml gallery-e2e --group e2e --start-url https://gallery.example/ \
+    --entity-id https://gallery.example/saml --acs-url https://gallery.example/acs > /dev/null
+  core account add --resource gallery-e2e lecteur > /dev/null
+  for project in chromium firefox; do
+    core rule create --user "e2e-$project-43" --account lecteur@gallery-e2e --protocol web \
+      --allow write --allow upload --allow download --days 1 --max-session-mins 30 > /dev/null
+  done
+  for account in lecteur@wiki-e2e lecteur@forge-e2e auteur@forge-e2e; do
+    core account add --resource "${account#*@}" "${account%@*}" > /dev/null
+    for project in chromium firefox; do
+      core rule create --user "e2e-$project-42" --account "$account" --protocol web \
+        --allow write --allow upload --allow download --days 1 --max-session-mins 30 > /dev/null
+    done
+  done
+  web_env+=("OSTENA_E2E_FEDERATED=$work")
+  # The same console, without account, in the isolated browser (ADR-0013).
+  if [ -n "$browser" ]; then
+    core resource add iso-e2e --host "$target_host" --port "$console_port" --group e2e \
+      --web-origin "https://$target_host:$console_port" --web-spki-sha256 "$console_pin" \
+      --web-mode isolated --web-path /open/ --web-auth none > /dev/null
+    core account add --resource iso-e2e operateur > /dev/null
+    for project in chromium firefox; do
+      core rule create --user "e2e-$project-40" --account operateur@iso-e2e --protocol web \
+        --allow write --allow upload --allow download --allow clipboard --days 1 --max-session-mins 30 > /dev/null
+    done
+    web_env+=(OSTENA_E2E_ISOLATED_RESOURCE=iso-e2e "OSTENA_E2E_CONSOLE_LOG=$work/console.log")
+  fi
   echo "agent : groupe e2e, cible $target_user@$target_host:$target_port (journal : $work/agent.log)"
 fi
 

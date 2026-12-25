@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT public, retire_at FROM grant_hybrid_key\n         WHERE retire_at IS NULL\n            OR retire_at > (SELECT max(activated_at) FROM\n                            (SELECT activated_at FROM grant_key\n                             UNION ALL SELECT activated_at FROM grant_hybrid_key) k)\n         ORDER BY retire_at IS NULL DESC, activated_at DESC, kid LIMIT $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "public",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "grant_hybrid_key",
+            "name": "public"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "retire_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "grant_hybrid_key",
+            "name": "retire_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true
+    ]
+  },
+  "hash": "768aa01c3056c0ce1e17ad7ae196c601d6992d45abc114dd4833d7a3b428f2ee"
+}

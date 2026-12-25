@@ -133,6 +133,23 @@ test("catalogue : lancement en deux clics, puis mes sessions", async ({ page }, 
   await axe(page);
   await page.getByRole("button", { name: "Revenir à la liste" }).click();
   await expect(page.getByRole("heading", { name: "Vos derniers passages" })).toBeVisible();
+
+  // The same output, found by its text (ADR-0046), once it is indexed.
+  await page.getByRole("link", { name: "Chercher dans le contenu" }).click();
+  await expect(page.getByRole("heading", { name: "Chercher dans les sessions" })).toBeFocused();
+  await axe(page);
+  await page.getByLabel("Ce qui s'est affiché").fill("catalogue 42");
+  const moment = page.locator("li.line").filter({ hasText: "catalogue-42" }).first();
+  await expect(async () => {
+    await page.getByRole("button", { name: "Chercher", exact: true }).click();
+    await expect(moment).toBeVisible({ timeout: 2_000 });
+  }).toPass({ timeout: 60_000 });
+  await axe(page);
+  await moment.getByRole("button", { name: `Revoir ${resource}, ${account}@${resource}` }).click();
+  await expect(replayed).toBeVisible();
+  await expect.poll(async () => (await replayed.locator(".xterm-rows").textContent()) ?? "").toContain("catalogue-42");
+  await page.getByRole("button", { name: "Revenir à la liste" }).click();
+  await expect(moment).toBeVisible();
   await setTheme(page, "Auto");
   await clean(page);
 });
@@ -169,6 +186,24 @@ test("audit : rejeu de la session d'un autre utilisateur avec un motif", async (
   await expect.poll(async () => (await replayed.locator(".xterm-rows").textContent()) ?? "").toContain("catalogue-42");
   await page.getByRole("button", { name: "Revenir à la liste" }).click();
   await expect(page.getByRole("heading", { name: "Toutes les sessions" })).toBeVisible();
+
+  // The search in the sessions of everyone (ADR-0046): not one's own
+  // without the box, and with it only for a reason.
+  await page.goto("/#search");
+  await page.getByLabel("Ce qui s'est affiché").fill("catalogue 42");
+  const send = page.getByRole("button", { name: "Chercher", exact: true });
+  await send.click();
+  await expect(page.getByText("Rien trouvé.")).toBeVisible();
+  await page.getByLabel("Dans les sessions de tout le monde").check();
+  await expect(send).toBeDisabled();
+  await page.getByLabel("Raison", { exact: true }).fill("Contrôle E2E de la demande INC-4211");
+  await page.getByLabel("Personne, compte ou machine").fill(owner);
+  await send.click();
+  const moment = page.locator("li.line").filter({ hasText: "catalogue-42" }).first();
+  await expect(moment).toContainText(owner);
+  await axe(page);
+  await moment.getByRole("button", { name: `Revoir ${resource}, ${account}@${resource}` }).click();
+  await expect.poll(async () => (await replayed.locator(".xterm-rows").textContent()) ?? "").toContain("catalogue-42");
   await clean(page);
 });
 

@@ -150,6 +150,8 @@ fn params(tls12: bool) -> WebTargetParams {
         tls12,
         paths: vec!["/ui".into()],
         auth: ostena_common::api::portal::WebAuth::default(),
+        isolated: false,
+        assertion_url: None,
     }
 }
 
@@ -181,6 +183,7 @@ async fn configure(core: &TestCore) {
     core.push(&CoreMessage::KeySet {
         version: 1,
         keys: vec![core.grant_key()],
+        hybrid_keys: vec![],
     })
     .await;
     core.push(&CoreMessage::Policy {

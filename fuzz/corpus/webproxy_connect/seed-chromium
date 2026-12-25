@@ -1,0 +1,5 @@
+CONNECT app.lan.example:443 HTTP/1.1
+Host: app.lan.example:443
+Proxy-Connection: keep-alive
+User-Agent: Mozilla/5.0 (X11; Linux x86_64)
+

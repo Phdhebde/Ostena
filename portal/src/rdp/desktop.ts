@@ -16,10 +16,14 @@ import {
   clipboardTextType,
   closeType,
   helloAckType,
+  noticeType,
+  observerPresenceType,
   resumeType,
+  signInType,
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "./clipboard";
 import { pointerButtons, scancode, wheelUnits } from "./keymap";
+import { KeysAfterPaste } from "./paste";
 import { RdpViewer, decoderCapabilities } from "./viewer";
 
 /** Graphics kinds of ostena-frame. */
@@ -37,6 +41,15 @@ export interface DesktopOptions {
    *  back. */
   onAway: () => void;
   onBack: () => void;
+  /** A message of a supervisor to the user (ADR-0045). */
+  onNotice: (text: string) => void;
+  /** How many supervisors observe the session (ADR-0045). */
+  onObserved: (observers: number) => void;
+  /** The user has to sign in at `address` before the target is joined;
+   *  `answer` sends what came back. */
+  onSignIn: (address: string, answer: (text: string) => void) => void;
+  /** The target drew its first image. */
+  onDrawn: () => void;
   onEnd: (ending: Ending) => void;
 }
 
@@ -68,7 +81,17 @@ export async function openDesktop(
     surfaces,
   );
   const clipboard = new RdpClipboard(client);
+  const keys = new KeysAfterPaste({
+    canPaste: () => clipboard.canPaste,
+    paste: async () => {
+      if (await clipboard.paste()) {
+        link.flush();
+      }
+    },
+    isLeaving: () => link.live && client.isPasting(),
+  });
   const held = new Set<string>();
+  let drawn = false;
 
   const send = (action: () => void) => link.send(action);
 
@@ -90,12 +113,12 @@ export async function openDesktop(
       held.add(event.code);
       // Ctrl+V or Shift+Insert: the user's clipboard first, then the keys.
       if ((event.ctrlKey && event.code === "KeyV") || (event.shiftKey && event.code === "Insert")) {
-        void clipboard.paste().then(() => link.flush());
+        void keys.paste();
       }
     } else {
       held.delete(event.code);
     }
-    send(() => client.key(code, pressed));
+    keys.run(() => send(() => client.key(code, pressed)));
   }
 
   /** Releases the keys held when the focus leaves, or the connection:
@@ -104,7 +127,7 @@ export async function openDesktop(
     for (const code of held) {
       const value = scancode(code);
       if (value !== undefined) {
-        link.queue(() => client.key(value, false));
+        keys.run(() => link.queue(() => client.key(value, false)));
       }
     }
     held.clear();
@@ -181,6 +204,10 @@ export async function openDesktop(
       frame: (type) => {
         const kind = client.graphicsKind();
         if (kind !== 0) {
+          if (!drawn) {
+            drawn = true;
+            options.onDrawn();
+          }
           const data = client.takeGraphics();
           if (data !== undefined) {
             if (kind === EGFX) {
@@ -191,6 +218,13 @@ export async function openDesktop(
           }
         } else if (type === clipboardTextType()) {
           void clipboard.received();
+        } else if (type === noticeType()) {
+          options.onNotice(new TextDecoder().decode(client.takeData()));
+        } else if (type === signInType()) {
+          const address = new TextDecoder().decode(client.takeData());
+          options.onSignIn(address, (text) => link.queue(() => client.signInAnswer(text)));
+        } else if (type === observerPresenceType()) {
+          options.onObserved(client.lastCode());
         }
       },
       away: () => {

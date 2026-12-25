@@ -105,7 +105,8 @@ fn params(name: &str, fingerprint: [u8; 32], user: &str, password: &str) -> Conn
             mechanism: Mechanism::Ntlm,
             restricted_admin: false,
             workstation: "OST-BENCH".into(),
-        },
+        }
+        .into(),
         desktop: DesktopSize {
             width: ECHO_DESKTOP.0,
             height: ECHO_DESKTOP.1,
@@ -119,6 +120,7 @@ fn params(name: &str, fingerprint: [u8; 32], user: &str, password: &str) -> Conn
         graphics: true,
         clipboard: false,
         drives: false,
+        remote_app: None,
     }
 }
 

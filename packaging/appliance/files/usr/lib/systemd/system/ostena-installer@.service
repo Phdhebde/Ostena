@@ -1,0 +1,19 @@
+[Unit]
+Description=Installer of the Ostena appliance on %I
+ConditionKernelCommandLine=ostena.installer
+After=basic.target
+
+[Service]
+Type=simple
+ExecStart=/usr/lib/ostena/appliance/install
+Environment=TERM=linux LC_ALL=C.UTF-8
+StandardInput=tty-force
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/%I
+TTYReset=yes
+# What it mounts is seen by it alone: no service started meanwhile keeps the
+# new disk busy, and an installer that stops leaves nothing mounted.
+PrivateMounts=yes
+Restart=on-failure
+RestartSec=2

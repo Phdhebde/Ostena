@@ -128,7 +128,7 @@ Une demande nomme des fonctions, vérifiées selon le protocole ; aucune par dé
 | SSH | `transfer`, `port-forwarding`, `agent-forwarding`, `x11-forwarding` |
 | RDP | `clipboard-to-target`, `clipboard-from-target`, `drive-redirection` avec `transfer`, `upload` ou `download` |
 | VNC | `clipboard-to-target`, `clipboard-from-target` |
-| Applications web | `upload`, `download`, `write` |
+| Applications web | `upload`, `download`, `write` ; `clipboard-to-target`, `clipboard-from-target`, sans effet hors du navigateur isolé (ADR-0013) |
 
 En RDP, `drive-redirection` sans transfert, ou l'inverse, est refusé : l'ADR-0022 n'y attache aucun effet, et l'approbateur croirait accorder quelque chose. L'imprimante et l'audio, que le bastion ne sert pas, ne se demandent pas. L'alias `clipboard` des commandes d'administration n'existe pas dans l'API : chaque sens se demande séparément. Une fonction étrangère au protocole donne une requête invalide (400).
 

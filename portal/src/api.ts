@@ -2,6 +2,7 @@
 // session is the HttpOnly cookie, never seen by this code. The portal shows
 // stable codes, never a free text from the server.
 import type { ShownPassword } from "./envelope";
+import type { Block, Entry } from "./help";
 import * as webauthn from "./webauthn";
 import type { WebAuthnAssertion } from "./webauthn";
 
@@ -206,6 +207,11 @@ export interface AccessGrant {
   launch?: string;
   /** Channel `rdp-file` (ADR-0028): the signed `.rdp` file. */
   rdp_file?: string;
+  /** Nothing the user types reaches the target while nobody watches. */
+  supervised?: boolean;
+  /** Web in an isolated browser: no `launch`, the page presents the grant
+   *  (ADR-0013). */
+  isolated?: boolean;
 }
 
 /** The protocols the portal opens in the browser. */
@@ -325,6 +331,11 @@ export interface CatalogAccess {
   /** Out of its window, the user may open it at once as an emergency
    *  access, for this long at most (ADR-0039). */
   emergency_secs?: number;
+  /** Web: displayed here from an isolated browser of the agent, not opened
+   *  in a tab (ADR-0013). */
+  isolated?: boolean;
+  /** RDP: a machine joined to Entra ID, in the portal only (ADR-0049). */
+  entra?: boolean;
 }
 
 /** One account of the catalogue. */
@@ -332,8 +343,55 @@ export interface CatalogItem {
   resource: string;
   account: string;
   accesses: CatalogAccess[];
+  /** A supervisor must watch its sessions: in the browser only (ADR-0045). */
+  supervised?: boolean;
   /** What the portal shows in place of the name (ADR-0037). */
   display_name?: string;
+  /** An application that trusts Ostena: where it starts (ADR-0047). */
+  start_url?: string;
+}
+
+/** What an application that trusts Ostena asks (ADR-0047). */
+export interface PendingFederation {
+  resource: string;
+  display_name?: string;
+  /** The accounts the user may enter with now. */
+  accounts: { account: string }[];
+  /** The application wants a new authentication first. */
+  reauthenticate: boolean;
+}
+
+const federationPath = (id: string) => `/api/v1/federation/requests/${encodeURIComponent(id)}`;
+
+/** The request `id`, brought by the browser. */
+export async function federationRequest(id: string): Promise<PendingFederation> {
+  const response = await call("GET", federationPath(id));
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as PendingFederation;
+}
+
+/** The address of the application the core answers with. */
+async function backTo(response: Response): Promise<string> {
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const { redirect_url } = (await response.json()) as { redirect_url: string };
+  if (!redirect_url.startsWith("https://")) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return redirect_url;
+}
+
+/** Enters with `account`: where the browser goes. */
+export async function answerFederation(id: string, account: string): Promise<string> {
+  return backTo(await call("POST", federationPath(id), { account }));
+}
+
+/** Gives the request up: the application is told. */
+export async function declineFederation(id: string): Promise<string> {
+  return backTo(await call("DELETE", federationPath(id)));
 }
 
 /** `GET /api/v1/catalog`. */
@@ -354,7 +412,7 @@ export async function catalog(filter = ""): Promise<Catalog> {
 }
 
 /** Why a session ended. */
-export type SessionEnd = "closed" | "expired" | "idle" | "revoked" | "shutdown" | "error" | "other";
+export type SessionEnd = "closed" | "expired" | "idle" | "revoked" | "cut" | "shutdown" | "error" | "other";
 
 /** One session of the user. */
 export interface AccessSession {
@@ -362,7 +420,7 @@ export interface AccessSession {
   resource: string;
   account: string;
   protocol: Protocol;
-  channel: "cli" | "web";
+  channel: "cli" | "web" | "federation";
   opened_at: number;
   closed_at: number | null;
   end: SessionEnd | null;
@@ -372,6 +430,8 @@ export interface AccessSession {
   display_name?: string;
   /** Opened under an emergency access, without approver (ADR-0039). */
   emergency?: boolean;
+  /** Web in an isolated browser: its screen is recorded (ADR-0013). */
+  isolated?: boolean;
 }
 
 /** The sessions of the user, most recent first. */
@@ -397,6 +457,110 @@ export async function auditSessions(filter: string): Promise<AccessSession[]> {
   return body.sessions;
 }
 
+/** What to look for in the history (ADR-0046). */
+export interface SearchRequest {
+  query: string;
+  everyone?: boolean;
+  reason?: string;
+  filter?: string;
+  /** Unix seconds, `until` excluded. */
+  from?: number;
+  until?: number;
+}
+
+/** Some lines that a session showed. */
+export interface SearchHit {
+  session: AccessSession;
+  /** When the line that matches was shown, Unix seconds, and the same in
+   *  the recording, ms. */
+  at: number;
+  offset_ms: number;
+  lines: string[];
+  /** Which of them matches. */
+  line: number;
+}
+
+export interface SearchAnswer {
+  hits: SearchHit[];
+  more: boolean;
+  /** Finished recordings not indexed yet. */
+  pending: number;
+}
+
+/** Searches in what the finished sessions showed: a `POST`, so that the
+ *  words stay out of the addresses. */
+export async function searchHistory(request: SearchRequest): Promise<SearchAnswer> {
+  const response = await call("POST", "/api/v1/search", request);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as SearchAnswer;
+}
+
+/** One session in progress, as the role supervisor sees it (ADR-0045). */
+export interface LiveSession {
+  id: string;
+  user: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocol: Protocol;
+  channel: "cli" | "web" | "federation";
+  opened_at: number;
+  /** When it ends at the latest, if the core knows it. */
+  ends_at: number | null;
+  emergency?: boolean;
+  /** A supervisor must watch it (ADR-0045, section 7). */
+  supervised?: boolean;
+  /** Nobody does: its user can do nothing. */
+  waiting?: boolean;
+  /** Its user can be shown a message. */
+  messages: boolean;
+  /** Already cut, its end not reported yet. */
+  cut: boolean;
+  /** Web in an isolated browser (ADR-0013). */
+  isolated?: boolean;
+}
+
+/** Bounds of a message to a user and of the reason of a cut, as the core
+ *  checks them: characters, and bytes of UTF-8. */
+export const SUPERVISION_TEXT_MAX = 200;
+export const SUPERVISION_TEXT_BYTES = 256;
+
+const LIVE = "/api/v1/supervision/sessions";
+
+/** The supervision of the sessions in progress (role supervisor). */
+export const supervision = {
+  live: (filter: string, background = false) =>
+    read<{ sessions: LiveSession[]; truncated: boolean }>(
+      filter === "" ? LIVE : `${LIVE}?${new URLSearchParams({ q: filter }).toString()}`,
+      background,
+    ),
+  /** Cuts a session at once; `delivered` false: its agent is away, the
+   *  order waits for it. */
+  cut: async (id: string, reason: string): Promise<{ delivered: boolean }> => {
+    const response = await call("POST", `${LIVE}/${encodeURIComponent(id)}/cut`, { reason });
+    if (!response.ok) {
+      throw await refusal(response);
+    }
+    return (await response.json()) as { delivered: boolean };
+  },
+  tell: (id: string, text: string) => change("POST", `${LIVE}/${encodeURIComponent(id)}/message`, { text }),
+  /** Starts to observe a session: recorded with the reason, and its user
+   *  told. It lasts as long as the windows are asked for. */
+  watch: (id: string, reason: string) => change("POST", `${LIVE}/${encodeURIComponent(id)}/watch`, { reason }),
+  /** The next window of an observed session: waits for something new, for
+   *  a few seconds, then comes back empty. `background`: the supervisor did
+   *  nothing since the last one, their own session may expire. */
+  watchWindow: async (id: string, from: string, background: boolean): Promise<RecordingWindow> => {
+    const params = new URLSearchParams({ from });
+    return windowOf(
+      await call("GET", `${LIVE}/${encodeURIComponent(id)}/watch?${params.toString()}`, undefined, background),
+    );
+  },
+  unwatch: (id: string) => change("DELETE", `${LIVE}/${encodeURIComponent(id)}/watch`, undefined),
+};
+
 /** A window of a recording (plan M3, PR 14b): its bytes, and the
  *  position of the next one (`null` after the last). */
 export interface RecordingWindow {
@@ -408,6 +572,17 @@ export interface RecordingWindow {
 export const FIRST_WINDOW = "0.0";
 
 const POSITION = /^(0|[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,19})$/;
+
+async function windowOf(response: Response): Promise<RecordingWindow> {
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const next = response.headers.get("Ostena-Recording-Next");
+  if (next !== null && !POSITION.test(next)) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return { bytes: new Uint8Array(await response.arrayBuffer()), next };
+}
 
 /** One window of the sealed recording of session `id`, from `from` (4 MiB
  *  at most): the player reads a recording of any size in bounded memory.
@@ -425,18 +600,9 @@ export async function recordingWindow(
     params.set("reason", reason);
   }
   params.set("from", from);
-  const response = await call(
-    "GET",
-    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording?${params.toString()}`,
+  return windowOf(
+    await call("GET", `/api/v1/access-sessions/${encodeURIComponent(id)}/recording?${params.toString()}`),
   );
-  if (!response.ok) {
-    throw await refusal(response);
-  }
-  const next = response.headers.get("Ostena-Recording-Next");
-  if (next !== null && !POSITION.test(next)) {
-    throw new ApiError(UNREACHABLE);
-  }
-  return { bytes: new Uint8Array(await response.arrayBuffer()), next };
 }
 
 /** The whole sealed recording of session `id`, read window after window:
@@ -592,7 +758,7 @@ export interface ResourceRdp {
   port: number;
   target_name: string | null;
   certificate_sha256: string | null;
-  mode: "delegation" | "restricted_admin";
+  mode: "delegation" | "restricted_admin" | "entra";
 }
 
 /** An account added to, or removed from, a group of accounts. */
@@ -1043,3 +1209,15 @@ export async function showPassword(id: string): Promise<{ password: string; rota
     throw new ApiError("PORTAL-E008");
   }
 }
+
+/** A file of the documentation, served with the portal (scripts/docs.mjs). */
+async function guide<T>(name: string): Promise<T> {
+  const response = await fetch(`/docs/${name}.json`, { credentials: "same-origin" }).catch(() => null);
+  if (response === null || !response.ok) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return (await response.json()) as T;
+}
+
+export const guides = () => guide<Entry[]>("summary");
+export const guidePage = (name: string) => guide<Block[]>(name);

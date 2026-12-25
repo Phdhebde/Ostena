@@ -107,6 +107,14 @@ for (const path of walk(dist)) {
   if (!["html", "js", "css", "svg", "json"].includes(extension(path))) {
     continue;
   }
+  if (path.startsWith("docs/")) {
+    // The guides (scripts/docs.mjs): text that quotes addresses. What leads
+    // outside is not a link there.
+    if (/"to":"(?!#help\/)/.test(readFileSync(join(dist, path), "utf8"))) {
+      fail(`${path}: link outside the help`);
+    }
+    continue;
+  }
   const text = readFileSync(join(dist, path), "utf8");
   for (const match of text.matchAll(/(?:https?:|wss?:)?\/\/[A-Za-z0-9.-]+\.[A-Za-z]{2,}[^\s"'`)<>]*/g)) {
     const url = match[0];
@@ -200,10 +208,12 @@ const sums = files
 writeFileSync(join(dist, "SHA256SUMS"), sums);
 
 const sent = (f) => (f.brotli ? f.brotli.size : f.size);
+const documentation = (f) => f.path.startsWith("docs/");
 const budget = {
-  total: files.filter((f) => !f.path.endsWith(".wasm")).reduce((n, f) => n + sent(f), 0),
+  total: files.filter((f) => !f.path.endsWith(".wasm") && !documentation(f)).reduce((n, f) => n + sent(f), 0),
   login: files.filter((f) => login.has(f.path)).reduce((n, f) => n + sent(f), 0),
   wasm: files.filter((f) => f.path.endsWith(".wasm")).reduce((n, f) => n + sent(f), 0),
+  docs: files.filter(documentation).reduce((n, f) => n + sent(f), 0),
 };
 const manifest = {
   version: 1,
@@ -215,6 +225,6 @@ const manifest = {
 writeFileSync(join(dist, "manifest.json"), JSON.stringify(manifest, null, 2) + "\n");
 console.log(
   `pack: ${files.length} files, digest ${manifest.digest}\n` +
-    `pack: brotli sizes: total ${budget.total} B (without .wasm), login page ${budget.login} B, ` +
-    `WebAssembly ${budget.wasm} B`,
+    `pack: brotli sizes: total ${budget.total} B (without .wasm nor guides), login page ${budget.login} B, ` +
+    `WebAssembly ${budget.wasm} B, guides ${budget.docs} B`,
 );

@@ -27,6 +27,7 @@
 //! the lockout is the account's, in the database.
 
 pub mod apps;
+mod federation;
 pub mod gateway;
 pub mod pg;
 pub mod portal;
@@ -47,12 +48,14 @@ use base64::engine::general_purpose::STANDARD;
 use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{
-    AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HeaderMap, HeaderName, HeaderValue, ORIGIN,
-    SET_COOKIE, WWW_AUTHENTICATE,
+    AUTHORIZATION, CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, HeaderMap, HeaderName,
+    HeaderValue, ORIGIN, SET_COOKIE, WWW_AUTHENTICATE,
 };
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
+use ostena_common::api::search::SearchRequest;
+use ostena_common::api::supervision::{MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
     AccessGrant, AccessProtocol, AccessRequest, ErrorBody, LogoutRedirect, NegotiateRequest,
     ReauthenticateRequest, RevokeRequest, SessionRequest, WireError,
@@ -605,10 +608,15 @@ fn empty(status: StatusCode) -> Response<Full<Bytes>> {
 }
 
 /// Adds the security headers, and `Cache-Control: no-store` unless the
-/// handler set another policy.
+/// handler set another policy. The page that takes an answer to a SAML
+/// application has a content policy and a referrer of its own.
 fn secure(response: &mut Response<Full<Bytes>>) {
     let headers = response.headers_mut();
+    let own = headers.contains_key(CONTENT_SECURITY_POLICY);
     for (name, value) in SECURITY_HEADERS {
+        if own && headers.contains_key(*name) {
+            continue;
+        }
         headers.insert(
             HeaderName::from_static(name),
             HeaderValue::from_static(value),
@@ -800,7 +808,7 @@ async fn respond<B: WebBackend>(
 }
 
 /// Whether the media type of `headers` is one of `types`.
-fn content_type_is(headers: &HeaderMap, types: &[&str]) -> bool {
+pub(crate) fn content_type_is(headers: &HeaderMap, types: &[&str]) -> bool {
     headers
         .get(CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -1156,7 +1164,7 @@ async fn relay_gateway<B: WebBackend>(
     mut stream: gateway::GatewayStream,
 ) {
     let opened = (stream.session, stream.jti);
-    let ended = if let Ok(io) = on_upgrade.await {
+    let (ended, leaving) = if let Ok(io) = on_upgrade.await {
         let stall = shared.settings.gateway_stall;
         relay_touching(&*shared.backend, &session, TokioIo::new(io), stream, stall).await
     } else {
@@ -1165,17 +1173,21 @@ async fn relay_gateway<B: WebBackend>(
         if stream.continuity != gateway::Continuity::Single {
             let _ = stream.channel.send.reset(ostena_tunnel::held::DETACHED);
         }
-        gateway::Relayed {
+        let ended = gateway::Relayed {
             reason: "poignée de main WebSocket interrompue",
             code: None,
             from_browser: 0,
             to_browser: 0,
-        }
+        };
+        (ended, None)
     };
     shared
         .backend
         .gateway_closed(&session, peer, opened, &ended)
         .await;
+    if let Some(leaving) = leaving {
+        leaving.closed().await;
+    }
 }
 
 /// Whether the handshake presents a ticket in place of a grant.
@@ -1340,7 +1352,7 @@ async fn relay_touching<B: WebBackend, IO>(
     io: IO,
     stream: gateway::GatewayStream,
     stall: Duration,
-) -> gateway::Relayed
+) -> (gateway::Relayed, Option<gateway::Leaving<IO>>)
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send,
 {
@@ -1486,6 +1498,22 @@ async fn run<B: WebBackend>(
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
         Handler::AuditSessions => audit_sessions(&c).await,
+        Handler::Search => search(&c, body).await,
+        Handler::LiveSessions
+        | Handler::CutSession
+        | Handler::TellSession
+        | Handler::WatchSession
+        | Handler::WatchedWindow
+        | Handler::UnwatchSession => supervision(route.handler, &c, body).await,
+        Handler::FederationAuthorize => federation::authorize(&c).await,
+        Handler::FederationSamlRedirect => federation::saml_sso(&c, None).await,
+        Handler::FederationSamlPost => federation::saml_sso(&c, Some(body)).await,
+        Handler::FederationSamlMetadata { rsa } => federation::saml_metadata(&c, rsa),
+        Handler::FederationSamlResponse => federation::saml_response(&c).await,
+        Handler::FederationServer(route) => federation::server(route, &c, body).await,
+        Handler::FederationRequest | Handler::FederationAnswer | Handler::FederationDecline => {
+            federation::requests(route.handler, &c, body).await
+        }
         Handler::RevokeLoginSession => revoke_login_session(&c, body).await,
         Handler::AccessRequests
         | Handler::CreateAccessRequest
@@ -1723,19 +1751,13 @@ async fn access<B: WebBackend>(
 ) -> Result<Response<Full<Bytes>>, WebError> {
     let request = AccessRequest::parse(body).map_err(|e| WebError::body(&e))?;
     let web = request.protocol == AccessProtocol::Web;
-    if web && c.shared.settings.apps.is_none() {
-        return Err(WebError::refused(
-            StatusCode::SERVICE_UNAVAILABLE,
-            crate::access::NO_APPS_DOMAIN,
-            crate::access::label(crate::access::NO_APPS_DOMAIN),
-        ));
-    }
     let mut grant = c
         .shared
         .backend
         .grant_access(c.session()?, request, c.peer)
         .await?;
-    if web {
+    // The page presents the grant of an isolated browser itself.
+    if web && !grant.isolated {
         grant.launch = Some(open_app(c, &grant).await?);
     }
     Ok(json(StatusCode::OK, &grant))
@@ -1867,6 +1889,11 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
             c.peer,
         );
     }
+    Ok(window(file))
+}
+
+/// The bytes of a recording and, for a window, where the next one starts.
+fn window(file: session::RecordingFile) -> Response<Full<Bytes>> {
     let mut response = Response::new(Full::new(file.bytes));
     response
         .headers_mut()
@@ -1876,7 +1903,7 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
     {
         response.headers_mut().insert(RECORDING_NEXT, next);
     }
-    Ok(response)
+    response
 }
 
 /// Header of a window of a recording: where the next one starts, absent
@@ -1897,6 +1924,84 @@ async fn audit_sessions<B: WebBackend>(
         .audit_sessions(c.session()?, filter)
         .await?;
     Ok(json(StatusCode::OK, &list))
+}
+
+/// The search in the history of the sessions (ADR-0046).
+async fn search<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let request = SearchRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let answer = c
+        .shared
+        .backend
+        .search(c.session()?, request, c.peer)
+        .await?;
+    Ok(json(StatusCode::OK, &answer))
+}
+
+/// The supervision of the live sessions (role `supervisor`, ADR-0045).
+async fn supervision<B: WebBackend>(
+    handler: Handler,
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let backend = &c.shared.backend;
+    if handler == Handler::LiveSessions {
+        let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
+            .map_err(|e| WebError::body(&e))?;
+        return Ok(json(StatusCode::OK, &backend.live_sessions(filter).await?));
+    }
+    let id = c.params.id.ok_or_else(access_session_unknown)?;
+    if handler == Handler::WatchedWindow {
+        let query = ostena_common::api::portal::recording_query(c.query.as_deref())
+            .map_err(|e| WebError::body(&e))?;
+        let from = query.from.unwrap_or_default();
+        return Ok(window(
+            backend.watched_window(c.session()?, id, from).await?,
+        ));
+    }
+    if handler == Handler::UnwatchSession {
+        backend.unwatch_session(c.session()?, id).await?;
+        return Ok(empty(StatusCode::NO_CONTENT));
+    }
+    if handler == Handler::WatchSession {
+        let request = ReasonRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        backend
+            .watch_session(c.session()?, id, request, c.peer)
+            .await?;
+        return Ok(empty(StatusCode::NO_CONTENT));
+    }
+    if handler == Handler::CutSession {
+        let request = ReasonRequest::parse(body).map_err(|e| WebError::body(&e))?;
+        let answer = backend
+            .cut_session(c.session()?, id, request, c.peer)
+            .await?;
+        return Ok(json(StatusCode::OK, &answer));
+    }
+    let request = MessageRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    backend
+        .tell_session(c.session()?, id, request, c.peer)
+        .await?;
+    Ok(empty(StatusCode::NO_CONTENT))
+}
+
+/// A search that is not run (ADR-0046): `503` with its `SCH-E…` code.
+pub(crate) fn search_refused(code: &'static str) -> WebError {
+    WebError::refused(
+        StatusCode::SERVICE_UNAVAILABLE,
+        code,
+        crate::search::label(code),
+    )
+}
+
+/// `404` `WEB-E005` for a session unknown or finished.
+pub(crate) fn access_session_unknown() -> WebError {
+    WebError {
+        status: StatusCode::NOT_FOUND,
+        code: WebCode::NotFound.as_str(),
+        message: "session inconnue ou terminée".into(),
+    }
 }
 
 /// `404` `WEB-E005` for a recording unknown, hidden from the user, being

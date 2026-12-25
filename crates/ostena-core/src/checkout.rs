@@ -35,7 +35,7 @@ use ostena_tunnel::Uuid;
 use ostena_vault_proto::checkout::{
     AccountRef, AccountState, AccountStatus, CheckoutOrder, MAX_ACCOUNTS, MAX_APPROVERS,
 };
-use ostena_vault_proto::message::{Answer, Bytes, PeerRequest};
+use ostena_vault_proto::message::{Answer, Blob, Bytes, PeerRequest};
 use ostena_vault_proto::{Id, LinkError};
 use sqlx::PgPool;
 
@@ -107,11 +107,13 @@ pub enum CheckoutCode {
     VaultUnavailable,
     /// No access policy in place (`POL-E003`).
     Unavailable,
+    /// The account is only used under the eyes of a supervisor (ADR-0045).
+    Supervised,
 }
 
 impl CheckoutCode {
     /// Every code.
-    pub const ALL: [Self; 22] = [
+    pub const ALL: [Self; 23] = [
         Self::Disabled,
         Self::UnknownAccount,
         Self::Forbidden,
@@ -134,6 +136,7 @@ impl CheckoutCode {
         Self::BadKey,
         Self::VaultUnavailable,
         Self::Unavailable,
+        Self::Supervised,
     ];
 
     /// The code, e.g. `CKO-E001`.
@@ -161,6 +164,7 @@ impl CheckoutCode {
             Self::BadKey => "CKO-E020",
             Self::VaultUnavailable => "CKO-E021",
             Self::Unavailable => "CKO-E022",
+            Self::Supervised => "CKO-E023",
         }
     }
 
@@ -170,6 +174,7 @@ impl CheckoutCode {
             Self::UnknownAccount | Self::UnknownRequest => StatusCode::NOT_FOUND,
             Self::Disabled
             | Self::Forbidden
+            | Self::Supervised
             | Self::NotAllowed
             | Self::TicketRefused
             | Self::SelfDecision
@@ -215,6 +220,9 @@ impl CheckoutCode {
             Self::BadKey => "clé de la page invalide",
             Self::VaultUnavailable => "le coffre ne répond pas : réessayez",
             Self::Unavailable => "décision d'accès indisponible",
+            Self::Supervised => {
+                "ce compte ne s'utilise que sous la surveillance d'un superviseur : son mot de passe ne s'affiche pas"
+            }
         }
     }
 }
@@ -474,7 +482,7 @@ fn on_the_wire(signed: &SignedCheckout) -> CheckoutOrder {
         issued_at: order.issued_at,
         expires_at: order.expires_at,
         kid: Bytes(signed.kid.to_bytes()),
-        signature: Bytes(signed.signature),
+        signature: Blob(signed.signature.clone()),
     }
 }
 
@@ -563,11 +571,15 @@ impl Checkouts {
                 None => return refused(CheckoutCode::Unavailable),
             }
         }
-        if allowed {
-            Ok(())
-        } else {
-            refused(CheckoutCode::NotAllowed)
+        if !allowed {
+            return refused(CheckoutCode::NotAllowed);
         }
+        // Known by the person, the password would open sessions nobody
+        // watches (ADR-0045, section 7).
+        if crate::inventory::supervision_required(tx, account).await? {
+            return refused(CheckoutCode::Supervised);
+        }
+        Ok(())
     }
 
     fn check_ticket(needed: Requirement, ticket: Option<&str>) -> Result<(), CheckoutError> {

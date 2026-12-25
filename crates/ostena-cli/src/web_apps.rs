@@ -54,9 +54,10 @@ use ostena_scope::PinnedTarget;
 use ostena_session::{Claim, EndReason, SessionManager};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::control::WebTargetParams;
-use ostena_tunnel::gateway::{Gateway, Session};
+use ostena_tunnel::gateway::{Gateway, Session, SessionError};
 use ostena_tunnel::held::{Attachments, DETACHED};
 use ostena_tunnel::{Channel, TunnelError, Uuid, recording};
+use ostena_webproxy::identity::{Asking, Assertion, Identity, Provider};
 use ostena_webproxy::journal::{self, End};
 use ostena_webproxy::{
     AppAuth, AppOrigin, Code, Denial, Journal, OriginSpec, Pinning, PublicSite, SessionSpec,
@@ -88,7 +89,7 @@ const REGISTRATION: Duration = Duration::from_secs(5);
 /// [`Journal::record`] must not block: the lines go through an unbounded
 /// queue whose bytes are counted; past [`JOURNAL_BUDGET`] the journal
 /// fails, which ends the session.
-struct StreamJournal {
+pub(crate) struct StreamJournal {
     session: String,
     queue: Mutex<Option<mpsc::UnboundedSender<Vec<u8>>>>,
     queued: Arc<AtomicUsize>,
@@ -142,14 +143,14 @@ impl StreamJournal {
     }
 
     /// Writes the end line and closes the journal.
-    fn close(&self, end: End) {
+    pub(crate) fn close(&self, end: End) {
         let line = journal::end_line(journal::now_ms(), &self.session, end);
         self.push(line.into_bytes(), false);
         self.lock().take();
     }
 
     /// Resolves when the journal failed.
-    async fn failure(&self) {
+    pub(crate) async fn failure(&self) {
         let mut failed = self.failed.subscribe();
         let _ = failed.wait_for(|f| *f).await;
     }
@@ -161,14 +162,14 @@ impl Journal for StreamJournal {
     }
 }
 
-type PumpResult = Result<Result<(), TunnelError>, tokio::task::JoinError>;
+pub(crate) type PumpResult = Result<Result<(), TunnelError>, tokio::task::JoinError>;
 
 /// The transcript pump of a journal (ADR-0016), in a task of its own.
-struct JournalPump(tokio::task::JoinHandle<Result<(), TunnelError>>);
+pub(crate) struct JournalPump(pub(crate) tokio::task::JoinHandle<Result<(), TunnelError>>);
 
 impl JournalPump {
     /// Opens the recording stream of `session` and starts its journal.
-    async fn start(
+    pub(crate) async fn start(
         gateway: &OnceLock<Gateway>,
         session: Uuid,
         grace: Duration,
@@ -205,7 +206,7 @@ impl JournalPump {
 
     /// Waits for the pump (`pumped` if it already returned): every byte
     /// acknowledged by the core, or the loss, logged.
-    async fn finish(self, pumped: Option<PumpResult>, session: Uuid) {
+    pub(crate) async fn finish(self, pumped: Option<PumpResult>, session: Uuid) {
         let pumped = match pumped {
             Some(result) => result,
             None => self.0.await,
@@ -244,10 +245,11 @@ async fn forward(
 }
 
 /// The end of a session as the core is told it.
-fn end_text(reason: EndReason) -> &'static str {
+pub(crate) fn end_text(reason: EndReason) -> &'static str {
     match reason {
         EndReason::Closed => "session fermée par le core",
         EndReason::Revoked => "session révoquée",
+        EndReason::Cut => "coupée par un superviseur",
         EndReason::Expired => "durée maximale atteinte",
         EndReason::Idle => "inactivité",
         EndReason::Shutdown => "arrêt de l'agent",
@@ -256,10 +258,11 @@ fn end_text(reason: EndReason) -> &'static str {
 }
 
 /// The end of a session as its journal says it.
-fn journal_end(reason: EndReason) -> End {
+pub(crate) fn journal_end(reason: EndReason) -> End {
     match reason {
         EndReason::Closed => End::Closed,
-        EndReason::Revoked => End::Revoked,
+        // The journal has no reason of its own for a cut (ADR-0045).
+        EndReason::Revoked | EndReason::Cut => End::Revoked,
         EndReason::Expired | EndReason::Idle => End::Expired,
         EndReason::Shutdown => End::Shutdown,
         EndReason::Error => End::Error,
@@ -268,7 +271,7 @@ fn journal_end(reason: EndReason) -> End {
 
 /// The scope control of the gateway group: the local ceiling and the
 /// policy pushed by the core, both (as for every driver).
-struct GatewayPinning(Arc<OnceLock<Gateway>>);
+pub(crate) struct GatewayPinning(pub(crate) Arc<OnceLock<Gateway>>);
 
 impl Pinning for GatewayPinning {
     async fn pin(&self, host: &str, port: u16) -> Result<PinnedTarget, Denial> {
@@ -281,7 +284,7 @@ impl Pinning for GatewayPinning {
             code: Code::Scope,
             reason: e.to_string(),
             scope_code: match &e {
-                ostena_tunnel::gateway::SessionError::Scope(s) => Some(s.code().as_str()),
+                SessionError::Scope(s) => Some(s.code().as_str()),
                 _ => None,
             },
         })
@@ -310,8 +313,8 @@ struct Served {
 /// The web applications of this agent.
 #[derive(Clone)]
 pub(crate) struct WebApps {
-    gateway: Arc<OnceLock<Gateway>>,
-    sessions: SessionManager,
+    pub(crate) gateway: Arc<OnceLock<Gateway>>,
+    pub(crate) sessions: SessionManager,
     /// The CA bundle of `[agent.web]`, for the applications without pins.
     anchors: Option<Arc<Vec<TrustAnchor>>>,
     /// Where the secrets of the accounts are read (`[agent.web]`).
@@ -326,7 +329,10 @@ pub(crate) struct WebApps {
     opening: Arc<watch::Sender<HashSet<Uuid>>>,
     holds: Arc<Mutex<LoginHolds>>,
     /// How long a session waits for its lifeline once lost.
-    grace: Duration,
+    pub(crate) grace: Duration,
+    /// The isolated browser (`[agent.web.isolated]`).
+    #[cfg(target_os = "linux")]
+    pub(crate) isolated: Option<Arc<crate::web_isolated::Isolated>>,
 }
 
 /// Follows the lifeline of `session` until it ends: `true` if it was
@@ -468,7 +474,7 @@ fn auth_of(params: &WebTargetParams, secrets: Option<&Secrets>) -> Result<AppAut
     })
 }
 
-fn ended(reason: impl Into<String>) -> Ended {
+pub(crate) fn ended(reason: impl Into<String>) -> Ended {
     Ended {
         reason: reason.into(),
         bytes_to_target: 0,
@@ -478,7 +484,7 @@ fn ended(reason: impl Into<String>) -> Ended {
 }
 
 /// 32 bytes written in lower-case hex.
-fn sha256_hex(text: &str) -> Option<[u8; 32]> {
+pub(crate) fn sha256_hex(text: &str) -> Option<[u8; 32]> {
     let bytes = text.as_bytes();
     if bytes.len() != 64 {
         return None;
@@ -539,7 +545,49 @@ fn spec_of(
         max_file_bytes,
         limits: ostena_webproxy::Limits::default(),
         auth,
+        identity: None,
     })
+}
+
+/// The core, for the applications that trust Ostena (ADR-0047).
+struct CoreProvider {
+    gateway: Arc<OnceLock<Gateway>>,
+    session: Uuid,
+}
+
+impl Provider for CoreProvider {
+    fn ask(&self, post: bool, parameters: String) -> Asking<'_> {
+        Box::pin(async move {
+            let gateway = self.gateway.get().ok_or("pas de lien avec le core")?;
+            match gateway.assertion(self.session, post, parameters).await {
+                Ok((url, form)) => Ok(Assertion { url, form }),
+                Err(SessionError::Core { code, message }) => Err(format!("{code} : {message}")),
+                Err(e) => Err(e.to_string()),
+            }
+        })
+    }
+}
+
+/// Who answers the application of `params`, if it trusts Ostena.
+pub(crate) fn identity_of(
+    gateway: &Arc<OnceLock<Gateway>>,
+    session: Uuid,
+    params: &WebTargetParams,
+) -> Option<Identity> {
+    params.assertion_url.clone().map(|url| Identity {
+        url,
+        provider: Arc::new(CoreProvider {
+            gateway: Arc::clone(gateway),
+            session,
+        }),
+    })
+}
+
+/// The parameters of `session` if it asks for the isolated browser
+/// (ADR-0013).
+fn isolated(session: &Session) -> Option<WebTargetParams> {
+    let params: WebTargetParams = serde_json::from_value(session.web.clone()?).ok()?;
+    params.isolated.then_some(params)
 }
 
 impl WebApps {
@@ -557,16 +605,25 @@ impl WebApps {
         let Some(web) = &agent.web else {
             return Ok(None);
         };
-        let anchors = match &web.ca_bundle {
-            Some(path) => {
-                let pem = std::fs::read(path)
-                    .map_err(|e| format!("agent.web.ca_bundle {} : {e}", path.display()))?;
-                let anchors = ostena_crypto::tls::target::anchors_from_pem(&pem)
-                    .map_err(|e| format!("agent.web.ca_bundle {} : {e}", path.display()))?;
-                Some(Arc::new(anchors))
-            }
+        let mut bundle = None;
+        let mut anchors = None;
+        if let Some(path) = &web.ca_bundle {
+            let failed =
+                |e: &dyn std::fmt::Display| format!("agent.web.ca_bundle {} : {e}", path.display());
+            let pem = std::fs::read(path).map_err(|e| failed(&e))?;
+            let read = ostena_crypto::tls::target::anchors_from_pem(&pem);
+            anchors = Some(Arc::new(read.map_err(|e| failed(&e))?));
+            bundle = Some(pem);
+        }
+        #[cfg(target_os = "linux")]
+        let isolated = match &web.isolated {
+            Some(config) => Some(Arc::new(crate::web_isolated::Isolated::new(
+                config,
+                bundle.as_deref(),
+            )?)),
             None => None,
         };
+        drop(bundle);
         Ok(Some(Self {
             gateway,
             sessions,
@@ -578,6 +635,8 @@ impl WebApps {
             opening: Arc::default(),
             holds: Arc::default(),
             grace: Duration::from_secs(agent.sessions.desktop_grace_secs),
+            #[cfg(target_os = "linux")]
+            isolated,
         }))
     }
 
@@ -585,10 +644,23 @@ impl WebApps {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// How long the browser stream of `session` is waited for once lost: a
+    /// session of the proxy follows its own lifeline.
+    pub(crate) fn stream_grace(&self, session: &Session) -> Duration {
+        if isolated(session).is_some() {
+            self.grace
+        } else {
+            Duration::ZERO
+        }
+    }
+
     /// The parameters of the core and the description of the session for
     /// the engine.
     async fn prepare(&self, session: &Session) -> Result<(WebTargetParams, SessionSpec), Ended> {
         let session_id = session.session_id;
+        if crate::web_ssh::must_be_watched(session) {
+            return Err(ended(crate::web_ssh::PORTAL_ONLY));
+        }
         let Some(params) = session
             .web
             .clone()
@@ -606,7 +678,7 @@ impl WebApps {
         } else {
             auth_of(&params, self.secrets.as_deref())
         };
-        let spec = auth
+        let mut spec = auth
             .and_then(|auth| {
                 spec_of(
                     session_id,
@@ -620,6 +692,7 @@ impl WebApps {
                 tracing::warn!(event = "web.session_refused", session = %session_id, "{e}");
                 ended(format!("application web refusée : {e}"))
             })?;
+        spec.identity = identity_of(&self.gateway, session_id, &params);
         if params.tls12 {
             // Accepted deviation (ADR-0030, section 6), per application.
             tracing::warn!(
@@ -680,7 +753,23 @@ impl WebApps {
     }
 
     /// Runs the web session `session` as long as its lifeline `channel`.
-    pub(crate) async fn run(&self, session: Session, mut channel: Channel) -> Ended {
+    pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
+        if let Some(params) = isolated(&session) {
+            if crate::web_ssh::must_be_watched(&session) {
+                return ended(crate::web_ssh::PORTAL_ONLY);
+            }
+            #[cfg(target_os = "linux")]
+            return self.run_isolated(session, params, channel).await;
+            #[cfg(not(target_os = "linux"))]
+            {
+                drop(params);
+                return ended("navigateur isolé : agent Debian seulement");
+            }
+        }
+        self.run_proxied(session, channel).await
+    }
+
+    async fn run_proxied(&self, session: Session, mut channel: Channel) -> Ended {
         let session_id = session.session_id;
         let Some(mut attached) = self.gateway.get().map(|g| g.holds().register(session_id)) else {
             return ended("pas de lien avec le core");
@@ -886,6 +975,8 @@ mod tests {
             tls12: false,
             paths: vec!["/ui".into()],
             auth: WebAuth::default(),
+            isolated: false,
+            assertion_url: None,
         }
     }
 
@@ -952,6 +1043,8 @@ mod tests {
             vault: None,
             holds: Arc::default(),
             grace: Duration::ZERO,
+            #[cfg(target_os = "linux")]
+            isolated: None,
         };
         let started = tokio::time::Instant::now();
         assert!(apps.registered(id).await.is_none(), "unknown session");
@@ -1023,6 +1116,7 @@ mod tests {
             duration_ms: 1,
             code: None,
             scope_code: None,
+            sha256: None,
         }
     }
 

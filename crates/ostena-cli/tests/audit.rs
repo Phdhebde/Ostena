@@ -15,6 +15,8 @@ use ostena_audit::{
     ActorKind, ChainId, ChainTip, Event, EventKind, ExportWriter, Head, Outcome, UnsignedHead,
     field,
 };
+use ostena_common::secret::SecretBytes;
+use ostena_crypto::hybrid::key_file;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki;
 
@@ -86,7 +88,7 @@ impl Fixture {
                 )
                 .sign(&key)
                 .unwrap();
-                heads.push(head);
+                heads.push(head.clone());
                 items.push(Item::Head(head));
             }
         }
@@ -378,7 +380,7 @@ fn two_epochs(name: &str) -> (PathBuf, PathBuf, PathBuf, Head) {
     .sign(&key)
     .unwrap();
     first.head(&head).unwrap();
-    last = Some(head);
+    last = Some(head.clone());
     let started = append(
         &mut tip,
         core(EventKind::AuditEpochStarted)
@@ -441,6 +443,86 @@ fn consecutive_epochs_are_verified_with_their_link() {
     // The rest alone verifies too: anchored on a trusted closing head.
     let out = ostena(&["audit", "verify", s(&two), "--key", s(&key)]);
     assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+}
+
+/// The switch to the double signature (ADR-0044), with the keys written by
+/// `ostena ca key new`: both public files verify the chain, and either one
+/// alone does not.
+#[test]
+fn a_hybrid_key_takes_over_and_its_public_file_verifies() {
+    let dir = temp("hybrid");
+    let (key_out, public_out) = (dir.join("audit.key"), dir.join("audit-hybrid.pub"));
+    let new = [
+        "ca",
+        "key",
+        "new",
+        "--hybrid",
+        "--key-out",
+        s(&key_out),
+        "--public-out",
+        s(&public_out),
+    ];
+    let out = ostena(&new);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&key_out).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+    }
+    // Never overwritten.
+    let written = std::fs::read(&key_out).unwrap();
+    assert!(!ostena(&new).status.success());
+    assert_eq!(std::fs::read(&key_out).unwrap(), written);
+    let hybrid = key_file::decode_private(&SecretBytes::from(written)).unwrap();
+
+    let old = SigningKey::generate().unwrap().0;
+    let old_public = dir.join("audit.pub");
+    std::fs::write(&old_public, pki::encode_public_key(&old.verifying_key())).unwrap();
+    let chain = ChainId::random().unwrap();
+    let mut tip = ChainTip::empty(chain);
+    let mut writer = ExportWriter::new(Vec::new(), chain, T0 + 60_000, 1).unwrap();
+    let mut last: Option<Head> = None;
+    for n in 1..=2_u64 {
+        let event = Event::new(
+            EventKind::CoreStarted,
+            Outcome::Success,
+            ActorKind::Core,
+            "core",
+        );
+        let appended = tip.append_clear(event, T0 + n * 1000).unwrap();
+        writer.record(&appended.body).unwrap();
+        let head =
+            UnsignedHead::after(last.as_ref(), chain, tip.seq, tip.hash, T0 + n * 1000, 3600);
+        let head = if n == 1 {
+            head.sign(&old).unwrap()
+        } else {
+            head.sign_hybrid(&hybrid).unwrap()
+        };
+        writer.head(&head).unwrap();
+        last = Some(head);
+    }
+    let export = dir.join("audit.ostaud");
+    std::fs::write(&export, writer.finish().unwrap()).unwrap();
+
+    let verify = ["audit", "verify", s(&export)];
+    let external = last.unwrap().to_text();
+    let mut both = verify.to_vec();
+    both.extend(["--key", s(&old_public), "--key", s(&public_out)]);
+    both.extend(["--head", &external]);
+    let out = ostena(&both);
+    assert_eq!(out.status.code(), Some(0), "{}", stdout(&out));
+    for alone in [&old_public, &public_out] {
+        let mut one = verify.to_vec();
+        one.extend(["--key", s(alone)]);
+        let out = ostena(&one);
+        assert_eq!(out.status.code(), Some(1), "{}", stdout(&out));
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A chain of the core or of the vault with its references, its export, its

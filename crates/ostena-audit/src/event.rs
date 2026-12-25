@@ -96,6 +96,9 @@ event_kinds! {
     TunnelRefused => "tunnel.refused",
     /// A grant signing key joined the key set pushed to the agents.
     GrantKeyActivated => "grant.key_activated",
+    /// The core no longer signs the grants in double signature: its hybrid
+    /// key left the configuration. Granting: P-256 alone is accepted again.
+    GrantKeyWithdrawn => "grant.key_withdrawn",
     /// A native SSH access was granted: a grant issued to an agent.
     AccessSshGranted => "access.ssh_granted",
     /// A native SSH access was refused (code, reason).
@@ -110,6 +113,18 @@ event_kinds! {
     /// installation of the policy (ADR-0031): refused, or shortened.
     /// Protective.
     AccessSessionDeadlineChanged => "access.session_deadline_changed",
+    /// A supervisor cut an open session (ADR-0045): its reason, whether the
+    /// agent was connected. Protective.
+    AccessSessionCut => "access.session_cut",
+    /// A supervisor writes to the user of an open session (ADR-0045): the
+    /// text. Granting: not sent without its record.
+    AccessSessionMessageSent => "access.session_message_sent",
+    /// A supervisor starts to watch an open session (ADR-0045): the reason.
+    /// Granting: nothing is shown without its record.
+    AccessSessionObserved => "access.session_observed",
+    /// A supervisor no longer watches a session (ADR-0045): how long it
+    /// lasted. Best effort.
+    AccessSessionObservationEnded => "access.session_observation_ended",
     /// The SSH host key of an agent was certified.
     SshHostCertified => "ssh.host_certified",
     /// The SSH host key of an agent was not certified (code, reason).
@@ -226,6 +241,24 @@ event_kinds! {
     ScimGroupLinked => "scim.group_linked",
     /// A group of the provider is no longer tied. Protective.
     ScimGroupUnlinked => "scim.group_unlinked",
+    /// A person entered an application that trusts Ostena, under one of its
+    /// accounts: the grant is consumed by the core (ADR-0047). Granting.
+    FederationAsserted => "federation.asserted",
+    /// A request of such an application, or of the person it sent, was
+    /// refused (code, reason). Best effort.
+    FederationRefused => "federation.refused",
+    /// An application exchanged its code for the tokens of a session. Best
+    /// effort.
+    FederationTokenIssued => "federation.token_issued",
+    /// A code already used was presented again: the access token it gave is
+    /// revoked. Protective.
+    FederationCodeReplayed => "federation.code_replayed",
+    /// An application was told of the end of a session, or could not be.
+    /// Best effort.
+    FederationLogoutSent => "federation.logout_sent",
+    /// An application that trusts Ostena was declared, changed or removed;
+    /// never its secret. Granting.
+    FederationClientChanged => "federation.client_changed",
     /// A group of users was created for a group rule of a source.
     UserGroupCreated => "user_group.created",
     /// A user joined a group of users (rule of a source).
@@ -286,6 +319,14 @@ event_kinds! {
     /// (without `load_balance_info`; ADR-0042): granting, protective when
     /// it goes with the last member.
     RdpFarmLoadBalanceInfoSet => "rdp_farm.load_balance_info_set",
+    /// The application an RDP resource opens instead of the desktop was set,
+    /// or cleared (without `remote_app`; ADR-0048): granting, its users
+    /// reach another part of the target.
+    ResourceRemoteAppSet => "resource.remote_app_set",
+    /// Whether the target of an RDP resource ends its Windows sessions
+    /// itself, instead of the agent, was set (ADR-0026, section 8):
+    /// granting, it opens targets the agent refuses.
+    ResourceSessionEndSet => "resource.session_end_set",
     /// An account that holds incompatible administration roles, allowed by
     /// `core.admin.allow_role_cumulation`, used one of them (best effort).
     AdminRoleCumulationUsed => "admin.role_cumulation_used",
@@ -314,6 +355,12 @@ event_kinds! {
     /// another user, for the audit role, carries `role` and the mandatory
     /// `reason` (plan M3, R8).
     RecordingViewed => "recording.viewed",
+    /// The words shown by the recordings were searched (ADR-0046): by whom,
+    /// the keyed hash of the query, how many passages were shown.
+    RecordingSearched => "recording.searched",
+    /// The role `audit` was shown some lines of the recording of another
+    /// user, found by a search (ADR-0046).
+    RecordingExcerptShown => "recording.excerpt_shown",
     /// A grant of the direct door of the native RDP server was issued and
     /// pushed to the connected agents of its group (ADR-0028): granting.
     AccessNativeGranted => "access.native_granted",
@@ -394,6 +441,11 @@ event_kinds! {
     ApprovalRequirementSet => "approval_requirement.set",
     /// Such a requirement was removed (granting).
     ApprovalRequirementRemoved => "approval_requirement.removed",
+    /// The sessions of everything, a resource or a group of accounts need a
+    /// supervisor who watches them (ADR-0045, section 7). Granting.
+    SupervisionRequirementSet => "supervision_requirement.set",
+    /// They no longer do, by that setting (granting).
+    SupervisionRequirementRemoved => "supervision_requirement.removed",
     /// A campaign of review of the rights was opened, on the rights held at
     /// its instant (ADR-0040, section 10). Granting.
     ReviewOpened => "recertification.opened",
@@ -680,6 +732,18 @@ pub mod field {
     pub const KID: &str = "kid";
     /// A public key, uncompressed SEC1.
     pub const P256_PUBLIC: &str = "p256_public";
+    /// A hybrid public key, longer than a field may be: its encoding cut
+    /// into pieces of 256 bytes, in this order (ADR-0044).
+    pub const HYBRID_PUBLIC: [&str; 8] = [
+        "hybrid_public_1",
+        "hybrid_public_2",
+        "hybrid_public_3",
+        "hybrid_public_4",
+        "hybrid_public_5",
+        "hybrid_public_6",
+        "hybrid_public_7",
+        "hybrid_public_8",
+    ];
     /// Remote address.
     pub const PEER_ADDR: &str = "peer_addr";
     /// Stable error or refusal code (e.g. `TUN-E012`).
@@ -811,6 +875,10 @@ pub mod field {
     pub const OUTPUT_BYTES: &str = "output_bytes";
     /// Keyed hash (HMAC-SHA-256) of a command.
     pub const COMMAND_HMAC: &str = "command_hmac";
+    /// Keyed hash (HMAC-SHA-256) of a query of the search (ADR-0046).
+    pub const QUERY_HMAC: &str = "query_hmac";
+    /// Number of passages of recordings shown.
+    pub const PASSAGES: &str = "passages";
     /// Length, in bytes.
     pub const LENGTH: &str = "length";
     /// Whether a transcript is complete (ended by its end frame).
@@ -936,6 +1004,11 @@ pub mod field {
     pub const FARM_MEMBER: &str = "farm_member";
     /// The load balancing information a farm is asked with (ADR-0042).
     pub const LOAD_BALANCE_INFO: &str = "load_balance_info";
+    /// The program an RDP resource opens instead of the desktop (ADR-0048);
+    /// its arguments are not recorded.
+    pub const REMOTE_APP: &str = "remote_app";
+    /// The target ends its Windows sessions itself (ADR-0026, section 8).
+    pub const TARGET_ENDS_SESSIONS: &str = "target_ends_sessions";
     /// The host of the farm an RDP session was redirected to and lived on,
     /// as the agent reports it (ADR-0042); absent without redirection.
     pub const REDIRECTED_TO: &str = "redirected_to";
@@ -1007,6 +1080,8 @@ pub mod field {
     /// the command key of the transcripts (ADR-0016); the reason itself
     /// stays in the database.
     pub const REASON_HMAC: &str = "reason_hmac";
+    /// The text a supervisor wrote to the user of a session (ADR-0045).
+    pub const MESSAGE: &str = "message";
     /// Approvals of a request that count, the one recorded included
     /// (ADR-0039).
     pub const APPROVALS: &str = "approvals";
@@ -1026,6 +1101,11 @@ pub mod field {
     pub const BACKUP_TIME: &str = "backup_time";
     /// Whether a requirement asks for a ticket number.
     pub const TICKET_REQUIRED: &str = "ticket_required";
+    /// The session needs a supervisor who watches it.
+    pub const SUPERVISED: &str = "supervised";
+    /// The web application opened in an isolated browser (ADR-0013): its
+    /// recording is a Matroska file.
+    pub const ISOLATED: &str = "isolated";
     /// Length of the ticket number of a request.
     pub const TICKET_LENGTH: &str = "ticket_length";
     /// HMAC-SHA-256 of the ticket number of a request, keyed as
@@ -1155,8 +1235,22 @@ pub mod field {
     /// provider asserts at their logins.
     pub const RELEASED: &str = "released";
 
+    /// An application that trusts Ostena (`federation.*`, ADR-0047): its
+    /// `client_id`.
+    pub const FEDERATION_CLIENT: &str = "federation_client";
+    /// What changed of it: `added`, `secret`, `removed`.
+    pub const FEDERATION_CHANGE: &str = "federation_change";
+    /// The addresses it gets its codes at, space separated.
+    pub const REDIRECT_URIS: &str = "redirect_uris";
+    /// Whether it must prove that it made the request (PKCE).
+    pub const PKCE_REQUIRED: &str = "pkce_required";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
+        FEDERATION_CLIENT,
+        FEDERATION_CHANGE,
+        REDIRECT_URIS,
+        PKCE_REQUIRED,
         CAMPAIGN_ID,
         REVIEWED_RIGHTS,
         UNDECIDED,
@@ -1184,6 +1278,14 @@ pub mod field {
         NOT_AFTER,
         KID,
         P256_PUBLIC,
+        HYBRID_PUBLIC[0],
+        HYBRID_PUBLIC[1],
+        HYBRID_PUBLIC[2],
+        HYBRID_PUBLIC[3],
+        HYBRID_PUBLIC[4],
+        HYBRID_PUBLIC[5],
+        HYBRID_PUBLIC[6],
+        HYBRID_PUBLIC[7],
         PEER_ADDR,
         CODE,
         REASON,
@@ -1240,6 +1342,8 @@ pub mod field {
         INVALID_UTF8,
         OUTPUT_BYTES,
         COMMAND_HMAC,
+        QUERY_HMAC,
+        PASSAGES,
         LENGTH,
         COMPLETE,
         IMMUTABLE,
@@ -1287,6 +1391,8 @@ pub mod field {
         RDP_TARGET_NAME,
         FARM_MEMBER,
         LOAD_BALANCE_INFO,
+        REMOTE_APP,
+        TARGET_ENDS_SESSIONS,
         REDIRECTED_TO,
         REDIRECTED_TO_DECLARED,
         DOOR,
@@ -1316,6 +1422,7 @@ pub mod field {
         VALID_FROM,
         DURATION_SECS,
         REASON_HMAC,
+        MESSAGE,
         APPROVALS,
         APPROVALS_REQUIRED,
         EARLIER_APPROVERS,
@@ -1324,6 +1431,7 @@ pub mod field {
         BACKUP_ID,
         BACKUP_TIME,
         TICKET_REQUIRED,
+        SUPERVISED,
         TICKET_LENGTH,
         TICKET_HMAC,
         TICKET_CHECK,
@@ -1551,7 +1659,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 216);
+        assert_eq!(names.len(), 233);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

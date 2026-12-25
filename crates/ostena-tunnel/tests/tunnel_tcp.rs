@@ -14,11 +14,11 @@ use std::time::Duration;
 
 use ostena_crypto::pki::Validity;
 use ostena_crypto::tls::{self, testing::Offer, testing::foreign_client_config};
-use ostena_tunnel::control::{CoreMessage, GrantKey};
+use ostena_tunnel::control::{CoreMessage, GrantKey, MESSAGES_VERSION, PROTOCOL_VERSION};
 use ostena_tunnel::testing::{Behaviour, TestCore, valid};
 use ostena_tunnel::{
-    ALPN, AgentConfig, FALLBACK_AFTER, Limits, StreamClass, Transport, TransportMode, TunnelError,
-    Uuid, connect, connect_with,
+    ALPN, AgentConfig, CoreListener, FALLBACK_AFTER, Limits, StreamClass, Transport, TransportMode,
+    TunnelError, Uuid, connect, connect_with,
 };
 
 const DAY: u64 = 86_400;
@@ -116,6 +116,44 @@ fn channels_echo_with_their_class_priority() {
             ch.recv.read_exact(&mut buf).await.unwrap();
             assert_eq!(&buf, b"ping");
         }
+    });
+}
+
+/// Many more sessions than there is room for at first (NF-05).
+#[test]
+fn the_room_grows_with_the_sessions() {
+    run(async {
+        let limits = Limits {
+            max_sessions: 64,
+            first_sessions: 1,
+            ..fast()
+        };
+        let core = TestCore::start(limits, Behaviour::default()).unwrap();
+        let id = core.agent_identity(group(), valid(), true).unwrap();
+        let (tunnel, _) = connect(&tcp_config(&core, &id, group(), limits).unwrap())
+            .await
+            .unwrap();
+        let mut open = Vec::new();
+        for _ in 0..64 * 4 {
+            let mut channel = tokio::time::timeout(
+                Duration::from_secs(5),
+                tunnel.open_channel(Uuid::random().unwrap(), StreamClass::Interactive),
+            )
+            .await
+            .expect("no room")
+            .unwrap();
+            channel.send.write_all(b"ping").await.unwrap();
+            let mut echo = [0; 4];
+            channel.recv.read_exact(&mut echo).await.unwrap();
+            assert_eq!(&echo, b"ping");
+            open.push(channel);
+        }
+        let extra = tokio::time::timeout(
+            Duration::from_millis(500),
+            tunnel.open_channel(Uuid::random().unwrap(), StreamClass::Interactive),
+        )
+        .await;
+        assert!(extra.is_err(), "beyond the bound");
     });
 }
 
@@ -407,6 +445,7 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
         let shutdown = CoreMessage::Shutdown {
             reason: "maintenance".into(),
         };
+        core.opened(1).await;
         core.broadcast(&shutdown).await;
         let got = tokio::time::timeout(Duration::from_secs(2), tunnel.recv())
             .await
@@ -421,6 +460,7 @@ fn pushes_reach_the_agent_and_invalid_ones_close_the_tunnel() {
                 public_key: "AA".into(),
                 retire_at: None,
             }],
+            hybrid_keys: vec![],
         };
         core.broadcast(&bad).await;
         let why = tokio::time::timeout(Duration::from_secs(2), tunnel.closed())
@@ -466,6 +506,54 @@ fn auto_mode_falls_back_to_tcp_when_udp_is_blocked() {
         // Forced QUIC does not get through.
         let quic = connect_with(&config, TransportMode::Quic).await;
         assert!(quic.is_err());
+    });
+}
+
+/// A core slow to answer (it starts, or it is loaded) sees both transports
+/// arrive. The one the agent gives up is closed at once: left open, the core
+/// would send it sessions that nobody serves.
+#[test]
+fn auto_mode_closes_the_transport_it_gives_up() {
+    run(async {
+        let core = core();
+        let id = core.agent_identity(group(), valid(), true).unwrap();
+        // The heartbeat must not be what closes the tunnel.
+        let limits = Limits::default();
+        for winner in [Transport::Quic, Transport::Tcp] {
+            // The TCP port of the number QUIC got may be taken.
+            let listener = (0..20)
+                .find_map(|_| {
+                    CoreListener::bind(([127, 0, 0, 1], 0).into(), core.server_tls(), limits).ok()
+                })
+                .unwrap();
+            let mut config = core.agent_config(&id, group(), limits).unwrap();
+            config.core = listener.local_addr().unwrap();
+            let agent =
+                tokio::spawn(async move { connect_with(&config, TransportMode::Auto).await });
+            tokio::time::sleep(FALLBACK_AFTER + Duration::from_millis(200)).await;
+            let mut tunnels = Vec::new();
+            for _ in 0..2 {
+                tunnels.push(listener.accept().await.unwrap().unwrap().tunnel);
+            }
+            tunnels.sort_by_key(|t| t.transport() != winner);
+            assert_eq!(tunnels[0].transport(), winner);
+            assert_ne!(tunnels[1].transport(), winner);
+            let ack = CoreMessage::HelloAck {
+                protocol: PROTOCOL_VERSION,
+                core_version: "test".into(),
+                heartbeat_secs: 10,
+                term: Some(1),
+                messages: Some(MESSAGES_VERSION),
+            };
+            tunnels[0].send(&ack).await.unwrap();
+            let (kept, _) = agent.await.unwrap().unwrap();
+            assert_eq!(kept.transport(), winner);
+            tokio::time::timeout(Duration::from_secs(2), tunnels[1].closed())
+                .await
+                .expect("the other transport is still open");
+            assert!(!tunnels[0].is_closed());
+            assert!(!kept.is_closed());
+        }
     });
 }
 

@@ -134,7 +134,8 @@ fn client(server: &Server, user: &str, grant: &str, restricted_admin: bool) -> C
             mechanism: Mechanism::Ntlm,
             restricted_admin,
             workstation: "ADMIN-WS".into(),
-        },
+        }
+        .into(),
         desktop: DesktopSize {
             width: 1600,
             height: 900,
@@ -148,6 +149,7 @@ fn client(server: &Server, user: &str, grant: &str, restricted_admin: bool) -> C
         graphics: false,
         clipboard: false,
         drives: false,
+        remote_app: None,
     }
 }
 

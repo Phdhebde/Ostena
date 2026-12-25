@@ -20,6 +20,7 @@
     seconds: number;
     /** The portal opens it itself once granted. */
     browser: boolean;
+    isolated: boolean;
   }
   interface Props {
     target: Urgent;

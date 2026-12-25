@@ -28,8 +28,8 @@ use ostena_crypto::tls::{self, ClientAuthorizer, ClientRefusal, Identity};
 use ostena_crypto::vault::{Binding, Kid, MasterKey, kid};
 use ostena_ssh::target_cert::{MAX_SOURCES, Source};
 use ostena_vault_proto::message::{
-    Answer, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, KeySetState, PairRequest, PeerRequest,
-    Role, pair_transcript, renew_transcript, verify,
+    Answer, Bytes, Claim, EnvelopeKey, GrantKeys, KeySetState, PairRequest, PeerRequest, Role,
+    pair_transcript, renew_transcript, verify,
 };
 use ostena_vault_proto::release::{Carried, NO_CONNECTION, ReleaseRequest};
 use ostena_vault_proto::store::IdentityStore;
@@ -1102,9 +1102,8 @@ impl Vault {
         &self,
         tx: &mut Tx<'_>,
         keys: &Keyring,
-    ) -> Result<Vec<GrantKey>, VaultError> {
-        let mut last = 0;
-        let mut trusted: Vec<GrantKey> = Vec::new();
+    ) -> Result<Option<GrantKeys>, VaultError> {
+        let mut trusted: Option<GrantKeys> = None;
         for id in self.peers.registry.cores() {
             let row = sqlx::query_as!(
                 Row,
@@ -1124,15 +1123,21 @@ impl Vault {
             else {
                 continue;
             };
-            if trusted.is_empty() || set.version > last {
-                last = set.version;
-                trusted = set.keys;
-            } else if set.version == last {
-                for key in set.keys {
-                    if !trusted.contains(&key) {
-                        trusted.push(key);
+            match &mut trusted {
+                Some(last) if set.version < last.version => {}
+                Some(last) if set.version == last.version => {
+                    for key in set.keys {
+                        if !last.keys.contains(&key) {
+                            last.keys.push(key);
+                        }
+                    }
+                    for key in set.hybrid_keys {
+                        if !last.hybrid_keys.contains(&key) {
+                            last.hybrid_keys.push(key);
+                        }
                     }
                 }
+                _ => trusted = Some(set),
             }
         }
         Ok(trusted)

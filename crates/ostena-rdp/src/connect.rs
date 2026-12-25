@@ -4,7 +4,8 @@
 //! 1. TCP towards a pinned address (scope control, ADR-0005);
 //! 2. X.224, rewritten and checked by the [guard](crate::guard);
 //! 3. TLS built by `ostena-crypto`, certificate validated before any
-//!    credential, then CredSSP driven by the agent ([`crate::credssp`]);
+//!    credential, then CredSSP driven by the agent ([`crate::credssp`]), or
+//!    the assertion for a machine joined to Entra ID ([`crate::entra`]);
 //! 4. MCS Connect Initial (early capability flags filtered by the guard),
 //!    channels, licences ([`crate::license`]), capabilities, finalization.
 //!
@@ -30,19 +31,54 @@ use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::tls::ServerName;
-use ostena_crypto::tls::target::{TargetTrust, target_client_config};
+use ostena_crypto::tls::target::{TargetCheck, TargetTrust, target_client_config};
 use serde::Serialize;
 use tokio::net::TcpStream;
 
 use crate::channels::{DRDYNVC, Declared, RDPSND};
 use crate::credssp::{self, Authentication};
+use crate::entra::EntraLogon;
 use crate::error::RdpError;
-use crate::guard::{self, Confirmed};
+use crate::guard::{self, Confirmed, Required};
 use crate::keyboard::KeyboardLayout;
 use crate::license::{self, Licenses};
 use crate::profile::{ServerSettings, TargetProfile, server_settings, to_hex};
 use crate::redirect::{self, Redirection, RoutingToken};
+use crate::remote_app::RemoteApp;
 use crate::transport::{MAX_PDU, Transport};
+use crate::upstream::Upstream;
+
+/// How the account is authenticated to the target.
+#[derive(Debug, Clone)]
+pub enum Logon {
+    /// CredSSP, with a password.
+    CredSsp(Arc<Authentication>),
+    /// RDS AAD Auth (ADR-0049, section 3).
+    Entra(Arc<EntraLogon>),
+}
+
+impl From<Authentication> for Logon {
+    fn from(auth: Authentication) -> Self {
+        Self::CredSsp(Arc::new(auth))
+    }
+}
+
+impl Logon {
+    fn username(&self) -> &str {
+        match self {
+            Self::CredSsp(auth) => &auth.username,
+            Self::Entra(logon) => &logon.username,
+        }
+    }
+
+    fn required(&self) -> Required {
+        match self {
+            Self::CredSsp(auth) if auth.restricted_admin => Required::RestrictedAdmin,
+            Self::CredSsp(_) => Required::Nla,
+            Self::Entra(_) => Required::Entra,
+        }
+    }
+}
 
 /// What the connection needs besides the address.
 pub struct ConnectParams {
@@ -51,8 +87,8 @@ pub struct ConnectParams {
     pub server_name: String,
     /// How the certificate of the target is trusted.
     pub trust: TargetTrust,
-    /// The authentication played in CredSSP.
-    pub auth: Authentication,
+    /// The authentication played before the session.
+    pub auth: Logon,
     /// Desktop size requested.
     pub desktop: DesktopSize,
     /// Keyboard layout of the user, for the scancodes of the session.
@@ -81,6 +117,9 @@ pub struct ConnectParams {
     /// `rdpdr`: the channel is declared (native sessions only, ADR-0028
     /// section 4). Without it, the target is never offered the channel.
     pub drives: bool,
+    /// The application to open instead of the desktop (ADR-0048); only with
+    /// `graphics`.
+    pub remote_app: Option<RemoteApp>,
 }
 
 impl std::fmt::Debug for ConnectParams {
@@ -206,6 +245,7 @@ enum Phase {
     X224,
     Tls,
     Credssp,
+    Entra,
     Mcs,
     Licensing,
     Activation,
@@ -218,6 +258,7 @@ impl Phase {
             Self::X224 => "x224",
             Self::Tls => "tls",
             Self::Credssp => "credssp",
+            Self::Entra => "entra",
             Self::Mcs => "mcs",
             Self::Licensing => "licensing",
             Self::Activation => "activation",
@@ -230,6 +271,9 @@ impl Phase {
             | ClientConnectorState::ConnectionInitiationWaitConfirm { .. } => Self::X224,
             ClientConnectorState::EnhancedSecurityUpgrade { .. } => Self::Tls,
             ClientConnectorState::Credssp { .. } => Self::Credssp,
+            ClientConnectorState::EntraAuthWaitNonce
+            | ClientConnectorState::EntraAuthPending { .. }
+            | ClientConnectorState::EntraAuthWaitResult => Self::Entra,
             ClientConnectorState::LicensingExchange { .. } => Self::Licensing,
             // After the licences, waiting for the Demand Active.
             ClientConnectorState::MultitransportBootstrapping { .. }
@@ -316,7 +360,7 @@ fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
         // The password never goes to the connector: the Client Info PDU
         // carries none, CredSSP has already authenticated the session.
         credentials: Credentials::UsernamePassword {
-            username: params.auth.username.clone(),
+            username: params.auth.username().to_owned(),
             password: String::new(),
         },
         domain: None,
@@ -333,8 +377,12 @@ fn connector_config(params: &ConnectParams, licenses: Arc<Licenses>) -> Config {
         client_dir: String::new(),
         alternate_shell: String::new(),
         work_dir: String::new(),
-        remote_application_mode: false,
-        rail_support_level: RailSupportLevel::empty(),
+        remote_application_mode: params.remote_app.is_some(),
+        rail_support_level: if params.remote_app.is_some() {
+            RailSupportLevel::SUPPORTED
+        } else {
+            RailSupportLevel::empty()
+        },
         platform: MajorPlatformType::UNSPECIFIED,
         hardware_id: Some(params.hardware_id),
         request_data: None,
@@ -358,9 +406,30 @@ fn connector_error(phase: Phase, e: &ConnectorError) -> RdpError {
     match e.kind() {
         ConnectorErrorKind::AccessDenied => RdpError::AccessDenied,
         ConnectorErrorKind::Negotiation(_) => RdpError::NoNla,
+        ConnectorErrorKind::EntraAuth(code) => RdpError::Authentication(entra_refusal(*code)),
+        // The connector has no kind for it.
+        _ if text.contains("RemoteApp") => RdpError::RemoteApp(
+            "la cible ne publie pas d'applications (RemoteApp absent ou désactivé)".into(),
+        ),
         _ if phase == Phase::Licensing => RdpError::License(text),
         _ => RdpError::Protocol(text),
     }
+}
+
+/// What a refusal of the assertion says ([MS-RDPBCGR] 2.2.18.3).
+fn entra_refusal(code: u32) -> String {
+    let why = match code {
+        0x8009_0308 => "assertion invalide, ou heure de l'agent fausse",
+        0x8007_0005 => "compte non autorisé à se connecter à distance",
+        0xD000_006D => "ouverture de session refusée",
+        0xD000_005E => "Entra ID injoignable depuis la cible",
+        0xD000_006F => "horaire non autorisé pour ce compte",
+        0xD000_0070 => "poste de travail non autorisé pour ce compte",
+        0xD000_0071 => "mot de passe expiré",
+        0xD000_0072 => "compte désactivé",
+        _ => "refus de la cible",
+    };
+    format!("Entra ID : {why} (code 0x{code:08x})")
 }
 
 /// Reads the next PDU the connector expects, skipping those that do not
@@ -453,6 +522,9 @@ fn declare_channels(
         // Never served: what the target needs to open `rdpdr`.
         names.push(RDPSND);
     }
+    if params.remote_app.is_some() {
+        names.push(crate::remote_app::CHANNEL);
+    }
     for name in names {
         if !connector.attach_dynamic_static_channel(Declared::new(name)?) {
             return Err(RdpError::Params(format!("canal statique « {name} »")));
@@ -468,13 +540,14 @@ fn declare_channels(
 /// The [`RdpError`] of the step that failed; nothing is sent after a
 /// refusal. [`RdpError::Redirected`] if the target redirects.
 pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Established, RdpError> {
-    match connect(addr, params, &Route::default()).await? {
+    match connect(addr, params, &Route::default(), None).await? {
         Attempt::Established(established) => Ok(*established),
         Attempt::Redirected(_) => Err(RdpError::Redirected),
     }
 }
 
-/// Runs the whole sequence towards `addr`, by `route`.
+/// Runs the whole sequence towards `addr`, by `route`, through the gateway
+/// of `upstream` if it covers the target.
 ///
 /// # Errors
 ///
@@ -482,15 +555,13 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
 /// refusal.
 pub async fn connect(
     addr: SocketAddr,
-    params: ConnectParams,
+    mut params: ConnectParams,
     route: &Route,
+    upstream: Option<&dyn Upstream>,
 ) -> Result<Attempt, RdpError> {
     let mut clock = Clock::new();
-    let tcp = TcpStream::connect(addr)
-        .await
-        .map_err(|e| RdpError::Unreachable(e.kind().to_string()))?;
+    let mut transport = reach(addr, &mut params, upstream).await?;
     clock.round_trips = 1;
-    let mut transport = Transport::new(tcp);
     let client_addr = transport
         .local_addr()
         .unwrap_or_else(|| SocketAddr::from(([0, 0, 0, 0], 0)));
@@ -505,14 +576,17 @@ pub async fn connect(
         connector = connector.with_cluster_data(cluster);
     }
     declare_channels(&mut connector, &params)?;
-    let restricted_admin = params.auth.restricted_admin;
+    if matches!(params.auth, Logon::Entra(_)) {
+        connector = connector.with_entra_auth();
+    }
+    let required = params.auth.required();
     let mut observed = Observed::default();
 
     let confirmed = negotiate(
         &mut connector,
         &mut transport,
         &mut clock,
-        restricted_admin,
+        required,
         route.token.as_ref(),
     )
     .await?;
@@ -523,23 +597,14 @@ pub async fn connect(
     transport.start_tls(tls_config, server_name, &check).await?;
     clock.round_trips = clock.round_trips.saturating_add(2);
     connector.mark_security_upgrade_as_done();
-    if !connector.should_perform_credssp() {
-        return Err(RdpError::NoNla);
-    }
-
-    clock.enter(Phase::Credssp);
-    let public_key = check
-        .verified_public_key()
-        .ok_or(RdpError::Certificate("non vérifié"))?;
-    let outcome = credssp::authenticate(
-        &mut transport,
+    let outcome = authenticate(
         &params.auth,
-        public_key,
-        confirmed.protocol == SecurityProtocol::HYBRID_EX,
+        &mut connector,
+        &mut transport,
+        &mut clock,
+        (&check, confirmed),
     )
     .await?;
-    clock.round_trips = clock.round_trips.saturating_add(outcome.rounds);
-    connector.mark_credssp_as_done();
 
     let result = match run_to_connected(
         &mut connector,
@@ -588,12 +653,104 @@ pub async fn connect(
     })))
 }
 
+/// What comes between TLS and the session: the account is authenticated, to
+/// a target whose certificate was checked.
+async fn authenticate(
+    logon: &Logon,
+    connector: &mut ClientConnector,
+    transport: &mut Transport,
+    clock: &mut Clock,
+    (check, confirmed): (&TargetCheck, Confirmed),
+) -> Result<credssp::Outcome, RdpError> {
+    let public_key = check
+        .verified_public_key()
+        .ok_or(RdpError::Certificate("non vérifié"))?;
+    match logon {
+        Logon::CredSsp(auth) => {
+            if !connector.should_perform_credssp() {
+                return Err(RdpError::NoNla);
+            }
+            clock.enter(Phase::Credssp);
+            let hybrid_ex = confirmed.protocol == SecurityProtocol::HYBRID_EX;
+            let outcome = credssp::authenticate(transport, auth, public_key, hybrid_ex).await?;
+            clock.round_trips = clock.round_trips.saturating_add(outcome.rounds);
+            connector.mark_credssp_as_done();
+            Ok(outcome)
+        }
+        Logon::Entra(logon) => {
+            assert_identity(connector, transport, clock, logon).await?;
+            Ok(credssp::Outcome::default())
+        }
+    }
+}
+
+/// RDS AAD Auth inside TLS ([MS-RDPBCGR] 5.4.5.4.1, steps 4 and 6 to 9).
+async fn assert_identity(
+    connector: &mut ClientConnector,
+    transport: &mut Transport,
+    clock: &mut Clock,
+    logon: &EntraLogon,
+) -> Result<(), RdpError> {
+    clock.enter(Phase::Entra);
+    let mut buf = WriteBuf::new();
+    // A new nonce of Entra ID for each connection.
+    let entra_nonce = logon.nonce().await?;
+    while connector.should_perform_entra_auth() {
+        buf.clear();
+        if let Some(server_nonce) = connector.entra_server_nonce() {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| RdpError::Internal)?;
+            let assertion = logon.assertion(server_nonce, &entra_nonce, now.as_secs())?;
+            // SECRET-EXPOSURE: the assertion, for the machine whose
+            // certificate was checked; the buffer is wiped once written.
+            #[expect(clippy::disallowed_methods)]
+            connector
+                .submit_entra_assertion(assertion.expose_secret(), &mut buf)
+                .map_err(|e| connector_error(Phase::Entra, &e))?;
+            let message = SecretBytes::from(buf.filled().to_vec());
+            zeroize::Zeroize::zeroize(buf.filled_mut());
+            // SECRET-EXPOSURE: as above.
+            #[expect(clippy::disallowed_methods)]
+            transport.write_all(message.expose_secret()).await?;
+            continue;
+        }
+        let hint = connector
+            .next_pdu_hint()
+            .ok_or_else(|| RdpError::Protocol("authentification Entra ID".into()))?;
+        let message = read_hinted(transport, hint, clock).await?;
+        connector
+            .step(&message, Some(clock.now()), &mut buf)
+            .map_err(|e| connector_error(Phase::Entra, &e))?;
+    }
+    Ok(())
+}
+
+/// The connection to the target: through its gateway, or directly.
+async fn reach(
+    addr: SocketAddr,
+    params: &mut ConnectParams,
+    upstream: Option<&dyn Upstream>,
+) -> Result<Transport, RdpError> {
+    if let Some(joining) = upstream.and_then(|u| u.join(addr, &params.server_name)) {
+        let link = joining.await?;
+        // The policy of the customer's gateway holds here too.
+        params.clipboard &= link.clipboard;
+        params.drives &= link.drives;
+        return Ok(Transport::memory(link.stream, addr));
+    }
+    let tcp = TcpStream::connect(addr)
+        .await
+        .map_err(|e| RdpError::Unreachable(e.kind().to_string()))?;
+    Ok(Transport::new(tcp))
+}
+
 /// X.224: the request rewritten by the guard, and the confirmation checked.
 async fn negotiate(
     connector: &mut ClientConnector,
     transport: &mut Transport,
     clock: &mut Clock,
-    restricted_admin: bool,
+    required: Required,
     token: Option<&RoutingToken>,
 ) -> Result<Confirmed, RdpError> {
     let mut buf = WriteBuf::new();
@@ -601,13 +758,13 @@ async fn negotiate(
     connector
         .step_no_input(&mut buf)
         .map_err(|e| connector_error(Phase::X224, &e))?;
-    let request = guard::rewrite_connection_request(buf.filled(), restricted_admin, token)?;
+    let request = guard::rewrite_connection_request(buf.filled(), required, token)?;
     transport.write_all(&request).await?;
     let hint = connector
         .next_pdu_hint()
         .ok_or_else(|| RdpError::Protocol("pas de confirmation X.224 attendue".into()))?;
     let confirm = read_hinted(transport, hint, clock).await?;
-    let confirmed = guard::check_connection_confirm(&confirm, restricted_admin)?;
+    let confirmed = guard::check_connection_confirm(&confirm, required)?;
     buf.clear();
     connector
         .step(&confirm, Some(clock.now()), &mut buf)
@@ -686,7 +843,9 @@ async fn run_to_connected(
                 }
             }
             if waiting_response {
-                observed.server = server_settings(&pdu);
+                // After RDS AAD Auth, the end of its last message may remain.
+                let start = pdu.iter().position(|b| *b == 3).unwrap_or(0);
+                observed.server = server_settings(&pdu[start..]);
             }
             // The first licence PDU may arrive while the connector still
             // waits for connect-time Auto-Detect: the phase is that of the PDU.
@@ -729,11 +888,7 @@ async fn run_to_connected(
 }
 
 /// The profile of the target from what the sequence saw.
-fn observe(
-    observed: &Observed,
-    check: &ostena_crypto::tls::target::TargetCheck,
-    result: &ConnectionResult,
-) -> TargetProfile {
+fn observe(observed: &Observed, check: &TargetCheck, result: &ConnectionResult) -> TargetProfile {
     let server = observed.server.clone();
     let early = server.as_ref().map_or(0, |s| s.early_capabilities);
     let mut static_channels: Vec<(String, u16)> = result

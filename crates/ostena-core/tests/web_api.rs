@@ -92,6 +92,16 @@ fn public_routes_are_a_closed_list() {
             (Verb::Get, "/api/v1/sso/saml/slo"),
             (Verb::Post, "/api/v1/sso/oidc/backchannel-logout"),
             (Verb::Post, "/api/v1/webauthn/challenge"),
+            (Verb::Get, "/api/v1/federation/oidc/authorize"),
+            (Verb::Get, "/.well-known/openid-configuration"),
+            (Verb::Get, "/api/v1/federation/oidc/keys"),
+            (Verb::Post, "/api/v1/federation/oidc/token"),
+            (Verb::Get, "/api/v1/federation/oidc/userinfo"),
+            (Verb::Post, "/api/v1/federation/oidc/userinfo"),
+            (Verb::Get, "/api/v1/federation/saml/sso"),
+            (Verb::Post, "/api/v1/federation/saml/sso"),
+            (Verb::Get, "/api/v1/federation/saml/metadata"),
+            (Verb::Get, "/api/v1/federation/saml/metadata-rsa"),
         ]
     );
 }

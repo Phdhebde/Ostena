@@ -68,8 +68,11 @@ Répertoire `core.ssh.transcripts_dir` (par exemple `/var/lib/ostena/transcripts
 | RDP | Matroska H.264 ([ADR-0023](../adr/0023-enregistrement-des-sessions-rdp.md)) | l'image de l'écran | clavier, souris, tactile, ni même leurs instants ; presse-papiers et lecteurs redirigés |
 | VNC | Matroska H.264, profil VNC ([ADR-0029](../adr/0029-acces-vnc.md), § 10) | l'image de l'écran, 5 images par seconde au plus | clavier, souris |
 | Applications web | journal `web-jsonl-v1` ([format](../formats/web-jsonl-v1.md)) | par requête : instant, origine, méthode, **chemin** (sans requête ni fragment), statut, volumes, durée, code de refus | corps, valeurs d'en-tête, cookies, contenu du formulaire de connexion |
+| Applications web en navigateur isolé | Matroska, images JPEG ([format](../formats/mkv-web.md)) | l'image de la page, 2 par seconde au plus, les lignes du journal ci-dessus, et par fichier échangé : **nom**, sens, taille, empreinte | clavier, souris ; corps, valeurs d'en-tête, cookies ; contenu des fichiers et du presse-papiers |
 
 Un enregistrement repris par un autre core a un fichier par reprise, sous les mêmes règles. Pendant la session, un fichier d'état chiffré (`<session>.state`, 168 octets) l'accompagne sur les deux nœuds : positions, et 3 octets au plus de la sortie du terminal ; il est supprimé une fois l'enregistrement scellé.
+
+**Index de recherche** ([ADR-0046](../adr/0046-recherche-dans-l-historique.md)) : tables `search_passage` et `search_period` de la base du core. Empreintes à clé, tronquées, des mots affichés par les sessions SSH et des chemins des sessions web, avec l'identifiant de la session et l'instant ; aucun mot, aucun nom. Même finalité, même durée et même purge que l'enregistrement. Destinataires : P (ses sessions), AU (toutes, avec un motif).
 
 L'écran enregistré peut montrer des données personnelles de **tiers** (clients, usagers, salariés) affichées par les systèmes administrés, et des secrets affichés. C'est la donnée la plus sensible du dispositif : voir le [modèle d'AIPD](modele-aipd.md).
 
@@ -99,6 +102,7 @@ Champs qui désignent ou décrivent une personne (noms des champs de `crates/ost
 | `earlier_approvers` | UUID des personnes qui ont accepté avant la dernière | `access_request.approved` |
 | `factors`, `origin` | facteurs supprimés (`password`, `totp`, `webauthn`) ; origine d'un effacement (`retention`, `command`) ; la personne n'y est que par son UUID | `user.factors_erased`, `user.erased` |
 | `reason` | L : motif de rejeu de la session d'autrui, motif d'un gel, raisons techniques de refus, **par référence** ; en clair si la valeur vient d'une liste du produit | `recording.viewed`, `retention.hold_added`, `retention.hold_removed` |
+| `query_hmac`, `passages` | empreinte à clé des mots d'une recherche, jamais leur texte ; nombre d'extraits montrés | `recording.searched`, `recording.excerpt_shown` |
 | `role` | rôle exercé (`audit`) pour le rejeu de la session d'autrui | `recording.viewed` |
 | `sha256`, `size` | sceau d'un enregistrement ou d'un export par personne | `transcript.sealed`, `recording.purged`, `user.data_exported` |
 

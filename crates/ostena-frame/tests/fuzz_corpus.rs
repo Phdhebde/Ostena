@@ -116,6 +116,14 @@ fn write_seed_corpus() {
             transfer: 1,
             reason: 3,
         },
+        Payload::FileRequest {
+            request: 3,
+            multiple: true,
+        },
+        Payload::FileAnswer {
+            request: 3,
+            count: 2,
+        },
         Payload::ObserverPresence {
             observers: 2,
             recording: true,
@@ -127,6 +135,9 @@ fn write_seed_corpus() {
             rows: 43,
         }),
         Payload::KeyboardLayout { layout: 0x040c },
+        Payload::Notice(NoticeText::new("Coupure à 18 h.").unwrap()),
+        Payload::SignIn(SignInText::address("https://login.example/a?state=s").unwrap()),
+        Payload::SignInAnswer(SignInText::answer("code=c&state=s").unwrap()),
     ];
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../fuzz/corpus");
     let mut stream = Vec::new();

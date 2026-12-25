@@ -568,7 +568,7 @@ impl From<&Session> for Shown {
             session_id: session.session_id,
             login_session: session.login_session,
             grant: session.grant,
-            signed: session.signed,
+            signed: session.signed.clone(),
         }
     }
 }
@@ -975,6 +975,8 @@ mod web_tests {
             tls12: false,
             paths: vec![],
             auth: ostena_common::api::portal::WebAuth::Basic {},
+            isolated: false,
+            assertion_url: None,
         };
         let sheet: Vec<_> = sheet
             .iter()

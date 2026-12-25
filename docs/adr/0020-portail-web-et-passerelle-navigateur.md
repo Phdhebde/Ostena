@@ -16,6 +16,7 @@
 - **Révision** : 2026-12-22, refonte du parcours ([ADR-0037](0037-parcours-du-portail-et-noms-affiches.md)) : les pages, les libellés et les vues décrits ci-dessous sont ceux de la première version ; l'ADR-0037 donne leur correspondance. Le terminal, les bureaux et les relectures sont toujours sombres (section 5, écart au « même rang » des thèmes, qui reste la règle partout ailleurs)
 - **Révision** : 2026-11-30, PR 16b : administration minimale de l'inventaire (`/api/v1/admin/…`, rôle `admin`, changements audités avec le canal `web`, authentification récente pour ce qui accorde), vue « Administration » du portail et son E2E (« Mise en œuvre de la PR 16 »)
 - **Révision** : 2026-12-24, jalon M4, PR 14a à 14c ([ADR-0041](0041-haute-disponibilite.md#état-après-la-pr-14)) : reprise d'une session du portail par un ticket à usage unique, codes `GTW-E008` à `GTW-E010` et `APP-E006`, fermetures 4001, 4004 et 4005, événement `gateway.resumed` (« Mise en œuvre de la PR 14 du jalon M4 »)
+- **Révision** : 2026-12-25, Ostena fournisseur d'identité (jalon M5, ligne 12a, [ADR-0047](0047-ostena-fournisseur-d-identite.md)) : routes publiques `/.well-known/openid-configuration` et `/api/v1/federation/oidc/…` ; routes du portail `GET`, `POST` et `DELETE /api/v1/federation/requests/{id}`, authentifiées par la session ; page « Entrer dans une application » ; `start_url` au catalogue ; SAML (ligne 12b) : `/api/v1/federation/saml/{sso,metadata,metadata-rsa}`, publiques, et `GET /api/v1/federation/requests/{id}/response`, page qui poste la réponse avec sa propre politique de contenu
 
 ## Contexte
 
@@ -201,7 +202,7 @@ Aucun en-tête `Server`. Les journaux du core n'écrivent jamais `Cookie`, `Set-
    - liaison : la session de connexion web et le compte (ADR-0004).
 
    Le grant est enregistré par son jti et renvoyé au portail.
-2. Le portail ouvre `wss://<origine>/api/v1/gateway` avec deux sous-protocoles : `ostena-frame.v1` et `ostena-grant.<grant en base64url>` (246 caractères, valides dans un jeton de sous-protocole). **Le grant ne passe jamais dans l'URL** (ADR-0006).
+2. Le portail ouvre `wss://<origine>/api/v1/gateway` avec deux sous-protocoles : `ostena-frame.v1` et `ostena-grant.<grant en base64url>` (246 caractères, ou 4 668 en double signature, valides dans un jeton de sous-protocole). **Le grant ne passe jamais dans l'URL** (ADR-0006).
 3. Avant d'accepter la poignée de main, le core vérifie, dans cet ordre :
    - `Origin` exactement égale à `core.web.origin` ;
    - le cookie de session : valide, et de la même source ;
@@ -419,7 +420,7 @@ L'agent remet chaque session à un driver navigateur (trait `BrowserDriver`) pui
 - **Grant** : signature ECDSA vérifiée par `ostena-grant` pour le groupe qu'il désigne, puis, dans une transaction, `UPDATE access_grant SET presented_at` sur la ligne `web` de cette session de connexion, non expirée, jamais présentée ni consommée. L'enregistrement **accordant** `gateway.opened` (jti, groupe, agent) est écrit dans la même transaction : une seconde WebSocket avec le même grant est refusée (`GTW-E001`). Côté agent, `session_request` refuse un grant `web` jamais présenté (`ACC-E008`) : un grant du portail n'ouvre de session que par sa WebSocket.
 - **Agent** : celui choisi à l'émission, sinon un autre agent connecté du groupe ; sans agent, `503` `GTW-E003`. Le core ouvre le flux navigateur et attend la réponse de l'agent **avant** le `101` : un refus de l'agent est rendu en HTTP (`GTW-E006`, ou `GTW-E001` pour les autres codes, le code de l'agent allant dans `gateway.refused`).
 - **Relais** : chaque message binaire du navigateur doit être une trame `ostena-frame` vers la passerelle, décodée et acceptée par un `Receiver` (version, séquence consécutive, fragmentation), puis écrite telle quelle dans le flux. La version négociée est apprise du `HelloAck` de l'agent. Vers le navigateur, les trames sont découpées par leur en-tête, vérifié (sens, type, longueur), et mises dans une file de 64 trames : pleine, le core cesse de lire le flux, et le contrôle de flux du tunnel ralentit l'agent. Une écriture vers le navigateur bloquée 30 s ferme la session (4003, `GTW-E004`).
-- **Fermetures** : 1000 (fin par l'agent ou le navigateur), 1002 (trame refusée, `GTW-E005`), 1003, 1007, 1009 (message WebSocket refusé, `GTW-E005`), 1008 (session de connexion révoquée), 1011 (trame de l'agent refusée), 4003 (navigateur trop lent).
+- **Fermetures** : 1000 (fin par l'agent ou le navigateur), 1002 (trame refusée, `GTW-E005`), 1003, 1007, 1009 (message WebSocket refusé, `GTW-E005`), 1008 (session de connexion révoquée), 1011 (trame de l'agent refusée), 4003 (navigateur trop lent). Après sa fermeture, le core attend celle du navigateur, 2 s au plus, et jette ce qu'il envoie encore : une connexion coupée avec des données non lues est réinitialisée, et la page prendrait la fin de sa session pour une perte de réseau.
 - **Révocation** : la révocation d'une session de connexion (déconnexion, administrateur, inactivité, changement de source) coupe à l'instant ses sessions de passerelle, à la réception de la notification de révocation par le core.
 - **Inactivité** : les trames du navigateur gardent la session active (enregistrée au plus toutes les 10 s). Toutes les 30 s, le core révoque les sessions du portail inactives (`web_session.expired`), ce qui coupe leurs sessions de passerelle sans attendre une requête.
 - **Connexions** : une WebSocket garde sa place dans le plafond global et dans celui de sa source jusqu'à sa fin.
@@ -575,6 +576,12 @@ Reprise d'une session du portail après la perte de sa WebSocket. Le mécanisme,
 - **Fermetures** ajoutées : 4004 (refus définitif), 4005 (réessayer), et 4001, envoyée par la page qui quitte une liaison sans quitter la session. La fermeture de la page (1001) termine la session.
 - **La page** envoie un `Ping` après 5 s sans rien recevoir et tient la liaison pour perdue 7 s plus tard. Elle réessaie après 100 ms, puis de plus en plus lentement jusqu'à 2 s, pendant 310 s au plus. L'état est annoncé aux lecteurs d'écran.
 - **Rien n'est écrit** dans le stockage du navigateur : le ticket vit dans la mémoire de la page.
+
+## Amendement du 2026-12-25 : guides embarqués
+
+- Les guides de `docs/` sont livrés dans le portail (« ? » dans l'en-tête), lus sans réseau. `portal/scripts/docs.mjs` les traduit au build en données, jamais en HTML : la page les affiche comme du texte, et la CSP ne change pas.
+- La traduction refuse une construction Markdown inconnue ou un lien mort : la CI le contrôle à chaque PR.
+- Les guides sont publics et servis sans connexion, comme le reste des fichiers du portail. Leur taille a son propre plafond, séparé de celui du code.
 
 ## Conséquences
 

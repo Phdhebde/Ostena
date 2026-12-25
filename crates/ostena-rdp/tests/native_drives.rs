@@ -86,7 +86,7 @@ fn connect_params(server: &str, trust: TargetTrust, auth: Authentication) -> Con
     ConnectParams {
         server_name: server.into(),
         trust,
-        auth,
+        auth: auth.into(),
         desktop: DesktopSize {
             width: 1280,
             height: 720,
@@ -100,6 +100,7 @@ fn connect_params(server: &str, trust: TargetTrust, auth: Authentication) -> Con
         graphics: false,
         clipboard: false,
         drives: true,
+        remote_app: None,
     }
 }
 

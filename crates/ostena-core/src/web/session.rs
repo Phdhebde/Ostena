@@ -8,6 +8,7 @@
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -40,6 +41,8 @@ use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
+use ostena_common::api::search::{SearchAnswer, SearchRequest};
+use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
@@ -239,6 +242,11 @@ pub fn decide(
     }
 }
 
+/// The reason of the login sessions revoked for lack of activity. It closes
+/// the sessions relayed by Ostena, not those of the applications that trust
+/// it (ADR-0047).
+pub const IDLE_REASON: &str = "inactivité du portail";
+
 /// Why the core ends a browser session.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SessionEnd {
@@ -282,6 +290,11 @@ pub trait WebBackend: Send + Sync + 'static {
     /// while its writes wait for the other node of the pair (ADR-0041).
     fn serving(&self) -> bool {
         true
+    }
+
+    /// The identity provider of the applications (ADR-0047), if it is one.
+    fn federation(&self) -> Option<&Arc<crate::federation::Federation>> {
+        None
     }
 
     /// Checks the two factors of `request` and opens a browser session of
@@ -416,6 +429,93 @@ pub trait WebBackend: Send + Sync + 'static {
     ) -> impl Future<Output = Result<AccessSessionList, WebError>> + Send {
         let _ = (session, filter);
         std::future::ready(Ok(AccessSessionList { sessions: vec![] }))
+    }
+
+    /// The sessions in progress of every user, filtered as
+    /// [`Self::audit_sessions`] (role `supervisor`, ADR-0045).
+    fn live_sessions(
+        &self,
+        filter: Option<String>,
+    ) -> impl Future<Output = Result<LiveSessionList, WebError>> + Send {
+        let _ = filter;
+        std::future::ready(Ok(LiveSessionList {
+            sessions: vec![],
+            truncated: false,
+        }))
+    }
+
+    /// Searches what the recordings showed, for the user of `session`
+    /// (ADR-0046): in their own sessions, or in those of everyone for the
+    /// audit role, with a reason. A store without index refuses.
+    fn search(
+        &self,
+        session: &SessionRecord,
+        request: SearchRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SearchAnswer, WebError>> + Send {
+        let _ = (session, request, peer);
+        std::future::ready(Err(super::search_refused(crate::search::DISABLED)))
+    }
+
+    /// Cuts the session `id` for the supervisor of `session`, asked from
+    /// `peer`; an unknown or finished one is `404`.
+    fn cut_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ReasonRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<CutAnswer, WebError>> + Send {
+        let _ = (session, id, request, peer);
+        std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// Sends a message of the supervisor of `session` to the user of the
+    /// session `id`, asked from `peer`.
+    fn tell_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: MessageRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, request, peer);
+        std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// Starts the observation of the session `id` by the supervisor of
+    /// `session`, asked from `peer` (ADR-0045): its user is told.
+    fn watch_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ReasonRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id, request, peer);
+        std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// What the session `id` shows from the position `from` on, in an
+    /// observation in progress: waits a few seconds for something to show.
+    fn watched_window(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        from: (u64, u64),
+    ) -> impl Future<Output = Result<RecordingFile, WebError>> + Send {
+        let _ = (session, id, from);
+        std::future::ready(Err(super::access_session_unknown()))
+    }
+
+    /// Ends the observation of the session `id`, if it is in progress.
+    fn unwatch_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+    ) -> impl Future<Output = Result<(), WebError>> + Send {
+        let _ = (session, id);
+        std::future::ready(Ok(()))
     }
 
     /// The sealed recording of session `id` (`GET

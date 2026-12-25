@@ -284,3 +284,113 @@ proptest! {
         let _ = read_all(&bytes, 3);
     }
 }
+
+const WEB: Header = Header {
+    profile: Profile::Web,
+    ..HEADER
+};
+
+/// A JPEG up to its frame header, of 640 × 480.
+const JPEG: &[u8] = &[
+    0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 1, 0xe0, 2, 0x80, 1, 1, 0x11, 0, 7, 7,
+];
+
+fn line(session: &str) -> String {
+    format!(
+        "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1,\"session\":\"{session}\",\"kind\":\"request\",\
+         \"origin\":\"https://a.example\",\"method\":\"GET\",\"path\":\"/\",\"status\":200,\
+         \"bytes_in\":0,\"bytes_out\":0,\"duration_ms\":1}}"
+    )
+}
+
+fn web(write: impl FnOnce(&mut GraphicsWriter, &mut Vec<u8>)) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut w = GraphicsWriter::new(&WEB, &mut out);
+    write(&mut w, &mut out);
+    w.end(9_000, EndReason::Closed, &mut out);
+    out
+}
+
+fn read_web(bytes: &[u8]) -> Result<Vec<Content>, RecorderError> {
+    let mut reader = GraphicsReader::new(Limits::default());
+    let mut all = Vec::new();
+    let mut raw = Vec::new();
+    // In small pieces: a unit is given once whole.
+    for piece in bytes.chunks(7) {
+        reader.feed(piece);
+        while let Some(unit) = reader.next_unit()? {
+            raw.extend_from_slice(&unit.raw);
+            all.push(unit.content);
+        }
+    }
+    reader.finish()?;
+    assert_eq!(raw, bytes);
+    Ok(all)
+}
+
+#[test]
+fn a_web_recording_holds_images_and_requests() {
+    let line = line(&uuid_text(&WEB.session));
+    let file = web(|w, out| {
+        w.request(5, line.as_bytes(), out);
+        w.image(10, (640, 480), JPEG, out);
+        w.request(6_000, line.as_bytes(), out);
+    });
+    let request = |time_ms| Content::Message {
+        time_ms,
+        message: Message::Request(line.clone().into_bytes()),
+        video_bytes: 0,
+    };
+    assert_eq!(
+        read_web(&file).unwrap(),
+        [
+            Content::Header(WEB),
+            request(5),
+            Content::Message {
+                time_ms: 10,
+                message: Message::Image {
+                    width: 640,
+                    height: 480,
+                    jpeg: JPEG.to_vec(),
+                },
+                video_bytes: JPEG.len() as u64,
+            },
+            request(6_000),
+            Content::End {
+                time_ms: 9_000,
+                reason: EndReason::Closed,
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_web_recording_is_read_strictly() {
+    let session = uuid_text(&WEB.session);
+    let mut long = line(&session);
+    long.insert_str(1, &format!("\"x\":\"{}\",", "y".repeat(web::MAX_LINE)));
+    let end = format!(
+        "{{\"v\":\"web-jsonl-v1\",\"ts_ms\":1,\"session\":\"{session}\",\"kind\":\"end\",\"reason\":\"closed\"}}"
+    );
+    for wrong in [
+        web(|w, out| w.image(1, (640, 481), JPEG, out)),
+        web(|w, out| w.image(1, (640, 480), b"GIF89a", out)),
+        web(|w, out| w.image(1, (640, 480), b"", out)),
+        web(|w, out| w.request(1, line("another").as_bytes(), out)),
+        web(|w, out| w.request(1, format!("{}\n", line(&session)).as_bytes(), out)),
+        web(|w, out| w.request(1, long.as_bytes(), out)),
+        web(|w, out| w.request(1, end.as_bytes(), out)),
+        web(|w, out| w.bitmap(1, b"bitmap", out)),
+        web(|w, out| w.screen(1, (640, 480), IDR, out)),
+    ] {
+        assert!(matches!(read_web(&wrong), Err(RecorderError::Malformed(_))));
+    }
+    // Nor its kinds in the recording of a desktop.
+    for profile in [Profile::Rdp, Profile::Vnc] {
+        let mut out = Vec::new();
+        let mut w = GraphicsWriter::new(&Header { profile, ..WEB }, &mut out);
+        w.request(1, line(&session).as_bytes(), &mut out);
+        w.end(2, EndReason::Closed, &mut out);
+        assert!(read_web(&out).is_err());
+    }
+}

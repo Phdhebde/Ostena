@@ -1099,6 +1099,777 @@
         }
       }
     },
+    "/api/v1/federation/oidc/authorize": {
+      "get": {
+        "operationId": "federationAuthorize",
+        "summary": "Demande d'une application qui fait confiance à Ostena (OpenID Connect).",
+        "description": "Flux du code seulement, avec PKCE S256 sauf dérogation déclarée. La réponse est toujours 303 : vers le portail, qui montre la demande (`/#federation=<id>`) ou le code de son refus (`/#federation_error=<code>`), ou vers l'application avec l'erreur de son protocole. Rien n'est ouvert à cette étape. Absente (404) sans [core.federation] (ADR-0047).",
+        "security": [],
+        "parameters": [
+          {
+            "name": "client_id",
+            "in": "query",
+            "required": true,
+            "description": "L'identifiant donné à la déclaration de l'application.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "redirect_uri",
+            "in": "query",
+            "required": true,
+            "description": "Une adresse de retour déclarée, comparée caractère par caractère.",
+            "schema": {
+              "type": "string",
+              "format": "uri"
+            }
+          },
+          {
+            "name": "response_type",
+            "in": "query",
+            "required": true,
+            "description": "code.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "code"
+              ]
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": true,
+            "description": "Contient openid.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Rendu tel quel.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "nonce",
+            "in": "query",
+            "required": false,
+            "description": "Repris dans l'assertion ; obligatoire sans PKCE.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code_challenge",
+            "in": "query",
+            "required": false,
+            "description": "PKCE.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "code_challenge_method",
+            "in": "query",
+            "required": false,
+            "description": "S256.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "S256"
+              ]
+            }
+          },
+          {
+            "name": "prompt",
+            "in": "query",
+            "required": false,
+            "description": "login demande une nouvelle authentification ; none est toujours refusé (login_required).",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "max_age",
+            "in": "query",
+            "required": false,
+            "description": "Âge maximal de l'authentification, en secondes.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "303": {
+            "description": "Vers le portail ou vers l'application.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/.well-known/openid-configuration": {
+      "get": {
+        "operationId": "federationDiscovery",
+        "summary": "Document de découverte OpenID Connect.",
+        "description": "Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Le document (OpenID Connect Discovery 1.0).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/oidc/keys": {
+      "get": {
+        "operationId": "federationKeys",
+        "summary": "Clés publiques qui vérifient les assertions.",
+        "description": "Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "Jeu de clés (RFC 7517).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/oidc/token": {
+      "post": {
+        "operationId": "federationToken",
+        "summary": "Échange du code contre l'assertion, par le serveur de l'application.",
+        "description": "Le code sert une seule fois, dans la minute ; présenté deux fois, il révoque le jeton qu'il a donné. L'application prouve qui elle est (client_secret_basic, client_secret_post ou private_key_jwt). Exemptée des contrôles CSRF : sans cookie. Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "grant_type",
+                  "code",
+                  "redirect_uri"
+                ],
+                "properties": {
+                  "grant_type": {
+                    "type": "string"
+                  },
+                  "code": {
+                    "type": "string"
+                  },
+                  "redirect_uri": {
+                    "type": "string"
+                  },
+                  "code_verifier": {
+                    "type": "string"
+                  },
+                  "client_id": {
+                    "type": "string"
+                  },
+                  "client_secret": {
+                    "type": "string"
+                  },
+                  "client_assertion_type": {
+                    "type": "string"
+                  },
+                  "client_assertion": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'assertion (id_token) et un jeton d'accès de cinq minutes, pour userinfo seulement.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "access_token",
+                    "token_type",
+                    "expires_in",
+                    "id_token"
+                  ],
+                  "properties": {
+                    "access_token": {
+                      "type": "string"
+                    },
+                    "token_type": {
+                      "type": "string"
+                    },
+                    "expires_in": {
+                      "type": "integer"
+                    },
+                    "id_token": {
+                      "type": "string"
+                    },
+                    "scope": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Erreur OAuth 2.0 (invalid_request, invalid_grant…).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "invalid_client.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/requests/{id}": {
+      "get": {
+        "operationId": "federationRequest",
+        "summary": "Ce que demande une application, et les comptes possibles.",
+        "description": "Les comptes sont ceux que la politique d'accès ouvre maintenant à la personne sur cette application.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La demande.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PendingFederation"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "description": "FED-E003 : demande inconnue, expirée ou déjà utilisée ; WEB-E005 : Ostena n'est pas fournisseur d'identité.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "federationAnswer",
+        "summary": "Entrer dans l'application avec un compte.",
+        "description": "Écrit un grant consommé aussitôt et la session (événement federation.asserted), puis donne l'adresse de l'application avec un code à usage unique. WEB-E007 ou WEB-E011 : l'application demande une nouvelle authentification.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FederationAnswer"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'adresse où envoyer le navigateur.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationRedirect"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "description": "FED-E… : la demande n'est pas acceptée ; ACC-E…, POL-E… : l'accès est refusé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "FED-E003 : demande inconnue, expirée ou déjà utilisée ; WEB-E005 : Ostena n'est pas fournisseur d'identité.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "federationDecline",
+        "summary": "Renoncer à la demande.",
+        "description": "L'application reçoit access_denied.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "L'adresse où envoyer le navigateur.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FederationRedirect"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "description": "FED-E003 : demande inconnue, expirée ou déjà utilisée ; WEB-E005 : Ostena n'est pas fournisseur d'identité.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/federation/requests/{id}/response": {
+      "get": {
+        "operationId": "federationSamlResponse",
+        "summary": "La réponse décidée, pour une application SAML.",
+        "description": "Une seule fois, dans la minute, pour la session qui a répondu. 303 vers le portail avec le code du refus sinon (FED-E003).",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La demande, UUID canonique en minuscules, donnée par l'adresse du portail.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page qui poste d'elle-même la réponse signée à l'application (un bouton sans script), avec une politique de contenu qui n'admet que cette adresse.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/federation/oidc/userinfo": {
+      "get": {
+        "operationId": "federationUserInfo",
+        "summary": "Le compte et les attributs d'un jeton d'accès.",
+        "description": "En-tête Authorization: Bearer. Répond tant que la session est ouverte. Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "sub et les attributs déclarés.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sub"
+                  ],
+                  "properties": {
+                    "sub": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "invalid_token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      },
+      "post": {
+        "operationId": "federationUserInfoPost",
+        "summary": "Le compte et les attributs d'un jeton d'accès.",
+        "description": "En-tête Authorization: Bearer. Répond tant que la session est ouverte. Absente (404) sans [core.federation], ou quand core.federation.listen leur donne un écouteur à part.",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "sub et les attributs déclarés.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "sub"
+                  ],
+                  "properties": {
+                    "sub": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "invalid_token.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "required": [
+                    "error"
+                  ],
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "429": {
+            "description": "Trop de demandes de cette adresse."
+          }
+        }
+      }
+    },
+    "/api/v1/federation/saml/sso": {
+      "get": {
+        "operationId": "federationSamlRedirect",
+        "summary": "Demande SAML d'une application (liaison HTTP-Redirect).",
+        "description": "Demande d'authentification SAML 2.0 d'une application déclarée (ADR-0047, section 4). Avec une clé déclarée pour elle, la signature est exigée. 303 vers le portail, qui montre la demande (`/#federation=<id>`) ou le code de son refus (`/#federation_error=<code>`) ; 200 quand l'application attend un refus de son protocole (IsPassive, format de nom). Rien n'est ouvert à cette étape. Absente (404) sans [core.federation].",
+        "security": [],
+        "parameters": [
+          {
+            "name": "SAMLRequest",
+            "in": "query",
+            "required": true,
+            "description": "La demande, DEFLATE puis base64.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "RelayState",
+            "in": "query",
+            "required": false,
+            "description": "Rendu avec la réponse, 2 048 octets au plus.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "SigAlg",
+            "in": "query",
+            "required": false,
+            "description": "ecdsa-sha256, ou rsa-sha256 pour une application admise en RSA.",
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "Signature",
+            "in": "query",
+            "required": false,
+            "description": "La signature des paramètres, base64.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Page qui poste d'elle-même la réponse signée à l'application (un bouton sans script), avec une politique de contenu qui n'admet que cette adresse.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      },
+      "post": {
+        "operationId": "federationSamlPost",
+        "summary": "Demande SAML d'une application (liaison HTTP-POST).",
+        "description": "Demande d'authentification SAML 2.0 d'une application déclarée (ADR-0047, section 4). Avec une clé déclarée pour elle, la signature est exigée. 303 vers le portail, qui montre la demande (`/#federation=<id>`) ou le code de son refus (`/#federation_error=<code>`) ; 200 quand l'application attend un refus de son protocole (IsPassive, format de nom). Rien n'est ouvert à cette étape. Absente (404) sans [core.federation]. Exemptée des contrôles CSRF : postée par la page de l'application, elle n'ouvre rien.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/x-www-form-urlencoded": {
+              "schema": {
+                "type": "object",
+                "required": [
+                  "SAMLRequest"
+                ],
+                "properties": {
+                  "SAMLRequest": {
+                    "type": "string"
+                  },
+                  "RelayState": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Page qui poste d'elle-même la réponse signée à l'application (un bouton sans script), avec une politique de contenu qui n'admet que cette adresse.",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "303": {
+            "description": "Vers le portail.",
+            "headers": {
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "413": {
+            "$ref": "#/components/responses/BadBody"
+          }
+        }
+      }
+    },
+    "/api/v1/federation/saml/metadata": {
+      "get": {
+        "operationId": "federationSamlMetadata",
+        "summary": "Les métadonnées SAML d'Ostena.",
+        "description": "Adresse de demande et certificats des clés qui signent. Absente (404) sans [core.federation].",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "EntityDescriptor.",
+            "content": {
+              "application/samlmetadata+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
+    "/api/v1/federation/saml/metadata-rsa": {
+      "get": {
+        "operationId": "federationSamlMetadataRsa",
+        "summary": "Les métadonnées SAML pour les applications admises en RSA.",
+        "description": "Adresse de demande et certificats des clés qui signent. Absente (404) sans [core.federation].",
+        "security": [],
+        "responses": {
+          "200": {
+            "description": "EntityDescriptor.",
+            "content": {
+              "application/samlmetadata+xml": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          }
+        }
+      }
+    },
     "/api/v1/catalog": {
       "get": {
         "operationId": "catalog",
@@ -1206,7 +1977,7 @@
         ],
         "responses": {
           "200": {
-            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une application web. Avec from : une fenêtre du fichier déchiffré.",
+            "description": "Le fichier tel que scellé, déchiffré : Matroska pour une session RDP, VNC ou d'une application web en navigateur isolé (ADR-0013), asciicast v2 pour une session SSH, journal web-jsonl-v1 pour une autre application web. Avec from : une fenêtre du fichier déchiffré.",
             "content": {
               "video/x-matroska": {
                 "schema": {
@@ -1307,6 +2078,374 @@
           },
           "400": {
             "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/search": {
+      "post": {
+        "operationId": "searchHistory",
+        "summary": "Cherche dans ce que les sessions ont affiché.",
+        "description": "Dans ses propres sessions, ou dans celles de tous pour le rôle audit (everyone), avec un motif. Tous les mots doivent être dans le même passage ; un texte entre guillemets se suit tel quel. Chaque résultat a été vérifié dans l'enregistrement. Rien n'est rendu sans l'événement recording.searched ; la recherche du rôle audit écrit en plus recording.excerpt_shown pour chaque session d'autrui dont un extrait est montré. Les mots cherchés n'y sont pas en clair (ADR-0046). Une session en cours ne se trouve pas.",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SearchRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les résultats, les plus récents d'abord.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SearchAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/SearchUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/supervision/sessions": {
+      "get": {
+        "operationId": "listLiveSessions",
+        "summary": "Les sessions en cours de tous les utilisateurs, pour le rôle supervisor, les plus récentes d'abord.",
+        "description": "500 au plus (`truncated` au-delà : préciser le filtre). Lire la liste n'écrit rien dans la chaîne d'audit (ADR-0045).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Filtre : 1 à 64 caractères, sans caractère de contrôle, cherché sans casse dans l'identifiant de l'utilisateur, dans « compte@ressource » et dans le nom affiché. Seul paramètre admis, une fois.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les sessions en cours.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveSessionList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/supervision/sessions/{id}/cut": {
+      "post": {
+        "operationId": "cutSession",
+        "summary": "Coupe une session en cours, sans avertissement.",
+        "description": "L'ordre est écrit avec l'événement d'audit access.session_cut (protecteur), puis envoyé à l'agent, qui coupe aussitôt. Il est répété tant que la fin n'est pas rapportée, et la session ne se reprend pas. Couper une session déjà coupée réussit sans rien écrire. L'utilisateur garde son droit : il peut ouvrir une autre session (ADR-0045).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'ordre est écrit.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CutAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/supervision/sessions/{id}/message": {
+      "post": {
+        "operationId": "tellSession",
+        "summary": "Montre un message à l'utilisateur d'une session en cours.",
+        "description": "Le texte est écrit dans access.session_message_sent (accordant) avant d'être envoyé, une seule fois et sans accusé. Les clients natifs RDP et VNC et les applications web ne peuvent rien afficher (SUP-E002).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MessageRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Message envoyé à l'agent."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/MessageNotShown"
+          },
+          "503": {
+            "$ref": "#/components/responses/LiveAgentAbsent"
+          }
+        }
+      }
+    },
+    "/api/v1/supervision/sessions/{id}/watch": {
+      "post": {
+        "operationId": "watchSession",
+        "summary": "Commence l'observation d'une session en cours.",
+        "description": "L'observation est écrite dans access.session_observed (accordant), puis annoncée à la personne par l'agent, avant que rien ne soit montré. Elle dure tant que la page lit ce qui suit, au plus 25 s sans demande. Une observation déjà en cours pour cette session de connexion réussit sans rien écrire. Quatre observations au plus par session de connexion, trente-deux pour tout le core (ADR-0045, section 5).",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "La personne est prévenue, l'observation est ouverte."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          },
+          "409": {
+            "description": "Rien ne peut prévenir la personne dans ce type de session (`SUP-E002`), ou aucun enregistrement en cours à observer (`SUP-E003`), ou session de l'appelant lui-même alors qu'elle exige un superviseur (`SUP-E004`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Agent de la session non connecté, ou trop ancien pour prévenir la personne (`SUP-E001`) ; trop d'observations en cours (`WEB-E014`) ; base indisponible (`AUTH-E006`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "operationId": "getWatchedWindow",
+        "summary": "Ce que montre une session observée, depuis une position.",
+        "description": "L'enregistrement en cours d'écriture, déchiffré, depuis from (le début sans ce paramètre) : 4 Mio au plus. S'il n'y a rien de nouveau, la réponse attend 10 s au plus, puis part vide avec la même position. L'en-tête Ostena-Recording-Next donne la position suivante ; il est absent une fois la session finie et tout lu, ce qui termine l'observation. Chaque demande la prolonge.",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "0.0 pour le début, puis la valeur de l'en-tête Ostena-Recording-Next de la réponse précédente.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La suite de l'enregistrement : asciicast v2 pour un terminal, Matroska pour un bureau.",
+            "content": {
+              "video/x-matroska": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "video/x-matroska"
+                }
+              },
+              "application/x-asciicast": {
+                "schema": {
+                  "type": "string",
+                  "contentMediaType": "application/x-asciicast"
+                }
+              }
+            },
+            "headers": {
+              "Ostena-Recording-Next": {
+                "description": "Position de la suite, absente après la fin.",
+                "schema": {
+                  "type": "string",
+                  "pattern": "^(0|[1-9][0-9]{0,19})\\.(0|[1-9][0-9]{0,19})$"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/LiveSessionUnknown"
+          },
+          "422": {
+            "description": "WEB-E012 : enregistrement illisible à cette position.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "WEB-E014 : trop de lectures d'enregistrements en cours, à réessayer ; base indisponible (`AUTH-E006`).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "unwatchSession",
+        "summary": "Termine l'observation d'une session.",
+        "description": "La fin est écrite dans access.session_observation_ended, et la personne est prévenue. Une observation déjà terminée réussit sans rien écrire.",
+        "x-ostena-role": "supervisor",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La session, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "L'observation est terminée."
           },
           "401": {
             "$ref": "#/components/responses/NoSession"
@@ -3100,7 +4239,7 @@
         }
       },
       "AccessRefused": {
-        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
+        "description": "Accès refusé, avec le code de la décision : ACC-E003 (session révoquée), ACC-E005 (utilisateur désactivé), ACC-E006 (aucun droit valide), ACC-E011 (fichiers .rdp non configurés), ACC-E012 (superviseur exigé : portail seulement), ACC-E013 (superviseur exigé depuis l'émission), ACC-E014 (session d'une autre personne encore tenue par la machine), ACC-E015 (machine jointe à Entra ID : portail seulement), INV-E001 (ressource inconnue), INV-E003 (compte inconnu), INV-E004 (clé d'hôte de la cible non épinglée) ; WEB-E002, WEB-E003 : voir CrossSite. Le message est un libellé générique ; la cause est dans la chaîne d'audit (access.web_refused).",
         "content": {
           "application/json": {
             "schema": {
@@ -3380,7 +4519,7 @@
         }
       },
       "CheckoutConflict": {
-        "description": "CKO-E005 : le secret du compte n'est pas au coffre ; CKO-E006 : une demande est déjà en cours ; CKO-E015 : demande déjà décidée, annulée ou expirée ; CKO-E017 : déjà approuvée par cette personne ; CKO-E018 : demande non approuvée, expirée ou déjà utilisée ; CKO-E019 : il manque des approbations valables. Refus du coffre : VLT-E001 (scellé), VLT-E005 (aucune fiche), VLT-E006 (plafond par heure), VLT-E007 (déjà affiché, ou coffre à peine descellé), VLT-E010 (mot de passe en changement ou déjà vu par quelqu'un), VLT-E035 (affichage non permis pour cette fiche).",
+        "description": "CKO-E005 : le secret du compte n'est pas au coffre ; CKO-E006 : une demande est déjà en cours ; CKO-E015 : demande déjà décidée, annulée ou expirée ; CKO-E023 : un superviseur doit suivre les sessions de ce compte ; CKO-E017 : déjà approuvée par cette personne ; CKO-E018 : demande non approuvée, expirée ou déjà utilisée ; CKO-E019 : il manque des approbations valables. Refus du coffre : VLT-E001 (scellé), VLT-E005 (aucune fiche), VLT-E006 (plafond par heure), VLT-E007 (déjà affiché, ou coffre à peine descellé), VLT-E010 (mot de passe en changement ou déjà vu par quelqu'un), VLT-E035 (affichage non permis pour cette fiche).",
         "content": {
           "application/json": {
             "schema": {
@@ -3448,6 +4587,46 @@
             }
           }
         }
+      },
+      "LiveSessionUnknown": {
+        "description": "Session inconnue ou terminée (`WEB-E005`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "MessageNotShown": {
+        "description": "Ce type de session ne peut pas afficher de message (`SUP-E002`).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "LiveAgentAbsent": {
+        "description": "Agent de la session non connecté, ou trop ancien pour les messages (`SUP-E001`) ; base indisponible.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "SearchUnavailable": {
+        "description": "SCH-E001 : recherche absente ou désactivée. SCH-E002 : recherche trop longue, à préciser. SCH-E003 : trop de recherches en cours.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
       }
     },
     "schemas": {
@@ -3470,7 +4649,8 @@
         "enum": [
           "admin",
           "policy",
-          "audit"
+          "audit",
+          "supervisor"
         ],
         "examples": [
           "admin"
@@ -3958,7 +5138,7 @@
         "properties": {
           "grant": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{246}$",
+            "pattern": "^([A-Za-z0-9_-]{246}|[A-Za-z0-9_-]{4668})$",
             "description": "Le grant, forme texte (ADR-0004), à présenter dans le sous-protocole ostena-grant.<grant>, jamais dans l'URL."
           },
           "resource": {
@@ -3987,12 +5167,20 @@
             "type": "string",
             "maxLength": 512,
             "pattern": "^https://\\S+$",
-            "description": "Web seulement (présent si et seulement si protocol vaut web) : le core a présenté le grant lui-même et ouvert la session ; le portail ouvre cette URL de lancement (https://<étiquette>.<domaine des applications>/.ostena/launch?code=…) une fois, dans les 60 s."
+            "description": "Web du proxy seulement (présent si et seulement si protocol vaut web sans isolated) : le core a présenté le grant lui-même et ouvert la session ; le portail ouvre cette URL de lancement (https://<étiquette>.<domaine des applications>/.ostena/launch?code=…) une fois, dans les 60 s."
           },
           "rdp_file": {
             "type": "string",
             "maxLength": 65536,
             "description": "Canal rdp-file seulement : le fichier .rdp signé (lignes terminées par CRLF), à enregistrer sous <ressource>.rdp (application/x-rdp). Il ne porte le grant qu'en mode RD Gateway (gatewayaccesstoken) ; en mode direct, le grant se colle comme mot de passe."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Rien de ce que tape l'utilisateur n'atteint la cible tant qu'aucun superviseur ne suit la session ; la trame ObserverPresence donne leur nombre. Absent si faux."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Web dans un navigateur isolé de l'agent (ADR-0013) : pas de launch, la page présente elle-même le grant et reçoit des images, comme pour un bureau. Absent si faux."
           }
         },
         "examples": [
@@ -4016,7 +5204,9 @@
         ],
         "x-ostena-optional": [
           "launch",
-          "rdp_file"
+          "rdp_file",
+          "supervised",
+          "isolated"
         ]
       },
       "SecondFactorRequest": {
@@ -4546,6 +5736,14 @@
             "type": "integer",
             "minimum": 1,
             "description": "Hors de sa fenêtre, l'utilisateur peut l'ouvrir tout de suite en urgence, pour cette durée au plus (POST /api/v1/emergency-accesses, ADR-0039). Absent si la règle ne le prévoit pas."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Web : ouvert dans un navigateur isolé de l'agent et montré dans le portail comme un bureau (ADR-0013). Absent si faux."
+          },
+          "entra": {
+            "type": "boolean",
+            "description": "RDP : machine jointe à Entra ID (ADR-0049). La personne se connecte à chaque session, dans le portail seulement. Absent si faux."
           }
         },
         "examples": [
@@ -4560,6 +5758,13 @@
             "browser": false,
             "max_session_secs": 7200,
             "valid_until": 1800086400
+          },
+          {
+            "protocol": "rdp",
+            "browser": true,
+            "max_session_secs": 3600,
+            "valid_until": 1800086400,
+            "entra": true
           },
           {
             "protocol": "ssh",
@@ -4579,7 +5784,9 @@
         ],
         "x-ostena-optional": [
           "window_closed",
-          "emergency_secs"
+          "emergency_secs",
+          "isolated",
+          "entra"
         ]
       },
       "CatalogItem": {
@@ -4591,7 +5798,9 @@
           "accesses"
         ],
         "x-ostena-optional": [
-          "display_name"
+          "supervised",
+          "display_name",
+          "start_url"
         ],
         "properties": {
           "resource": {
@@ -4612,11 +5821,34 @@
               "$ref": "#/components/schemas/CatalogAccess"
             }
           },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur doit suivre ses sessions en direct (ADR-0045, section 7) : elles s'ouvrent depuis le navigateur seulement. Absent si faux."
+          },
           "display_name": {
             "$ref": "#/components/schemas/DisplayName"
+          },
+          "start_url": {
+            "type": "string",
+            "maxLength": 1024,
+            "pattern": "^https://",
+            "description": "L'application fait confiance à Ostena (ADR-0047) : le portail ouvre cette adresse, et l'application renvoie le navigateur demander une assertion. Absent pour les autres."
           }
         },
         "examples": [
+          {
+            "resource": "wiki",
+            "account": "amartin",
+            "accesses": [
+              {
+                "protocol": "web",
+                "browser": true,
+                "max_session_secs": 28800,
+                "valid_until": 1800086400
+              }
+            ],
+            "start_url": "https://wiki.example.org/"
+          },
           {
             "resource": "srv-lab01",
             "account": "root",
@@ -4699,9 +5931,10 @@
         "type": "string",
         "enum": [
           "cli",
-          "web"
+          "web",
+          "federation"
         ],
-        "description": "Client natif ou portail.",
+        "description": "Client natif, portail, ou application qui fait confiance à Ostena (ADR-0047).",
         "examples": [
           "web"
         ]
@@ -4713,6 +5946,7 @@
           "expired",
           "idle",
           "revoked",
+          "cut",
           "shutdown",
           "error",
           "other"
@@ -4752,7 +5986,8 @@
         "x-ostena-optional": [
           "user",
           "display_name",
-          "emergency"
+          "emergency",
+          "isolated"
         ],
         "properties": {
           "id": {
@@ -4814,6 +6049,10 @@
           "emergency": {
             "type": "boolean",
             "description": "Ouverte sous un accès d'urgence, sans approbateur (ADR-0039). Absent si faux."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Application web affichée depuis un navigateur isolé (ADR-0013) : son écran est enregistré avec ses requêtes. Absent si faux."
           }
         },
         "examples": [
@@ -4862,6 +6101,18 @@
             "end": null,
             "recording": "recording",
             "emergency": true
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "resource": "console-san",
+            "account": "admin",
+            "protocol": "web",
+            "channel": "web",
+            "opened_at": 1799990000,
+            "closed_at": 1799990600,
+            "end": "closed",
+            "recording": "sealed",
+            "isolated": true
           }
         ]
       },
@@ -5583,12 +6834,14 @@
         "type": "string",
         "enum": [
           "delegation",
-          "restricted_admin"
+          "restricted_admin",
+          "entra"
         ],
-        "description": "Authentification de l'agent sur la cible RDP : délégation du mot de passe du compte, ou Restricted Admin (aucun mot de passe ne parvient à la cible).",
+        "description": "Authentification de l'agent sur la cible RDP : délégation du mot de passe du compte, Restricted Admin (aucun mot de passe ne parvient à la cible), ou entra pour une machine jointe à Entra ID (la personne se connecte à chaque session, dans le portail seulement ; ADR-0049 ; target_name est alors obligatoire).",
         "examples": [
           "delegation",
-          "restricted_admin"
+          "restricted_admin",
+          "entra"
         ]
       },
       "ResourceRdp": {
@@ -5650,7 +6903,7 @@
           "proxy",
           "isolated"
         ],
-        "description": "Mode de service d'une application web (ADR-0030) : proxy isolé, ou navigateur isolé (v1 ; une application dans ce mode ne s'ouvre pas encore).",
+        "description": "Mode de service d'une application web (ADR-0030) : proxy isolé, ou navigateur isolé d'un agent Debian (ADR-0013), sans compte rejoué (auth none).",
         "examples": [
           "proxy",
           "isolated"
@@ -5973,7 +7226,7 @@
                 "write"
               ]
             },
-            "description": "Fonctions au-delà du terminal, des commandes, du bureau et de la lecture d'une application web ; aucune par défaut. Selon le protocole : ssh, transfer, port-forwarding, agent-forwarding, x11-forwarding ; rdp, clipboard-to-target, clipboard-from-target, et drive-redirection avec transfer, upload ou download (l'un ne va pas sans l'autre) ; vnc, clipboard-to-target, clipboard-from-target ; web, upload, download, write."
+            "description": "Fonctions au-delà du terminal, des commandes, du bureau et de la lecture d'une application web ; aucune par défaut. Selon le protocole : ssh, transfer, port-forwarding, agent-forwarding, x11-forwarding ; rdp, clipboard-to-target, clipboard-from-target, et drive-redirection avec transfer, upload ou download (l'un ne va pas sans l'autre) ; vnc, clipboard-to-target, clipboard-from-target ; web, upload, download, write, clipboard-to-target, clipboard-from-target (navigateur isolé seulement)."
           },
           "starts_at": {
             "type": "integer",
@@ -8139,6 +9392,487 @@
               }
             ],
             "dormant_total": 1
+          }
+        ]
+      },
+      "ReasonRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Motif d'une coupure ou d'une observation, pour la chaîne d'audit ; jamais montré à l'utilisateur. 1 à 200 caractères, 256 octets au plus, sur une ligne, sans caractère de contrôle, bidirectionnel ou invisible."
+          }
+        },
+        "examples": [
+          {
+            "reason": "Commande inattendue sur le contrôleur"
+          }
+        ]
+      },
+      "CutAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "delivered"
+        ],
+        "properties": {
+          "delivered": {
+            "type": "boolean",
+            "description": "L'ordre est parti vers l'agent ; faux si l'agent n'est pas connecté : il partira à sa connexion. Pour une application qui fait confiance à Ostena : elle est prévenue de la fin de la session."
+          }
+        },
+        "examples": [
+          {
+            "delivered": true
+          }
+        ]
+      },
+      "FederatedAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "account": "amartin"
+          }
+        ]
+      },
+      "PendingFederation": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "resource",
+          "accounts",
+          "reauthenticate"
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "accounts": {
+            "type": "array",
+            "description": "Vide : aucun accès ouvert maintenant.",
+            "items": {
+              "$ref": "#/components/schemas/FederatedAccount"
+            }
+          },
+          "reauthenticate": {
+            "type": "boolean",
+            "description": "L'application demande une nouvelle authentification avant d'entrer."
+          }
+        },
+        "examples": [
+          {
+            "resource": "wiki",
+            "accounts": [
+              {
+                "account": "amartin"
+              }
+            ],
+            "reauthenticate": false
+          }
+        ]
+      },
+      "FederationAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "account": "amartin"
+          }
+        ]
+      },
+      "FederationRedirect": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "redirect_url"
+        ],
+        "properties": {
+          "redirect_url": {
+            "type": "string",
+            "format": "uri",
+            "description": "L'adresse de l'application, avec sa réponse."
+          }
+        },
+        "examples": [
+          {
+            "redirect_url": "https://wiki.example.org/callback?code=x&state=y&iss=https%3A%2F%2Fcore.example"
+          }
+        ]
+      },
+      "MessageRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "text"
+        ],
+        "properties": {
+          "text": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "description": "Texte montré à l'utilisateur. 1 à 200 caractères, 256 octets au plus, sur une ligne, sans caractère de contrôle, bidirectionnel ou invisible."
+          }
+        },
+        "examples": [
+          {
+            "text": "Merci d'enregistrer : coupure à 18 h."
+          }
+        ]
+      },
+      "LiveSession": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "user",
+          "resource",
+          "account",
+          "protocol",
+          "channel",
+          "opened_at",
+          "ends_at",
+          "messages",
+          "cut"
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "emergency",
+          "supervised",
+          "waiting",
+          "isolated"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "display_name": {
+            "$ref": "#/components/schemas/DisplayName"
+          },
+          "account": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "channel": {
+            "$ref": "#/components/schemas/SessionChannel"
+          },
+          "opened_at": {
+            "type": "integer",
+            "description": "Ouverture, secondes Unix."
+          },
+          "ends_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Fin au plus tard, secondes Unix, si le core la connaît."
+          },
+          "emergency": {
+            "type": "boolean",
+            "description": "Ouverte sous un accès d'urgence, sans approbateur (ADR-0039). Absent si faux."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur doit la suivre (ADR-0045, section 7). Ces sessions viennent en premier. Absent si faux."
+          },
+          "waiting": {
+            "type": "boolean",
+            "description": "Personne ne la suit : ce que tape son utilisateur n'est pas transmis. Jamais vrai sans supervised. Absent si faux."
+          },
+          "messages": {
+            "type": "boolean",
+            "description": "Cette session peut afficher un message à son utilisateur."
+          },
+          "cut": {
+            "type": "boolean",
+            "description": "Déjà coupée par un superviseur, fin non encore rapportée par l'agent."
+          },
+          "isolated": {
+            "type": "boolean",
+            "description": "Application web affichée depuis un navigateur isolé (ADR-0013), seule application web qui s'observe. Absent si faux."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "srv-lab01",
+            "account": "root",
+            "protocol": "ssh",
+            "channel": "cli",
+            "opened_at": 1800000000,
+            "ends_at": 1800028800,
+            "messages": true,
+            "cut": false
+          },
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "user": "alice",
+            "resource": "console-san",
+            "account": "admin",
+            "protocol": "web",
+            "channel": "web",
+            "opened_at": 1800000000,
+            "ends_at": 1800028800,
+            "messages": true,
+            "cut": false,
+            "isolated": true
+          }
+        ]
+      },
+      "LiveSessionList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "sessions",
+          "truncated"
+        ],
+        "properties": {
+          "sessions": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/LiveSession"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres : préciser le filtre."
+          }
+        },
+        "examples": [
+          {
+            "sessions": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "user": "alice",
+                "resource": "srv-lab01",
+                "account": "root",
+                "protocol": "ssh",
+                "channel": "cli",
+                "opened_at": 1800000000,
+                "ends_at": 1800028800,
+                "messages": true,
+                "cut": false
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "SearchRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "query"
+        ],
+        "x-ostena-optional": [
+          "everyone",
+          "reason",
+          "filter",
+          "from",
+          "until"
+        ],
+        "properties": {
+          "query": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Les mots, tous à trouver ; entre guillemets, un texte tel quel. Sans caractère de contrôle."
+          },
+          "everyone": {
+            "type": "boolean",
+            "description": "Les sessions de tous (rôle audit). Faux si absent."
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 10,
+            "maxLength": 256,
+            "description": "Motif, exigé avec everyone (WEB-E013 sinon)."
+          },
+          "filter": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Cherché sans casse dans la ressource, son nom affiché et « compte@ressource », et dans l'utilisateur avec everyone."
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Affiché à partir de cet instant, secondes Unix."
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Affiché avant cet instant, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "query": "iptables -F",
+            "everyone": true,
+            "reason": "incident INC#4212"
+          }
+        ]
+      },
+      "SearchHit": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session",
+          "at",
+          "offset_ms",
+          "lines",
+          "line"
+        ],
+        "properties": {
+          "session": {
+            "$ref": "#/components/schemas/AccessSessionItem"
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instant où la ligne trouvée a été affichée, secondes Unix."
+          },
+          "offset_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Le même depuis le début de l'enregistrement, en millisecondes : là où ouvrir le rejeu."
+          },
+          "lines": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 3,
+            "items": {
+              "type": "string",
+              "maxLength": 300
+            },
+            "description": "Cette ligne et ses voisines."
+          },
+          "line": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2,
+            "description": "Rang de la ligne trouvée, depuis 0."
+          }
+        },
+        "examples": [
+          {
+            "session": {
+              "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+              "resource": "srv-lab01",
+              "account": "root",
+              "protocol": "ssh",
+              "channel": "web",
+              "opened_at": 1800000000,
+              "closed_at": null,
+              "end": null,
+              "recording": "recording"
+            },
+            "at": 1800000012,
+            "offset_ms": 12250,
+            "lines": [
+              "root@fw:~# iptables -F"
+            ],
+            "line": 0
+          }
+        ]
+      },
+      "SearchAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "hits",
+          "more",
+          "pending"
+        ],
+        "properties": {
+          "hits": {
+            "type": "array",
+            "maxItems": 50,
+            "items": {
+              "$ref": "#/components/schemas/SearchHit"
+            }
+          },
+          "more": {
+            "type": "boolean",
+            "description": "Il y en a peut-être d'autres : préciser la recherche."
+          },
+          "pending": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Enregistrements terminés pas encore indexés, où rien n'a été cherché."
+          }
+        },
+        "examples": [
+          {
+            "hits": [
+              {
+                "session": {
+                  "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                  "resource": "srv-lab01",
+                  "account": "root",
+                  "protocol": "ssh",
+                  "channel": "web",
+                  "opened_at": 1800000000,
+                  "closed_at": null,
+                  "end": null,
+                  "recording": "recording"
+                },
+                "at": 1800000012,
+                "offset_ms": 12250,
+                "lines": [
+                  "root@fw:~# iptables -F"
+                ],
+                "line": 0
+              }
+            ],
+            "more": false,
+            "pending": 0
           }
         ]
       }

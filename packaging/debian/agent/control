@@ -4,6 +4,7 @@ Architecture: amd64
 Maintainer: Ostena project <maintainers@ostena.invalid>
 Installed-Size: @SIZE@
 Depends: ostena (= @VERSION@), systemd (>= 252), passwd
+Suggests: chromium
 Section: admin
 Priority: optional
 Homepage: https://github.com/Phdhebde/Ostena
@@ -12,6 +13,9 @@ Description: Ostena administration bastion, gateway agent
  RDP and VNC sessions to the targets of its group and dials back to the
  core through a mutual TLS tunnel. It listens on no network port unless its
  native SSH server is configured.
+ .
+ With the package chromium, it can also open web applications in an
+ isolated browser (ostena-webiso.service, not enabled by default).
  .
  "ostena agent setup" writes the configuration, enrols the agent and
  starts the hardened systemd service.

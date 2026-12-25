@@ -13,6 +13,9 @@ import type { CastEvent, CastHeader } from "./cast.ts";
 import type { Ending } from "./rdp/replay.ts";
 import { Ticker } from "./rdp/ticker.ts";
 
+/** Bytes a terminal may have left to write, in a session followed live. */
+const MAX_UNWRITTEN = 1 << 20;
+
 /** A source of the transcript's bytes, chunk after chunk; `null` once the
  *  file is over. Each `open` starts again from the beginning. */
 export interface Feed {
@@ -25,6 +28,8 @@ export interface CastScreen {
   write(data: string): void;
   resize(cols: number, rows: number): void;
   reset(): void;
+  /** Characters written and not yet shown, if the screen counts them. */
+  unwritten?(): number;
 }
 
 /** A marker of the transcript (end of the shell, file transfer…). */
@@ -63,8 +68,13 @@ export class CastPlayer {
   private position = 0;
   private origin = 0;
   private speed = 1;
+  /** Everything before this position is written at once ([`skipTo`]). */
+  private skip = 0;
   private ended: Ending | null = null;
   private readonly ticker: Ticker;
+  /** Follows a session in progress (ADR-0045): every event is shown as
+   *  soon as it is read, whatever its time. */
+  live = false;
   /** Called with the position at each animation frame, and at the end. */
   onProgress: (position: number) => void = () => {};
   onEnd: (ending: Ending) => void = () => {};
@@ -155,9 +165,17 @@ export class CastPlayer {
     this.origin = this.clock.now() - this.position / speed;
   }
 
+  /** Goes forward to `at` ms: what the terminal showed until then is
+   *  written as fast as it can show it, then the replay takes its speed
+   *  back. Nothing goes backwards: see `restart`. */
+  skipTo(at: number): void {
+    this.skip = Math.max(0, at);
+  }
+
   /** Back to the beginning, paused. */
   restart(): void {
     this.pause();
+    this.skip = 0;
     this.feed.close();
     this.generation += 1;
     this.feed = this.open();
@@ -221,9 +239,14 @@ export class CastPlayer {
 
   private tick(): boolean {
     const now = this.clock.now();
-    const target = (now - this.origin) * this.speed;
+    const skipping = this.position < this.skip;
+    const target = this.live ? Infinity : skipping ? this.skip : (now - this.origin) * this.speed;
     const deadline = now + SLICE_MS;
     let out = "";
+    if ((this.live || skipping) && (this.screen.unwritten?.() ?? 0) > MAX_UNWRITTEN) {
+      // A long past to go through: the terminal first shows what it has.
+      return true;
+    }
     for (;;) {
       if (this.queue.length - this.head < LOW_WATER && !this.exhausted) {
         void this.fill();
@@ -243,6 +266,9 @@ export class CastPlayer {
       }
       if (event.at > target) {
         this.position = target;
+        if (skipping) {
+          this.origin = this.clock.now() - this.position / this.speed;
+        }
         break;
       }
       if (this.clock.now() > deadline) {
@@ -328,6 +354,34 @@ export function windowFeed(
     close: () => {
       closed = true;
     },
+  };
+}
+
+/** Windows of this size or more: the past is still being read. */
+const CATCHING_UP = 256 * 1024;
+
+/** A feed of a session in progress (ADR-0045): the core answers with what
+ *  was recorded since the last window, or with nothing after a wait. The
+ *  empty windows stay here; `onCaughtUp` says when the past is read. */
+export function liveFeed(
+  fetchWindow: (from: string) => Promise<FetchedWindow>,
+  onCaughtUp: () => void,
+  first = "0.0",
+): Feed {
+  const feed = windowFeed(fetchWindow, first);
+  return {
+    next: async () => {
+      for (;;) {
+        const bytes = await feed.next();
+        if (bytes === null || bytes.length < CATCHING_UP) {
+          onCaughtUp();
+        }
+        if (bytes === null || bytes.length > 0) {
+          return bytes;
+        }
+      }
+    },
+    close: () => feed.close(),
   };
 }
 

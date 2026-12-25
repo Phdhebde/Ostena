@@ -96,12 +96,16 @@ fn params(core: &TestCore, name: &str, validity: Validity) -> (LinkParams, Files
     (params, Files(dir))
 }
 
+/// Looks often: a retry waits for a random delay that starts at zero, so
+/// `Reconnecting` may last for a few milliseconds only, and on Windows each
+/// attempt to a core that is gone takes seconds.
 async fn until(link: &AgentLink, mut check: impl FnMut(&LinkState) -> bool) -> bool {
-    for _ in 0..100 {
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while std::time::Instant::now() < deadline {
         if check(&link.status().state) {
             return true;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(2)).await;
     }
     false
 }

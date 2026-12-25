@@ -217,11 +217,22 @@ pub enum Code {
     /// Core: emergency accesses without a collector to alert, or without
     /// recordings (ADR-0039).
     EmergencyUnwatched,
+    /// Invalid `[webiso]` (bounds, path, other role in the same file, not
+    /// on Linux; ADR-0013).
+    Webiso,
+    /// Isolated browser that compiles JavaScript on the fly (ADR-0013).
+    WebisoJit,
+    /// Invalid `[metrics]` (address that others reach, port, role without
+    /// metrics; ADR-0051).
+    Metrics,
+    /// Core: invalid `[core.federation]` (no portal, address, issuer, number
+    /// of keys; ADR-0047).
+    CoreFederation,
 }
 
 impl Code {
     /// Every code, in numbering order.
-    pub const ALL: [Self; 71] = [
+    pub const ALL: [Self; 75] = [
         Self::Read,
         Self::Parse,
         Self::PkiWithoutCaBundle,
@@ -293,6 +304,10 @@ impl Code {
         Self::PairKeyInFile,
         Self::CoreScim,
         Self::EmergencyUnwatched,
+        Self::Webiso,
+        Self::WebisoJit,
+        Self::Metrics,
+        Self::CoreFederation,
     ];
 
     /// The code as written in messages and logs, e.g. `CFG-P001`.
@@ -371,6 +386,10 @@ impl Code {
             Self::PairKeyInFile => "CFG-P039",
             Self::CoreScim => "CFG-V030",
             Self::EmergencyUnwatched => "CFG-P040",
+            Self::Webiso => "CFG-V031",
+            Self::WebisoJit => "CFG-P041",
+            Self::Metrics => "CFG-V032",
+            Self::CoreFederation => "CFG-V033",
         }
     }
 
@@ -415,6 +434,7 @@ impl Code {
                 | Self::VaultWithAnotherRole
                 | Self::PairKeyInFile
                 | Self::EmergencyUnwatched
+                | Self::WebisoJit
         )
     }
 }
@@ -485,14 +505,50 @@ impl fmt::Display for Violations {
 
 impl std::error::Error for Violations {}
 
+/// The services that share their configuration with no other role.
+fn separate_services(config: &Config, out: &mut Vec<Violation>) {
+    if let Some(witness) = &config.witness {
+        let other = [
+            ("core", config.core.is_some()),
+            ("agent", config.agent.is_some()),
+            ("vault", config.vault.is_some()),
+        ];
+        let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
+        super::pair::witness_consistency(witness, other, out);
+    }
+    if let Some(webiso) = &config.webiso {
+        let other = [
+            ("core", config.core.is_some()),
+            ("agent", config.agent.is_some()),
+            ("vault", config.vault.is_some()),
+            ("pair", config.pair.is_some()),
+            ("witness", config.witness.is_some()),
+        ];
+        let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
+        super::webiso::consistency(webiso, other, out);
+    }
+    if let Some(metrics) = &config.metrics {
+        let other = [
+            ("witness", config.witness.is_some()),
+            ("webiso", config.webiso.is_some()),
+        ];
+        let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
+        super::metrics::consistency(metrics, other, out);
+    }
+}
+
 /// Consistency rules (`CFG-V…`).
 pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     let mut out = Vec::new();
     if let Some(agent) = &config.agent {
         super::agent::consistency(agent, &mut out);
+        if let Some(laps) = agent.rdp.as_ref().and_then(|rdp| rdp.laps.as_ref()) {
+            super::agent::laps_consistency(laps, config.rdp.ntlm_fallback, &mut out);
+        }
     }
     if let Some(core) = &config.core {
         super::core::consistency(core, &mut out);
+        super::federation::consistency(core, &mut out);
         if let Some(notice) = &core.notice {
             super::notice::rules(notice, &mut out);
         }
@@ -506,15 +562,7 @@ pub(crate) fn consistency(config: &Config) -> Vec<Violation> {
     if let Some(pair) = &config.pair {
         super::pair::consistency(pair, config.core.as_ref(), &mut out);
     }
-    if let Some(witness) = &config.witness {
-        let other = [
-            ("core", config.core.is_some()),
-            ("agent", config.agent.is_some()),
-            ("vault", config.vault.is_some()),
-        ];
-        let other = other.iter().find(|(_, present)| *present).map(|o| o.0);
-        super::pair::witness_consistency(witness, other, &mut out);
-    }
+    separate_services(config, &mut out);
     let rdp = &config.rdp;
 
     match (rdp.certificate_validation, &rdp.pki_ca_bundle) {
@@ -607,6 +655,9 @@ pub(crate) fn weakenings(config: &Config, now: u64) -> Vec<Violation> {
     }
     if let Some(witness) = &config.witness {
         super::pair::weakenings("witness.private_key", &witness.private_key, &mut out);
+    }
+    if let Some(webiso) = &config.webiso {
+        super::webiso::weakenings(webiso, &mut out);
     }
 
     if config.ssh.host_key_verification != HostKeyVerification::Strict {

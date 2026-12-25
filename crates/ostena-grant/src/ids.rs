@@ -137,6 +137,13 @@ impl Kid {
         Self(kid)
     }
 
+    /// The identifier of a hybrid public key: the start of its own.
+    pub fn of_hybrid(key: &ostena_crypto::hybrid::signature::VerifyingKey) -> Self {
+        let mut kid = [0u8; 8];
+        kid.copy_from_slice(&key.id()[..8]);
+        Self(kid)
+    }
+
     /// Wraps 8 bytes.
     pub const fn from_bytes(bytes: [u8; 8]) -> Self {
         Self(bytes)

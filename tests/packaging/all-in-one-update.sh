@@ -143,15 +143,16 @@ block() { # <id>
     [ -f "$f" ] || fail "no block $1"
     echo "::group::[node] $1"
     local status=0
-    # The one input: the fingerprint of the release key.
-    node "$(cat "$f")" 2>&1 <"$SIGN_KEYS/fingerprint" || status=$?
+    # The two inputs: the digest of the archive, the fingerprint of the
+    # release key.
+    node "$(cat "$f")" 2>&1 < <(sha256sum <"$NEW_BUNDLE" | cut -d' ' -f1; cat "$SIGN_KEYS/fingerprint") || status=$?
     echo "::endgroup::"
     return "$status"
 }
 bring() { # the new bundle, where the guide asks for it
     local file
     for file in "$NEW_BUNDLE" "${NEW_BUNDLE%.tar}".{update,manifest,manifest.sig} \
-        "$SIGN_KEYS"/publication.{pub,p256}; do
+        "$SIGN_KEYS/publication.pub"; do
         docker cp -q "$file" "$AIO_NODE:/root/ostena-maj/"
     done
 }
@@ -209,7 +210,7 @@ for bad in other:UPD-E004 test:UPD-E004 older:UPD-E007; do
 done
 # Production: a test key is not pinned, whatever its fingerprint.
 refused "test key" UPD-E003 key add /tmp/test.pub --fingerprint \
-    "$(cut -d: -f3 /tmp/test.pub | { tr -d '\n' | tr '_-' '/+'; echo =; } | base64 -d | sha256sum | cut -d' ' -f1)"
+    "$(cut -d: -f3 /tmp/test.pub | tr -d '\n' | tr '_-' '/+' | base64 -d | sha256sum | cut -d' ' -f1)"
 [ ! -e /tmp/deballe ]
 rm -rf /tmp/try
 REFUSALS
@@ -254,6 +255,9 @@ interruption() { # <name> <label>: seconds from the first refused session to the
         || fail "the service did not come back after $1"
     read -r seconds refused <"$work/cut.$1"
     cuts=$((cuts + 1))
+    # The guide announces a few seconds: an agent that waits its whole grace
+    # period (30 s) for a core that is gone must not go unnoticed.
+    awk -v s="$seconds" 'BEGIN { exit !(s < 15) }' || fail "$2: $seconds s without a new session, 15 at most"
     if docker exec "$AIO_WS" grep -q ended "/tmp/kept.$1"; then kept="session en cours coupée"; else kept="session en cours maintenue"; fi
     ok "$2 : ${seconds} s sans nouvelle session SSH possible ($refused refusées) ; $kept"
     docker exec "$AIO_WS" pkill -x ssh 2>/dev/null || true

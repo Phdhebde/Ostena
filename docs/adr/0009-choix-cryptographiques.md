@@ -24,6 +24,9 @@
 - **Révision** : 2026-12-07, enregistrements chiffrés au repos (ADR-0035, PR R5a) : AES-256-GCM par morceaux à nonce dérivé du numéro de morceau, clé par enregistrement enveloppée en AES-256-GCM sous une clé dérivée (HKDF-SHA-256) d'une clé maîtresse du core, dans `ostena-crypto::recording`, sans écart
 - **Révision** : 2026-12-23, coffre-fort (plan M4, PR 2) : ML-DSA est stable dans `aws-lc-rs` depuis la 1.18, le bloquant est levé ; construction de l'enveloppe et de la signature hybrides fixée dans `ostena-crypto::hybrid` ; les certificats hybrides restent indisponibles
 - **Révision** : 2026-12-24, affichage d'un mot de passe du coffre dans le portail (ADR-0038, section 13) : enveloppe ECDH P-256 seule vers la page, faute de ML-KEM dans WebCrypto (écart accepté, décision du responsable du projet), désactivée par défaut
+- **Révision** : 2026-12-25, Windows LAPS (ADR-0049) : l'agent lit l'annuaire avec le profil TLS des annuaires, sans nouvel écart ; le déchiffrement DPAPI-NG est fait par Windows
+- **Révision** : 2026-12-25, RD Gateway du client (ADR-0049, section 2) : l'agent la joint avec le profil TLS des annuaires (TLS 1.2 en option, `CFG-P021`) et Kerberos seul (types de chiffrement du driver RDP) ; la liaison au canal `tls-server-end-point` prend SHA-256, SHA-384 ou SHA-512 selon la signature du certificat, jamais SHA-1
+- **Révision** : 2026-12-25, postes joints à Entra ID (ADR-0049, section 3) et Ostena fournisseur d'identité (ADR-0047) : signatures RSA et écouteur TLS à échange classique en repli (amendements acceptés, décisions du responsable du projet, 2026-12-25)
 
 ## Contexte
 
@@ -97,7 +100,7 @@ L'encadré « Attention » du § 2.2.3 rappelle qu'ECDSA n'est pas fortement ré
 
 ### Risque accepté : authentification classique
 
-Les certificats du tunnel et les grants restent signés en ECDSA P-256, sans composante post-quantique. C'est un écart à la recommandation `RecoSécuLongTerme` et à l'encadré du § 2.2 sur l'authentification post-quantique des produits à longue durée de vie. **Ce n'est pas un écart à une règle.**
+Les têtes de la chaîne d'audit du core sont en double signature depuis le jalon M5 ([ADR-0044](0044-signatures-durables-hybrides.md)), si leur clé est hybride. Les grants le sont aussi, avec `core.grant_hybrid_key`, sauf ceux qui passent par le champ mot de passe d'un client natif ([ADR-0004](0004-format-des-grants.md), format v3). Les certificats du tunnel et ces grants-là restent signés en ECDSA P-256, sans composante post-quantique. C'est un écart à la recommandation `RecoSécuLongTerme` et à l'encadré du § 2.2 sur l'authentification post-quantique des produits à longue durée de vie. **Ce n'est pas un écart à une règle.**
 
 - **Portée limitée** : une authentification ne s'attaque pas rétroactivement (« store now, decrypt later »), contrairement à la confidentialité. Celle du tunnel est déjà protégée par l'échange de clés hybride ML-KEM-768. Un grant vit 60 s.
 - **Piste de migration** : hybridation par concaténation, explicitement conforme au § 2.2.3 : signer avec ML-DSA (FIPS 204), puis avec ECDSA le couple (message, signature ML-DSA). La signature hybride n'est valide que si les deux le sont.
@@ -108,6 +111,8 @@ Les certificats du tunnel et les grants restent signés en ECDSA P-256, sans com
 - **À réexaminer** à chaque version de `aws-lc-rs` et de rustls, et au plus tard avant toute exploitation au-delà de 2030.
 
 ### Question de conception ouverte : grants post-quantiques et RDP natif
+
+> **2026-12-24** : tranché pour toutes les portes sauf celle-ci. Le grant v2 reste celui des clients natifs RDP et VNC ; le core, qui le compare à son registre, et le coffre, qui n'admet que la v3, bornent ce qu'un grant forgé peut obtenir (ADR-0004).
 
 Un grant hybride ECDSA + ML-DSA-65 porterait une signature d'environ 3,3 Kio. Le champ mot de passe de `TS_INFO_PACKET` ([MS-RDPBCGR] 2.2.1.11.1.1), qui transporte aujourd'hui le grant pour l'accès RDP natif, est limité à **512 octets** terminateur compris : le grant y occupe déjà 450 octets.
 
@@ -579,6 +584,20 @@ La fonctionnalité `tls12` de rustls, déjà activée pour les cibles RDP, sert 
 **Portée du risque.** RSA-2048 n'a pas de sécurité post-quantique, pas plus qu'ECDSA P-256 : un attaquant doté d'un ordinateur quantique pourrait forger une assertion de l'IdP et ouvrir une session au nom d'un utilisateur. Le second facteur du core (TOTP ou WebAuthn, exigé sauf attestation d'authentification forte par la source) et la durée de vie courte des jetons (dix minutes au plus) bornent ce risque aujourd'hui.
 
 **Conditions de sortie.** Retirer RS256 et PS256 d'un fournisseur dès qu'il signe en ES256 (Keycloak, Okta et AD FS 2019+ le permettent déjà) ; revoir l'ensemble quand les IdP proposeront ML-DSA en hybride.
+
+#### Signatures RSA produites par Ostena : Entra ID et fédération (amendement accepté du 2026-12-25)
+
+- **Statut** : Accepté, décisions du responsable du projet du 2026-12-25. Jusqu'ici Ostena vérifiait des signatures RSA sans jamais en produire, sauf celle des fichiers `.rdp` en repli.
+
+| Usage | Mécanisme | Bornes |
+|---|---|---|
+| Ouvrir un poste Windows joint à Entra ID ([MS-RDPBCGR], section 5.4.5.4) | RSA-2048, PKCS#1 v1.5, SHA-256 (`RS256`) | imposé par Microsoft. Une clé créée par l'agent à chaque connexion, jamais écrite, effacée après ; elle prouve la possession d'un jeton court et ne protège rien d'autre. Désactivé par défaut, activé cible par cible ; l'agent doit alors joindre Microsoft en ligne |
+| Assertion d'Ostena à une application (OIDC, SAML) | RSA-3072, PKCS#1 v1.5, SHA-256 | ECDSA P-256 par défaut. RSA admis application par application, clé créée seulement au premier usage, journalisé à chaque démarrage et écrit dans l'audit. Jamais SHA-1 |
+| Serveurs des applications qui viennent chercher un jeton | écouteur séparé, TLS 1.3 seulement : `SecP256r1MLKEM768` d'abord, P-256 et P-384 en repli | désactivé par défaut ; ne sert que la découverte, les clés, les jetons et `/userinfo`. L'écouteur du portail ne change pas |
+
+**Pourquoi c'est acceptable.** RS256 est l'algorithme par défaut d'OpenID Connect et le seul que connaissent beaucoup d'applications ; Entra ID n'en admet pas d'autre. Une assertion vit de deux à cinq minutes, un jeton d'Entra ID guère plus : les forger plus tard ne sert à rien. En revanche, un échange classique enregistré aujourd'hui pourrait être déchiffré un jour : il contiendrait des jetons expirés et l'identité des personnes connectées.
+
+**Conditions de sortie.** Retirer RSA d'une application dès qu'elle vérifie `ES256` ; retirer le repli classique quand les bibliothèques de serveur proposeront un groupe hybride.
 
 #### Second facteur RADIUS : RADIUS/1.1 sur `RadSec` (2026-11-30, sans écart)
 

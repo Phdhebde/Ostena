@@ -3,7 +3,8 @@
   // their end and the state of their recording. A sealed RDP or VNC
   // recording is replayed here (ADR-0023, ADR-0029), an SSH transcript
   // replayed in a terminal (ADR-0016), the journal of a web application
-  // read (ADR-0030).
+  // read (ADR-0030), its screen replayed when an isolated browser showed it
+  // (ADR-0013).
   //
   // For the audit role (`audit`), the same page lists the sessions of every
   // user; replaying the session of another user asks for a reason first,
@@ -18,7 +19,7 @@
   import Icon from "./Icon.svelte";
   import { formatDay, formatDuration, formatTime, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { nameOf, techOf } from "./targets";
+  import { inTab, nameOf, techOf } from "./targets";
 
   interface Props {
     /** The list of the audit role: every user, with a reason to replay
@@ -131,7 +132,7 @@
   /** When, how long, what, and how it ended when that is worth a word. */
   function describe(s: AccessSession): string {
     const kind = t(`kind.${s.protocol}` as Key);
-    const channel = s.channel === "cli" ? ` ${t("sessions.native")}` : "";
+    const channel = s.channel === "web" ? "" : ` ${t(s.channel === "cli" ? "sessions.native" : "sessions.federated")}`;
     if (s.closed_at === null || s.end === null) {
       return `${t("sessions.since", { time: formatTime(s.opened_at) })} ${kind}${channel}.`;
     }
@@ -144,7 +145,7 @@
   }
 </script>
 
-{#if replaying !== null && replaying.protocol === "web"}
+{#if replaying !== null && inTab(replaying)}
   <JournalView session={replaying} {reason} onLeave={leaveReplay} {onFailure} />
 {:else}
   {#if replaying !== null && replaying.protocol === "ssh"}
@@ -155,6 +156,7 @@
   {#if audit}<a class="back" href="#account"><Icon name="back" />{t("title.account")}</a>{/if}
   <div class="heading">
     <h1 id={audit ? "titre-audit" : "titre-sessions"} tabindex="-1">{t(audit ? "audit.title" : "sessions.title")}</h1>
+    <a class="button secondary" href="#search">{t("sessions.searchIn")}</a>
     <button type="button" class="secondary" onclick={load} disabled={loading}>{t("sessions.refresh")}</button>
   </div>
   {#if audit}
@@ -221,13 +223,13 @@
                   class="secondary"
                   id={`rejeu-${s.id}`}
                   onclick={() => void replay(s)}
-                  aria-label={t(s.protocol === "web" ? "sessions.journalOf" : "sessions.replayOf", {
+                  aria-label={t(inTab(s) ? "sessions.journalOf" : "sessions.replayOf", {
                     name: nameOf(s),
                     target: techOf(s),
                   })}
                 >
-                  {#if s.protocol !== "web"}<Icon name="play" />{/if}{t(
-                    s.protocol === "web" ? "sessions.journalAction" : "sessions.replayAction",
+                  {#if !inTab(s)}<Icon name="play" />{/if}{t(
+                    inTab(s) ? "sessions.journalAction" : "sessions.replayAction",
                   )}
                 </button>
               {/if}

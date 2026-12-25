@@ -29,15 +29,19 @@ use crate::functions::Functions;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
 mod farms;
+mod remote_app;
 mod requirements;
 mod rules;
 mod schedules;
+mod session_end;
+mod supervision;
 
 pub use farms::{
     FarmMemberRow, FarmRemoval, FarmRow, list_farms, remove_farm_member, set_farm_member,
     set_load_balance_info,
 };
 pub(crate) use farms::{is_member_of_session, members_of};
+pub use remote_app::set_remote_app;
 pub use requirements::{
     Requirement, RequirementRow, RequirementScope, list_requirements, remove_requirement,
     set_requirement,
@@ -53,6 +57,9 @@ pub use schedules::{
     NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
     set_resource_time_zone,
 };
+pub use session_end::set_target_ends_sessions;
+pub(crate) use supervision::supervision_required;
+pub use supervision::{SupervisionRow, list_supervision, remove_supervision, require_supervision};
 
 /// Longest validity of a right, seconds (366 days).
 pub const MAX_RIGHT_SECS: u64 = 366 * 86_400;
@@ -675,6 +682,10 @@ pub struct ResourceRow {
     pub host_key_pinned: bool,
     /// Its RDP settings, when it is served by RDP (ADR-0019).
     pub rdp: Option<ResourceRdp>,
+    /// The program it opens instead of the desktop (ADR-0048).
+    pub remote_app: Option<String>,
+    /// The target ends its Windows sessions itself (ADR-0026, section 8).
+    pub target_ends_sessions: bool,
     /// Its settings of web application (ADR-0030).
     pub web: Option<ResourceWeb>,
     /// Its VNC settings, when it is served by VNC (ADR-0029).
@@ -683,6 +694,8 @@ pub struct ResourceRow {
     pub accounts: Vec<String>,
     /// Those whose password the vault keeps (ADR-0038).
     pub at_vault: Vec<String>,
+    /// Those whose password Windows LAPS keeps (ADR-0049).
+    pub in_laps: Vec<String>,
     /// Its display name, when it has one.
     pub display_name: Option<String>,
 }
@@ -1188,6 +1201,53 @@ pub async fn add_resource_by(
     Ok(id)
 }
 
+/// Adds, in `tx`, the resource of an application that trusts Ostena
+/// (ADR-0047): no agent opens it, its settings are those of its client.
+///
+/// # Errors
+///
+/// As [`add_resource`].
+pub(crate) async fn add_federated_resource(
+    tx: &mut Tx<'_>,
+    actor: &str,
+    (name, host, port): (&str, &str, u16),
+    group: &str,
+) -> Result<Uuid, CoreError> {
+    if !is_resource_name(name) {
+        return Err(invalid(
+            "nom de ressource : [a-z0-9][a-z0-9.-]{0,62} attendu",
+        ));
+    }
+    let id = new_id()?;
+    let group_id = group_id(tx, group).await?;
+    sqlx::query!(
+        "INSERT INTO resource (id, name, host, port, gateway_group)
+         VALUES ($1::text::uuid, $2, $3, $4, $5::text::uuid)",
+        id.to_string(),
+        name,
+        host,
+        i32::from(port),
+        group_id.to_string(),
+    )
+    .execute(&mut **tx)
+    .await
+    .map_err(unique("cette ressource"))?;
+    let event = Event::new(
+        EventKind::ResourceCreated,
+        Outcome::Success,
+        ActorKind::Admin,
+        actor,
+    )
+    .uuid(field::RESOURCE_ID, id.to_bytes())
+    .text(field::NAME, name)
+    .text(field::HOST, truncate(host))
+    .u64(field::PORT, u64::from(port))
+    .uuid(field::GROUP_ID, group_id.to_bytes());
+    // Granting: the caller commits after it.
+    audit::append(tx, event).await?;
+    Ok(id)
+}
+
 /// Sets the display name of the resource `resource` (`None` clears it):
 /// what the portal shows in place of its name, never what the core decides
 /// on. Returns whether it changed.
@@ -1269,13 +1329,20 @@ pub async fn add_account_by(
     let id = new_id()?;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
-    let resource_id = sqlx::query_scalar!(
-        r#"SELECT id::text AS "id!" FROM resource WHERE name = $1 AND disabled_at IS NULL"#,
+    let row = sqlx::query!(
+        r#"SELECT id::text AS "id!", coalesce(rdp_mode = 'entra', false) AS "entra!"
+           FROM resource WHERE name = $1 AND disabled_at IS NULL"#,
         resource
     )
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(|| CoreError::NotFound(format!("ressource {resource}")))?;
+    if row.entra && !is_entra_account(account) {
+        return Err(invalid(format!(
+            "« {resource} » est jointe à Entra ID : compte attendu, nom@domaine"
+        )));
+    }
+    let resource_id = row.id;
     sqlx::query!(
         "INSERT INTO target_account (id, resource_id, name)
          VALUES ($1::text::uuid, $2::text::uuid, $3)",
@@ -1295,25 +1362,104 @@ pub async fn add_account_by(
     Ok(id)
 }
 
-/// Has the vault (`vault`), or the gateways, keep the password of `account`
-/// on `resource`: from the next session on. Returns whether it changed.
-/// There is no fallback from one to the other.
+/// Who keeps the password of a target account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Custody {
+    /// The gateways, in a file of their own.
+    Local,
+    /// The vault (ADR-0038, section 10).
+    Vault,
+    /// Windows LAPS, where the gateway reads it at each session (ADR-0049).
+    Laps,
+}
+
+impl Custody {
+    /// As stored, and as the audit names it.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Local => "local",
+            Self::Vault => "vault",
+            Self::Laps => "laps",
+        }
+    }
+
+    /// The value stored.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        [Self::Local, Self::Vault, Self::Laps]
+            .into_iter()
+            .find(|c| c.as_str() == text)
+    }
+}
+
+/// Whether the password of `account` may come from LAPS for a target with
+/// these RDP settings: LAPS keeps the one of a local account of one machine,
+/// found by its DNS name, and the password never leaves the gateway.
+#[must_use]
+pub fn laps_admits(account: &str, mode: RdpMode, target_name: Option<&str>, in_farm: bool) -> bool {
+    mode == RdpMode::RestrictedAdmin
+        && target_name.is_some()
+        && !in_farm
+        && !account.contains(['\\', '@'])
+}
+
+/// Why `account` cannot open a machine joined to Entra ID with these
+/// settings, `None` when it can (ADR-0049, section 3): the user signs in as
+/// this account, so no secret is kept, and the agent has no way to log the
+/// session off.
+#[must_use]
+pub fn entra_refusal(
+    account: &str,
+    custody: Custody,
+    in_farm: bool,
+    target_ends_sessions: bool,
+) -> Option<&'static str> {
+    if !is_entra_account(account) {
+        Some("compte Entra ID attendu, nom@domaine")
+    } else if custody != Custody::Local {
+        Some("la personne se connecte elle-même : aucun mot de passe au coffre ni dans LAPS")
+    } else if in_farm {
+        Some("une ferme demande un domaine")
+    } else if !target_ends_sessions {
+        Some(
+            "Windows doit fermer lui-même les sessions : appliquez la stratégie, puis `ostena core \
+             resource session-end <ressource> windows`",
+        )
+    } else {
+        None
+    }
+}
+
+/// `account` is written as Entra ID names a user, `name@domain`.
+fn is_entra_account(account: &str) -> bool {
+    account.split_once('@').is_some_and(|(name, domain)| {
+        !name.is_empty() && !domain.is_empty() && !domain.contains('@')
+    }) && !account.contains(['\\', ' '])
+}
+
+/// Has `custody` keep the password of `account` on `resource`: from the next
+/// session on. Returns whether it changed. There is no fallback from one to
+/// the other.
 ///
 /// # Errors
 ///
-/// [`CoreError::NotFound`], [`CoreError::AuditWrite`].
-pub async fn set_account_in_vault(
+/// [`CoreError::NotFound`], [`CoreError::Invalid`] for LAPS on a resource
+/// it cannot serve ([`laps_admits`]; checked again at each session),
+/// [`CoreError::AuditWrite`].
+pub async fn set_account_custody(
     pool: &PgPool,
     by: Admin,
     resource: &str,
     account: &str,
-    vault: bool,
+    custody: Custody,
 ) -> Result<bool, CoreError> {
-    let source = if vault { "vault" } else { "local" };
+    let source = custody.as_str();
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let row = sqlx::query!(
-        r#"SELECT a.id::text AS "id!", r.id::text AS "resource!", a.secret_source
+        r#"SELECT a.id::text AS "id!", r.id::text AS "resource!", a.secret_source,
+                  r.rdp_mode, r.rdp_target_name
              FROM target_account a JOIN resource r ON r.id = a.resource_id
             WHERE r.name = $1 AND a.name = $2
               AND r.disabled_at IS NULL AND a.disabled_at IS NULL FOR UPDATE OF a"#,
@@ -1326,6 +1472,26 @@ pub async fn set_account_in_vault(
     if row.secret_source == source {
         tx.rollback().await?;
         return Ok(false);
+    }
+    if row.rdp_mode.as_deref() == Some(RdpMode::Entra.as_str()) && custody != Custody::Local {
+        return Err(invalid(
+            "machine jointe à Entra ID : la personne se connecte elle-même, aucun mot de passe \
+             n'est gardé",
+        ));
+    }
+    if custody == Custody::Laps {
+        let in_farm = !members_of(&mut tx, &row.resource)
+            .await
+            .map_err(|e| invalid(e.to_string()))?
+            .is_empty();
+        let name = row.rdp_target_name.as_deref();
+        let mode = row.rdp_mode.as_deref().and_then(RdpMode::parse);
+        if !mode.is_some_and(|mode| laps_admits(account, mode, name, in_farm)) {
+            return Err(invalid(
+                "LAPS : compte local sans domaine, sur une ressource RDP en mode Restricted \
+                 Admin, avec son nom DNS et hors d'une ferme",
+            ));
+        }
     }
     sqlx::query!(
         "UPDATE target_account SET secret_source = $2 WHERE id = $1::text::uuid",
@@ -1342,7 +1508,11 @@ pub async fn set_account_in_vault(
         .text(field::ACCOUNT, truncate(account))
         .text(field::CUSTODY, source);
     commit_granting(tx, event).await?;
-    tracing::info!(event = "target_account.custody_set", resource, vault);
+    tracing::info!(
+        event = "target_account.custody_set",
+        resource,
+        custody = source
+    );
     Ok(true)
 }
 
@@ -1356,13 +1526,16 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                   r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,
-                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
+                  r.rdp_remote_app, r.rdp_target_ends_sessions, r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,
                   r.web_auth, r.web_auth_params,
                   r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,
                   r.vnc_legacy, r.vnc_credentials, r.display_name,
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.secret_source = 'vault' AND a.disabled_at IS NULL),
                            '{}') AS "at_vault!",
+                  coalesce(array_agg(a.name ORDER BY a.name)
+                           FILTER (WHERE a.secret_source = 'laps' AND a.disabled_at IS NULL),
+                           '{}') AS "in_laps!",
                   coalesce(array_agg(a.name ORDER BY a.name)
                            FILTER (WHERE a.id IS NOT NULL AND a.disabled_at IS NULL),
                            '{}') AS "accounts!"
@@ -1391,6 +1564,8 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                     }),
                     _ => None,
                 },
+                remote_app: r.rdp_remote_app,
+                target_ends_sessions: r.rdp_target_ends_sessions,
                 web: WebSettings::stored(
                     r.web_origins,
                     r.web_spki_sha256,
@@ -1411,6 +1586,7 @@ pub async fn list_resources(pool: &PgPool) -> Result<Vec<ResourceRow>, CoreError
                 .map(|v| v.view()),
                 accounts: r.accounts,
                 at_vault: r.at_vault,
+                in_laps: r.in_laps,
                 display_name: r.display_name,
             })
         })

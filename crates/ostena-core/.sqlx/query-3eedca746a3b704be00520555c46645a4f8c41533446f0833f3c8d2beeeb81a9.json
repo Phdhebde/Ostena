@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.id::text AS \"session!\", l.user_id::text AS \"user!\", count(*) AS \"n!\"\n               FROM unnest($1::text[]) AS hit (id)\n               JOIN access_session s ON s.id = hit.id::uuid\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN login_session l ON l.id = g.login_session_id\n               GROUP BY s.id, l.user_id\n               ORDER BY s.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3eedca746a3b704be00520555c46645a4f8c41533446f0833f3c8d2beeeb81a9"
+}

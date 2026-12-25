@@ -3,10 +3,11 @@
 // end of the session. The core checked every line before sealing it; the
 // portal still reads defensively and never renders anything as HTML.
 
-/** One request of the journal. */
+/** One request of the journal, or one file of an isolated browser: its
+ *  way as `method` (`UPLOAD`, `DOWNLOAD`, `PRINT`), its name as `path`. */
 export interface JournalRequest {
   tsMs: number;
-  kind: "request" | "denied" | "login" | "ws_open" | "ws_close";
+  kind: "request" | "denied" | "login" | "ws_open" | "ws_close" | "file";
   origin: string;
   method: string;
   path: string;
@@ -32,7 +33,7 @@ export interface Journal {
 /** Most requests kept for display. */
 export const MAX_SHOWN = 5000;
 
-const KINDS = new Set(["request", "denied", "login", "ws_open", "ws_close"]);
+const KINDS = new Set(["request", "denied", "login", "ws_open", "ws_close", "file"]);
 
 const text = (v: unknown): string => (typeof v === "string" ? v : "");
 const count = (v: unknown): number => (typeof v === "number" && Number.isSafeInteger(v) && v >= 0 ? v : 0);

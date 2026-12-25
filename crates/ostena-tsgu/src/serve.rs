@@ -48,6 +48,10 @@ pub const MAX_WS_MESSAGE: usize = 2 * MAX_PACKET;
 /// tunnel.
 pub const CONSENT_GRACE: Duration = Duration::from_secs(120);
 
+/// Delay given to the RDP server to take the last data of a client that
+/// closed.
+const LAST_WRITE: Duration = Duration::from_secs(1);
+
 /// The settings of a gateway (`[agent.rd_gateway]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Settings {
@@ -431,6 +435,8 @@ pub struct Inbound {
     packets: PacketReader,
     pongs: Vec<Vec<u8>>,
     ended: bool,
+    /// The other side is the gateway: the pongs are frames of a client.
+    of_gateway: bool,
 }
 
 impl Inbound {
@@ -439,6 +445,16 @@ impl Inbound {
         Self::with(Framing::Ws(Box::new(ostena_ws::Parser::new(
             MAX_WS_MESSAGE,
         ))))
+    }
+
+    /// The frames of a gateway, for the agent that is its client
+    /// ([`crate::upstream`]).
+    pub(crate) fn of_gateway() -> Self {
+        let mut inbound = Self::with(Framing::Ws(Box::new(ostena_ws::Parser::of_server(
+            MAX_WS_MESSAGE,
+        ))));
+        inbound.of_gateway = true;
+        inbound
     }
 
     /// The IN channel of the HTTP transport.
@@ -453,6 +469,7 @@ impl Inbound {
             packets: PacketReader::new(),
             pongs: Vec::new(),
             ended: false,
+            of_gateway: false,
         }
     }
 
@@ -510,8 +527,16 @@ impl Inbound {
                                     }
                                 }
                                 Some(Event::Ping(p)) => {
-                                    let mut pong = Vec::with_capacity(p.len() + 2);
-                                    ostena_ws::frame::encode(Opcode::Pong, p, &mut pong);
+                                    let mut pong = Vec::with_capacity(p.len() + 6);
+                                    if self.of_gateway {
+                                        if let Err(e) =
+                                            crate::upstream::frame(Opcode::Pong, p, &mut pong)
+                                        {
+                                            break Err(e);
+                                        }
+                                    } else {
+                                        ostena_ws::frame::encode(Opcode::Pong, p, &mut pong);
+                                    }
                                     self.pongs.push(pong);
                                 }
                                 // Anything after it is refused by the parser.
@@ -627,6 +652,11 @@ where
     let mut out = Vec::with_capacity(READ_CHUNK + 32);
     let mut rbuf = vec![0u8; READ_CHUNK];
     let mut ibuf = vec![0u8; READ_CHUNK];
+    // Data of the client that the RDP server has not taken yet. Nothing
+    // more is read from the client meanwhile, but the server is still
+    // read: it may be writing itself, and take nothing until it is read.
+    let mut to_inner = Vec::new();
+    let mut taken = 0;
     let outcome: Result<&'static str, TsgError> = 'tunnel: loop {
         // Every whole packet received.
         loop {
@@ -717,12 +747,10 @@ where
                 }
                 Step::Data(data) => {
                     from_client += data.len() as u64;
-                    let Some((_, w)) = inner.as_mut() else {
+                    if inner.is_none() {
                         break 'tunnel Err(TsgError::packet("données sans canal"));
-                    };
-                    if w.write_all(data).await.is_err() {
-                        break 'tunnel Ok("server_closed");
                     }
+                    to_inner.extend_from_slice(data);
                 }
                 Step::Nothing => {}
                 Step::Close(reply) => {
@@ -743,8 +771,27 @@ where
             break Ok("client_ended");
         }
         let open = tunnel.is_open();
+        let (inner_read, inner_write) = match inner.as_mut() {
+            Some((r, w)) => (Some(r), Some(w)),
+            None => (None, None),
+        };
         tokio::select! {
-            read = reader.io.read(&mut rbuf) => match read {
+            written = async {
+                match inner_write {
+                    Some(w) => w.write(&to_inner[taken..]).await,
+                    None => std::future::pending().await,
+                }
+            }, if !to_inner.is_empty() => match written {
+                Ok(0) | Err(_) => break Ok("server_closed"),
+                Ok(n) => {
+                    taken += n;
+                    if taken == to_inner.len() {
+                        to_inner.clear();
+                        taken = 0;
+                    }
+                }
+            },
+            read = reader.io.read(&mut rbuf), if to_inner.is_empty() => match read {
                 Ok(0) | Err(_) => break Ok("client_ended"),
                 Ok(n) => {
                     if let Err(e) = reader.inbound.feed(&rbuf[..n]) {
@@ -753,8 +800,8 @@ where
                 }
             },
             read = async {
-                match inner.as_mut() {
-                    Some((r, _)) => r.read(&mut ibuf).await,
+                match inner_read {
+                    Some(r) => r.read(&mut ibuf).await,
                     None => std::future::pending().await,
                 }
             } => match read {
@@ -814,6 +861,8 @@ where
         }
     };
     if let Some((_, mut w)) = inner {
+        // What the client sent before it closed.
+        let _ = tokio::time::timeout(LAST_WRITE, w.write_all(&to_inner[taken..])).await;
         let _ = w.shutdown().await;
     }
     writer.finish().await;

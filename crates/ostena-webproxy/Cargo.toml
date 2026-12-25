@@ -19,22 +19,34 @@ hyper-util.workspace = true
 # Secret<…> of the account secrets the agent plays (PR 7b2).
 ostena-common.workspace = true
 ostena-crypto.workspace = true
+# Frames of the portal and sessions of the agent, for the isolated browser.
+ostena-frame.workspace = true
+# The recording of its images (ADR-0013); the tests read back what the engine
+# writes as the core does.
+ostena-recorder.workspace = true
 ostena-scope.workspace = true
+ostena-session.workspace = true
+# Messages with the isolated browser service, and its DevTools protocol
+# (ADR-0013).
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros"] }
 # Carries the ClientConfig of ostena-crypto::tls::webapp; never builds one.
 tokio-rustls.workspace = true
 tracing.workspace = true
 zeroize.workspace = true
+
+# The browsers are the children of the service, Linux only.
+[target.'cfg(target_os = "linux")'.dependencies]
+tokio = { workspace = true, features = ["process"] }
 
 [dev-dependencies]
 hyper = { workspace = true, features = ["client", "server"] }
 hyper-util = { workspace = true, features = ["server", "http1", "service"] }
 ostena-crypto = { workspace = true, features = ["testing"] }
 proptest.workspace = true
-# The reader of the core checks the lines the engine writes.
-ostena-recorder.workspace = true
-serde_json.workspace = true
+tokio = { workspace = true, features = ["macros", "test-util"] }
 
 [lints]
 workspace = true

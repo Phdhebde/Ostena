@@ -7,6 +7,8 @@
 
 mod agent;
 mod agent_vault;
+#[cfg(target_os = "linux")]
+mod appliance;
 mod audit;
 mod audit_read;
 mod audit_reconcile;
@@ -28,11 +30,20 @@ mod core_link;
 mod core_term;
 #[cfg(target_os = "linux")]
 mod core_vault;
+#[cfg(any(target_os = "linux", all(windows, feature = "rdp")))]
+mod directory_tls;
 mod enroll;
+#[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
+mod entra;
+#[cfg(target_os = "linux")]
+mod federation;
 mod keyset_state;
+#[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
+mod laps;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
 mod listener_cert;
 mod login;
+mod metrics;
 #[cfg(any(feature = "vnc", all(windows, feature = "rdp")))]
 mod native_grace;
 #[cfg(all(windows, feature = "rdp"))]
@@ -57,6 +68,8 @@ mod ssh;
 mod update;
 #[cfg(target_os = "linux")]
 mod update_pair;
+#[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
+mod upstream_gateway;
 #[cfg(target_os = "linux")]
 mod vault;
 #[cfg(target_os = "linux")]
@@ -73,12 +86,16 @@ mod vault_targets;
 mod vnc_recording;
 #[cfg(feature = "web")]
 mod web_apps;
+#[cfg(all(target_os = "linux", feature = "web"))]
+mod web_isolated;
 #[cfg(all(windows, feature = "rdp"))]
 mod web_rdp;
 #[cfg(feature = "ssh")]
 mod web_ssh;
 #[cfg(feature = "vnc")]
 mod web_vnc;
+#[cfg(all(target_os = "linux", feature = "web"))]
+mod webiso;
 #[cfg(target_os = "linux")]
 mod witness;
 
@@ -103,6 +120,12 @@ enum Command {
     Agent {
         #[command(subcommand)]
         command: AgentCommand,
+    },
+    /// The console of the appliance (Linux): its menu, and what it runs.
+    #[cfg(target_os = "linux")]
+    Appliance {
+        #[command(subcommand)]
+        command: appliance::ApplianceCommand,
     },
     /// Audit chain: offline verification of an export (any workstation),
     /// keyed hash of a login name (audit role).
@@ -152,6 +175,12 @@ enum Command {
     Pair {
         #[command(subcommand)]
         command: pair::PairCommand,
+    },
+    /// Isolated browser of the web applications, beside an agent (Linux).
+    #[cfg(all(target_os = "linux", feature = "web"))]
+    Webiso {
+        #[command(subcommand)]
+        command: webiso::WebisoCommand,
     },
     /// Automatic failover of a pair, decided by a third machine (Linux).
     #[cfg(target_os = "linux")]
@@ -351,6 +380,12 @@ enum CoreCommand {
         #[command(subcommand)]
         command: scim::ScimCommand,
     },
+    /// The web applications that trust Ostena as their identity provider
+    /// (`[core.federation]`): declare, list, new secret, remove.
+    Federation {
+        #[command(subcommand)]
+        command: federation::FederationCommand,
+    },
     /// The audit chain: export, last head, online verification, break
     /// acknowledgement.
     Audit {
@@ -426,6 +461,13 @@ enum CoreCommand {
     Approval {
         #[command(subcommand)]
         command: CoreApprovalCommand,
+    },
+    /// Whose sessions need a supervisor who watches them (ADR-0045): nothing
+    /// typed reaches the target while nobody does, and the native clients
+    /// are refused. The sessions in progress are not changed.
+    Supervision {
+        #[command(subcommand)]
+        command: CoreSupervisionCommand,
     },
     /// Emergency accesses and their reviews (ADR-0039): they are opened,
     /// ended and reviewed in the portal only.
@@ -592,8 +634,8 @@ enum CoreUserCommand {
         /// Login name.
         name: String,
     },
-    /// Give a role to a user: `admin`, `policy` or `audit` (incompatible
-    /// with the two others, ADR-0022).
+    /// Give a role to a user: `admin`, `policy`, `audit` or `supervisor`
+    /// (the last two are incompatible with the first two, ADR-0022).
     RoleGrant {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
@@ -636,8 +678,8 @@ struct WebArgs {
     /// logged at every session).
     #[arg(long = "web-tls12", requires = "web_origin")]
     tls12: bool,
-    /// `proxy` (mode 1, default) or `isolated` (mode 3, v1: refused
-    /// until it exists).
+    /// `proxy` (mode 1, default) or `isolated` (mode 3: the isolated
+    /// browser of a Debian agent, without account secret).
     #[arg(long = "web-mode", requires = "web_origin", default_value = "proxy")]
     mode: String,
     /// Authentication of the agent to the web application: `none`
@@ -739,7 +781,8 @@ enum CoreResourceCommand {
         #[arg(long, requires = "rdp_port")]
         rdp_certificate_sha256: Option<String>,
         /// RDP authentication: `restricted_admin` (no password reaches the
-        /// target) or `delegation`.
+        /// target), `delegation`, or `entra` for a machine joined to Entra ID
+        /// (the user signs in, in the portal only; ADR-0049).
         #[arg(long, requires = "rdp_port", default_value = "restricted_admin")]
         rdp_mode: String,
         /// The settings of a web application (ADR-0030).
@@ -776,6 +819,33 @@ enum CoreResourceCommand {
         name: String,
         /// 1 to 64 characters, e.g. `Base de production`.
         display_name: Option<String>,
+    },
+    /// Set the application an RDP resource opens instead of the desktop
+    /// (ADR-0048); without a program, the whole desktop again.
+    RemoteApp {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        resource: String,
+        /// `||alias` of an application published on the target, or its path
+        /// there.
+        program: Option<String>,
+        /// Its arguments, as one text; never a secret.
+        #[arg(long, requires = "program", allow_hyphen_values = true)]
+        arguments: Option<String>,
+    },
+    /// Say who ends the Windows sessions of an RDP resource (ADR-0026,
+    /// section 8): `ostena`, the default, or `windows`, by the policy of the
+    /// target, where the agent cannot.
+    SessionEnd {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        resource: String,
+        /// `ostena` or `windows`.
+        by: SessionEnder,
     },
     /// The RDS farm behind an RDP resource (ADR-0042): the hosts its
     /// Connection Broker may send the sessions to.
@@ -864,9 +934,19 @@ enum CoreAccountCommand {
         resource: String,
         /// Account on the target.
         name: String,
-        /// `local` or `vault`.
+        /// `local`, `vault` or `laps`.
         source: SecretSourceArg,
     },
+}
+
+/// Who ends the Windows sessions of an RDP resource.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SessionEnder {
+    /// The agent, at the end of each session and before the next one.
+    Ostena,
+    /// The target, by its own policy.
+    Windows,
 }
 
 /// Who keeps the password of a target account.
@@ -877,6 +957,19 @@ enum SecretSourceArg {
     Local,
     /// The vault.
     Vault,
+    /// Windows LAPS, read by the gateways at each session (ADR-0049).
+    Laps,
+}
+
+#[cfg(target_os = "linux")]
+impl From<SecretSourceArg> for ostena_core::inventory::Custody {
+    fn from(arg: SecretSourceArg) -> Self {
+        match arg {
+            SecretSourceArg::Local => Self::Local,
+            SecretSourceArg::Vault => Self::Vault,
+            SecretSourceArg::Laps => Self::Laps,
+        }
+    }
 }
 
 /// `ostena core right grant`.
@@ -1065,7 +1158,7 @@ enum CoreScheduleCommand {
 #[derive(Debug, clap::Args)]
 #[group(required = true, multiple = false)]
 struct RequirementScopeArgs {
-    /// Every request.
+    /// Every account.
     #[arg(long)]
     everything: bool,
     /// The accounts of this resource.
@@ -1105,6 +1198,34 @@ enum CoreApprovalCommand {
         scope: RequirementScopeArgs,
     },
     /// List what is required.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreSupervisionCommand {
+    /// Require a supervisor for the next sessions of a scope.
+    Require {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        #[command(flatten)]
+        scope: RequirementScopeArgs,
+    },
+    /// Remove what was set for a scope: its next sessions need nobody,
+    /// unless another setting applies.
+    Remove {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        #[command(flatten)]
+        scope: RequirementScopeArgs,
+    },
+    /// List where a supervisor is required.
     List {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
@@ -1590,9 +1711,9 @@ enum ReleaseCommand {
         command: ReleaseKeyCommand,
     },
     /// Hash the files, write the manifest and its signature (`<OUT>.sig`)
-    /// with a P-256 key from `ostena ca key new`; nothing is overwritten.
+    /// in double signature, ECDSA P-256 and ML-DSA-65; nothing is overwritten.
     Sign {
-        /// Private key file (PEM PKCS#8 P-256).
+        /// Private key file, from `ostena release key new`.
         #[arg(long)]
         key: PathBuf,
         /// Manifest to create.
@@ -1607,7 +1728,7 @@ enum ReleaseCommand {
     Verify {
         /// Manifest file.
         manifest: PathBuf,
-        /// Public key file of the signer (`ostena-p256-public-key-v1`), once
+        /// Public key file of the signer, from `ostena release key new`, once
         /// per trusted key.
         #[arg(long = "key", required = true)]
         keys: Vec<PathBuf>,
@@ -1627,15 +1748,13 @@ enum ReleaseKeyCommand {
         /// What it signs; a test key is refused in production.
         #[arg(long = "use", value_parser = ["publication", "test"])]
         key_use: String,
-        /// Private key file to create (PEM PKCS#8, mode 0600).
+        /// Private key file to create (mode 0600).
         #[arg(long)]
         key_out: PathBuf,
-        /// Public key file to create, to pin with `ostena update key add`.
+        /// Public key file to create, to pin with `ostena update key add`, or
+        /// for `ostena release verify`.
         #[arg(long)]
         public_out: PathBuf,
-        /// The same key for `ostena release verify`.
-        #[arg(long)]
-        p256_out: Option<PathBuf>,
     },
     /// Approve the next key with the current one: machines that pinned the
     /// current one then accept it.
@@ -1802,6 +1921,10 @@ enum KeyCommand {
         /// Public key file to carry to the ceremony.
         #[arg(long)]
         public_out: PathBuf,
+        /// A key in double signature, ECDSA P-256 and ML-DSA-65, for the
+        /// audit chain (`core.audit.signing_key`) and nothing else.
+        #[arg(long, conflicts_with_all = ["certificate_out", "certificate_name"])]
+        hybrid: bool,
         /// Also write a self-signed certificate of the key (PEM), for a
         /// SAML provider that takes the signing key of the core in a
         /// certificate (`core.identity.saml_signing_key`).
@@ -2212,6 +2335,8 @@ fn main() -> ExitCode {
         }) => login::config_ssh(dir.as_deref()),
         Some(Command::Release { command }) => run_release(command),
         #[cfg(target_os = "linux")]
+        Some(Command::Appliance { command }) => appliance::main(command),
+        #[cfg(target_os = "linux")]
         Some(Command::Update { command }) => update::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Core { command }) => run_core(command),
@@ -2219,6 +2344,8 @@ fn main() -> ExitCode {
         Some(Command::Vault { command }) => vault::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Pair { command }) => pair::main(command),
+        #[cfg(all(target_os = "linux", feature = "web"))]
+        Some(Command::Webiso { command }) => webiso::main(command),
         #[cfg(target_os = "linux")]
         Some(Command::Witness { command }) => witness::main(command),
         Some(Command::Backup { command }) => backup::main(command),
@@ -2255,6 +2382,16 @@ fn run_ca(command: CaCommand) -> ExitCode {
                 KeyCommand::New {
                     key_out,
                     public_out,
+                    hybrid: true,
+                    ..
+                },
+        } => ca::hybrid_key_new(&key_out, &public_out),
+        CaCommand::Key {
+            command:
+                KeyCommand::New {
+                    key_out,
+                    public_out,
+                    hybrid: false,
                     certificate_out,
                     certificate_name,
                     certificate_days,
@@ -2332,7 +2469,6 @@ fn run_release(command: ReleaseCommand) -> ExitCode {
                     key_use,
                     key_out,
                     public_out,
-                    p256_out,
                 },
         } => release::key_new(
             if key_use == "test" {
@@ -2342,7 +2478,6 @@ fn run_release(command: ReleaseCommand) -> ExitCode {
             },
             &key_out,
             &public_out,
-            p256_out.as_deref(),
         ),
         ReleaseCommand::Key {
             command: ReleaseKeyCommand::Approve { key, next, out },
@@ -2466,6 +2601,7 @@ fn run_core(command: CoreCommand) -> ExitCode {
             command: CoreDbCommand::Init { config, superuser },
         } => core::db_init(&config, &superuser),
         CoreCommand::Scim { command } => scim::run(command),
+        CoreCommand::Federation { command } => federation::run(&command),
         CoreCommand::Review { command } => review::run(command),
         CoreCommand::SuspendedRight { command } => review::run_suspended(command),
         CoreCommand::Agent { command } => match command {
@@ -2621,6 +2757,17 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             name,
             display_name,
         } => inv::resource_display_name(&config, &name, display_name.as_deref()),
+        CoreResourceCommand::RemoteApp {
+            config,
+            resource,
+            program,
+            arguments,
+        } => inv::resource_remote_app(&config, &resource, program, arguments),
+        CoreResourceCommand::SessionEnd {
+            config,
+            resource,
+            by,
+        } => inv::resource_session_end(&config, &resource, matches!(by, SessionEnder::Windows)),
         CoreResourceCommand::Farm { command } => run_farm(command),
     }
 }
@@ -2699,6 +2846,25 @@ fn run_approval(command: CoreApprovalCommand) -> ExitCode {
     }
 }
 
+/// `ostena core supervision`.
+#[cfg(target_os = "linux")]
+fn run_supervision(command: CoreSupervisionCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreSupervisionCommand::Require { config, scope } => inv::supervision_require(
+            &config,
+            scope.resource.as_deref(),
+            scope.account_group.as_deref(),
+        ),
+        CoreSupervisionCommand::Remove { config, scope } => inv::supervision_remove(
+            &config,
+            scope.resource.as_deref(),
+            scope.account_group.as_deref(),
+        ),
+        CoreSupervisionCommand::List { config } => inv::supervision_list(&config),
+    }
+}
+
 /// `ostena core account-group`.
 #[cfg(target_os = "linux")]
 fn run_account_group(command: CoreAccountGroupCommand) -> ExitCode {
@@ -2774,13 +2940,14 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
                 resource,
                 name,
                 source,
-            } => inv::account_source(&config, &resource, &name, source == SecretSourceArg::Vault),
+            } => inv::account_source(&config, &resource, &name, source.into()),
         },
         CoreCommand::Right { command } => run_right(command),
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
         CoreCommand::Schedule { command } => run_schedule(command),
         CoreCommand::Approval { command } => run_approval(command),
+        CoreCommand::Supervision { command } => run_supervision(command),
         CoreCommand::AccessRequest {
             command: CoreAccessRequestCommand::List { config, pending },
         } => core_inventory::access_request_list(&config, pending),
@@ -2827,6 +2994,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         | CoreCommand::Vault { .. }
         | CoreCommand::Agent { .. }
         | CoreCommand::Scim { .. }
+        | CoreCommand::Federation { .. }
         | CoreCommand::Review { .. }
         | CoreCommand::SuspendedRight { .. }
         | CoreCommand::Audit { .. }

@@ -2121,6 +2121,7 @@ name = "ostena-authn"
 version = "0.0.0"
 dependencies = [
  "base64 0.23.1",
+ "miniz_oxide",
  "ostena-authn",
  "ostena-crypto",
  "proptest",
@@ -2293,6 +2294,8 @@ dependencies = [
  "ostena-common",
  "ostena-ldap",
  "proptest",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "zeroize",
@@ -2355,6 +2358,7 @@ dependencies = [
 name = "ostena-rdp"
 version = "0.0.0"
 dependencies = [
+ "base64 0.23.1",
  "ironrdp-acceptor",
  "ironrdp-cliprdr",
  "ironrdp-connector",
@@ -2364,6 +2368,7 @@ dependencies = [
  "ironrdp-graphics",
  "ironrdp-pdu",
  "ironrdp-svc",
+ "ostena-authn",
  "ostena-common",
  "ostena-crypto",
  "ostena-frame",
@@ -2383,6 +2388,7 @@ dependencies = [
  "tokio",
  "tracing",
  "url",
+ "zeroize",
 ]
 
 [[package]]
@@ -2561,9 +2567,12 @@ dependencies = [
  "hyper-util",
  "ostena-common",
  "ostena-crypto",
+ "ostena-frame",
  "ostena-recorder",
  "ostena-scope",
+ "ostena-session",
  "proptest",
+ "serde",
  "serde_json",
  "thiserror",
  "tokio",

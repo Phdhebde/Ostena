@@ -79,6 +79,15 @@ Le copier-coller suit les habitudes du navigateur. Les transferts de fichiers, r
 
 Dans les deux cas, l'écran est enregistré, ni le clavier ni la souris.
 
+Certaines applications web s'ouvrent aussi dans cette page, dans un **navigateur isolé** : vous les utilisez comme un bureau distant. L'écran et les requêtes sont enregistrés, ni vos frappes ni la souris ; vous pouvez revoir la session dans l'historique. Selon votre droit :
+
+- **copier et coller** du texte, avec les raccourcis habituels ;
+- **donner un fichier** : quand l'application en demande un, le portail ouvre une fenêtre où vous le choisissez ;
+- **récupérer un fichier** : il est enregistré par votre navigateur, dans vos téléchargements ;
+- **imprimer** : vous recevez un PDF, à ouvrir et imprimer sur votre poste.
+
+Le nom et l'empreinte de chaque fichier sont enregistrés. Rien de la session ne reste dans ce navigateur : vous vous reconnectez à l'application à chaque fois.
+
 **Disposition du clavier (RDP)** : le portail annonce au serveur la disposition de votre clavier, pour que chaque touche donne son caractère. Il la reconnaît par le navigateur (Chrome, Edge) ou, à défaut, par sa langue. Si les caractères affichés ne sont pas ceux de vos touches, choisissez la vôtre dans votre compte, **Clavier des bureaux Windows**, puis ouvrez le bureau à nouveau. **Celle du serveur** n'annonce rien. Le choix reste dans ce navigateur.
 
 ### 2.6 Application web
@@ -112,7 +121,7 @@ Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se
 - **Je veux aller sur** une destination fermée, ou **autre destination…** : vous donnez alors la **Machine**, le **Compte** et le **Type d'accès** ;
 - le **début** : **dès l'accord**, **ce soir à 22 h**, **demain à 8 h** ou **une autre date…**, au plus 7 jours à l'avance ;
 - **pendant** : de 15 minutes à 12 heures ;
-- **J'ai aussi besoin de** : ce que vous ferez de plus dans la session, selon le type d'accès. En SSH : transférer des fichiers, rediriger des ports, l'agent de clés ou l'affichage. Sur un bureau RDP : coller vers la machine, copier depuis la machine, échanger des fichiers par les lecteurs de votre poste (avec un client RDP natif seulement). Sur un bureau VNC : le presse-papiers. Dans une application web : déposer ou récupérer des fichiers, modifier. Rien n'est coché d'avance : ne demandez que le nécessaire ;
+- **J'ai aussi besoin de** : ce que vous ferez de plus dans la session, selon le type d'accès. En SSH : transférer des fichiers, rediriger des ports, l'agent de clés ou l'affichage. Sur un bureau RDP : coller vers la machine, copier depuis la machine, échanger des fichiers par les lecteurs de votre poste (avec un client RDP natif seulement). Sur un bureau VNC : le presse-papiers. Dans une application web : déposer ou récupérer des fichiers, modifier, et copier ou coller quand elle s'ouvre dans un navigateur isolé. Rien n'est coché d'avance : ne demandez que le nécessaire ;
 - **pour** : la raison, de 10 à 500 caractères, obligatoire. La personne qui décide la lit, et elle est conservée ;
 - **Numéro de ticket**, si votre organisation en utilise : le numéro du changement ou de l'incident, au format indiqué sous le champ. Certaines destinations l'exigent (`APR-E013`). N'y mettez rien d'autre.
 
@@ -171,7 +180,24 @@ Si vous avez le rôle `policy`, les demandes des autres sont en haut de cet écr
 
 Commandes : **Lecture**, **Pause**, **Recommencer** et **Vitesse** (1×, 2×, 4×, 8×) ; **Revenir à la liste** ferme le lecteur. Le lecteur lit l'enregistrement par morceaux de 4 Mio, au fil de la lecture : un enregistrement de plusieurs gigaoctets se relit sans charger tout le fichier dans le navigateur. L'empreinte de l'enregistrement est comparée à son sceau avant la première image ; un enregistrement modifié est refusé (`WEB-E012`).
 
+**Chercher dans le contenu** retrouve ce qui s'est affiché dans une session SSH terminée, ou une adresse demandée dans une application web :
+
+- Tapez des mots entiers : `iptables`, `10.1.2.3`, `sshd_config`. Tous doivent être présents. Entre guillemets, le texte doit se suivre exactement : `"rm -rf /srv"`. Un début de mot ne suffit pas.
+- Chaque résultat montre la ligne trouvée et ses voisines. **Revoir** ouvre la relecture juste avant ce moment.
+- Une session en cours ne se trouve pas, ni le contenu d'un bureau Windows ou d'un écran distant, qui n'est qu'une image. Une session qui vient de finir se trouve au bout de quelques secondes.
+- Avec le rôle `audit`, **Dans les sessions de tout le monde** cherche partout, avec une raison. Le journal d'audit garde la raison et chaque session montrée, pas les mots cherchés. La relecture reprend la même raison.
+
 **Audit** (rôle `audit` seulement, depuis votre compte) ouvre **Toutes les sessions** : les dernières sessions de tout le monde, avec une recherche par personne, compte ou machine. Revoir la session d'une autre personne demande une **raison** de 10 à 256 caractères (référence d'incident, de demande ou de contrôle), puis **Revoir avec cette raison**. La raison est écrite en clair dans le journal d'audit, comme chaque relecture, et elle est visible de la personne concernée.
+
+**En cours** (rôle `supervisor` seulement) liste les sessions ouvertes en ce moment, pour tout le monde. **Écrire** affiche une ligne dans la session de la personne ; **Observer** montre son écran ou son terminal en direct, avec une raison, et la personne en est avertie ; **Couper** y met fin aussitôt, avec une raison gardée dans le journal d'audit. La personne garde son droit d'accès : elle peut ouvrir une autre session.
+
+Si un superviseur vous écrit, son message s'affiche au bas de votre session, ou dans votre terminal avec un client SSH natif. S'il observe votre session, le bandeau affiche « Observée en direct » tant qu'il regarde ; un client SSH natif écrit une ligne au début et à la fin. S'il coupe votre session, la page vous le dit ; la raison n'est pas affichée, demandez-la à votre équipe de sécurité.
+
+Certaines destinations exigent un superviseur : leurs détails le disent. La session s'ouvre dans le navigateur et vous la voyez, avec le message « En attente d'un superviseur ». Rien de ce que vous tapez n'est transmis, ni gardé pour plus tard, tant qu'un superviseur ne suit pas la session. Il est prévenu dans son portail ; s'il part, le message revient.
+
+### 2.10 Aide
+
+Le bouton **?** de l'en-tête ouvre ce guide et ceux de l'exploitation, dans le portail, sans accès à Internet. **Chercher un titre** filtre la liste ; un lien vers une section garde son adresse, que vous pouvez transmettre. Les guides sont en français.
 
 ## 3. Clients natifs
 
@@ -297,6 +323,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `EMG-E006`, `EMG-E007` | limite d'accès d'urgence sur 24 heures atteinte | faites une demande |
 | `EMG-E008` | la revue de votre accès d'urgence précédent est en retard | demandez-la à une personne du rôle `policy` |
 | `CKO-E004` | aucun droit sur ce compte en ce moment | demandez d'abord l'accès (section 2.8) |
+| `CKO-E023` | un superviseur doit suivre les sessions de ce compte | ouvrez une session dans le portail : le mot de passe ne s'affiche pas |
 | `CKO-E018`, `VLT-E007` | demande expirée ou déjà servie | refaites une demande |
 | `CKO-E019` | un accord ne vaut plus (personne partie ou sans le rôle) | refaites une demande |
 | `VLT-E010` | mot de passe en cours de changement, ou vu par une autre personne | réessayez plus tard ; prévenez l'exploitation si cela dure |
@@ -312,6 +339,9 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | « La ressource est injoignable. » | cible éteinte, hors réseau ou hors du périmètre autorisé de la passerelle | vérifiez la cible ; prévenez l'exploitation |
 | `WEB-E012` | enregistrement différent de son sceau | prévenez l'exploitation : l'outil `ostena-verify` contrôle la chaîne |
 | `WEB-E013` | relecture de la session d'autrui sans raison valable | saisissez une raison de 10 à 256 caractères |
+| `SCH-E001` | la recherche dans les sessions n'est pas activée sur ce bastion | demandez à un administrateur |
+| `SCH-E002` | recherche trop longue | précisez les mots, la machine ou la période |
+| `SCH-E003` | trop de recherches en cours | réessayez dans quelques instants |
 | `WEB-E014` | trop de relectures en cours, sur le bastion ou de votre part | fermez les autres relectures ou réessayez dans quelques instants |
 | `REC-E005` (« L'enregistrement s'arrête ici ») | enregistrement incomplet | normal pour une session coupée ; le reste n'existe pas |
 
@@ -329,6 +359,9 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `TSG-E004` | jeton absent, expiré ou déjà utilisé | téléchargez un nouveau fichier `.rdp` |
 | `TSG-E005` | serveur demandé différent de la ressource du jeton, ou session du portail révoquée pendant la lecture de la mention | ne modifiez pas le fichier `.rdp` ; reconnectez-vous au portail et téléchargez-en un nouveau |
 | VNC : « acces refuse » | grant refusé, ou nom d'une autre ressource | demandez un nouveau grant ; vérifiez le nom d'utilisateur |
+| `ACC-E014` | quelqu'un d'autre utilise ce compte, ou vient de le quitter : la machine doit d'abord fermer sa session | réessayez dans quelques minutes |
+| `ACC-E015` | cette machine demande une connexion à Microsoft à chaque session | ouvrez-la dans le portail |
+| `ACC-E012` | un superviseur doit suivre ces sessions | ouvrez-la dans le portail ; une application web de ce type n'est pas accessible |
 | `ACC-E011` | fichiers `.rdp` non activés sur le bastion | utilisez **Mot de passe unique**, ou ouvrez le **Bureau Windows** dans le portail |
 
 ## 5. Bonnes pratiques

@@ -16,6 +16,10 @@
 //!   agent.
 //! - The Windows session of the account is logged off at the end
 //!   (ADR-0026): `close()` of the connection waits for it.
+//! - In front of a machine joined to Entra ID (ADR-0049, section 3), the
+//!   user signs in through the portal before the target is joined; the agent
+//!   changes the code against a token, bound to a key that lives as long as
+//!   the session.
 //! - Windows agent only (decision of the project lead, 2026-11-30): the
 //!   Debian agent does not link the driver and refuses `[agent.rdp]`
 //!   (`AGT-E016`).
@@ -31,32 +35,40 @@
 //!   `rdp.recording_unavailable`). Nothing of it exists before a session.
 
 use std::future::Future;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use crate::agent_vault::{self, AgentVault};
+use crate::entra::Authority;
+use crate::laps::{LapsReader, Pinned, Scoped};
+use crate::upstream_gateway::{Route, Routes};
 use ostena_common::config::{self, AgentConfig, CertificateValidation, SecretStorage};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::hmac::HmacKey;
 use ostena_platform::account_secrets::{self, Protection};
 use ostena_rdp::RdpError;
-use ostena_rdp::browser::{Bridge, BridgeCause, BridgeClipboard, BridgeLink};
+use ostena_rdp::browser::{Bridge, BridgeCause, BridgeClipboard, BridgeLink, Negotiated};
 use ostena_rdp::cliprdr::ClipboardPolicy;
 use ostena_rdp::credssp::Kdcs;
 use ostena_rdp::driver::{
-    Graphics, RdpDriver, RdpPolicy, RdpSessionParams, SecretSource, TargetParams, Validation,
+    Graphics, RdpDriver, RdpMode, RdpPolicy, RdpSessionParams, SecretSource, TargetParams,
+    Validation, kdcs_of,
 };
 use ostena_rdp::egfx::GraphicsObserver;
+use ostena_rdp::entra::{Application, EntraLogon, Fresh, Nonces, SignIn, form_of_nonce, nonce_of};
 use ostena_rdp::keyboard::KeyboardLayout;
 use ostena_rdp::license::LicenseFiles;
 use ostena_rdp::recording::{self as rdp_recording, Recording};
 use ostena_rdp::server::drive::DrivePolicy;
 use ostena_rdp::session::{BrowserLink, ClipboardLink, DriveLink};
 use ostena_rdp::target_sessions::TargetNames;
-use ostena_session::{Claim, Driver as _, DriverConnection as _, EndReason, SessionManager};
+use ostena_rdp::upstream::{GatewayAccount, Joining, Link, Upstream, kerberos_authorization};
+use ostena_session::{
+    Claim, Driver as _, DriverConnection as _, EndReason, MAX_MESSAGES, SessionManager,
+};
 use ostena_tunnel::browser::Ended;
 use ostena_tunnel::gateway::{Gateway, Session};
 use ostena_tunnel::recording;
@@ -144,22 +156,33 @@ fn clipboard_links(policy: ClipboardPolicy) -> (Option<ClipboardLink>, Option<Br
 struct AccountSecrets {
     dir: PathBuf,
     protection: Protection,
+    /// The accounts of the agent itself (reading of LAPS, RD Gateways of the
+    /// customer): they open no session.
+    own: Vec<String>,
+}
+
+impl AccountSecrets {
+    fn read(&self, account: &str) -> Result<SecretString, String> {
+        // DPAPI: no systemd credentials on Windows.
+        account_secrets::read(&self.dir, None, account, self.protection).map_err(|e| e.to_string())
+    }
 }
 
 impl SecretSource for AccountSecrets {
     fn password(&self, account: &str) -> Result<SecretString, RdpError> {
-        account_secrets::read(
-            &self.dir,
-            // DPAPI: no systemd credentials on Windows.
-            None,
-            account,
-            self.protection,
-        )
-        .map_err(|e| RdpError::Secret(e.to_string()))
+        if self.own.iter().any(|own| own.eq_ignore_ascii_case(account)) {
+            return Err(RdpError::Secret(
+                "compte de l'agent (lecture de LAPS ou passerelle en amont) : il n'ouvre aucune \
+                 session"
+                    .into(),
+            ));
+        }
+        self.read(account).map_err(RdpError::Secret)
     }
 }
 
-/// The secret the vault released for one session. It is kept until its end,
+/// The secret the vault released, or the password read in LAPS, for one
+/// session. It is kept until its end,
 /// not only until the authentication: a redirection to a host of the farm
 /// authenticates again, and the Windows session is logged off at the end
 /// with the same account (ADR-0026). Erased with the session.
@@ -180,6 +203,15 @@ impl SecretSource for Released {
     }
 }
 
+/// No secret at all: the user signs in to Entra ID.
+struct NoSecret;
+
+impl SecretSource for NoSecret {
+    fn password(&self, _: &str) -> Result<SecretString, RdpError> {
+        Err(RdpError::Secret("la cible s'ouvre avec Entra ID".into()))
+    }
+}
+
 /// The names of the targets, resolved through the scope control of the
 /// gateway group (local policy and the policy of the core).
 struct GatewayNames(Arc<OnceLock<Gateway>>);
@@ -197,11 +229,144 @@ impl TargetNames for GatewayNames {
                 .pin(name, port)
                 .await
                 .map_err(|e| e.to_string())?;
-            Ok(pinned
-                .addrs()
-                .iter()
-                .map(std::net::SocketAddr::ip)
-                .collect())
+            Ok(pinned.addrs().iter().map(SocketAddr::ip).collect())
+        })
+    }
+}
+
+impl Scoped for Gateway {
+    fn pin<'a>(&'a self, host: &'a str, port: u16) -> Pinned<'a> {
+        Box::pin(async move {
+            let pinned = self.state().pin(host, port).await;
+            pinned.map_err(|e| e.to_string())
+        })
+    }
+}
+
+/// The RD Gateways of the customer, for one session (ADR-0049, section 2).
+struct Upstreams {
+    routes: Arc<Routes>,
+    gateway: Arc<OnceLock<Gateway>>,
+    secrets: Arc<AccountSecrets>,
+    /// Pinned for this session.
+    realms: Vec<Kdcs>,
+    workstation: String,
+}
+
+impl Upstreams {
+    async fn join(&self, route: &Route, addr: SocketAddr, name: &str) -> Result<Link, RdpError> {
+        let failed = |why: String| RdpError::UpstreamGateway(format!("{} : {why}", route.host()));
+        let gateway = self.gateway.get().ok_or("pas de lien avec le core");
+        let gateway = gateway.map_err(|e| failed(e.into()))?;
+        let kdcs = kdcs_of(&self.realms, route.account());
+        let kdcs = kdcs.ok_or_else(|| failed("domaine du compte sans KDC".into()))?;
+        let authorize = async |binding: Vec<u8>| {
+            let password = self.secrets.read(route.account())?;
+            let account = GatewayAccount {
+                username: route.account(),
+                password,
+                workstation: &self.workstation,
+            };
+            kerberos_authorization(account, route.host(), kdcs, &binding)
+                .await
+                .map_err(|e| format!("compte « {} » : {e}", route.account()))
+        };
+        let joined = route
+            .join(gateway, (addr, name), &self.workstation, authorize)
+            .await
+            .map_err(failed)?;
+        Ok(Link {
+            stream: joined.stream,
+            clipboard: !joined.forbidden.clipboard,
+            drives: !joined.forbidden.drives,
+        })
+    }
+}
+
+impl Upstream for Upstreams {
+    fn join<'a>(&'a self, addr: SocketAddr, name: &'a str) -> Option<Joining<'a>> {
+        let route = self.routes.to(addr.ip())?;
+        Some(Box::pin(Self::join(self, route, addr, name)))
+    }
+}
+
+/// How long the user has to sign in to Entra ID.
+const SIGN_IN_DELAY: Duration = Duration::from_secs(180);
+
+/// Entra ID, as `[agent.rdp.entra]` says (ADR-0049, section 3).
+struct Entra {
+    application: Application,
+    authority: Authority,
+}
+
+impl Entra {
+    fn load(config: &config::AgentEntraConfig) -> Result<Self, String> {
+        Ok(Self {
+            application: Application {
+                authority: config.authority.clone(),
+                tenant: config.tenant.clone(),
+                client_id: config.client_id.clone(),
+                redirect_uri: config.redirect_uri.clone(),
+            },
+            authority: Authority::load(
+                &config.ca_bundle,
+                config.tls_min_version,
+                Duration::from_secs(config.timeout_secs),
+            )?,
+        })
+    }
+
+    /// Has the user of `bridge` sign in as `account` for the machine
+    /// `target`.
+    async fn sign_in<R, W>(
+        self: &Arc<Self>,
+        (bridge, negotiated): (&mut Bridge<R, W>, &Negotiated),
+        (account, target): (&str, &str),
+        session: Uuid,
+    ) -> Result<EntraLogon, RdpError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+        W: tokio::io::AsyncWrite + Unpin + Send,
+    {
+        let sign_in = SignIn::new(self.application.clone(), account, target)?;
+        let answer = bridge
+            .sign_in(negotiated, &sign_in.address(), SIGN_IN_DELAY)
+            .await?;
+        // SECRET-EXPOSURE: read to build the request of the token, in a
+        // secret again.
+        #[expect(clippy::disallowed_methods)]
+        let form = sign_in.token_form(answer.expose_secret())?;
+        let url = self.application.token_url();
+        let (status, body) = self
+            .authority
+            .post(&url, &form)
+            .await
+            .map_err(RdpError::Entra)?;
+        let body = zeroize::Zeroizing::new(body);
+        let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+        let (logon, person) = sign_in.accept((status, &body), now, self.clone())?;
+        tracing::info!(
+            event = "rdp.entra_signed_in",
+            session = %session,
+            account = %logon.username,
+            person = person.object.as_deref(),
+            target = %target,
+        );
+        Ok(logon)
+    }
+}
+
+impl Nonces for Entra {
+    fn fresh(&self) -> Fresh<'_> {
+        Box::pin(async {
+            let form = SecretString::from(form_of_nonce().to_owned());
+            let url = self.application.nonce_url();
+            let (status, body) = self
+                .authority
+                .post(&url, &form)
+                .await
+                .map_err(RdpError::Entra)?;
+            nonce_of((status, &body))
         })
     }
 }
@@ -219,6 +384,9 @@ struct Shared {
     workstation: String,
     secrets: Arc<AccountSecrets>,
     vault: Option<Arc<AgentVault>>,
+    laps: Option<LapsReader>,
+    entra: Option<Arc<Entra>>,
+    upstream: Arc<Routes>,
     names: Arc<GatewayNames>,
     gateway: Arc<OnceLock<Gateway>>,
     sessions: SessionManager,
@@ -299,10 +467,21 @@ pub(crate) fn start(
         agent.state_dir().join(LICENSES_DIR),
         HmacKey::new(&identity_key).map_err(|e| failed(e.to_string()))?,
     );
+    let laps = rdp
+        .laps
+        .as_ref()
+        .map(LapsReader::load)
+        .transpose()
+        .map_err(|e| failed(format!("agent.rdp.laps.ca_bundle {e}")))?;
+    let entra = rdp.entra.as_ref().map(Entra::load).transpose();
+    let entra = entra.map_err(|e| failed(format!("agent.rdp.entra.ca_bundle {e}")))?;
     let protection = match rdp.secret_storage {
         SecretStorage::Platform => Protection::Platform,
         SecretStorage::Plain => Protection::Plain,
     };
+    let upstream = Routes::load(&rdp.gateways).map_err(failed)?;
+    let own = rdp.laps.iter().map(|laps| laps.bind.clone());
+    let own = own.chain(rdp.gateways.iter().map(|g| g.account.clone()));
     let names = Arc::new(GatewayNames(gateway.clone()));
     let shared = Shared {
         production: loaded.mode == config::Mode::Production,
@@ -317,8 +496,12 @@ pub(crate) fn start(
         secrets: Arc::new(AccountSecrets {
             dir: rdp.accounts_dir.clone(),
             protection,
+            own: own.collect(),
         }),
         vault,
+        laps,
+        entra: entra.map(Arc::new),
+        upstream: Arc::new(upstream),
         names,
         gateway,
         sessions,
@@ -331,6 +514,9 @@ pub(crate) fn start(
         accounts_dir = %rdp.accounts_dir.display(),
         secret_storage = ?rdp.secret_storage,
         realms = rdp.kerberos.len(),
+        laps = rdp.laps.is_some(),
+        entra = rdp.entra.is_some(),
+        upstream_gateways = rdp.gateways.len(),
         "sessions RDP du portail servies"
     );
     Ok(Some(WebRdp(Arc::new(shared))))
@@ -366,7 +552,8 @@ fn final_host(report: &ostena_rdp::connect::ConnectReport) -> Option<String> {
 fn recorded_end(end: EndReason) -> rdp_recording::EndReason {
     match end {
         EndReason::Closed => rdp_recording::EndReason::Closed,
-        EndReason::Revoked => rdp_recording::EndReason::Revoked,
+        // The transcript has no reason of its own for a cut (ADR-0045).
+        EndReason::Revoked | EndReason::Cut => rdp_recording::EndReason::Revoked,
         EndReason::Expired | EndReason::Idle => rdp_recording::EndReason::Expired,
         EndReason::Shutdown => rdp_recording::EndReason::Shutdown,
         EndReason::Error => rdp_recording::EndReason::Error,
@@ -482,8 +669,31 @@ impl WebRdp {
 
     /// Where the secret of `session` comes from: the core says it, and
     /// there is no fallback from one to the other (ADR-0038, section 10).
-    async fn secrets_of(&self, session: &Session) -> Result<Arc<dyn SecretSource>, RdpError> {
+    async fn secrets_of(
+        &self,
+        session: &Session,
+        params: &RdpSessionParams,
+    ) -> Result<Arc<dyn SecretSource>, RdpError> {
         let s = &self.0;
+        if params.mode == RdpMode::Entra {
+            // The user signs in: no secret is looked for, whatever the core
+            // says.
+            if params.laps || session.vault {
+                return Err(RdpError::Params("mode entra".into()));
+            }
+            return Ok(Arc::new(NoSecret));
+        }
+        if params.laps {
+            // One source: the core never says both.
+            if session.vault {
+                return Err(RdpError::Params("laps".into()));
+            }
+            let secret = self.laps_password(params).await.map_err(|e| {
+                RdpError::Secret(format!("compte « {} », LAPS : {e}", params.account))
+            })?;
+            let account = params.account.clone();
+            return Ok(Arc::new(Released { account, secret }));
+        }
         if !session.vault {
             return Ok(s.secrets.clone());
         }
@@ -492,6 +702,22 @@ impl WebRdp {
             .await
             .map_err(|e| RdpError::Secret(e.logged(session.session_id).to_string()))?;
         Ok(Arc::new(Released { account, secret }))
+    }
+
+    /// The password that LAPS keeps now for the account of `params`.
+    async fn laps_password(&self, params: &RdpSessionParams) -> Result<SecretString, String> {
+        let s = &self.0;
+        let laps = s
+            .laps
+            .as_ref()
+            .ok_or("[agent.rdp.laps] absent de la configuration de l'agent")?;
+        let gateway = s.gateway.get().ok_or("pas de lien avec le core")?;
+        let computer = params.target_name.as_deref().ok_or("cible sans nom DNS")?;
+        let password = s.secrets.read(laps.reader())?;
+        laps.password(gateway, &password, (computer, &params.account), |sealed| {
+            ostena_platform::protected_secret::unprotect(sealed).map_err(|e| e.to_string())
+        })
+        .await
     }
 
     fn driver(
@@ -511,8 +737,16 @@ impl WebRdp {
             workstation: s.workstation.clone(),
             disconnected_sessions: s.disconnected_sessions,
         };
+        let upstream = Upstreams {
+            routes: Arc::clone(&s.upstream),
+            gateway: Arc::clone(&s.gateway),
+            secrets: Arc::clone(&s.secrets),
+            realms: policy.realms.clone(),
+            workstation: s.workstation.clone(),
+        };
         Ok(RdpDriver::new(Arc::new(policy), secrets, s.names.clone())
-            .with_license_files(s.licenses.clone()))
+            .with_license_files(s.licenses.clone())
+            .with_upstream(Arc::new(upstream)))
     }
 
     /// Runs the browser session `session` on `channel`.
@@ -533,7 +767,7 @@ impl WebRdp {
             }
         };
         // While the grant is fresh: the vault refuses an expired one.
-        let secrets = match self.secrets_of(&session).await {
+        let secrets = match self.secrets_of(&session, &params).await {
             Ok(secrets) => secrets,
             Err(e) => return refused(session_id, &e),
         };
@@ -562,6 +796,7 @@ impl WebRdp {
                 return ended(format!("limite atteinte ({})", e.code()));
             }
         };
+        crate::web_ssh::supervise(&session, &managed);
         let Some(gateway) = self.0.gateway.get() else {
             managed.finish(EndReason::Error);
             return ended("pas de lien avec le core");
@@ -583,7 +818,9 @@ impl WebRdp {
         let (reader, writer) = tokio::io::split(bridge_side);
         let clipboard =
             ClipboardPolicy::new(session.grant.claims.rights, self.0.clipboard_max_size);
-        let bridge = Bridge::new(reader, writer).with_clipboard(clipboard);
+        let bridge = Bridge::new(reader, writer)
+            .with_clipboard(clipboard)
+            .with_gate(managed.gate());
 
         let mut reached = None;
         let outcome = self
@@ -624,6 +861,33 @@ impl WebRdp {
         }
     }
 
+    /// Has the user of the portal sign in to Entra ID, for a target joined
+    /// to it.
+    async fn sign_in<R, W>(
+        &self,
+        browser: (&mut Bridge<R, W>, &Negotiated),
+        params: &RdpSessionParams,
+        session: Uuid,
+    ) -> Result<EntraLogon, RdpError>
+    where
+        R: tokio::io::AsyncRead + Unpin + Send,
+        W: tokio::io::AsyncWrite + Unpin + Send,
+    {
+        let signed = async {
+            let entra = self.0.entra.as_ref().ok_or_else(|| {
+                RdpError::Entra("[agent.rdp.entra] absent de la configuration de l'agent".into())
+            })?;
+            let target = params.target_name.as_deref();
+            let target = target.ok_or_else(|| RdpError::Params("mode entra".into()))?;
+            entra
+                .sign_in(browser, (&params.account, target), session)
+                .await
+        };
+        signed.await.inspect_err(
+            |e| tracing::warn!(event = e.event(), code = e.code(), session = %session, "{e}"),
+        )
+    }
+
     /// Negotiates with the browser, connects to the target, then relays
     /// until the browser, the target or the manager ends the session.
     /// `reached`: the host of the farm the session is on, if redirected.
@@ -647,6 +911,20 @@ impl WebRdp {
     {
         let negotiated = bridge.negotiate().await?;
         let keyboard = bridge.keyboard_layout(&negotiated).await?;
+        // The messages of a supervisor, then why the session ends.
+        let (words, heard) = mpsc::channel(MAX_MESSAGES + 1);
+        let mut entra = None;
+        if params.mode == RdpMode::Entra {
+            tokio::select! {
+                logon = self.sign_in((&mut bridge, &negotiated), &params, session.session_id) => {
+                    entra = Some(Arc::new(logon?));
+                }
+                reason = managed.follow(&words) => {
+                    return Ok((format!("coupée ({})", reason.as_str()), reason));
+                }
+                lost = pump.lost() => return Err(lost),
+            }
+        }
         let driver = self.driver(self.realms(gateway).await, secrets)?;
         let (to_browser, relayed) = mpsc::channel(QUEUE);
         let (acks_tx, acks) = mpsc::channel(QUEUE);
@@ -670,6 +948,7 @@ impl WebRdp {
                 clipboard,
                 native: None,
             }),
+            entra,
         };
         // A recording already refused by the core: nothing reaches the
         // target.
@@ -703,8 +982,10 @@ impl WebRdp {
             acks: acks_tx,
             clipboard: bridge_clipboard,
         };
+        let running = bridge.with_words(heard).run(link, width, height);
+        tokio::pin!(running);
         let result = tokio::select! {
-            end = bridge.run(link, width, height) => {
+            end = &mut running => {
                 let p99 = end.latency.percentile(99).unwrap_or(0);
                 tracing::info!(
                     event = "rdp.web_ended",
@@ -724,7 +1005,10 @@ impl WebRdp {
                     Err(e) => Err(e),
                 }
             }
-            reason = managed.ended() => Ok((format!("coupée ({})", reason.as_str()), reason)),
+            reason = managed.follow(&words) => {
+                let _ = tokio::time::timeout(CLOSE_GRACE, &mut running).await;
+                Ok((format!("coupée ({})", reason.as_str()), reason))
+            }
             lost = pump.lost() => Err(lost),
         };
         forward.abort();
@@ -733,6 +1017,10 @@ impl WebRdp {
         result
     }
 }
+
+/// How long the browser may take to read why its session ends, before the
+/// target is closed.
+const CLOSE_GRACE: Duration = Duration::from_millis(300);
 
 /// The end of a session of the native server (ADR-0028), for its report
 /// and `rdp.native_session_closed`.
@@ -816,10 +1104,16 @@ impl WebRdp {
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
         let params = match native_params(session, client.desktop()) {
+            // The core gives no native grant for such a machine: only the
+            // portal has the user sign in.
+            Ok(params) if params.mode == RdpMode::Entra => {
+                let e = RdpError::Entra("portail seulement".into());
+                return NativeEnded::refused(session_id, &e);
+            }
             Ok(params) => params,
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
-        let secrets = match self.secrets_of(session).await {
+        let secrets = match self.secrets_of(session, &params).await {
             Ok(secrets) => secrets,
             Err(e) => return NativeEnded::refused(session_id, &e),
         };
@@ -946,6 +1240,7 @@ impl WebRdp {
                 clipboard: ClipboardPolicy::new(rights, self.0.clipboard_max_size),
                 native: Some(native),
             }),
+            entra: None,
         };
         if pump.task.is_finished()
             && let Err(e) = pump.wait().await
@@ -1133,15 +1428,26 @@ mod tests {
         for (mode, expected) in [
             (CoreMode::Delegation, RdpMode::Delegation),
             (CoreMode::RestrictedAdmin, RdpMode::RestrictedAdmin),
+            (CoreMode::Entra, RdpMode::Entra),
         ] {
+            // A machine joined to Entra ID: the name of a person, and a
+            // target that ends its sessions itself.
+            let entra = mode == CoreMode::Entra;
             let core = RdpTargetParams {
-                account: r"CORP\adm".into(),
+                account: if entra {
+                    "adm@corp.example".into()
+                } else {
+                    r"CORP\adm".into()
+                },
                 target_name: Some("win01.corp.example".into()),
                 certificate_sha256: Some("ab".repeat(32)),
                 mode,
                 width: 1280,
                 height: 720,
                 farm: None,
+                laps: false,
+                remote_app: None,
+                target_ends_sessions: entra,
             };
             let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
             read.validate().unwrap();
@@ -1162,6 +1468,9 @@ mod tests {
             width: 200,
             height: 8192,
             farm: None,
+            laps: false,
+            remote_app: None,
+            target_ends_sessions: false,
         };
         let read: RdpSessionParams = serde_json::from_value(core.to_value()).unwrap();
         read.validate().unwrap();

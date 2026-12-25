@@ -35,8 +35,3 @@
 .transcript-screen .xterm {
   height: auto;
 }
-
-.transcript-markers {
-  max-height: 12rem;
-  overflow: auto;
-}

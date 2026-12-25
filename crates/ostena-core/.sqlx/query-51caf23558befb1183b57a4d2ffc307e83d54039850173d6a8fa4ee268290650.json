@@ -1,0 +1,72 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"resource_id!\", r.name, r.display_name, q.max_age, q.created_at\n               FROM federation_request q\n               JOIN federation_client c ON c.id = q.client_id AND c.removed_at IS NULL\n               JOIN resource r ON r.id = c.resource_id\n               WHERE q.id = $1::text::uuid AND q.expires_at > $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "resource_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "max_age",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "max_age"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "created_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "created_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "51caf23558befb1183b57a4d2ffc307e83d54039850173d6a8fa4ee268290650"
+}

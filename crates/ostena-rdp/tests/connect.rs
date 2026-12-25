@@ -10,16 +10,23 @@
 
 mod support;
 
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 use ironrdp_connector::DesktopSize;
 use ironrdp_pdu::rdp::autodetect::{AutoDetectResponse, BW_RESULTS_CONTINUOUS};
+use ostena_authn::form;
 use ostena_common::secret::SecretString;
 use ostena_crypto::tls::target::TargetTrust;
 use ostena_crypto::tls::target::testing::{KeyKind, TargetCa, Usage};
 use ostena_rdp::RdpError;
-use ostena_rdp::connect::{ConnectParams, Established, establish};
+use ostena_rdp::connect::{ConnectParams, Established, Logon, establish};
 use ostena_rdp::credssp::{Authentication, Kdcs, Mechanism};
+use ostena_rdp::entra;
 use ostena_rdp::guard::allowed_early_capabilities;
 use ostena_rdp::profile::{TargetProfile, to_hex};
 use ostena_rdp::session::{SessionEnd, SessionLoop};
@@ -37,7 +44,8 @@ fn params(trust: TargetTrust, mechanism: Mechanism, restricted_admin: bool) -> C
             mechanism,
             restricted_admin,
             workstation: "OST-AGENT".into(),
-        },
+        }
+        .into(),
         desktop: DesktopSize {
             width: 1280,
             height: 720,
@@ -51,6 +59,7 @@ fn params(trust: TargetTrust, mechanism: Mechanism, restricted_admin: bool) -> C
         graphics: false,
         clipboard: false,
         drives: false,
+        remote_app: None,
     }
 }
 
@@ -167,7 +176,7 @@ async fn pki_target_is_accepted() {
             Some(Usage::ServerAuth),
         )
         .unwrap();
-    let target = Target::start_with(Options::default(), std::sync::Arc::new(identity));
+    let target = Target::start_with(Options::default(), Arc::new(identity));
     let pki = TargetTrust::Pki(vec![ca.anchor()]);
     let established = connect(&target, params(pki, Mechanism::Ntlm, false))
         .await
@@ -262,6 +271,107 @@ async fn early_user_authorization_refusal() {
         .await
         .unwrap_err();
     assert_eq!(error, RdpError::AccessDenied);
+    drop(target.join());
+}
+
+/// The nonces of Entra ID, counted.
+#[derive(Default)]
+struct Nonces(AtomicU32);
+
+impl entra::Nonces for Nonces {
+    fn fresh(&self) -> entra::Fresh<'_> {
+        let n = self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async move { Ok(format!("entra-{n}")) })
+    }
+}
+
+/// Someone who signed in to Entra ID, with a token service that plays its
+/// part ([MS-RDPBCGR] 4.11.4).
+fn signed_in() -> Logon {
+    let application = entra::Application {
+        authority: "https://login.example".into(),
+        tenant: "tenant".into(),
+        client_id: "client".into(),
+        redirect_uri: "https://portal.example/signin.html".into(),
+    };
+    let account = "ada@corp.example";
+    let sign_in = entra::SignIn::new(application, account, "target.example.test").unwrap();
+    let address = sign_in.address();
+    let fields = form::parse(address.split_once('?').unwrap().1, 8192).unwrap();
+    let nonce = form::get(&fields, "nonce").unwrap();
+    let claims = serde_json::json!({
+        "aud": "client", "tid": "tenant", "nonce": nonce, "exp": 2000,
+        "preferred_username": account,
+    });
+    let body = serde_json::json!({
+        "token_type": "pop", "access_token": "access",
+        "id_token": format!("e30.{}.c2ln", URL_SAFE_NO_PAD.encode(claims.to_string())),
+    });
+    let (logon, _) = sign_in
+        .accept(
+            (200, body.to_string().as_bytes()),
+            1000,
+            Arc::new(Nonces::default()),
+        )
+        .unwrap();
+    Logon::Entra(Arc::new(logon))
+}
+
+/// A machine joined to Entra ID (ADR-0049, section 3): the assertion holds
+/// both nonces, and no CredSSP is played.
+#[tokio::test]
+async fn a_machine_of_entra_id_takes_the_assertion() {
+    let target = Target::start(Options {
+        entra: Some(0),
+        ..Options::default()
+    });
+    let mut asked = params(pinned(&target), Mechanism::Ntlm, false);
+    asked.auth = signed_in();
+    let established = connect(&target, asked).await.unwrap();
+    assert!(established.report.phases.iter().any(|p| p.phase == "entra"));
+    let (end, _) = run_session(established).await;
+    assert_eq!(end, SessionEnd::Closed);
+    let seen = target.join();
+    assert!(seen.accepted, "{:?}", seen.error);
+    assert!(!seen.credssp_done);
+    assert_eq!(seen.requested_protocols, 0x10, "PROTOCOL_RDSAAD only");
+    let assertion = seen.assertion.unwrap();
+    let payload = assertion.split('.').nth(1).unwrap();
+    let payload: serde_json::Value =
+        serde_json::from_slice(&URL_SAFE_NO_PAD.decode(payload).unwrap()).unwrap();
+    assert_eq!(payload["nonce"], "server-nonce");
+    assert_eq!(payload["client_claims"], r#"{"aad_nonce":"entra-0"}"#);
+}
+
+/// A refusal says why, and an impostor gets no assertion.
+#[tokio::test]
+async fn a_refusal_of_entra_id_is_told() {
+    let options = Options {
+        entra: Some(0x8007_0005),
+        ..Options::default()
+    };
+    let target = Target::start(options);
+    let mut asked = params(pinned(&target), Mechanism::Ntlm, false);
+    asked.auth = signed_in();
+    let error = connect(&target, asked).await.unwrap_err();
+    assert_eq!(error.code(), "RDP-E005");
+    assert!(error.to_string().contains("non autorisé"), "{error}");
+    drop(target.join());
+
+    let target = Target::start(options);
+    let wrong = TargetTrust::Pinned([0x42; 32]);
+    let mut asked = params(wrong, Mechanism::Ntlm, false);
+    asked.auth = signed_in();
+    let error = connect(&target, asked).await.unwrap_err();
+    assert!(matches!(error, RdpError::Certificate(_)), "{error}");
+    assert_eq!(target.join().assertion, None);
+
+    // An ordinary target: no password, and nothing else, is tried.
+    let target = Target::start(Options::default());
+    let mut asked = params(pinned(&target), Mechanism::Ntlm, false);
+    asked.auth = signed_in();
+    let error = connect(&target, asked).await.unwrap_err();
+    assert!(matches!(error, RdpError::Entra(_)), "{error}");
     drop(target.join());
 }
 
@@ -390,7 +500,7 @@ async fn reg_perf_01_profile_is_remembered_and_changes_detected() {
     drop(target.join());
 
     // Same certificate, same server: no change.
-    let identity = std::sync::Arc::new(
+    let identity = Arc::new(
         ostena_crypto::tls::target::testing::self_signed(KeyKind::Rsa2048, "target.example.test")
             .unwrap(),
     );

@@ -1,0 +1,74 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"session!\", agent_id::text AS \"agent!\",\n                  deadline_at, deadline_code, deadline_refused, cut_at IS NOT NULL AS \"cut!\"\n           FROM access_session\n           WHERE closed_at IS NULL AND agent_id IS NOT NULL AND (deadline_code IS NOT NULL OR cut_at IS NOT NULL)\n                 AND opened_at > $1\n                 AND ($2::text IS NULL OR agent_id = $2::text::uuid)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "agent!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "deadline_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "deadline_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "deadline_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "deadline_code"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "deadline_refused",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "access_session",
+            "name": "deadline_refused"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "cut!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      true,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "36cd6129e7ddf9b33c6732d9cf23aa15fc491c990e418a0352d8a6a52450773c"
+}

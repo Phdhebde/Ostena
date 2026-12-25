@@ -14,6 +14,7 @@ tls_private_key = { credential = "server.key" }
 issuing_certificate = "/etc/ostena/ca/issuing.pem"
 issuing_private_key = { credential = "issuing.key" }
 grant_signing_key = { credential = "grant.key" }
+grant_hybrid_key = { credential = "grant-hybrid.key" }   # double signature (ADR-0004)
 
 [core.retention]                        # ADR-0033, required in production (CFG-P034)
 recordings_days = 180
@@ -45,6 +46,9 @@ origin = "https://bastion.exemple.lan:8446"
 # listen = "192.0.2.10:8448"
 # url = "https://bastion.exemple.lan:8448"
 
+# [core.federation]                     # Ostena as the provider of web applications (docs/exploitation/applications-federees.md)
+# signing_key = { credential = "federation.key" }
+
 # [core.notice]                         # information of the recorded persons (CFG-W001 until set)
 # fr_file = "/etc/ostena/notice.fr.txt"
 # en_file = "/etc/ostena/notice.en.txt"
@@ -65,3 +69,8 @@ migration_user = "ostena_admin"         # ostena core migrate (peer), role osten
 # certificate = "/etc/ostena/ca/pair.pem"
 # private_key = { credential = "pair.key" }
 # peer_fingerprints = ["<SHA-256 of the pair certificate of the other node>"]
+
+# Counts for Prometheus, without any name, read on this machine only
+# (docs/exploitation/metriques.md).
+# [metrics]
+# listen = "127.0.0.1:9464"

@@ -5,7 +5,8 @@
 //!   control, RFC 2696), unbind. No SASL, no `StartTLS`, no referral
 //!   chasing. One write operation, behind the feature `modify`, that only
 //!   the vault enables: the replacement of the single value of an attribute
-//!   (ADR-0038, section 12).
+//!   (ADR-0038, section 12). The passwords of Windows LAPS are read behind
+//!   the feature `laps`, for the agent only (ADR-0049).
 //! - **Encoding**: a strict subset of BER ([`ber`](crate)), fuzzed
 //!   (`fuzz/fuzz_targets/ldap_message.rs`, `ldap_filter.rs`).
 //! - **Transport**: any `AsyncRead + AsyncWrite` stream, opened by the
@@ -24,6 +25,8 @@ mod ber;
 mod client;
 mod error;
 mod filter;
+#[cfg(feature = "laps")]
+pub mod laps;
 mod message;
 #[cfg(feature = "testing")]
 pub mod testing;
@@ -43,6 +46,13 @@ pub mod fuzz {
     pub fn messages(data: &[u8]) {
         let _ = crate::decode_response(data);
         let _ = crate::decode_request(data);
+    }
+
+    /// Reads `data` as each of the two values of Windows LAPS.
+    #[cfg(feature = "laps")]
+    pub fn laps(data: &[u8]) {
+        let _ = crate::laps::encrypted_part(data);
+        let _ = crate::laps::password_of(data, "administrator");
     }
 
     /// Parses `data` as a filter in text form; a parsed filter must survive

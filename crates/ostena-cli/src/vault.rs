@@ -182,6 +182,10 @@ pub(crate) enum AuditCommand {
     /// Print the public key that signs the heads, a key file for `ostena
     /// audit verify --key`. To note once, at the ceremony.
     PublicKey(ConfigArg),
+    /// Replace the P-256 key that signs the journal by a hybrid one, ECDSA
+    /// P-256 and ML-DSA-65 (ADR-0044), and print its public key. The vault
+    /// must be open. There is no way back.
+    UpgradeKey(ConfigArg),
     /// Record that an administrator acknowledged a break of the journal from
     /// record `--seq`, so that the vault grants and signs again.
     AcknowledgeBreak {
@@ -385,9 +389,20 @@ pub(crate) fn load(path: &Path) -> Result<(Mode, VaultConfig), String> {
     Ok((loaded.config.mode, vault))
 }
 
+/// The vault adds its audit records.
+struct VaultSource;
+
+impl crate::metrics::Source for VaultSource {
+    fn write(&self, text: &mut ostena_common::metrics::Text) -> impl Future<Output = ()> + Send {
+        text.audit();
+        std::future::ready(())
+    }
+}
+
 /// `ostena vault run`.
 fn run(path: &Path) -> ExitCode {
-    let logging = crate::agent::read(path).map_or_else(|_| LoggingConfig::default(), |c| c.logging);
+    let (logging, metrics) =
+        crate::agent::read(path).map_or_else(|_| Default::default(), |c| (c.logging, c.metrics));
     if ostena_common::logging::init(&logging).is_err() {
         let _ = ostena_common::logging::init(&LoggingConfig::default());
     }
@@ -411,6 +426,7 @@ fn run(path: &Path) -> ExitCode {
     };
     let ready = || ostena_platform::service::notify("READY=1");
     let outcome = rt.block_on(async {
+        let _metrics = crate::metrics::start(metrics.as_ref(), "vault", VaultSource).await;
         let stop = crate::agent::wait_for_signals();
         service::run(&vault, mode, targets, ready, stop).await
     });
@@ -774,6 +790,13 @@ fn audit(command: AuditCommand) -> Result<(), String> {
             let key = journal(&config)?
                 .public_key
                 .ok_or("pas encore de clé de signature : elle est créée à la première ouverture")?;
+            say(key.trim_end())
+        }
+        AuditCommand::UpgradeKey(config) => {
+            send(&config, &Request::JournalUpgradeKey {})?;
+            let key = journal(&config)?
+                .public_key
+                .ok_or("clé publique absente après le changement")?;
             say(key.trim_end())
         }
         AuditCommand::AcknowledgeBreak { seq, config } => {

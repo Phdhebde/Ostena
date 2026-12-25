@@ -33,7 +33,7 @@ use ostena_core::inventory::{self, NewRule, NewSchedule, RuleEffect, RuleSubject
 use ostena_core::policy::{self, Policies};
 use ostena_core::retention::Retention;
 use ostena_core::testing::chain_contains;
-use ostena_core::{erasure, history, review, schema, user_export};
+use ostena_core::{access, erasure, history, review, schema, user_export};
 use ostena_crypto::p256::SigningKey;
 use ostena_policy::roles::Separation;
 use ostena_policy::schedule::parse_slot;
@@ -376,7 +376,13 @@ fn an_emergency_opens_at_once_and_is_reviewed_by_someone_else() {
         let mut alerts = f.recorder.follow_alerts();
         let t = now();
         assert!(!f.decide("alice", "backup", t).await.is_allowed());
+        // Nobody can be asked to watch in an emergency (ADR-0045).
+        inventory::require_supervision(&f.pool, inventory::RequirementScope::Everything)
+            .await
+            .unwrap();
         let opened = f.open("alice", "backup", t).await.unwrap();
+        let allowed = access::check(&f.pool, "alice", "srv", "backup", t).await;
+        assert!(!allowed.unwrap().supervised);
         // For what the rule says, whatever the configuration allows more.
         assert_eq!(opened.valid_until, t + 1_800);
         match f.decide("alice", "backup", t).await {
@@ -885,7 +891,9 @@ fn what_is_kept_exported_and_erased() {
         let owner = f.db.owner_pool().await;
         assert_eq!(
             schema::revert(&owner, 40).await.unwrap(),
-            [46, 45, 44, 43, 42, 41]
+            [
+                58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45, 44, 43, 42, 41
+            ]
         );
         owner.close().await;
         f.end().await;

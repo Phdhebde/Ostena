@@ -226,6 +226,7 @@ fn keyset_version_is_kept_across_a_restart() {
         runtime.block_on(core.push(&CoreMessage::KeySet {
             version,
             keys: vec![core.grant_key()],
+            hybrid_keys: vec![],
         }))
     };
     assert_eq!(push(5), 1);
@@ -270,6 +271,7 @@ fn after_a_repair_the_next_pushed_version_is_the_reference() {
         runtime.block_on(core.push(&CoreMessage::KeySet {
             version,
             keys: vec![core.grant_key()],
+            hybrid_keys: vec![],
         }))
     };
     read_until(&mut agent, "agent.core_connected");

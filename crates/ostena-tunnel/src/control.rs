@@ -9,8 +9,9 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_common::config::Mode;
 use ostena_common::config::scope::PolicySpec;
+use ostena_crypto::hybrid::signature as hybrid;
 use ostena_crypto::p256::{self, VerifyingKey};
-use ostena_grant::{Kid, SignedGrant};
+use ostena_grant::{Format, Kid, SignedGrant};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
@@ -31,11 +32,40 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// - 3: the same for a web application: an agent of version 2 would have
 ///   read its secret in a file;
 /// - 4: no message, the openings of the browser streams that resume a
-///   session ([`crate::browser::RESUMABLE_SINCE`]).
+///   session ([`crate::browser::RESUMABLE_SINCE`]);
+/// - 5: the grants in double signature (ADR-0004, v3): `hybrid_keys` of
+///   `key_set` and `vault_grant` of `session_params`. An older agent is
+///   sent grants v2 ([`HYBRID_GRANTS_SINCE`]);
+/// - 6: the orders of a supervisor (ADR-0045): `session_cut` and
+///   `session_message` ([`SUPERVISION_SINCE`]);
+/// - 7: `session_observed` ([`OBSERVATION_SINCE`]);
+/// - 8: no message, `isolated` in the settings of a web application
+///   ([`ISOLATED_SINCE`]);
+/// - 9: the assertions carried by the agent (ADR-0047):
+///   `assertion_request`, `assertion_answer`, and `assertion_url` in the
+///   settings of a web application ([`ASSERTIONS_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 4;
+pub const MESSAGES_VERSION: u16 = 9;
+/// The version of the messages from which an agent verifies the grants in
+/// double signature.
+pub const HYBRID_GRANTS_SINCE: u16 = 5;
+/// The version of the messages from which an agent follows the orders of a
+/// supervisor.
+pub const SUPERVISION_SINCE: u16 = 6;
+/// The version of the messages from which an agent tells the user of a
+/// session that a supervisor watches it.
+pub const OBSERVATION_SINCE: u16 = 7;
+/// The version of the messages from which an agent opens a web application
+/// in its isolated browser.
+pub const ISOLATED_SINCE: u16 = 8;
+/// The version of the messages from which an agent carries the assertions
+/// to the web applications that trust Ostena.
+pub const ASSERTIONS_SINCE: u16 = 9;
+/// Largest request of an application, or answer to it, in an assertion
+/// message.
+pub const MAX_ASSERTION: usize = 32 * 1024;
 /// Largest control message, policy excepted.
 pub const MAX_MESSAGE: usize = 64 * 1024;
 /// Largest request to the vault, or answer of it, carried by the core
@@ -45,6 +75,8 @@ pub const MAX_VAULT_MESSAGE: usize = 32 * 1024;
 pub const MAX_POLICY_MESSAGE: usize = 1024 * 1024;
 /// Largest grant key set.
 pub const MAX_KEYS: usize = 16;
+/// Most hybrid keys in a grant key set: 2.7 KiB each.
+pub const MAX_HYBRID_KEYS: usize = 4;
 
 /// Bounds of the heartbeat interval announced by the core, in seconds.
 pub const HEARTBEAT_SECS: std::ops::RangeInclusive<u16> = 1..=60;
@@ -184,6 +216,19 @@ pub enum AgentMessage {
         /// The request, JSON of `ostena-vault-proto`.
         request: String,
     },
+    /// The web application of an open session asks who is there (ADR-0047,
+    /// section 5): the agent stopped the request before the browser of the
+    /// person, and takes the answer back itself.
+    AssertionRequest {
+        /// To match the answer.
+        request_id: u64,
+        /// The session.
+        session_id: String,
+        /// Whether it came by `POST`.
+        post: bool,
+        /// Its parameters: the query, or the form.
+        parameters: String,
+    },
 }
 
 /// Most DNS names of a listener certificate.
@@ -195,7 +240,8 @@ pub const MAX_LISTENER_NAMES: usize = 8;
 pub struct GrantKey {
     /// Key identifier, 16 hexadecimal characters.
     pub kid: String,
-    /// Uncompressed SEC1 public key, base64url without padding.
+    /// The public key, base64url without padding: an uncompressed SEC1
+    /// point, or an encoded hybrid key in `hybrid_keys`.
     pub public_key: String,
     /// Retirement date (Unix seconds), if any.
     pub retire_at: Option<u64>,
@@ -255,8 +301,12 @@ pub enum CoreMessage {
     KeySet {
         /// Increases with every change; a lower version is refused.
         version: u64,
-        /// The keys.
+        /// The P-256 keys.
         keys: Vec<GrantKey>,
+        /// The hybrid keys: one that is not being retired tells the agent
+        /// to refuse the grants v2, but those of a password field.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        hybrid_keys: Vec<GrantKey>,
     },
     /// Parameters of a session.
     SessionParams {
@@ -307,6 +357,11 @@ pub enum CoreMessage {
         /// given for every channel. Absent: from the agent.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         vault: bool,
+        /// With `vault`, for a session opened by a grant v2 while the core
+        /// signs in double signature: the same grant, in v3, that the
+        /// agent shows to the vault.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        vault_grant: Option<String>,
     },
     /// What the vault answered to [`AgentMessage::VaultRequest`], or the
     /// refusal of the core in the same form.
@@ -316,6 +371,18 @@ pub enum CoreMessage {
         /// The answer, JSON of `ostena-vault-proto`: a secret in it is
         /// encrypted to the agent.
         answer: String,
+    },
+    /// Answer to [`AgentMessage::AssertionRequest`]; a refusal is a
+    /// [`CoreMessage::SessionRefused`], that leaves the session open.
+    AssertionAnswer {
+        /// The request answered.
+        request_id: u64,
+        /// The address of the application that takes it.
+        url: String,
+        /// The form to post there (SAML 2.0); absent: the address is asked
+        /// as it is, the answer in its query.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        form: Option<String>,
     },
     /// The session is refused.
     SessionRefused {
@@ -408,6 +475,30 @@ pub enum CoreMessage {
         /// Why: one of [`DEADLINE_CODES`].
         code: String,
     },
+    /// A supervisor cuts an open session (ADR-0045): at once, without
+    /// warning. Repeated by the core at every connection and every 5 s
+    /// until the agent reports the end.
+    SessionCut {
+        /// The session (UUID).
+        session_id: String,
+    },
+    /// A supervisor writes to the user of an open session (ADR-0045). Sent
+    /// once, neither repeated nor acknowledged.
+    SessionMessage {
+        /// The session (UUID).
+        session_id: String,
+        /// The text, one line
+        /// (`ostena_common::api::supervision::is_message`).
+        text: String,
+    },
+    /// How many supervisors watch an open session (ADR-0045), 0 once the
+    /// last one left. Repeated every 5 s while there is one.
+    SessionObserved {
+        /// The session (UUID).
+        session_id: String,
+        /// Supervisors.
+        observers: u16,
+    },
     /// A report of the agent ([`AgentMessage::SessionClosed`],
     /// [`AgentMessage::ReportsLost`]) is written: the agent drops it from
     /// its queue.
@@ -455,6 +546,15 @@ fn text(field: &str, value: &str, max: usize) -> Result<(), TunnelError> {
     if value.len() > max || value.chars().any(char::is_control) {
         return Err(invalid(format!(
             "{field} trop long ou avec des caractères de contrôle"
+        )));
+    }
+    Ok(())
+}
+
+fn signature(field: &str, value: &str) -> Result<(), TunnelError> {
+    if URL_SAFE_NO_PAD.decode(value).map(|s| s.len()) != Ok(p256::SIGNATURE_LEN) {
+        return Err(invalid(format!(
+            "{field} n'est pas une signature P-256 en base64url"
         )));
     }
     Ok(())
@@ -635,13 +735,17 @@ impl AgentMessage {
                 Ok(())
             }
             Self::VaultRequest { request, .. } => vault_message(request),
+            Self::AssertionRequest {
+                session_id,
+                parameters,
+                ..
+            } => {
+                uuid("session_id", session_id)?;
+                text("parameters", parameters, MAX_ASSERTION)
+            }
             Self::SshHostKey { p256_public, proof } => {
                 p256_point("p256_public", p256_public)?;
-                let proof_len = URL_SAFE_NO_PAD.decode(proof).map(|p| p.len());
-                if proof_len != Ok(p256::SIGNATURE_LEN) {
-                    return Err(invalid("proof n'est pas une signature P-256 en base64url"));
-                }
-                Ok(())
+                signature("proof", proof)
             }
             Self::RdpListenerKey {
                 p256_public,
@@ -649,10 +753,7 @@ impl AgentMessage {
                 names,
             } => {
                 p256_point("p256_public", p256_public)?;
-                let proof_len = URL_SAFE_NO_PAD.decode(proof).map(|p| p.len());
-                if proof_len != Ok(p256::SIGNATURE_LEN) {
-                    return Err(invalid("proof n'est pas une signature P-256 en base64url"));
-                }
+                signature("proof", proof)?;
                 if names.is_empty() || names.len() > MAX_LISTENER_NAMES {
                     return Err(invalid("names : de 1 à 8 noms"));
                 }
@@ -703,6 +804,23 @@ impl GrantKey {
         }
         Ok(key)
     }
+
+    /// The same, for a key of `hybrid_keys`.
+    ///
+    /// # Errors
+    ///
+    /// [`TunnelError::Protocol`].
+    pub fn hybrid_verifying_key(&self) -> Result<hybrid::VerifyingKey, TunnelError> {
+        let raw = URL_SAFE_NO_PAD
+            .decode(&self.public_key)
+            .map_err(|_| invalid("public_key n'est pas du base64url"))?;
+        let key = hybrid::VerifyingKey::from_bytes(&raw)
+            .map_err(|_| invalid("public_key n'est pas une clé hybride"))?;
+        if Kid::of_hybrid(&key).to_string() != self.kid {
+            return Err(invalid("kid ne correspond pas à la clé"));
+        }
+        Ok(key)
+    }
 }
 
 /// Longest RDP parameters, serialized (a target profile and a licence
@@ -735,6 +853,47 @@ pub struct RdpTargetParams {
     /// one: an agent older than it refuses the session (`RDP-E017`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub farm: Option<RdpFarmParams>,
+    /// The agent reads the password of the account in Windows LAPS
+    /// (ADR-0049): absent when not, and an agent older than it refuses the
+    /// session (`RDP-E017`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub laps: bool,
+    /// The application the agent opens instead of the desktop (ADR-0048):
+    /// absent for a desktop, and an agent older than it refuses the session
+    /// (`RDP-E017`), never opening the desktop instead.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_app: Option<RdpRemoteAppParams>,
+    /// The target ends its Windows sessions itself, by its own policy, and
+    /// the agent does not (ADR-0026, section 8): absent when the agent does,
+    /// and an agent older than it refuses the session (`RDP-E017`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_ends_sessions: bool,
+}
+
+/// The application of an RDP target (ADR-0048).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RdpRemoteAppParams {
+    /// `||alias` of a published application, or a path on the target.
+    pub program: String,
+    /// Its arguments.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arguments: Option<String>,
+}
+
+impl RdpRemoteAppParams {
+    /// Whether the driver of the agent accepts it: 1 to 260 UTF-16 units for
+    /// the program, 1 to 2048 for the arguments, not blank, no control
+    /// character.
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        let fits = |text: &str, max: usize| {
+            !text.trim().is_empty()
+                && text.encode_utf16().count() <= max
+                && !text.chars().any(char::is_control)
+        };
+        fits(&self.program, 260) && self.arguments.as_deref().is_none_or(|a| fits(a, 2048))
+    }
 }
 
 /// Most hosts in a farm (ADR-0042): with their names and fingerprints,
@@ -817,6 +976,17 @@ pub struct WebTargetParams {
     /// on the agent (PR 7b2); never the secret itself.
     #[serde(default)]
     pub auth: ostena_common::api::portal::WebAuth,
+    /// Opened in the isolated browser of the agent (ADR-0013): `site`,
+    /// `apps_domain` and `public_port` say nothing. Only for an agent that
+    /// knows it ([`ISOLATED_SINCE`]).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub isolated: bool,
+    /// Where the application sends its browser to know who is there, when
+    /// it trusts Ostena (ADR-0047): the agent stops that request, and has
+    /// the core answer it. Only for an agent that knows it
+    /// ([`ASSERTIONS_SINCE`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assertion_url: Option<String>,
 }
 
 impl WebTargetParams {
@@ -928,8 +1098,8 @@ fn rdp_session_fields(
     }
 }
 
-fn key_set(version: u64, keys: &[GrantKey]) -> Result<(), TunnelError> {
-    if version == 0 || keys.is_empty() || keys.len() > MAX_KEYS {
+fn key_set(version: u64, keys: &[GrantKey], hybrid: &[GrantKey]) -> Result<(), TunnelError> {
+    if version == 0 || keys.is_empty() || keys.len() > MAX_KEYS || hybrid.len() > MAX_HYBRID_KEYS {
         return Err(invalid("jeu de clés vide, trop grand ou de version 0"));
     }
     let mut kids = std::collections::HashSet::new();
@@ -939,7 +1109,31 @@ fn key_set(version: u64, keys: &[GrantKey]) -> Result<(), TunnelError> {
             return Err(invalid("kid en double"));
         }
     }
+    for key in hybrid {
+        key.hybrid_verifying_key()?;
+        if !kids.insert(&key.kid) {
+            return Err(invalid("kid en double"));
+        }
+    }
     Ok(())
+}
+
+/// The fields of a session whose secret comes from the vault.
+fn vault_session_fields(vault: bool, grant: Option<&str>, login: bool) -> Result<(), TunnelError> {
+    if vault && !login {
+        return Err(invalid("vault sans login_session"));
+    }
+    let Some(grant) = grant else {
+        return Ok(());
+    };
+    if !vault {
+        return Err(invalid("vault_grant sans vault"));
+    }
+    SignedGrant::from_text(grant)
+        .ok()
+        .filter(|g| g.format() == Format::Hybrid)
+        .map(|_| ())
+        .ok_or_else(|| invalid("vault_grant n'est pas un grant v3"))
 }
 
 impl CoreMessage {
@@ -982,7 +1176,11 @@ impl CoreMessage {
                     .map(|_| ())
                     .map_err(|e| invalid(format!("politique : {e}")))
             }
-            Self::KeySet { version, keys } => key_set(*version, keys),
+            Self::KeySet {
+                version,
+                keys,
+                hybrid_keys,
+            } => key_set(*version, keys, hybrid_keys),
             Self::SessionParams {
                 session_id,
                 protocol,
@@ -996,12 +1194,11 @@ impl CoreMessage {
                 web,
                 vnc,
                 vault,
+                vault_grant,
                 ..
             } => {
                 uuid("session_id", session_id)?;
-                if *vault && login_session.is_none() {
-                    return Err(invalid("vault sans login_session"));
-                }
+                vault_session_fields(*vault, vault_grant.as_deref(), login_session.is_some())?;
                 if let Some(login) = login_session {
                     uuid("login_session", login)?;
                 }
@@ -1015,6 +1212,7 @@ impl CoreMessage {
                 web_session_fields(*protocol, web.as_ref())
             }
             Self::VaultAnswer { answer, .. } => vault_message(answer),
+            Self::AssertionAnswer { url, form, .. } => assertion(url, form.as_deref()),
             Self::SessionRefused { code, message, .. } => {
                 if !is_code(code) {
                     return Err(invalid("code de refus mal formé"));
@@ -1040,6 +1238,10 @@ impl CoreMessage {
                 deadline_secs,
                 code,
             } => session_deadline(session_id, *deadline_secs, code),
+            Self::SessionCut { session_id } | Self::SessionObserved { session_id, .. } => {
+                uuid("session_id", session_id)
+            }
+            Self::SessionMessage { session_id, text } => session_message(session_id, text),
             Self::Notice { banner } => notice(banner),
         }
     }
@@ -1070,6 +1272,16 @@ fn session_deadline(session_id: &str, deadline_secs: u32, code: &str) -> Result<
     Ok(())
 }
 
+/// The fields of [`CoreMessage::SessionMessage`].
+fn session_message(session_id: &str, text: &str) -> Result<(), TunnelError> {
+    uuid("session_id", session_id)?;
+    if ostena_common::api::supervision::is_message(text) {
+        Ok(())
+    } else {
+        Err(invalid("message d'un superviseur refusé"))
+    }
+}
+
 /// The SSH banner of [`CoreMessage::Notice`].
 fn notice(banner: &str) -> Result<(), TunnelError> {
     if ostena_common::config::notice::is_banner(banner) {
@@ -1082,6 +1294,14 @@ fn notice(banner: &str) -> Result<(), TunnelError> {
 }
 
 /// A stable code, `AAA-A000`.
+fn assertion(url: &str, form: Option<&str>) -> Result<(), TunnelError> {
+    if !url.starts_with("https://") {
+        return Err(invalid("url n'est pas en https"));
+    }
+    text("url", url, MAX_ASSERTION)?;
+    text("form", form.unwrap_or_default(), MAX_ASSERTION)
+}
+
 fn is_code(code: &str) -> bool {
     let b = code.as_bytes();
     b.len() == 8
@@ -1252,6 +1472,7 @@ impl Message for AgentMessage {
             | Self::SshGrantRequest { .. }
             | Self::RdpListenerKey { .. } => 0,
             Self::VaultRequest { .. } => 2,
+            Self::AssertionRequest { .. } => ASSERTIONS_SINCE,
         }
     }
     fn validate(&self) -> Result<(), TunnelError> {
@@ -1295,6 +1516,14 @@ impl Message for CoreMessage {
     // No wildcard: a new message chooses its version.
     fn since(&self) -> u16 {
         match self {
+            Self::KeySet { hybrid_keys, .. } if !hybrid_keys.is_empty() => HYBRID_GRANTS_SINCE,
+            Self::SessionParams {
+                vault_grant: Some(_),
+                ..
+            } => HYBRID_GRANTS_SINCE,
+            Self::SessionCut { .. } | Self::SessionMessage { .. } => SUPERVISION_SINCE,
+            Self::SessionObserved { .. } => OBSERVATION_SINCE,
+            Self::AssertionAnswer { .. } => ASSERTIONS_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }

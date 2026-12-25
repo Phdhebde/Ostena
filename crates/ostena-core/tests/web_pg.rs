@@ -250,7 +250,8 @@ async fn fixture(test: &str) -> Option<Fixture> {
                 }),
             ))
             .with_access(access)
-            .with_transcripts(Some(transcripts.clone())),
+            .with_transcripts(Some(transcripts.clone()))
+            .with_search(true),
     );
     let listener = WebListener::bind(
         "127.0.0.1:0".parse().unwrap(),
@@ -915,6 +916,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             &f.grants,
             AGENT,
             GROUP,
+            false,
             1,
             &granted.grant,
             None,
@@ -977,6 +979,7 @@ fn an_access_of_the_portal_issues_a_web_grant() {
             &f.grants,
             AGENT,
             GROUP,
+            false,
             1,
             &granted.grant,
             None,
@@ -1194,6 +1197,7 @@ async fn web_session_of_alice(f: &Fixture, cookie: &str, info: &SessionInfo) -> 
         &f.grants,
         AGENT,
         GROUP,
+        false,
         1,
         &grant,
         None,
@@ -1713,6 +1717,103 @@ fn recordings_are_served_to_their_user_and_the_audit_role() {
         assert_eq!(reply.code(), "WEB-E001");
         f.flushed().await;
         assert_eq!(audit_count(&f.pool, "recording.viewed").await, 2);
+        f.end().await;
+    });
+}
+
+/// ADR-0046: a user searches in their own sessions, the audit role in those
+/// of everyone, with a reason; each search is in the audit chain, without
+/// its words, and so is each session of others shown.
+#[test]
+fn the_history_is_searched_through_the_portal() {
+    use ostena_common::api::search::SearchAnswer;
+    use ostena_crypto::recording::{Content, EncryptWriter, MasterKey};
+    use std::io::Write as _;
+    block_on(async {
+        let Some(f) = fixture("web_pg_search").await else {
+            return;
+        };
+        let (alice, info) = f.login("alice", "127.0.0.1").await;
+        let session = web_session_of_alice(&f, &alice, &info).await;
+        let id = session.to_bytes();
+        let master = MasterKey::new(&recording_secret()).unwrap();
+        let (key, wrapped) = master.new_data_key(id, Content::Asciicast).unwrap();
+        let mut file = Vec::new();
+        let mut writer = EncryptWriter::new(&mut file, key, id, Content::Asciicast).unwrap();
+        writer
+            .write_all(b"{\"version\":2}\n[1.500000,\"o\",\"# iptables -F\\r\\n\"]\n")
+            .unwrap();
+        writer.finish().unwrap();
+        std::fs::write(f.transcripts.path(session, Format::Asciicast), &file).unwrap();
+        sqlx::query(
+            "INSERT INTO session_transcript (session_id, agent_id, started_at, format, state,
+                 sealed_at, sha256, size, events, output_bytes, end_reason, wrapped_key, key_kid)
+             VALUES ($1::text::uuid, $2::text::uuid, 1, 'asciicast', 'sealed', 2, $3, $4, 1, 0,
+                     'closed', $5, $6)",
+        )
+        .bind(session.to_string())
+        .bind(AGENT.to_string())
+        .bind(&ostena_crypto::sha256::digest(&file)[..])
+        .bind(i64::try_from(file.len()).unwrap())
+        .bind(wrapped)
+        .bind(master.kid())
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let mut indexer =
+            ostena_core::search::Indexer::new(f.pool.clone(), f.transcripts.clone()).unwrap();
+        assert_eq!(indexer.catch_up().await.unwrap(), 1);
+
+        let fx = &f;
+        let ask = |cookie: String, body: &'static str| async move {
+            fx.connect("127.0.0.1")
+                .await
+                .send(request("POST", "/api/v1/search", Some(&cookie), body))
+                .await
+        };
+        let reply = ask(alice.clone(), r#"{"query":"iptables"}"#).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let answer = SearchAnswer::parse(&reply.body).unwrap();
+        assert_eq!(answer.hits.len(), 1);
+        let hit = &answer.hits[0];
+        assert_eq!(hit.session.id, session.to_string());
+        assert_eq!(hit.session.user, None);
+        assert_eq!((hit.offset_ms, hit.line), (1500, 0));
+        assert_eq!(hit.lines, ["# iptables -F"]);
+
+        // Another user finds nothing of it, and does not know.
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let reply = ask(root.clone(), r#"{"query":"iptables"}"#).await;
+        assert_eq!(SearchAnswer::parse(&reply.body).unwrap().hits, []);
+        let everyone = r#"{"query":"iptables","everyone":true,"reason":"incident INC-4212"}"#;
+        let reply = ask(root.clone(), everyone).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::FORBIDDEN, "WEB-E004".into())
+        );
+        inventory::grant_role(&f.pool, "root", Role::Audit, Separation::CumulationAllowed)
+            .await
+            .unwrap();
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let reply = ask(root.clone(), r#"{"query":"iptables","everyone":true}"#).await;
+        assert_eq!(reply.code(), "WEB-E013");
+        let reply = ask(root.clone(), r#"{"query":"--"}"#).await;
+        assert_eq!(reply.code(), "WEB-E006");
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.searched").await, 2);
+        assert_eq!(audit_count(&f.pool, "recording.excerpt_shown").await, 0);
+        let reply = ask(root.clone(), everyone).await;
+        let answer = SearchAnswer::parse(&reply.body).unwrap();
+        assert_eq!(answer.hits[0].session.user.as_deref(), Some("alice"));
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "recording.searched").await, 3);
+        assert_eq!(audit_count(&f.pool, "recording.excerpt_shown").await, 1);
+        let shown = last_record(&f.pool, "recording.excerpt_shown").await;
+        assert_eq!(shown.field("access_session"), Some(&Value::Uuid(id)));
+        assert_eq!(shown.field("passages"), Some(&Value::U64(1)));
+        assert_eq!(shown.field("role"), Some(&Value::Text("audit".into())));
+        // Never the words.
+        assert!(!ostena_core::testing::chain_contains(&f.pool, b"iptables").await);
         f.end().await;
     });
 }

@@ -3,6 +3,10 @@
 - **Statut** : Proposé ; amendé par l'[ADR-0030](0030-applications-web-par-proxy-isole.md) (accepté le 2026-12-07)
 - **Date** : 2026-11-16
 - **Révision** : 2026-12-07, ADR-0030 : le navigateur isolé n'est plus le seul mode. Il devient le **mode 3**, réservé aux consoles non fiables et prévu pour la v1 ; le jalon M3 livre le **mode 1**, un proxy isolé (origine dédiée par session, cookies gardés par le bastion, en-têtes imposés, origines autorisées par application), décrit par l'ADR-0030, qui répond à l'objection ci-dessous. Le reste de cet ADR décrit le mode 3 et reste sa référence.
+- **Amendement** : 2026-12-25, résultats du prototype du bac à sable (jalon M5, ligne 9) : racine minimale, `MemoryDenyWriteExecute` conservé, politique corrigée, latence mesurée au-delà de l'objectif (fin du document)
+- **Amendement** : 2026-12-25, mise en œuvre de l'affichage et des entrées (jalon M5, ligne 13a) : configuration en deux fichiers, unité éprouvée, événements réels, limites (fin du document)
+- **Amendement** : 2026-12-25, enregistrement de l'écran avec les requêtes, observation en direct, recherche (jalon M5, ligne 13b) (fin du document)
+- **Amendement** : 2026-12-25, presse-papiers, fichiers et impression en PDF ; preuve que rien ne subsiste (jalon M5, ligne 13c) (fin du document)
 
 ## Contexte
 
@@ -120,7 +124,7 @@ Nouvelle section `[agent.web]`, désactivée par défaut :
 | `browser_path` | `/usr/bin/chromium` | binaire du navigateur |
 | `min_browser_version` | à fixer | version minimale acceptée |
 | `max_sessions` | 2 | sessions web simultanées |
-| `memory_max_mib` | 1024 | plafond de mémoire par session |
+| `memory_max_mib` | 1536 (1024 avant l'amendement du 2026-12-25) | plafond de mémoire par session |
 | `cpu_max_percent` | 100 | plafond de CPU par session (100 = un cœur) |
 | `allow_jit` | `false` | réactive le JIT JavaScript : **affaiblissement**, journalisé et refusé en mode production |
 
@@ -171,3 +175,160 @@ Les codes de validation (`CFG-V0xx`, `CFG-P0xx`) sont attribués dans la PR de c
   - propriétés proptest et cible de fuzz sur l'analyse des requêtes `CONNECT` ;
   - tests d'intégration sous Debian 12 : une page qui tente de joindre une origine non autorisée, une adresse de métadonnées, `file:` ou un port local est bloquée et journalisée ; un certificat non épinglé est refusé ; le `tmpfs` est vide après la session ;
   - bancs d'empreinte par session, de latence entrée → image et de temps d'établissement, affichés en CI.
+
+## Amendement du 2026-12-25 : ce que montre le prototype (jalon M5, ligne 9)
+
+Un prototype jetable a lancé Chromium 159 dans le bac à sable décrit plus haut, piloté par le CDP. **Le mode 3 est faisable sans affaiblir l'agent**, avec des corrections à la décision d'origine.
+
+### Ce qui est éprouvé
+
+Compte ordinaire, `no_new_privs`, nouveaux espaces de noms utilisateur, réseau, montage, PID, IPC et UTS, aucune capacité.
+
+| Question | Constat |
+|---|---|
+| Le bac à sable propre de Chromium reste-t-il actif, imbriqué dans le nôtre ? | Oui : les processus de rendu ont leur propre espace de noms utilisateur et un filtre seccomp |
+| Le pilotage passe-t-il par des descripteurs ? | Oui : aucun port de débogage n'écoute |
+| `MemoryDenyWriteExecute` tient-il ? | **Oui avec `--jitless`** (`PR_SET_MDWE` du noyau). Sans `--jitless`, la page ne s'affiche pas. L'unité garde donc cette protection, et `allow_jit` obligerait à la lever |
+| Le réseau est-il fermé ? | Oui : la boucle locale seule. Une page qui vise `127.0.0.1`, `[::1]`, `169.254.169.254`, `10.0.0.1` ou un autre nom n'atteint que le proxy de périmètre, qui refuse |
+| Reste-t-il quelque chose ? | Aucun processus, aucun fichier hors du `tmpfs` de la session après sa fin |
+
+### Mesures
+
+Machine virtuelle de 4 cœurs sans GPU, page de 720 cellules en 1280 × 800, 100 frappes, proxy local.
+
+| | Une session | Quatre à la fois |
+|---|---|---|
+| Lancement jusqu'au CDP | 0,3 s | 0,5 à 0,7 s |
+| Lancement jusqu'à la première image de la page | 0,4 à 0,5 s | 0,8 à 1,2 s |
+| Mémoire (PSS) | 418 Mio | 276 à 417 Mio chacune |
+| Frappe jusqu'à l'image reçue, p50 | 16 à 17 ms | 17 ms |
+| Frappe jusqu'à l'image reçue, p99 | 19 à 22 ms | 22 à 24 ms |
+
+Sans JIT, une boucle de calcul est 5 à 6 fois plus lente (520 ms au lieu de 91 ms).
+
+### Ce qui change dans la décision
+
+1. **La racine n'est plus celle du système en lecture seule.** Dans une première version, `file:///etc/passwd` s'affichait. La racine de la session est maintenant un `tmpfs` qui ne contient que `/usr`, les polices, le navigateur, quatre périphériques inertes et la politique, en lecture seule ; l'ancienne racine est détachée (`pivot_root`).
+2. **`DeveloperToolsAvailability` n'est pas posé.** À sa valeur « désactivé », Chromium refuse aussi le pilotage par descripteurs. Les outils restent hors d'atteinte : aucun port, aucune interface, `devtools:` bloqué.
+3. **`URLBlocklist` à `*` ne bloque pas `chrome:`.** Ces pages seront nommées dans la politique, et l'agent contrôle en plus chaque navigation de premier niveau par le CDP.
+4. **Chromium appelle ses propres services** (mises à jour de composants, heure, suggestions) malgré les options qui les coupent. Le proxy les refuse : ce refus est attendu, journalisé en détail seulement, et ne remplit pas la chaîne d'audit.
+5. **Empreinte** : `memory_max_mib` passe de 1 024 à 1 536 par défaut, pour laisser vivre une console lourde ; compter 0,5 Gio par session au dimensionnement.
+
+### Écart à signaler : la latence
+
+La frappe met 16 à 17 ms au p50 et 19 à 24 ms au p99 à produire une image **avant** le réseau. L'objectif de 10 ms au p99 côté navigateur n'est donc **pas tenu** en mode 3, comme l'ADR le craignait. L'exigence globale (moins de 20 ms) ne l'est pas non plus au p99 dans tous les cas. Une image complète pèse 181 Kio à ce format. L'essai avec les options qui lèvent la limite de cadence n'a rien amélioré.
+
+Ces 16 ms sont le temps que met Chromium à dessiner la page, que la personne attendrait en partie sur son propre poste. La part du bastion se mesurera par comparaison en PR 13a. Pistes, dans l'ordre : n'envoyer que les zones modifiées, puis H.264.
+
+### Non éprouvé
+
+- `cgroup v2` : la machine du prototype est en v1. Plafonds et mort de la session au dépassement restent à montrer.
+- Le paquet `chromium` de Debian 12 : le prototype emploie un Chromium de même origine, construit autrement.
+- L'unité systemd elle-même, son filtre d'appels système, l'épinglage SPKI et les transferts de fichiers.
+
+## Amendement du 2026-12-25 : mise en œuvre, affichage et entrées (jalon M5, ligne 13a)
+
+Le mode 3 s'ouvre depuis le portail, de bout en bout. Mode d'emploi : [navigateur-isole.md](../exploitation/navigateur-isole.md).
+
+### Ce qui remplace la décision d'origine
+
+1. **Deux configurations.** Le service lit `/etc/ostena/webiso.toml`, section `[webiso]` (les clés de la table « Configuration », sans `enabled`, plus `socket_dir` et `agent_account`), refusée à côté d'un autre rôle (`CFG-V031`). L'agent n'a que deux chemins, dans `[agent.web.isolated]`. `browser_path` vaut `/usr/lib/chromium/chromium` : `/usr/bin/chromium` est un script qui lit des options hors de notre contrôle.
+2. **Pas de groupe partagé.** Chaque côté crée son socket dans son propre dossier (`/run/ostena-webiso` et `/run/ostena-egress`, mode 0711) et vérifie l'uid de l'autre (`SO_PEERCRED`). L'agent n'admet à la sortie d'une session que le compte qui lui a répondu comme service.
+3. **La page présente le grant elle-même**, comme pour un bureau (ADR-0020) : pas d'URL de lancement, pas d'origine jetable, donc pas besoin de `core.web.apps_domain`. La reprise après une coupure (ADR-0041) fonctionne. `POST /api/v1/access` et le catalogue portent `isolated`.
+4. **Aucun secret** : une application isolée est en `auth = none`. Toute autre valeur est refusée à l'inscription.
+5. **Messages du tunnel, version 8** (ADR-0008) : le champ `isolated` des paramètres web. Le core ne présente pas un tel grant à un agent plus ancien (`INV-E008`), qui le prendrait pour une application du proxy.
+6. **Images entières** en JPEG, avec la taille de la page du portail. Les zones modifiées et l'H.264 restent des pistes.
+
+### L'unité systemd
+
+`ostena-webiso.service`, livrée par le paquet `ostena-agent` et désactivée. Éprouvée avec systemd, avec ces écarts à l'unité de l'agent :
+
+- **levés parce que le noyau refuse sinon le `/proc` d'une session** : `ProtectKernelTunables`, `ProtectKernelLogs`, `ProtectProc`, `ProcSubset`. Le compte est ordinaire et sans capacité : il n'écrit rien dans `/proc/sys` ;
+- **levés pour les cgroups et le nom de machine de chaque session** : `ProtectControlGroups` (le sous-arbre est délégué par `Delegate=`), `ProtectHostname` ;
+- **filtre d'appels** : `@system-service`, plus `@mount`, `seccomp`, `capset` et `sethostname` ;
+- **ajouté** : `PrivateNetwork=yes`. Le service n'a pas de réseau du tout.
+
+`MemoryDenyWriteExecute` est conservé.
+
+### Événements réels
+
+La table « Événements d'audit » est remplacée par :
+
+| Où | Événements |
+|---|---|
+| chaîne d'audit du core | ceux de toute session : `access.web_granted`, `gateway.opened`, `access.session_opened`, `gateway.closed`, `transcript.sealed` |
+| journal scellé de la session (`web-jsonl-v1`) | chaque requête sans ses paramètres, chaque refus avec son code (`WPX-E0xx`), chaque destination refusée une fois (`CONNECT`, 256 au plus) |
+| journal de l'agent | `web.isolated_opened`, `web.isolated_closed`, `web.isolated_refused`, `web.connect_denied`, `web.browser_outdated`, `web.egress_stranger` |
+| journal du service | `webiso.started`, `webiso.session_ended`, `webiso.refused`, `webiso.stranger`, `webiso.browser_outdated` |
+
+### Mesures
+
+Même machine que le prototype, page de 800 × 600 avec un champ, 200 frappes, deux passages :
+
+| | p50 | p99 |
+|---|---|---|
+| Chromium seul, piloté directement | 7,1 et 7,5 ms | 9,3 et 10,9 ms |
+| Par le bac à sable, le service et l'agent | 7,7 et 8,0 ms | 10,2 et 15,7 ms |
+
+**La part du bastion est d'environ 0,5 ms au p50.** Au p99, elle se perd dans la dispersion de Chromium. Le reste est le temps que met le navigateur à dessiner, qu'il faut ajouter au réseau. L'écart à l'objectif de 10 ms, signalé plus haut, demeure.
+
+### Limites
+
+- **Les droits sur les requêtes sont tenus dans Chromium** (lecture seule, chemins, téléchargements), par le CDP. Une page qui prendrait le contrôle du navigateur leur échapperait. Les origines, le périmètre et l'absence de réseau sont tenus hors de lui.
+- **Les autorités publiques restent admises** par Chromium, même quand l'application a une empreinte : il faudrait à l'attaquant un certificat public valide pour ce nom **et** une position sur le chemin de l'agent.
+- **Une empreinte vaut pour toutes les origines de l'application**, pas pour la sienne seule : l'option de Chromium n'est pas par nom.
+- **La lecture seule** refuse aussi les WebSocket, les *workers* et les cadres d'une autre origine : certaines consoles ne s'affichent pas.
+- **Les échanges WebSocket** ne sont pas journalisés un par un, seulement leur ouverture.
+- Enregistrement de l'écran et surveillance en direct : amendement suivant. Presse-papiers et fichiers : ligne 13c.
+
+## Amendement du 2026-12-25 : enregistrement, observation, recherche (jalon M5, ligne 13b)
+
+Une session du navigateur isolé enregistre maintenant **ce que la personne a vu**, avec les requêtes, dans un seul fichier. Format : [mkv-web.md](../formats/mkv-web.md).
+
+### Décision
+
+1. **Un fichier Matroska par session**, `<session>.mkv`, `format = "mkv-web"` dans `transcript.sealed`. Il remplace le journal `web-jsonl-v1` pour ce mode : les mêmes lignes y sont, à leur instant, entre les images. Un seul flux, un seul sceau, une seule conservation. L'application servie par le proxy garde son journal.
+2. **Le JPEG tel que Chromium l'a fait.** L'agent en vérifie la taille dans l'en-tête, sans jamais le décoder ni le réencoder : une page hostile ne lui fait lire aucune image. L'H.264 aurait demandé un décodeur JPEG dans l'agent, donc une dépendance et une surface de plus.
+3. **Une image toutes les 500 ms au plus, 128 Kio/s en moyenne au plus** : la session la plus longue (8 h 10) tient dans la limite de 4 Gio d'un enregistrement. Une image qui vient trop tôt attend ; la dernière est toujours gardée. Ce qui reste à l'écran est donc enregistré, un affichage plus court que 500 ms peut manquer.
+4. **Pas d'enregistrement, pas de session.** Au-delà de 1 Mio que le core n'a pas pris, la session se fige : rien ne s'affiche et rien n'est transmis. Au-delà de 16 Mio, ou si le core refuse, elle est coupée (`web.recording_lost`).
+5. **Le core sait quel enregistrement il attend**, d'après l'accès : celui d'un bureau n'est pas pris pour une application, ni l'inverse.
+6. **La session s'observe** ([ADR-0045](0045-supervision-des-sessions-en-direct.md)) : elle s'affiche dans la page du portail, qui avertit la personne. Elle est donc aussi admise là où un superviseur est exigé, et reçoit ses messages. `access.session_opened` porte `isolated`.
+7. **Les requêtes se cherchent** ([ADR-0046](0046-recherche-dans-l-historique.md)), et un résultat ouvre la relecture à cet instant. Le texte des images n'est pas lu.
+8. **Ni clavier ni souris** ne sont enregistrés. Un mot de passe tapé dans un champ masqué n'apparaît pas ; dans un champ en clair, il est dans l'image.
+
+### Deux défauts trouvés en chemin
+
+- **Une page immobile gardait son ancienne taille** quand la fenêtre changeait : Chromium ne donne pas de nouvelle image à une capture en cours si rien ne bouge. L'agent arrête et relance la capture. Le curseur clignotant d'un champ le cachait ; il ne clignote plus, pour qu'une page au repos ne produise pas d'image.
+- **Le binaire livré n'ouvrait pas la sortie du bac à sable**, alors que celui des tests le faisait : avec musl, la bibliothèque standard de Rust prend `O_PATH` pour un mode d'accès et l'efface. L'appel est fait directement, et le test du paquet le couvre.
+
+### Limites
+
+- La relecture ne revient pas en arrière sans reprendre au début, comme pour RDP.
+- Un superviseur voit les images enregistrées : deux par seconde au plus.
+- Presse-papiers, envoi, téléchargement et impression : amendement suivant.
+
+## Amendement du 2026-12-25 : presse-papiers, fichiers, impression (jalon M5, ligne 13c)
+
+### Décision
+
+1. **Une fonction par sens**, comme pour un bureau : `clipboard-to-target`, `clipboard-from-target`, `upload`, `download`. Rien par défaut. L'impression est un téléchargement : elle rend un PDF, et demande `download`.
+2. **Le presse-papiers ne vaut qu'ici.** Derrière le proxy, l'application s'affiche dans le navigateur du poste, et aucun droit ne retient une copie. Le core retire donc ces deux fonctions du grant d'une application en mode `proxy`, même si la règle les donne : un droit affiché doit tenir.
+3. **Du texte seulement**, 256 Kio au plus. Pas de HTML ni d'images : ils demanderaient de lire un contenu hostile dans l'agent ou sur le poste.
+4. **La page ne lit jamais le presse-papiers seule.** Le texte de la personne y entre quand elle colle, avant la touche. Ce que la page copie ne sort, et elle n'imprime, que dans les 10 secondes qui suivent une action de la personne.
+5. **L'agent n'écrit aucun fichier** ; le bac à sable, lui, n'a qu'un système de fichiers en mémoire. Un téléchargement est lu dans la réponse arrêtée par le contrôle des requêtes, et relayé par morceaux ; un envoi entre dans la page par morceaux. 256 Mio au plus par fichier, moins si le droit le dit.
+6. **Le contenu ne traverse aucun analyseur** de l'agent. Le nom est réduit à un nom simple avant d'être montré ou proposé à l'enregistrement.
+7. **Chaque fichier a sa ligne** dans l'enregistrement : sens, nom, taille, SHA-256, ou la raison de l'arrêt. Le presse-papiers n'y est pas : il laisse à l'agent son sens, sa taille et son empreinte.
+8. **Rien ne subsiste.** Un essai avec un vrai Chromium le vérifie : après une session qui a gardé un cookie, du stockage, un cache, un texte collé et un fichier, il ne reste ni processus, ni fichier nouveau sur la machine, et la session suivante du même service ne retrouve rien.
+
+### Deux défauts trouvés en chemin
+
+- **Un navigateur pouvait survivre à sa session.** Quand l'agent partait pendant que la page était immobile, le service n'en voyait rien : la fermeture de l'entrée du navigateur n'avait pas d'effet, et la session gardait sa place et sa mémoire. Le service arrête maintenant le navigateur dès que l'agent ferme son côté. L'essai du point 8 l'a montré.
+- **Une touche pouvait dépasser le texte collé** dans la page du portail, en VNC et en RDP : l'application collait alors l'ancien contenu. Les touches attendent maintenant que le texte soit parti.
+
+### Limites
+
+- Ces droits sont appliqués par l'agent sur ce que dit le navigateur. Une faille de Chromium permettrait de faire passer un contenu pour un autre, mais pas de sortir sans la fonction : l'agent n'ouvre au portail que ce que le grant annonce.
+- Un droit `clipboard-from-target` ou `download` refusé n'empêche pas de photographier l'écran, ni de recopier.
+- **Un lien `download`** vers un fichier de l'application est demandé deux fois à celle-ci : par la page, puis par l'agent.
+- Le bastion n'analyse pas les fichiers : ce n'est pas un antivirus.
+- Glisser-déposer, dossiers et choix d'un fichier par une API de système de fichiers ne sont pas servis.

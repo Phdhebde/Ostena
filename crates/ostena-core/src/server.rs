@@ -21,14 +21,18 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_audit::{ActorKind, Event, EventKind, HeadSigningKey, Outcome, field};
 use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::{IssuingAuthority, Validity};
 use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
-use ostena_tunnel::control::{AgentMessage, CoreMessage, PROTOCOL_VERSION};
+use ostena_tunnel::control::{
+    ASSERTIONS_SINCE, AgentMessage, CoreMessage, HYBRID_GRANTS_SINCE, OBSERVATION_SINCE,
+    PROTOCOL_VERSION,
+};
 use ostena_tunnel::enroll::{AgentRegistry, EnrollmentService};
 use ostena_tunnel::{ALPN, CoreListener, CoreTunnel, Limits, TunnelError, Uuid, renewal};
 use sqlx::postgres::PgListener;
@@ -41,6 +45,7 @@ use crate::authn::PgAuthenticator;
 use crate::cache::AgentCache;
 use crate::credential::TotpKey;
 use crate::error::CoreError;
+use crate::federation::FedCode;
 use crate::forwarding::{Forwarder, Pseudonyms};
 use crate::grant_keys::GrantAuthority;
 use crate::identity::Directories;
@@ -92,8 +97,9 @@ pub struct Keys {
     pub server: Identity,
     /// The issuing CA (agent certificates).
     pub issuing: Arc<IssuingAuthority>,
-    /// The key that signs the heads of the audit chain (ADR-0012).
-    pub audit: Arc<SigningKey>,
+    /// The key that signs the heads of the audit chain (ADR-0012), hybrid
+    /// or P-256 alone (ADR-0044).
+    pub audit: HeadSigningKey,
     /// The key that signs the session grants (ADR-0004).
     pub grant: Arc<Issuer>,
     /// The SSH certificate authorities, if `[core.ssh]` is set (ADR-0014).
@@ -118,6 +124,8 @@ pub struct Keys {
     /// The signed `.rdp` files of the portal, if `[core.rdp_files]` is set
     /// (ADR-0028).
     pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
+    /// The keys of the assertions, if `[core.federation]` is set (ADR-0047).
+    pub federation: Option<Arc<crate::federation::FederationKeys>>,
 }
 
 /// Writes `core.started`, with the version and the tunnel address.
@@ -386,8 +394,13 @@ impl Keys {
             ostena_crypto::pki::signing_key_from_pem(&read_key(field, source, credentials)?)
                 .map_err(|e| keys(field, &e))
         };
-        let audit = signing("core.audit.signing_key", &config.audit.signing_key)?;
+        let audit = load_audit_key(&config.audit.signing_key, credentials)?;
         let grant = signing("core.grant_signing_key", &config.grant_signing_key)?;
+        let grant_hybrid = config
+            .grant_hybrid_key
+            .as_ref()
+            .map(|source| load_grant_hybrid_key(source, credentials))
+            .transpose()?;
         let ssh = match &config.ssh {
             Some(ssh) => Some(SshAuthorities::new(
                 signing("core.ssh.user_ca_key", &ssh.user_ca_key)?,
@@ -418,9 +431,12 @@ impl Keys {
         let mut publics = vec![
             ("core.tls_private_key", tls_public),
             ("core.issuing_private_key", issuing_public),
-            ("core.audit.signing_key", audit.verifying_key()),
+            ("core.audit.signing_key", classical_half(&audit)),
             ("core.grant_signing_key", grant.verifying_key()),
         ];
+        if let Some(key) = &grant_hybrid {
+            publics.push(("core.grant_hybrid_key", *key.verifying_key().classical()));
+        }
         if let Some(ssh) = &ssh {
             publics.push(("core.ssh.user_ca_key", ssh.user_ca_public()));
             publics.push(("core.ssh.host_ca_key", ssh.host_ca_public()));
@@ -443,13 +459,20 @@ impl Keys {
         {
             publics.push(("core.rdp_files.publisher_private_key", public));
         }
+        let federation = crate::federation::start::load_keys(config, |field, source| {
+            read_key(field, source, credentials)
+        })?;
+        if let Some(federation) = &federation {
+            publics.extend(&federation.publics);
+        }
         distinct_keys(&publics)?;
+        let (federation, federation_scalar) =
+            federation.map(|f| (Arc::new(f.keys), f.scalar)).unzip();
         let totp = match &config.login {
             Some(login) => {
                 // A key of its own: never the bytes of another key.
-                let others = other_scalars(
+                let mut others = other_scalars(
                     &[
-                        ("core.audit.signing_key", Some(&audit)),
                         ("core.grant_signing_key", Some(&grant)),
                         ("core.identity.saml_signing_key", saml.as_ref()),
                     ],
@@ -457,6 +480,19 @@ impl Keys {
                     &server_key,
                     ssh.as_ref(),
                 );
+                if let Ok(scalar) = match &audit {
+                    HeadSigningKey::Classical(key) => key.scalar(),
+                    HeadSigningKey::Hybrid(key) => key.classical_scalar(),
+                } {
+                    others.push(("core.audit.signing_key", scalar));
+                }
+                if let Some(Ok(scalar)) = grant_hybrid
+                    .as_ref()
+                    .map(hybrid::SigningKey::classical_scalar)
+                {
+                    others.push(("core.grant_hybrid_key", scalar));
+                }
+                others.extend(federation_scalar.map(|s| ("core.federation.signing_key", s)));
                 let bytes = read_key("core.login.totp_key", &login.totp_key, credentials)?;
                 Some(Arc::new(TotpKey::from_bytes(&bytes, &others)?))
             }
@@ -467,8 +503,11 @@ impl Keys {
             root,
             server,
             issuing: Arc::new(issuing),
-            audit: Arc::new(audit),
-            grant: Arc::new(Issuer::new(grant)),
+            audit,
+            grant: Arc::new(match grant_hybrid {
+                Some(key) => Issuer::new(grant).with_hybrid(key),
+                None => Issuer::new(grant),
+            }),
             ssh: ssh.map(Arc::new),
             totp,
             transcripts,
@@ -477,7 +516,46 @@ impl Keys {
             saml: saml.map(Arc::new),
             listener: listener.map(|(authority, _, days)| (Arc::new(authority), days)),
             rdp_files: rdp_files.map(Arc::new),
+            federation,
         })
+    }
+}
+
+/// The key of the grants in double signature.
+fn load_grant_hybrid_key(
+    source: &KeySource,
+    credentials: Option<&Path>,
+) -> Result<hybrid::SigningKey, CoreError> {
+    const FIELD: &str = "core.grant_hybrid_key";
+    let text = read_key(FIELD, source, credentials)?;
+    key_file::decode_private(&text).map_err(|e| {
+        CoreError::Keys(format!(
+            "{FIELD} : {e} (une clé de « ostena ca key new --hybrid » est attendue)"
+        ))
+    })
+}
+
+/// The key of the heads: the kind of its file decides their version.
+fn load_audit_key(
+    source: &KeySource,
+    credentials: Option<&Path>,
+) -> Result<HeadSigningKey, CoreError> {
+    const FIELD: &str = "core.audit.signing_key";
+    let text = read_key(FIELD, source, credentials)?;
+    let failed = |e: &dyn std::fmt::Display| CoreError::Keys(format!("{FIELD} : {e}"));
+    if key_file::is_private(&text) {
+        let key = key_file::decode_private(&text).map_err(|e| failed(&e))?;
+        return Ok(Arc::new(key).into());
+    }
+    let key = ostena_crypto::pki::signing_key_from_pem(&text).map_err(|e| failed(&e))?;
+    Ok(Arc::new(key).into())
+}
+
+/// The P-256 public key of the key of the heads, whole or half of it.
+fn classical_half(key: &HeadSigningKey) -> ostena_crypto::p256::VerifyingKey {
+    match key {
+        HeadSigningKey::Classical(key) => key.verifying_key(),
+        HeadSigningKey::Hybrid(key) => *key.verifying_key().classical(),
     }
 }
 
@@ -712,6 +790,8 @@ struct Shared {
     /// The signed `.rdp` files (ADR-0028).
     rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
     transcripts: Option<Arc<Transcripts>>,
+    /// Who watches which session (ADR-0045).
+    observations: Arc<crate::observation::Observations>,
     /// The decision point of the accesses (ADR-0022).
     policies: Arc<Policies>,
     /// Asks for a replay of what lost notices would have applied.
@@ -723,6 +803,12 @@ struct Shared {
     /// Requests of the agents to the vault, and who carries them
     /// (ADR-0038, section 6).
     vault_requests: rate::Limiter,
+    /// Requests of the web applications that trust Ostena, carried by the
+    /// agents (ADR-0047), and who answers them.
+    assertions: rate::Limiter,
+    federation: std::sync::OnceLock<Arc<crate::federation::Federation>>,
+    /// The origin of the portal, if applications trust Ostena.
+    asserting: Option<String>,
     vault: Option<Arc<vault_link::Relay>>,
     /// The public side of the web applications, with `core.web.apps_domain`
     /// (ADR-0030).
@@ -829,6 +915,13 @@ async fn load_authorities(
     keys: &Keys,
     recorder: &Arc<Recorder>,
 ) -> Result<(GrantAuthority, Arc<Policies>), CoreError> {
+    if keys.grant.hybrid_key().is_none() {
+        tracing::warn!(
+            event = "grant.signing_classical",
+            "grants signés par ECDSA P-256 seul : donner une clé hybride à core.grant_hybrid_key \
+             (« ostena ca key new --hybrid ») une fois les agents et le coffre à jour"
+        );
+    }
     let (grants, activated) = GrantAuthority::load(store.pool(), keys.grant.clone()).await?;
     if let Some(appended) = activated {
         recorder.critical(&[appended]);
@@ -921,6 +1014,17 @@ fn retention(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
     .spawn()
 }
 
+/// The index of the search in the history (ADR-0046), if it is enabled and
+/// the recordings have their key.
+fn indexer(shared: &Shared, config: &CoreConfig) -> Option<JoinHandle<()>> {
+    if !config.search.enabled {
+        return None;
+    }
+    let transcripts = shared.transcripts.clone()?;
+    crate::search::Indexer::new(shared.store.pool().clone(), transcripts)
+        .map(crate::search::Indexer::spawn)
+}
+
 /// The epochs of the audit chain (ADR-0034).
 fn epoch_keeper(
     shared: &Shared,
@@ -956,6 +1060,7 @@ fn background(
         tokio::spawn(renew_host_certificates(shared.clone())),
         tokio::spawn(follow_policy_changes(shared.clone())),
         tokio::spawn(repeat_deadlines(shared.clone())),
+        tokio::spawn(follow_observations(shared.clone())),
     ];
     // The synchronisation of the identity sources (ADR-0021).
     if let Some(identity) = identity {
@@ -1070,6 +1175,7 @@ async fn start_login(
     shared: &Arc<Shared>,
     recorder: &Arc<Recorder>,
     identity: Option<Arc<crate::identity::Identity>>,
+    federation: Option<Arc<crate::federation::Federation>>,
     notice: &ostena_common::config::Notice,
 ) -> Result<(Option<LoginListener>, Option<WebListener>), CoreError> {
     let store = &shared.store;
@@ -1160,8 +1266,11 @@ async fn start_login(
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
                 .with_transcripts(shared.transcripts.clone())
+                .with_search(config.search.enabled)
+                .with_observations(shared.observations.clone())
                 .with_oidc(oidc)
-                .with_saml(saml),
+                .with_saml(saml)
+                .with_federation(federation),
         ),
         attempts,
     )
@@ -1173,6 +1282,29 @@ async fn start_login(
         "groupes TLS de l'écouteur web (X25519MLKEM768 : écart admis, ADR-0009)"
     );
     Ok((Some(login), Some(listener)))
+}
+
+/// Ostena as an identity provider (ADR-0047), if `[core.federation]` is set.
+async fn start_federation(
+    config: &CoreConfig,
+    keys: &Keys,
+    shared: &Shared,
+    recorder: &Arc<Recorder>,
+) -> Result<Option<crate::federation::start::Running>, CoreError> {
+    let Some(signing) = &keys.federation else {
+        return Ok(None);
+    };
+    let parts = crate::federation::Parts {
+        pool: shared.store.pool().clone(),
+        recorder: recorder.clone(),
+        policies: shared.policies.clone(),
+        grants: shared.grants.clone(),
+        certificates: crate::federation::saml::Certificates::load(shared.store.pool(), signing)
+            .await?,
+        keys: signing.clone(),
+        logout: crate::federation::start::logout_client(config)?,
+    };
+    crate::federation::start::start(config, &keys.server, parts).await
 }
 
 /// The listener of `[core.scim]` (ADR-0040, section 9).
@@ -1207,6 +1339,7 @@ pub struct RunningCore {
     login: Option<LoginListener>,
     web: Option<WebListener>,
     scim: Option<ScimListener>,
+    federation: Option<crate::federation::start::Running>,
     /// The activation of this core: its lock, watched (ADR-0041).
     lease: crate::node::Lease,
 }
@@ -1216,6 +1349,27 @@ impl std::fmt::Debug for RunningCore {
         f.debug_struct("RunningCore")
             .field("tunnel_addr", &self.tunnel_addr)
             .finish_non_exhaustive()
+    }
+}
+
+/// The metrics of a running core.
+#[derive(Clone)]
+pub struct CoreMetrics(std::sync::Weak<Shared>);
+
+impl std::fmt::Debug for CoreMetrics {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CoreMetrics").finish_non_exhaustive()
+    }
+}
+
+impl CoreMetrics {
+    /// Adds them to `text`.
+    pub async fn write(&self, text: &mut ostena_common::metrics::Text) {
+        let Some(shared) = self.0.upgrade() else {
+            return;
+        };
+        let counted = crate::metrics::count(shared.store.pool(), unix_now()).await;
+        crate::metrics::write(text, counted.as_ref(), shared.tunnels.open());
     }
 }
 
@@ -1275,6 +1429,14 @@ impl RunningCore {
             Arc::new(SystemClock),
             recorder.clone(),
         ));
+        if !keys.audit.is_hybrid() {
+            tracing::warn!(
+                event = "audit.signing_classical",
+                "têtes de la chaîne d'audit signées par ECDSA P-256 seul : passer à une clé \
+                 hybride (« ostena ca key new --hybrid ») pour qu'elles restent probantes à long \
+                 terme"
+            );
+        }
         // A broken segment refuses the start (CORE-E011).
         signer.sign_now().await?;
         write_granting(&store, start_events(&signer, info)).await?;
@@ -1300,12 +1462,20 @@ impl RunningCore {
             listener: keys.listener.clone(),
             rdp_files: keys.rdp_files.clone(),
             transcripts: keys.transcripts.clone(),
+            observations: Arc::default(),
             policies,
             resync: tokio::sync::Notify::new(),
             grant_requests: rate::Limiter::new(rate::GRANT_REQUESTS),
             host_keys: rate::Limiter::new(rate::HOST_KEYS),
             stream_refusals: rate::Limiter::new(rate::STREAM_REFUSALS),
             vault_requests: rate::Limiter::new(rate::VAULT_REQUESTS),
+            assertions: rate::Limiter::new(rate::ASSERTIONS),
+            federation: std::sync::OnceLock::new(),
+            asserting: config
+                .federation
+                .as_ref()
+                .and(config.web.as_ref())
+                .map(|web| web.origin.clone()),
             vault: vault_link::Relay::new(config).map(Arc::new),
             apps: apps_site(config),
             banner: info.notice.banner(),
@@ -1314,12 +1484,17 @@ impl RunningCore {
         });
         write_started(&shared.store, tunnel_addr).await?;
         let identity = identity_of(keys, &shared.store, &recorder);
+        let federation = start_federation(config, keys, &shared, &recorder).await?;
+        if let Some(running) = &federation {
+            let _ = shared.federation.set(running.federation.clone());
+        }
         let (login, web) = start_login(
             config,
             keys,
             &shared,
             &recorder,
             identity.clone(),
+            federation.as_ref().map(|f| f.federation.clone()),
             &info.notice,
         )
         .await?;
@@ -1336,6 +1511,7 @@ impl RunningCore {
         let mut tasks = background(&listener, notices, &shared, &signer, identity.as_ref());
         tasks.extend(copying);
         tasks.extend([retention(&shared, config), reviews(&shared, config)]);
+        tasks.extend(indexer(&shared, config));
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
         tasks.extend(vault_link::spawn(config, &shared.store, &shared.recorder));
@@ -1351,6 +1527,7 @@ impl RunningCore {
             login = ?login.as_ref().map(LoginListener::local_addr),
             web = ?web.as_ref().map(WebListener::local_addr),
             scim = ?scim.as_ref().map(ScimListener::local_addr),
+            federation = ?federation.as_ref().map(crate::federation::start::Running::local_addr),
             "core démarré"
         );
         Ok(Self {
@@ -1363,8 +1540,15 @@ impl RunningCore {
             login,
             web,
             scim,
+            federation,
             lease,
         })
+    }
+
+    /// What this core says to the metrics (ADR-0051); nothing once it is
+    /// stopped.
+    pub fn metrics(&self) -> CoreMetrics {
+        CoreMetrics(Arc::downgrade(&self.shared))
     }
 
     /// The term of this activation (ADR-0041).
@@ -1420,6 +1604,9 @@ impl RunningCore {
         if let Some(scim) = &self.scim {
             scim.close();
         }
+        if let Some(federation) = &self.federation {
+            federation.close();
+        }
         self.listener.close();
         self.shared.enrollment.close();
         self.shared
@@ -1430,6 +1617,12 @@ impl RunningCore {
     /// The bound address of the web listener, if `[core.web]` is set.
     pub fn web_addr(&self) -> Option<SocketAddr> {
         self.web.as_ref().map(WebListener::local_addr)
+    }
+
+    /// The bound address of the listener for the servers of the applications
+    /// that trust Ostena, if `core.federation.listen` is set.
+    pub fn federation_addr(&self) -> Option<SocketAddr> {
+        self.federation.as_ref()?.local_addr()
     }
 
     /// The bound address of the SCIM listener, if `[core.scim]` is set.
@@ -1784,7 +1977,13 @@ async fn send(tunnel: &CoreTunnel, agent: Uuid, message: &CoreMessage) -> bool {
 /// disconnected; it applies them again without harm).
 async fn push_on_connect(tunnel: &CoreTunnel, agent: Uuid, group: Uuid, shared: &Shared) {
     let pool = shared.store.pool();
-    if !send(tunnel, agent, &shared.grants.key_set_message()).await {
+    if !send(
+        tunnel,
+        agent,
+        &shared.grants.key_set_message(tunnel.peer_messages()),
+    )
+    .await
+    {
         return;
     }
     match pushes::policy_message(pool, group).await {
@@ -2041,6 +2240,7 @@ async fn answer_ssh_grant(
             &shared.grants,
             agent,
             group,
+            tunnel.peer_messages() >= HYBRID_GRANTS_SINCE,
             &request,
             unix_now(),
         )
@@ -2121,6 +2321,62 @@ async fn carry_to_vault(
     .await;
 }
 
+/// Answers, aside, the request that a web application made to Ostena
+/// through the agent that opened it (ADR-0047).
+async fn answer_assertion(
+    tunnel: &Arc<CoreTunnel>,
+    agent: Uuid,
+    message: AgentMessage,
+    shared: &Shared,
+) {
+    let AgentMessage::AssertionRequest {
+        request_id,
+        session_id,
+        post,
+        parameters,
+    } = message
+    else {
+        return;
+    };
+    let refused = move |code: &str, message: &str| CoreMessage::SessionRefused {
+        request_id,
+        code: code.to_owned(),
+        message: truncate(message),
+    };
+    if !within_limit(&shared.assertions, agent, "assertion_request") {
+        send(tunnel, agent, &refused(access::RATE_LIMITED, "")).await;
+        return;
+    }
+    let (Some(federation), Some(session)) = (shared.federation.get(), Uuid::parse(&session_id))
+    else {
+        let code = FedCode::UnknownClient;
+        send(tunnel, agent, &refused(code.as_str(), code.label())).await;
+        return;
+    };
+    let (federation, tunnel) = (Arc::clone(federation), Arc::clone(tunnel));
+    tokio::spawn(async move {
+        let reply = match federation.carry(agent, session, post, &parameters).await {
+            Ok(carried) => CoreMessage::AssertionAnswer {
+                request_id,
+                url: carried.url,
+                form: carried.form,
+            },
+            Err(e) => {
+                let (code, reason) = e.told();
+                tracing::warn!(
+                    event = "federation.carry_refused",
+                    agent = %agent,
+                    session = %session,
+                    code,
+                    "{e:?}"
+                );
+                refused(code, reason)
+            }
+        };
+        send(&tunnel, agent, &reply).await;
+    });
+}
+
 async fn answer_session(
     tunnel: &CoreTunnel,
     agent: Uuid,
@@ -2135,9 +2391,16 @@ async fn answer_session(
         &shared.grants,
         agent,
         group,
+        tunnel.peer_messages() >= HYBRID_GRANTS_SINCE,
         request_id,
         grant,
-        shared.apps.as_ref(),
+        access::Public {
+            apps: shared.apps.as_ref(),
+            assertions: shared
+                .asserting
+                .as_deref()
+                .filter(|_| tunnel.peer_messages() >= ASSERTIONS_SINCE),
+        },
         unix_now(),
     )
     .await;
@@ -2401,6 +2664,9 @@ async fn control(
                 request_id,
                 request,
             } => carry_to_vault(&tunnel, agent, request_id, request, &shared).await,
+            message @ AgentMessage::AssertionRequest { .. } => {
+                answer_assertion(&tunnel, agent, message, &shared).await;
+            }
             AgentMessage::SessionRequest { request_id, grant } => {
                 answer_session(&tunnel, agent, group, request_id, &grant, &shared).await;
             }
@@ -2798,20 +3064,30 @@ async fn reevaluate_sessions(shared: &Shared) -> Result<(), CoreError> {
         shared.recorder.critical(&appended);
     }
     for change in changed {
-        if let Some((agent, _, tunnel)) = tunnels.iter().find(|(a, _, _)| *a == change.agent) {
+        if let Some((agent, _, tunnel)) = tunnels.iter().find(|(a, _, _)| Some(*a) == change.agent)
+        {
             send(tunnel, *agent, &change.message).await;
         }
     }
     Ok(())
 }
 
-/// Sends again the deadlines not yet followed by a report of the end
-/// (ADR-0031), to `only` or to every connected agent.
+/// Sends again the deadlines and the cuts not yet followed by a report of
+/// the end (ADR-0031, ADR-0045), to `only` or to every connected agent.
 async fn send_pending_deadlines(only: Option<(Uuid, &CoreTunnel)>, shared: &Shared) {
+    let tunnels = connected(shared);
+    let version = |agent| match only {
+        Some((_, tunnel)) => tunnel.peer_messages(),
+        None => tunnels
+            .iter()
+            .find(|(a, _, _)| *a == agent)
+            .map_or(0, |(_, _, tunnel)| tunnel.peer_messages()),
+    };
     let pending = match crate::deadlines::pending(
         shared.store.pool(),
         only.map(|(a, _)| a),
         unix_now(),
+        version,
     )
     .await
     {
@@ -2821,18 +3097,15 @@ async fn send_pending_deadlines(only: Option<(Uuid, &CoreTunnel)>, shared: &Shar
             return;
         }
     };
-    if pending.is_empty() {
-        return;
-    }
     if let Some((agent, tunnel)) = only {
         for (_, message) in &pending {
             send(tunnel, agent, message).await;
         }
         return;
     }
-    for (agent, _, tunnel) in connected(shared) {
-        for (_, message) in pending.iter().filter(|(a, _)| *a == agent) {
-            send(&tunnel, agent, message).await;
+    for (agent, _, tunnel) in &tunnels {
+        for (_, message) in pending.iter().filter(|(a, _)| a == agent) {
+            send(tunnel, *agent, message).await;
         }
     }
 }
@@ -2843,6 +3116,41 @@ async fn repeat_deadlines(shared: Arc<Shared>) {
     loop {
         tokio::time::sleep(crate::deadlines::REPEAT_INTERVAL).await;
         send_pending_deadlines(None, &shared).await;
+    }
+}
+
+/// Every [`crate::observation::SWEEP`], ends the observations left by their
+/// page; every [`crate::deadlines::REPEAT_INTERVAL`], tells the agents again
+/// who still watches (ADR-0045).
+async fn follow_observations(shared: Arc<Shared>) {
+    let mut repeated = tokio::time::Instant::now();
+    loop {
+        tokio::time::sleep(crate::observation::SWEEP).await;
+        let over = shared.observations.expired();
+        let mut told = if repeated.elapsed() >= crate::deadlines::REPEAT_INTERVAL {
+            repeated = tokio::time::Instant::now();
+            shared.observations.watched()
+        } else {
+            Vec::new()
+        };
+        for over in over {
+            shared.recorder.emit(over.event());
+            told.push((over.observation.agent, over.key.1));
+        }
+        if told.is_empty() {
+            continue;
+        }
+        for (agent, _, tunnel) in connected(&shared) {
+            for (_, session) in told.iter().filter(|(a, _)| *a == agent) {
+                // Counted now: a supervisor who left meanwhile must not
+                // open a supervised session again.
+                let observers = shared.observations.observers(*session);
+                let message = crate::observation::message(*session, observers);
+                if tunnel.peer_messages() >= OBSERVATION_SINCE {
+                    send(&tunnel, agent, &message).await;
+                }
+            }
+        }
     }
 }
 

@@ -19,7 +19,7 @@ Exigences qui priment sur tout le reste :
 
 - **ostena-core** (Linux) : identités multi-sources, inventaire, politiques d'accès, workflows, API (REST sur hyper, routeur à table statique + OpenAPI écrite à la main, ADR-0020 ; tonic gRPC interne en mTLS), base **PostgreSQL 16+** propre au produit (sqlx, requêtes vérifiées à la compilation, migrations embarquées).
 - **Agent passerelle** (Windows Server 2016+ et Debian 12+) : **un agent par groupe de cibles**, en passerelle de rebond. Il ouvre les sessions vers les cibles et joue l'authentification (Kerberos, CredSSP, clés SSH). Aucun agent sur les cibles. Aucune base de données sur l'agent. Il se connecte au core par un tunnel *dial-back* mTLS multiplexé (QUIC, repli TLS 1.3 sur TCP avec un multiplexeur maison ; ADR-0008).
-- **Grant de session** : le core autorise et signe un jeton court (ECDSA P-256 / SHA-256, `kid`, TTL 60 s, usage unique, anti-rejeu persistant). Le jeton porte l'autorisation, **jamais le secret**.
+- **Grant de session** : le core autorise et signe un jeton court (ECDSA P-256 / SHA-256, à laquelle s'ajoute ML-DSA-65 quand la clé hybride est configurée, sauf pour les clients natifs RDP et VNC, ADR-0004 ; `kid`, TTL 60 s, usage unique, anti-rejeu persistant). Le jeton porte l'autorisation, **jamais le secret**.
 - **Audit** : chaîne HMAC, horodatage RFC 3161, stockage WORM, export syslog/OCSF, outil `ostena-verify`.
 - **Coffre-fort** : module séparé, installable plus tard sur une autre machine, cryptographie hybride post-quantique (échange de clés et enveloppe des secrets : P-256 + ML-KEM-768 ; signatures : ECDSA P-256 + ML-DSA-65 ; voir l'ADR-0009). Il ne vit jamais sur le bastion.
 - Un **binaire unique** `ostena` dont les rôles sont activés à l'installation.
@@ -32,7 +32,7 @@ Monorepo, *workspace* Cargo. Ne créer une crate que lorsqu'un lot en a besoin.
 crates/
   ostena-common/      configuration TOML stricte, erreurs, journaux structurés, métriques, types Secret
   ostena-crypto/      SEULE crate autorisée à appeler la cryptographie (rustls / aws-lc-rs)
-  ostena-grant/       grants ECDSA P-256, jeu de clés par kid, anti-rejeu persistant
+  ostena-grant/       grants ECDSA P-256 (+ ML-DSA-65), jeu de clés par kid, anti-rejeu persistant
   ostena-frame/       framing binaire versionné gateway <-> navigateur
   ostena-scope/       CIDR autorisés/interdits, épinglage de l'IP résolue, anti-SSRF
   ostena-session/     gestionnaire de sessions, quotas, trait Driver
@@ -70,8 +70,11 @@ packaging/  lab/  tests/  docs/  xtask/
   - RDP natif de l'agent Windows (ADR-0028) : NTLM côté client pour la seule porte directe `compte#cible`, contre un grant à usage unique (MD4, HMAC-MD5, RC4, dans `ostena-rdp`, CFG-P031) ; écouteurs natifs en TLS 1.3 avec groupes hybrides, P-256 et P-384 en repli, TLS 1.2 en option (CFG-P030) ; signature RSA-3072 des fichiers `.rdp` en repli si un client refuse ECDSA (CFG-P033).
   - driver VNC vers les cibles (accepté le 2026-12-07, ADR-0029) : authentification VNC (DES) et Apple Remote Desktop (Diffie-Hellman, MD5, AES-128-ECB), déclarées cible par cible et journalisées, VeNCrypt X.509 (TLS 1.3) préféré et sans repli ; primitives dans `ostena_crypto::legacy_vnc` seulement.
   - affichage d'un mot de passe du coffre dans le portail (accepté le 2026-12-24, ADR-0038, section 13) : enveloppe P-256 seule, sans ML-KEM, vers la page, `ostena_crypto::browser_envelope` ; désactivé par défaut au core et au coffre.
+  - postes Windows joints à Entra ID (accepté le 2026-12-25, ADR-0049) : signature RS256 avec une clé RSA-2048 jetable, une par connexion, dans l'agent Windows, qui joint Microsoft en ligne ; désactivé par défaut, activé cible par cible.
+  - Ostena fournisseur d'identité (accepté le 2026-12-25, ADR-0047) : assertions signées en RSA-3072 / SHA-256 pour les applications qui ne vérifient que cela, et écouteur séparé (`core.federation.listen`) en TLS 1.3 avec P-256 et P-384 en repli ; désactivés par défaut, RSA admis application par application, journalisés et écrits dans l'audit.
 - Secrets dans des types `Secret<…>` (`secrecy` + `zeroize`) : jamais `Debug`/`Display`, jamais convertis en `String`, jamais journalisés.
-- Sécurité par défaut : le comportement par défaut est le plus sûr. Toute option qui l'affaiblit est journalisée et **refusée en mode production** (validation au démarrage). Exemples de refus : vérification de clé hôte SSH non stricte, certificat RDP de la cible non épinglé sans PKI, repli NTLM quand un mot de passe est délégué, grant signé avec un autre algorithme qu'ECDSA P-256 / SHA-256.
+- Sécurité par défaut : le comportement par défaut est le plus sûr. Toute option qui l'affaiblit est journalisée et **refusée en mode production** (validation au démarrage). Exemples de refus : vérification de clé hôte SSH non stricte, certificat RDP de la cible non épinglé sans PKI, repli NTLM quand un mot de passe est délégué, grant sans signature ECDSA P-256 / SHA-256, ou signé avec un autre algorithme que celle-ci, seule ou doublée de ML-DSA-65 (ADR-0004).
+  Exception acceptée le 2026-12-25 (ADR-0026, section 8) : une cible RDP peut fermer elle-même ses sessions Windows, par sa stratégie, là où l'agent ne le peut pas ; réglé cible par cible, écrit dans l'audit, et le core fait alors attendre toute autre personne sur le même compte.
 - Contrôle de périmètre (CIDR + épinglage de l'IP résolue + blocage des adresses de métadonnées cloud et locales) appliqué à **tous** les drivers.
 - Pas de `unwrap()`/`expect()` hors tests et hors invariants documentés. Erreurs typées (`thiserror`), `anyhow` seulement dans les binaires et `xtask`.
 - Dépendances : licences MIT, Apache 2.0, BSD, ISC, Zlib, MPL 2.0 uniquement, contrôlées par `cargo-deny`. Préférer peu de dépendances, bien maintenues. Toute nouvelle dépendance se justifie dans la PR.

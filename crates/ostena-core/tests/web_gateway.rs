@@ -16,7 +16,7 @@
 mod common;
 mod web_stub;
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -27,7 +27,8 @@ use hyper::body::Bytes;
 use hyper::{Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use ostena_common::api::portal::{
-    AccessSessionList, Catalog, Protocol as PortalProtocol, SessionChannel,
+    AccessSessionList, Catalog, Protocol as PortalProtocol, ResourceWeb, SessionChannel, WebAuth,
+    WebMode,
 };
 use ostena_common::api::web::{AccessGrant, SessionInfo};
 use ostena_common::config::scope::{AllowRuleSpec, PolicySpec};
@@ -36,11 +37,14 @@ use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_core::cache::AgentCache;
 use ostena_core::credential::{self, TotpKey};
 use ostena_core::functions::Functions;
-use ostena_core::inventory;
+use ostena_core::inventory::{
+    self, Admin, NewRule, NewTarget, RuleEffect, RuleSubject, RuleTarget, WebSettings,
+};
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
-use ostena_core::transcripts::Transcripts;
+use ostena_core::testing::free_port;
+use ostena_core::transcripts::{RecordingKey, RecordingKeys, Transcripts};
 use ostena_crypto::hmac::HmacKey;
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
@@ -48,6 +52,7 @@ use ostena_crypto::pki::{pem_certificate, pem_private_key};
 use ostena_crypto::tls::testing::{Offer, browser_client_config};
 use ostena_crypto::tls::{self, Identity};
 use ostena_crypto::totp::{TotpAlgorithm, step_at};
+use ostena_frame::payload::Opaque;
 use ostena_frame::{Decoded, Direction, Flags, Payload, decode_stream};
 use ostena_grant::{Issuer, MemoryReplayStore, Protocol};
 use ostena_platform::private_file::{self, Reader};
@@ -68,14 +73,6 @@ const PINGS: usize = 500;
 
 fn now() -> u64 {
     ostena_grant::unix_now()
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 struct Dir(PathBuf);
@@ -119,8 +116,15 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
         root: pki.root_anchor(),
         server: Identity::new(vec![server], server_pkcs8).unwrap(),
         issuing: Arc::new(pki.issuing),
-        audit: Arc::new(SigningKey::generate().unwrap().0),
-        grant: Arc::new(Issuer::new(SigningKey::generate().unwrap().0)),
+        audit: Arc::new(SigningKey::generate().unwrap().0).into(),
+        // In double signature (ADR-0004, v3), as a new installation.
+        grant: Arc::new(
+            Issuer::new(SigningKey::generate().unwrap().0).with_hybrid(
+                ostena_crypto::hybrid::signature::SigningKey::generate()
+                    .unwrap()
+                    .0,
+            ),
+        ),
         ssh: Some(Arc::new(
             SshAuthorities::new(
                 SigningKey::generate().unwrap().0,
@@ -131,6 +135,7 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
         )),
         listener: None,
         rdp_files: None,
+        federation: None,
         totp: Some(totp),
         transcripts: Some(Arc::new(
             // Browser streams write no transcript: rights only, so that the
@@ -140,7 +145,11 @@ fn keys(pki: TestPki, totp: Arc<TotpKey>, transcripts: &Path) -> Keys {
                 HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
                 WormSetting::Disabled,
             )
-            .unwrap(),
+            .unwrap()
+            .with_recording_keys(RecordingKeys::new(
+                RecordingKey::new(&SecretBytes::from((1..=32).collect::<Vec<u8>>())).unwrap(),
+                Vec::new(),
+            )),
         )),
         name_mac: Some(Arc::new(ostena_core::name_mac::NameMac::new(
             HmacKey::new(&HmacKey::generate().unwrap()).unwrap(),
@@ -155,7 +164,7 @@ fn allow_lab() -> PolicySpec {
         allow: vec![AllowRuleSpec {
             label: None,
             networks: vec!["10.20.0.0/16".into()],
-            ports: vec!["22".into()],
+            ports: vec!["22".into(), "443".into()],
         }],
         ..PolicySpec::default()
     }
@@ -217,10 +226,10 @@ struct Pinger;
 
 impl BrowserDriver for Pinger {
     fn serves(&self, protocol: Protocol) -> bool {
-        protocol == Protocol::Ssh
+        matches!(protocol, Protocol::Ssh | Protocol::Web)
     }
 
-    fn grace(&self, _: Protocol) -> Duration {
+    fn grace(&self, _: &Session) -> Duration {
         Duration::from_secs(60)
     }
 
@@ -638,7 +647,9 @@ fn browser_gateway_end_to_end() {
             refused(open_ws(web, "AAAA", &protocols(&grant), ORIGIN, &root).await).0,
             StatusCode::UNAUTHORIZED
         );
-        let forged = format!("{}B", &grant[..grant.len() - 1]);
+        // Not the same one: the last character of a signature is any.
+        let (kept, last) = grant.split_at(grant.len() - 1);
+        let forged = format!("{kept}{}", if last == "B" { "C" } else { "B" });
         assert_eq!(
             refused(open_ws(web, &cookie, &protocols(&forged), ORIGIN, &root).await),
             (StatusCode::FORBIDDEN, "GTW-E001".into())
@@ -682,6 +693,22 @@ fn browser_gateway_end_to_end() {
             p99.as_micros()
         );
         assert!(p99 < Duration::from_millis(100), "p99 {p99:?}");
+
+        // Messages larger than what the core reads at once, one after the
+        // other: each reaches the agent whole.
+        for index in 0..40 {
+            let chunk = Payload::FileChunk {
+                transfer: 1,
+                offset: index * 16 * 1024,
+                data: Opaque::new(&[7; 16 * 1024]),
+            };
+            ws.frame(&chunk, 1).await;
+        }
+        ws.frame(&Payload::Ping { token: 40 }, 1).await;
+        let (opcode, pong) = ws.recv().await;
+        assert_eq!(opcode, Opcode::Binary as u8, "{pong:?}");
+        let decoded = ostena_frame::decode_message(&pong, Direction::ToBrowser).unwrap();
+        assert_eq!(decoded.payload, Payload::Pong { token: 40 });
 
         // The same grant again: already presented.
         assert_eq!(
@@ -738,7 +765,7 @@ fn browser_gateway_end_to_end() {
         assert_eq!((opcode, close_code(&payload)), (Opcode::Close as u8, 1008));
 
         // The records: opened (granting), refused, closed.
-        let count = |event: &'static str| {
+        let count = |event: &'static str, least: i64| {
             let pool = pool.clone();
             async move {
                 let deadline = Instant::now() + WAIT;
@@ -749,16 +776,20 @@ fn browser_gateway_end_to_end() {
                             .fetch_one(&pool)
                             .await
                             .unwrap();
-                    if n > 0 || Instant::now() > deadline {
+                    if n >= least || Instant::now() > deadline {
                         return n;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
         };
-        assert_eq!(count("gateway.opened").await, 3);
-        assert!(count("gateway.refused").await >= 2);
-        assert!(count("gateway.closed").await >= 2);
+        assert_eq!(count("gateway.opened", 3).await, 3);
+        assert!(count("gateway.refused", 2).await >= 2);
+        // Recorded before the browser answers the close, which it never does
+        // here: the last one in less than the 2 seconds the core waits.
+        let asked = Instant::now();
+        assert!(count("gateway.closed", 3).await >= 3);
+        assert!(asked.elapsed() < Duration::from_millis(1_500));
         let presented: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM access_grant WHERE channel = 'web' AND presented_at IS NOT NULL",
         )
@@ -793,6 +824,8 @@ struct Page {
     /// Frames sent and received, the numbers of its sequences.
     ws: Ws,
     received: u64,
+    /// Resumptions the core recorded for it.
+    resumed: i64,
 }
 
 fn ticket() -> String {
@@ -987,6 +1020,10 @@ impl Bench {
 
     async fn open(&self, cookie: &str) -> Page {
         let body = r#"{"resource":"srv-lab01","account":"root","protocol":"ssh"}"#;
+        self.open_as(cookie, body).await.1
+    }
+
+    async fn open_as(&self, cookie: &str, body: &str) -> (AccessGrant, Page) {
         let deadline = Instant::now() + WAIT;
         let reply = loop {
             let reply = self
@@ -999,9 +1036,9 @@ impl Bench {
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
         assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
-        let grant = AccessGrant::parse(&reply.body).unwrap().grant;
+        let grant = AccessGrant::parse(&reply.body).unwrap();
         let ticket = ticket();
-        let protocols = format!("ostena-grant.{grant}, ostena-ticket.{ticket}");
+        let protocols = format!("ostena-grant.{}, ostena-ticket.{ticket}", grant.grant);
         let Upgrade::Open(ws) = self.ws(cookie, &protocols).await else {
             panic!("WebSocket refusée");
         };
@@ -1010,6 +1047,7 @@ impl Bench {
             ticket,
             ws,
             received: 0,
+            resumed: 0,
         };
         let hello = Payload::Hello {
             versions: 1,
@@ -1019,7 +1057,7 @@ impl Bench {
         assert!(matches!(page.next().await, Received::Other(_)), "HelloAck");
         assert_eq!(page.next().await, Received::Ack(0), "reprise annoncée");
         page.ping(1).await;
-        page
+        (grant, page)
     }
 
     /// The answer to a resumption with `ticket`: a WebSocket that goes on,
@@ -1042,18 +1080,32 @@ impl Bench {
         Ok(ws)
     }
 
-    /// Resumes `page`, trying again while it is told to.
+    /// Resumes `page`, trying again while it is told to. As the portal does
+    /// (ADR-0041), it goes on with the other ticket if an attempt that
+    /// failed had used up the first one: the core decided and recorded the
+    /// resumption, then did not reach the agent.
     async fn go_on(&self, page: &mut Page) {
         let deadline = Instant::now() + WAIT;
-        let next = ticket();
+        let mut next = ticket();
+        let mut tried = false;
         let mut ws = loop {
             match self.resume(&page.cookie, &page.ticket, &next).await {
                 Ok(ws) => break ws,
-                Err((4005, _)) => assert!(Instant::now() < deadline, "reprise trop longue"),
+                Err((4005, code)) => {
+                    assert!(Instant::now() < deadline, "reprise trop longue : {code}");
+                    tried = true;
+                }
+                Err((4004, code)) if tried && code == "GTW-E008" => {
+                    page.ticket = std::mem::replace(&mut next, ticket());
+                    page.resumed += 1;
+                    tried = false;
+                    continue;
+                }
                 Err(e) => panic!("{e:?}"),
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
+        page.resumed += 1;
         let frame =
             ostena_frame::resume::resume_frame(Direction::ToGateway, 1, page.received - 1).unwrap();
         ws.send(Opcode::Binary, &frame).await;
@@ -1173,14 +1225,14 @@ fn a_session_is_resumed_by_its_page_only() {
         let answer = b.resume(&alice, &first, &ticket()).await;
         assert_eq!(answer.map(|_| ()), refused("GTW-E008"));
         page.ping(3).await;
-        assert_eq!(b.count("gateway.resumed").await, 1);
+        assert_eq!(b.count("gateway.resumed").await, page.resumed);
 
         // Another core on the same database, while the page is open.
         b.core().await;
         page.cut().await;
         b.go_on(&mut page).await;
         page.ping(4).await;
-        assert_eq!(b.count("gateway.resumed").await, 2);
+        assert_eq!(b.count("gateway.resumed").await, page.resumed);
         assert_eq!(b.count("access.session_opened").await, 1);
         let open: i64 =
             sqlx::query_scalar("SELECT count(*) FROM access_session WHERE closed_at IS NULL")
@@ -1215,6 +1267,7 @@ fn a_session_is_resumed_by_its_page_only() {
         b.allow("alice").await;
 
         // A page left on purpose ends its session: nothing to resume.
+        let resumed = page.resumed;
         let mut page = b.open(&alice).await;
         page.ws.send(Opcode::Close, &1000u16.to_be_bytes()).await;
         let deadline = Instant::now() + WAIT;
@@ -1243,7 +1296,812 @@ fn a_session_is_resumed_by_its_page_only() {
         assert!(reply.status.is_success(), "{}", reply.code());
         let answer = b.resume(&alice, &page.ticket, &ticket()).await;
         assert_eq!(answer.map(|_| ()), refused("WEB-E001"));
-        assert_eq!(b.count("gateway.resumed").await, 2);
+        assert_eq!(b.count("gateway.resumed").await, resumed);
+        b.end().await;
+    });
+}
+
+/// A session that the core ends while its page is still writing: the page
+/// reads why, instead of a connection reset, which it would take for a lost
+/// network.
+#[test]
+fn a_page_that_writes_reads_why_its_session_ends() {
+    block_on(async {
+        let name = "a_page_that_writes_reads_why_its_session_ends";
+        let Some(b) = Bench::start(name).await else {
+            return;
+        };
+        for round in 0..5 {
+            let alice = b.login("alice").await;
+            let mut page = b.open(&alice).await;
+            let stop = Instant::now() + Duration::from_millis(400);
+            let writing = async {
+                // The answers wait: the queue to the page fills up too.
+                while Instant::now() < stop {
+                    page.ws.frame(&Payload::Ping { token: 9 }, 1).await;
+                    tokio::time::sleep(Duration::from_micros(200)).await;
+                }
+            };
+            let logout = async {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                b.send("DELETE", "/api/v1/session", Some(&alice), "").await
+            };
+            let ((), reply) = tokio::join!(writing, logout);
+            assert!(reply.status.is_success(), "{}", reply.code());
+            let close = loop {
+                let (opcode, payload) = page.ws.recv().await;
+                if opcode == Opcode::Close as u8 {
+                    break payload;
+                }
+            };
+            assert_eq!(close_code(&close), 1008, "tour {round}");
+            assert_eq!(&close[2..], "session de connexion révoquée".as_bytes());
+            // Its close in answer, then the core ends the connection at once.
+            page.ws.send(Opcode::Close, &close[..2]).await;
+            let answered = Instant::now();
+            let end = page.ws.io.read(&mut [0u8; 16]).await;
+            assert!(matches!(end, Ok(0) | Err(_)), "{end:?}");
+            assert!(answered.elapsed() < Duration::from_secs(1));
+        }
+        b.end().await;
+    });
+}
+
+/// ADR-0045: a supervisor sees the session of someone else, writes to its
+/// user and cuts it; the agent has the order in less than a second, again
+/// until it reports the end, and the page cannot resume the session.
+#[test]
+fn a_supervisor_writes_to_a_session_and_cuts_it() {
+    block_on(async {
+        use ostena_common::api::supervision::{CutAnswer, LiveSessionList};
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_tunnel::gateway::SupervisorOrder;
+
+        const LIST: &str = "/api/v1/supervision/sessions";
+        let Some(b) = Bench::start("a_supervisor_writes_to_a_session_and_cuts_it").await else {
+            return;
+        };
+        let mut orders = b.gateway.as_ref().unwrap().subscribe_supervisor_orders();
+        let alice = b.login("alice").await;
+        let page = b.open(&alice).await;
+
+        // Without the role: nothing, not even the list.
+        let bob = b.login("bob").await;
+        let unknown = format!("{LIST}/{}", Uuid::random().unwrap());
+        for (method, path, body) in [
+            ("GET", LIST.to_owned(), ""),
+            ("POST", format!("{unknown}/cut"), r#"{"reason":"essai"}"#),
+            ("POST", format!("{unknown}/message"), r#"{"text":"essai"}"#),
+        ] {
+            let reply = b.send(method, &path, Some(&bob), body).await;
+            assert_eq!(
+                (reply.status, reply.code()),
+                (StatusCode::FORBIDDEN, "WEB-E004".into()),
+                "{path}"
+            );
+        }
+        assert!(
+            inventory::grant_role(&b.pool, "bob", Role::Supervisor, Separation::Strict)
+                .await
+                .unwrap()
+        );
+        // Who watches does not decide the accesses.
+        for role in [Role::Admin, Role::Policy] {
+            let refused = inventory::grant_role(&b.pool, "bob", role, Separation::Strict)
+                .await
+                .unwrap_err();
+            assert_eq!(refused.code(), "POL-E006");
+        }
+
+        let bob = b.login("bob").await;
+        let list = async |query: &str| {
+            let reply = b
+                .send("GET", &format!("{LIST}{query}"), Some(&bob), "")
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            LiveSessionList::parse(&reply.body).unwrap().sessions
+        };
+        let live = list("?q=ALICE").await;
+        assert_eq!(live.len(), 1);
+        assert_eq!(
+            (live[0].user.as_str(), live[0].account.as_str()),
+            ("alice", "root")
+        );
+        assert!(live[0].messages && !live[0].cut && live[0].ends_at.is_some());
+        assert_eq!(list("?q=personne").await.len(), 0);
+        let id = Uuid::parse(&live[0].id).unwrap();
+        let act = async |session: &str, act: &str, body: &str| {
+            b.send("POST", &format!("{LIST}/{session}/{act}"), Some(&bob), body)
+                .await
+        };
+
+        // A message: recorded, then shown once.
+        let reply = act(&live[0].id, "message", r#"{"text":"a\u001b[2Jb"}"#).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        assert_eq!(b.count("access.session_message_sent").await, 0);
+        let text = "Merci d'enregistrer : coupure à 18 h.";
+        let body = format!(r#"{{"text":"{text}"}}"#);
+        let reply = act(&live[0].id, "message", &body).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(b.count("access.session_message_sent").await, 1);
+        let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+        assert_eq!(
+            order.unwrap(),
+            SupervisorOrder::Tell {
+                session_id: id,
+                text: text.into()
+            }
+        );
+
+        // The cut: a reason, less than a second, once in the chain.
+        let reply = act(&live[0].id, "cut", r#"{"reason":" "}"#).await;
+        assert_eq!(reply.status, StatusCode::BAD_REQUEST);
+        let body = r#"{"reason":"Commande inattendue"}"#;
+        let asked = Instant::now();
+        let (reply, order) = tokio::join!(act(&live[0].id, "cut", body), async {
+            let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+            (order.unwrap(), asked.elapsed())
+        });
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert!(CutAnswer::parse(&reply.body).unwrap().delivered);
+        assert_eq!(order.0, SupervisorOrder::Cut { session_id: id });
+        assert!(order.1 < Duration::from_secs(1), "{:?}", order.1);
+        println!("ordre de coupure reçu par l'agent en {:?}", order.1);
+        let reply = act(&live[0].id, "cut", body).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert_eq!(b.count("access.session_cut").await, 1);
+        assert!(list("").await[0].cut);
+        // No message to a session already cut.
+        let reply = act(&live[0].id, "message", r#"{"text":"trop tard"}"#).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+
+        // Said again with the deadlines, as the end is not reported.
+        while orders.try_recv().is_ok() {}
+        let again = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+        assert_eq!(again.unwrap(), SupervisorOrder::Cut { session_id: id });
+
+        // The page cannot take the session back.
+        let mut page = page;
+        page.cut().await;
+        let answer = b.resume(&alice, &page.ticket, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), Err((4004, "GTW-E009".to_owned())));
+
+        // The end reported: no longer in progress, no longer repeated.
+        sqlx::query("UPDATE access_session SET closed_at = opened_at WHERE id = $1::uuid")
+            .bind(id.to_string())
+            .execute(&b.pool)
+            .await
+            .unwrap();
+        assert_eq!(list("").await.len(), 0);
+        let reply = act(&live[0].id, "cut", body).await;
+        assert_eq!(
+            (reply.status, reply.code()),
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+        let pending = ostena_core::deadlines::pending(&b.pool, None, now(), |_| {
+            ostena_tunnel::control::MESSAGES_VERSION
+        })
+        .await
+        .unwrap();
+        assert!(pending.is_empty(), "{pending:?}");
+
+        // No agent: a message is refused, a cut waits for its connection.
+        let mut page = b.open(&alice).await;
+        page.ping(2).await;
+        let live = list("").await;
+        b.gateway.as_ref().unwrap().link().stop().await;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = act(&live[0].id, "message", r#"{"text":"bonjour"}"#).await;
+            if reply.status == StatusCode::SERVICE_UNAVAILABLE {
+                assert_eq!(reply.code(), "SUP-E001");
+                break;
+            }
+            assert!(Instant::now() < deadline, "agent toujours connecté");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let reply = act(&live[0].id, "cut", body).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        assert!(!CutAnswer::parse(&reply.body).unwrap().delivered);
+        let pending = ostena_core::deadlines::pending(&b.pool, None, now(), |_| 5)
+            .await
+            .unwrap();
+        // An agent of the version before is told in words it knows.
+        assert!(matches!(
+            pending.as_slice(),
+            [(
+                _,
+                ostena_tunnel::control::CoreMessage::SessionDeadline {
+                    deadline_secs: 1,
+                    ..
+                }
+            )]
+        ));
+        b.end().await;
+    });
+}
+
+/// ADR-0045, section 7: a session that needs a supervisor is shown to them
+/// as waiting, and nobody is the supervisor of their own.
+#[test]
+fn a_supervised_session_waits_for_someone_else() {
+    block_on(async {
+        use ostena_common::api::portal::Catalog;
+        use ostena_common::api::supervision::LiveSessionList;
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::{Event, Frame, encode};
+
+        const LIST: &str = "/api/v1/supervision/sessions";
+        let Some(b) = Bench::start("a_supervised_session_waits_for_someone_else").await else {
+            return;
+        };
+        for name in ["alice", "bob"] {
+            inventory::grant_role(&b.pool, name, Role::Supervisor, Separation::Strict)
+                .await
+                .unwrap();
+        }
+        let alice = b.login("alice").await;
+        let bob = b.login("bob").await;
+        let _free = b.open(&alice).await;
+        inventory::require_supervision(&b.pool, inventory::RequirementScope::Everything)
+            .await
+            .unwrap();
+        let _held = b.open(&alice).await;
+        let catalog = b.send("GET", "/api/v1/catalog", Some(&alice), "").await;
+        let catalog = Catalog::parse(&catalog.body).unwrap();
+        assert!(catalog.items.iter().all(|i| i.supervised));
+
+        let list = async || {
+            let reply = b.send("GET", LIST, Some(&bob), "").await;
+            let list = LiveSessionList::parse(&reply.body).unwrap();
+            let flags: Vec<_> = list
+                .sessions
+                .iter()
+                .map(|s| (s.supervised, s.waiting))
+                .collect();
+            (list.sessions[0].id.clone(), flags)
+        };
+        let (id, flags) = list().await;
+        assert_eq!(flags, [(true, true), (false, false)]);
+        let gateway = b.gateway.clone().unwrap();
+        let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+        let stream = gateway
+            .open_recording(Uuid::parse(&id).unwrap())
+            .await
+            .unwrap();
+        tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+        let mut start = Vec::new();
+        let event = Event::Start {
+            cols: 80,
+            rows: 24,
+            started_ms: 1_800_000_000_000,
+            term: "xterm-256color".into(),
+            command: None,
+        };
+        encode(&Frame { at_us: 0, event }, &mut start).unwrap();
+        frames.send(start).await.unwrap();
+
+        let path = format!("{LIST}/{id}/watch");
+        let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+        let watch = async |who: &str| {
+            let deadline = Instant::now() + WAIT;
+            loop {
+                let reply = b.send("POST", &path, Some(who), reason).await;
+                let code = if reply.status == StatusCode::NO_CONTENT {
+                    String::new()
+                } else {
+                    reply.code()
+                };
+                if code != "SUP-E003" || Instant::now() > deadline {
+                    return code;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        };
+        assert_eq!(watch(&alice).await, "SUP-E004");
+        assert_eq!(watch(&bob).await, "");
+        assert_eq!(list().await.1, [(true, false), (false, false)]);
+        // Gone without a word: the session waits again.
+        let gone = Instant::now();
+        while !list().await.1[0].1 {
+            assert!(gone.elapsed() < WAIT, "toujours surveillée");
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(
+            gone.elapsed() > Duration::from_secs(6),
+            "{:?}",
+            gone.elapsed()
+        );
+        b.end().await;
+    });
+}
+
+/// ADR-0045, section 5: a supervisor watches the terminal of someone else
+/// from the recording being written, whose user is told; what they leave
+/// ends, and nothing is shown without the agent.
+#[test]
+fn a_supervisor_watches_a_session_whose_user_is_told() {
+    block_on(async {
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::{EndReason, Event, Frame, encode};
+        use ostena_tunnel::gateway::SupervisorOrder;
+
+        const LIST: &str = "/api/v1/supervision/sessions";
+        let Some(b) = Bench::start("a_supervisor_watches_a_session_whose_user_is_told").await
+        else {
+            return;
+        };
+        let gateway = b.gateway.clone().unwrap();
+        let mut orders = gateway.subscribe_supervisor_orders();
+        let mut told = async || {
+            let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+            match order.unwrap() {
+                SupervisorOrder::Observed {
+                    session_id,
+                    observers,
+                } => (session_id, observers),
+                other => panic!("{other:?}"),
+            }
+        };
+        let alice = b.login("alice").await;
+        let _page = b.open(&alice).await;
+        let id: String =
+            sqlx::query_scalar("SELECT id::text FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&b.pool)
+                .await
+                .unwrap();
+        let session = Uuid::parse(&id).unwrap();
+        let path = format!("{LIST}/{id}/watch");
+        let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+
+        // Without the role: nothing.
+        let bob = b.login("bob").await;
+        for (method, body) in [("POST", reason), ("GET", ""), ("DELETE", "")] {
+            let reply = b.send(method, &path, Some(&bob), body).await;
+            assert_eq!(reply.status, StatusCode::FORBIDDEN, "{method}");
+        }
+        inventory::grant_role(&b.pool, "bob", Role::Supervisor, Separation::Strict)
+            .await
+            .unwrap();
+        let bob = b.login("bob").await;
+        let refused = async |method: &str, body: &str| {
+            let reply = b.send(method, &path, Some(&bob), body).await;
+            (reply.status, reply.code())
+        };
+        // Nothing recorded yet; nothing to read without an observation.
+        assert_eq!(
+            refused("POST", reason).await,
+            (StatusCode::CONFLICT, "SUP-E003".into())
+        );
+        assert_eq!(
+            refused("GET", "").await,
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+
+        // The agent records.
+        let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+        let stream = gateway.open_recording(session).await.unwrap();
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+        let show = async |at_us: u64, event: Event| {
+            let mut bytes = Vec::new();
+            encode(&Frame { at_us, event }, &mut bytes).unwrap();
+            frames.send(bytes).await.unwrap();
+        };
+        let start = Event::Start {
+            cols: 80,
+            rows: 24,
+            started_ms: 1_800_000_000_000,
+            term: "xterm-256color".into(),
+            command: None,
+        };
+        show(0, start).await;
+        show(1000, Event::Output(b"avant ".to_vec())).await;
+        assert_eq!(
+            refused("POST", r#"{"reason":" "}"#).await.0,
+            StatusCode::BAD_REQUEST
+        );
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = b.send("POST", &path, Some(&bob), reason).await;
+            if reply.status == StatusCode::NO_CONTENT {
+                break;
+            }
+            assert_eq!(reply.code(), "SUP-E003");
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(b.count("access.session_observed").await, 1);
+        assert_eq!(told().await, (session, 1));
+
+        // From the start, then as it comes.
+        let mut from = "0.0".to_owned();
+        let mut window = async || {
+            let reply = b
+                .send("GET", &format!("{path}?from={from}"), Some(&bob), "")
+                .await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            let next = reply.headers.get("ostena-recording-next");
+            let over = next.is_none();
+            if let Some(next) = next {
+                next.to_str().unwrap().clone_into(&mut from);
+            }
+            (String::from_utf8(reply.body).unwrap(), over)
+        };
+        let mut seen = String::new();
+        while !seen.contains("avant ") {
+            seen += &window().await.0;
+        }
+        assert!(seen.starts_with(r#"{"version":2"#), "{seen}");
+        let mut slowest = Duration::ZERO;
+        for n in 0..20u64 {
+            let text = format!("ligne-{n}.");
+            let (((bytes, over), seen), shown) =
+                tokio::join!(async { (window().await, Instant::now()) }, async {
+                    // The request waits already.
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    let shown = Instant::now();
+                    show(2000 + n, Event::Output(text.clone().into_bytes())).await;
+                    shown
+                });
+            slowest = slowest.max(seen.duration_since(shown));
+            assert!(bytes.contains(&text) && !over, "{bytes}");
+        }
+        println!("affichage vu au plus tard {slowest:?} après l'agent");
+        assert!(slowest < Duration::from_secs(1), "{slowest:?}");
+
+        // Said again while it lasts, once recorded.
+        assert_eq!(told().await, (session, 1));
+        // Left, then taken back: two observations in the chain.
+        let left = async || {
+            let reply = b.send("DELETE", &path, Some(&bob), "").await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        };
+        left().await;
+        left().await;
+        while told().await.1 != 0 {}
+        assert_eq!(
+            refused("GET", "").await,
+            (StatusCode::NOT_FOUND, "WEB-E005".into())
+        );
+        let reply = b.send("POST", &path, Some(&bob), reason).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(told().await, (session, 1));
+
+        // The end of the session: read to its end, then no position.
+        let output_bytes = 6
+            + (0..20)
+                .map(|n| format!("ligne-{n}.").len() as u64)
+                .sum::<u64>();
+        let end = Event::End {
+            reason: EndReason::Closed,
+            output_bytes,
+        };
+        show(3000, end).await;
+        drop(frames);
+        pumped.await.unwrap().unwrap();
+        let deadline = Instant::now() + WAIT;
+        while !window().await.1 {
+            assert!(Instant::now() < deadline);
+        }
+        while told().await.1 != 0 {}
+        let deadline = Instant::now() + WAIT;
+        while b.count("access.session_observation_ended").await < 2 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(b.count("access.session_observed").await, 2);
+
+        // No longer recorded, then no agent: nothing to watch.
+        assert_eq!(refused("POST", reason).await.1, "SUP-E003");
+        gateway.link().stop().await;
+        let deadline = Instant::now() + WAIT;
+        while refused("POST", reason).await != (StatusCode::SERVICE_UNAVAILABLE, "SUP-E001".into())
+        {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        b.end().await;
+    });
+}
+
+/// ADR-0013: an application in the isolated browser is a session that the
+/// page of the portal shows itself, as a desktop, without the domain of the
+/// web applications; no launch address leads to it.
+#[test]
+fn an_isolated_application_is_shown_by_the_page() {
+    block_on(async {
+        use ostena_common::api::supervision::LiveSessionList;
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::graphics::{GraphicsWriter, Header, Profile};
+
+        const LIST: &str = "/api/v1/supervision/sessions";
+        let Some(bench) = Bench::start("an_isolated_application_is_shown_by_the_page").await else {
+            return;
+        };
+        let web = |mode, auth| ResourceWeb {
+            origins: vec!["https://10.20.0.7".into()],
+            spki_sha256: vec!["ab".repeat(32)],
+            mode,
+            tls12: false,
+            paths: vec![],
+            auth,
+        };
+        // No secret enters this browser.
+        let basic = web(WebMode::Isolated, WebAuth::Basic {});
+        assert!(WebSettings::of(&basic).is_err());
+        for (name, mode) in [("console", WebMode::Isolated), ("proxied", WebMode::Proxy)] {
+            let web = WebSettings::of(&web(mode, WebAuth::None {})).unwrap();
+            let target = NewTarget {
+                name,
+                host: "10.20.0.7",
+                port: 443,
+                group: "lab",
+                ssh_host_key: None,
+                rdp: None,
+                web: Some(&web),
+                vnc: None,
+            };
+            inventory::add_resource_by(&bench.pool, Admin::Database, &target)
+                .await
+                .unwrap();
+            inventory::add_account(&bench.pool, name, "admin")
+                .await
+                .unwrap();
+            let rule = NewRule {
+                subject: RuleSubject::User("alice"),
+                target: RuleTarget::Account {
+                    resource: name,
+                    account: "admin",
+                },
+                protocols: vec![ostena_policy::Protocol::Web],
+                effect: RuleEffect::Allow {
+                    functions: Functions::parse(&["write", "download", "clipboard"]).unwrap(),
+                    max_session_secs: 1800,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(now() + 86_400),
+                schedule: None,
+            };
+            inventory::create_rule(&bench.pool, &rule).await.unwrap();
+        }
+        let cookie = bench.login("alice").await;
+        let body = |name: &str| {
+            format!(r#"{{"resource":"{name}","account":"admin","protocol":"web","desktop":null}}"#)
+        };
+        let (grant, mut page) = bench.open_as(&cookie, &body("console")).await;
+        assert!(grant.isolated);
+        assert_eq!(grant.launch, None);
+        page.ping(2).await;
+        assert_eq!(bench.count("gateway.opened").await, 1);
+        // Its screen and its requests are recorded in one file, that a
+        // supervisor sees being written (ADR-0045).
+        let gateway = bench.gateway.clone().unwrap();
+        let id: String =
+            sqlx::query_scalar("SELECT id::text FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&bench.pool)
+                .await
+                .unwrap();
+        let session = Uuid::parse(&id).unwrap();
+        // The header of a JPEG of 640 × 480.
+        let jpeg = [
+            0xff, 0xd8, 0xff, 0xc0, 0, 11, 8, 1, 0xe0, 2, 0x80, 1, 1, 0x11, 0,
+        ];
+        let recorded = |profile| {
+            let header = Header {
+                profile,
+                session: session.to_bytes(),
+                started_ms: 1_800_000_000_000,
+                width: 640,
+                height: 480,
+            };
+            let mut bytes = Vec::new();
+            let writer = GraphicsWriter::new(&header, &mut bytes);
+            (bytes, writer)
+        };
+        let send = async |bytes: Vec<u8>| {
+            let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+            let stream = gateway.open_recording(session).await.unwrap();
+            let pumped = tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+            frames.send(bytes).await.unwrap();
+            (frames, pumped)
+        };
+        let (mut bytes, mut writer) = recorded(Profile::Web);
+        writer.image(40, (640, 480), &jpeg, &mut bytes);
+        let (frames, pumped) = send(bytes).await;
+        inventory::grant_role(&bench.pool, "bob", Role::Supervisor, Separation::Strict)
+            .await
+            .unwrap();
+        let bob = bench.login("bob").await;
+        let list = bench.send("GET", LIST, Some(&bob), "").await;
+        let list = LiveSessionList::parse(&list.body).unwrap().sessions;
+        assert_eq!(list.len(), 1);
+        assert!(list[0].isolated && list[0].messages);
+        let watch = format!("{LIST}/{id}/watch");
+        let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reply = bench.send("POST", &watch, Some(&bob), reason).await;
+            if reply.status == StatusCode::NO_CONTENT {
+                break;
+            }
+            assert_eq!(reply.code(), "SUP-E003");
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let window = bench
+            .send("GET", &format!("{watch}?from=0.0"), Some(&bob), "")
+            .await;
+        assert_eq!(window.status, StatusCode::OK, "{}", window.code());
+        assert!(window.body.windows(jpeg.len()).any(|w| w == jpeg));
+        let mut end = Vec::new();
+        writer.end(50, ostena_recorder::EndReason::Closed, &mut end);
+        frames.send(end).await.unwrap();
+        drop(frames);
+        pumped.await.unwrap().unwrap();
+        let deadline = Instant::now() + WAIT;
+        let kept: (String, String, i64, i64) = loop {
+            let kept = sqlx::query_as(
+                "SELECT format, state, events, output_bytes FROM session_transcript
+                  WHERE state <> 'recording'",
+            )
+            .fetch_optional(&bench.pool)
+            .await
+            .unwrap();
+            if let Some(kept) = kept {
+                break kept;
+            }
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let size = i64::try_from(jpeg.len()).unwrap();
+        assert_eq!(kept, ("mkv-web".into(), "sealed".into(), 1, size));
+        // It goes on after a cut, as a desktop does.
+        page.cut().await;
+        bench.go_on(&mut page).await;
+        page.ping(3).await;
+
+        // The catalogue tells the portal which one it shows.
+        let reply = bench
+            .send("GET", "/api/v1/catalog", Some(&cookie), "")
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let mut shown = Vec::new();
+        for item in Catalog::parse(&reply.body).unwrap().items {
+            let mut accesses = item.accesses.iter();
+            if let Some(web) = accesses.find(|a| a.protocol == PortalProtocol::Web) {
+                shown.push((item.resource.clone(), web.isolated));
+            }
+        }
+        shown.sort();
+        assert_eq!(
+            shown,
+            [("console".to_owned(), true), ("proxied".to_owned(), false)]
+        );
+        // The proxy still needs its domain.
+        let reply = bench
+            .send("POST", "/api/v1/access", Some(&cookie), &body("proxied"))
+            .await;
+        assert_eq!(reply.code(), "GTW-E007");
+        // One of them can be watched: the only one offered where a
+        // supervisor must watch.
+        inventory::require_supervision(&bench.pool, inventory::RequirementScope::Everything)
+            .await
+            .unwrap();
+        let reply = bench
+            .send("GET", "/api/v1/catalog", Some(&cookie), "")
+            .await;
+        let mut offered = Vec::new();
+        for item in Catalog::parse(&reply.body).unwrap().items {
+            let mut accesses = item.accesses.iter();
+            if accesses.any(|a| a.protocol == PortalProtocol::Web && a.browser) {
+                offered.push(item.resource.clone());
+            }
+        }
+        assert_eq!(offered, ["console"]);
+        bench.end().await;
+    });
+}
+
+/// Internal pentest of M5 (docs/securite/grille-test-intrusion-m5.md),
+/// D1.5: who loses the role stops watching at once, and the person is told.
+#[test]
+fn a_withdrawn_role_ends_the_observation() {
+    block_on(async {
+        use ostena_common::api::web::Role;
+        use ostena_policy::roles::Separation;
+        use ostena_recorder::{Event, Frame, encode};
+        use ostena_tunnel::gateway::SupervisorOrder;
+
+        let Some(b) = Bench::start("a_withdrawn_role_ends_the_observation").await else {
+            return;
+        };
+        inventory::grant_role(&b.pool, "bob", Role::Supervisor, Separation::Strict)
+            .await
+            .unwrap();
+        let gateway = b.gateway.clone().unwrap();
+        let mut orders = gateway.subscribe_supervisor_orders();
+        let alice = b.login("alice").await;
+        let _page = b.open(&alice).await;
+        let bob = b.login("bob").await;
+        let id: String =
+            sqlx::query_scalar("SELECT id::text FROM access_session WHERE closed_at IS NULL")
+                .fetch_one(&b.pool)
+                .await
+                .unwrap();
+        let (frames, queue) = tokio::sync::mpsc::channel(ostena_tunnel::recording::QUEUE);
+        let stream = gateway
+            .open_recording(Uuid::parse(&id).unwrap())
+            .await
+            .unwrap();
+        tokio::spawn(ostena_tunnel::recording::pump(queue, stream));
+        let show = async |at_us: u64, event: Event| {
+            let mut bytes = Vec::new();
+            encode(&Frame { at_us, event }, &mut bytes).unwrap();
+            frames.send(bytes).await.unwrap();
+        };
+        let start = Event::Start {
+            cols: 80,
+            rows: 24,
+            started_ms: 1_800_000_000_000,
+            term: "xterm-256color".into(),
+            command: None,
+        };
+        show(0, start).await;
+        let path = format!("/api/v1/supervision/sessions/{id}/watch");
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let reason = r#"{"reason":"Changement prévu ce soir"}"#;
+            let reply = b.send("POST", &path, Some(&bob), reason).await;
+            if reply.status == StatusCode::NO_CONTENT {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{}", reply.code());
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let read = async |from: &str| {
+            b.send("GET", &format!("{path}?from={from}"), Some(&bob), "")
+                .await
+        };
+        let first = read("0.0").await;
+        assert_eq!(first.status, StatusCode::OK);
+        let next = first.headers["ostena-recording-next"].to_str().unwrap();
+
+        // Withdrawn while a request waits for what comes next.
+        let (waiting, ()) = tokio::join!(read(next), async {
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            inventory::revoke_role(&b.pool, "bob", Role::Supervisor)
+                .await
+                .unwrap();
+            show(1000, Event::Output(b"secret".to_vec())).await;
+        });
+        assert_eq!(waiting.status, StatusCode::FORBIDDEN, "still shown");
+        show(2000, Event::Output(b"secret".to_vec())).await;
+        let reply = read("0.0").await;
+        assert!(
+            [StatusCode::FORBIDDEN, StatusCode::UNAUTHORIZED].contains(&reply.status),
+            "{}",
+            reply.status
+        );
+        // The person no longer sees anyone, and the chain has its end.
+        loop {
+            let order = tokio::time::timeout(WAIT, orders.recv()).await.unwrap();
+            if let SupervisorOrder::Observed { observers: 0, .. } = order.unwrap() {
+                break;
+            }
+        }
+        let deadline = Instant::now() + WAIT;
+        while b.count("access.session_observation_ended").await < 1 {
+            assert!(Instant::now() < deadline);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
         b.end().await;
     });
 }

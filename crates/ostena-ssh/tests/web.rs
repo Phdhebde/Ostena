@@ -76,6 +76,8 @@ impl Browser {
                     Payload::Error { code, detail } => (code, detail.to_be_bytes().to_vec()),
                     Payload::TerminalOutput(data) => (0, data.as_bytes().to_vec()),
                     Payload::Pong { token } => (0, token.to_be_bytes().to_vec()),
+                    Payload::Notice(text) => (0, text.as_str().as_bytes().to_vec()),
+                    Payload::ObserverPresence { observers, .. } => (observers, Vec::new()),
                     _ => (0, Vec::new()),
                 };
                 self.pending.drain(..used);
@@ -170,6 +172,21 @@ fn start_as(
     tokio::task::JoinHandle<WebEnd>,
     tokio::task::JoinHandle<Vec<u8>>,
 ) {
+    start_watched(setup, sessions, max, session_id, false)
+}
+
+/// [`start_as`], for a session that needs a supervisor if `supervised`.
+fn start_watched(
+    setup: &Setup,
+    sessions: &SessionManager,
+    max: Duration,
+    session_id: [u8; 16],
+    supervised: bool,
+) -> (
+    Browser,
+    tokio::task::JoinHandle<WebEnd>,
+    tokio::task::JoinHandle<Vec<u8>>,
+) {
     let (browser, agent) = tokio::io::duplex(64 * 1024);
     let (recv, send) = tokio::io::split(agent);
     let (transcript, mut frames) = Transcript::channel(64);
@@ -192,6 +209,9 @@ fn start_as(
             max,
         )
         .unwrap();
+    if supervised {
+        managed.supervise();
+    }
     let params = WebTerminal {
         session_id,
         target: setup.target.clone(),
@@ -440,6 +460,54 @@ fn the_session_ends_at_its_maximum_length() {
     });
 }
 
+/// ADR-0045, section 7: what is typed while nobody watches a supervised
+/// session never reaches the target, not even later.
+#[test]
+fn a_supervised_terminal_takes_nothing_while_nobody_watches() {
+    let runtime = common::runtime();
+    runtime.block_on(async {
+        let Some(setup) = setup("web-supervised").await else {
+            return;
+        };
+        let sessions = manager();
+        let id = [0x4e; 16];
+        let (mut browser, ended, _recorded) =
+            start_watched(&setup, &sessions, Duration::from_secs(60), id, true);
+        negotiate(&mut browser, 0b11).await;
+        let input = async |browser: &mut Browser, data: &[u8]| {
+            browser
+                .send(&Payload::TerminalInput(Opaque::new(data)))
+                .await;
+        };
+        // Nothing but the answer to the ping: no echo came before it.
+        let silent = async |browser: &mut Browser, token: u64| {
+            browser.send(&Payload::Ping { token }).await;
+            let (t, _, answer) = browser.next().await.unwrap();
+            assert_eq!((t, answer), (0x06, token.to_be_bytes().to_vec()));
+        };
+        // Before the shell, then in it.
+        input(&mut browser, b"tot ").await;
+        browser
+            .send(&Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }))
+            .await;
+        input(&mut browser, b"seul ").await;
+        silent(&mut browser, 1).await;
+        assert_eq!(sessions.observed(id, 1), Some(true));
+        assert_eq!(browser.next().await.unwrap().0, 0x50);
+        input(&mut browser, b"vu\r").await;
+        assert_eq!(browser.output_until(b"vu\r").await, b"vu\r");
+        // The supervisor leaves: the session goes on, shut.
+        assert_eq!(sessions.observed(id, 0), Some(true));
+        assert_eq!(browser.next().await.unwrap().0, 0x50);
+        input(&mut browser, b"apres").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        silent(&mut browser, 2).await;
+        browser.send(&Payload::Close { reason: 1 }).await;
+        browser.close().await;
+        assert_eq!(ended.await.unwrap().bytes_to_target, 3);
+    });
+}
+
 #[test]
 fn a_revocation_warns_in_the_terminal_then_cuts() {
     let runtime = common::runtime();
@@ -481,6 +549,65 @@ fn a_revocation_warns_in_the_terminal_then_cuts() {
         assert_eq!(browser.close().await.0, close_reason::REVOKED);
         assert_eq!(ended.await.unwrap().reason, "révoquée");
         assert!(started.elapsed() < Duration::from_secs(10));
+    });
+}
+
+/// ADR-0045: the message of a supervisor in a frame of its own from version
+/// 4 on, in the terminal before; then the cut, at once.
+#[test]
+fn a_supervisor_writes_to_a_terminal_then_cuts_it() {
+    let runtime = common::runtime();
+    runtime.block_on(async {
+        let Some(setup) = setup("web-supervised").await else {
+            return;
+        };
+        for (versions, id) in [(0b11, [0x5a; 16]), (0b1111, [0x5b; 16])] {
+            let sessions = manager();
+            let (mut browser, ended, recorded) =
+                start_as(&setup, &sessions, Duration::from_secs(60), id);
+            negotiate(&mut browser, versions).await;
+            browser
+                .send(&Payload::TerminalSize(TerminalSize { cols: 80, rows: 24 }))
+                .await;
+            browser
+                .send(&Payload::TerminalInput(Opaque::new(b"up\r")))
+                .await;
+            browser.output_until(b"up\r").await;
+            let text = "Coupure à 18 h.";
+            assert!(sessions.tell(id, text.into()));
+            if versions == 0b11 {
+                let line = format!("[ostena] Message d'un superviseur : {text}\r\n");
+                browser.output_until(line.as_bytes()).await;
+            } else {
+                let (kind, _, data) = browser.next().await.unwrap();
+                assert_eq!((kind, data), (0x51, text.as_bytes().to_vec()));
+            }
+            // Who watches: a frame every browser knows.
+            for observers in [1, 0] {
+                assert_eq!(sessions.observed(id, observers), Some(true));
+                let (kind, code, _) = browser.next().await.unwrap();
+                assert_eq!((kind, code), (0x50, observers));
+            }
+            let asked = Instant::now();
+            assert_eq!(
+                sessions.cut_where(|s| s.session_id == Some(id), ostena_session::EndReason::Cut),
+                1
+            );
+            assert_eq!(browser.close().await.0, close_reason::CUT);
+            assert!(asked.elapsed() < Duration::from_secs(1));
+            assert_eq!(ended.await.unwrap().reason, "coupée par un superviseur");
+            // Neither the text nor the cut comes from the target: the
+            // recording has no word of the first, and ends as revoked.
+            let bytes = recorded.await.unwrap();
+            assert!(!bytes.windows(9).any(|w| w == b"Coupure \xc3"));
+            assert!(matches!(
+                decode(&bytes).last().unwrap().event,
+                Recorded::End {
+                    reason: EndReason::Revoked,
+                    ..
+                }
+            ));
+        }
     });
 }
 

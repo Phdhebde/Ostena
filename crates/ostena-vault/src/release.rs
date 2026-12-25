@@ -347,8 +347,17 @@ impl Vault {
         keys: &Keyring,
     ) -> Result<KeySet, VaultError> {
         let mut set = KeySet::new();
-        for key in self.grant_keys(tx, keys).await? {
+        let Some(trusted) = self.grant_keys(tx, keys).await? else {
+            return Ok(set);
+        };
+        for key in trusted.keys {
             let kid = set.insert(key.public_key.0);
+            if let Some(at) = key.retire_at {
+                set.retire_at(kid, at).map_err(VaultError::Grant)?;
+            }
+        }
+        for key in trusted.hybrid_keys {
+            let kid = set.insert_hybrid(key.public_key.0);
             if let Some(at) = key.retire_at {
                 set.retire_at(kid, at).map_err(VaultError::Grant)?;
             }

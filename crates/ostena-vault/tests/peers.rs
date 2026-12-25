@@ -200,6 +200,7 @@ fn grant_keys(version: u64, keys: usize) -> GrantKeys {
                 retire_at: None,
             })
             .collect(),
+        hybrid_keys: vec![],
     }
 }
 

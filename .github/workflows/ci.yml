@@ -111,7 +111,9 @@ jobs:
       # Same for M3, and each requirement has its state.
       - run: bash tests/docs/demo-m3-refs.sh
       # And for M4.
-      - run: bash tests/docs/demo-m4-refs.sh
+      - run: bash tests/docs/demo-refs.sh
+      # The guides embedded in the portal: known Markdown, no dead link.
+      - run: node portal/scripts/docs.mjs --check
       - run: cargo deny --locked check
       - run: cargo deny --manifest-path fuzz/Cargo.toml --locked check
       # The glue tool of ostena-web-client: its own lockfile (ADR-0020).
@@ -153,9 +155,40 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # The isolated browser (ADR-0013): a real Chromium in its sandbox, made
+      # by an ordinary account, which Ubuntu forbids by default and Debian
+      # does not. As root too, for the application of the real agent, in a
+      # network namespace of its own. Never skipped here.
+      - name: Isolated browser
+        env:
+          OSTENA_TEST_SANDBOX: "1"
+          PLAYWRIGHT_BROWSERS_PATH: /opt/ostena-browsers
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo install -d -o "$USER" "$PLAYWRIGHT_BROWSERS_PATH"
+          cd portal/e2e
+          npm ci --ignore-scripts --no-audit --no-fund
+          # Its libraries are those of the browsers of the image.
+          npx --no-install playwright install chromium
+          OSTENA_TEST_BROWSER="$(node -p 'require("@playwright/test").chromium.executablePath()')"
+          export OSTENA_TEST_BROWSER
+          cd ../..
+          # As installed by a package: the service refuses a browser that
+          # another account than root or its own may change.
+          sudo chown -R root:root "$PLAYWRIGHT_BROWSERS_PATH"
+          # The whole workspace: the features, so the binaries, of the tests above.
+          cargo test --locked --workspace --test webiso --test webiso_browser
+          test="$(find target/debug/deps -name 'webiso_browser-*' -type f -perm -u+x)"
+          sudo --preserve-env=OSTENA_TEST_SANDBOX,OSTENA_TEST_BROWSER "$test" agent::
       # The patched copy of sspi (third_party/sspi/OSTENA-PATCH.md, ADR-0019
       # section 13): its regression tests, outside the workspace.
       - run: cargo test --locked --manifest-path third_party/sspi/Cargo.toml --lib ostena_patch
+      # The Kerberos ticket of the agent for an RD Gateway of the customer
+      # (ADR-0049), against a Samba domain controller and MIT Kerberos.
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends samba samba-ad-dc samba-ad-provision python3-gssapi
+          tests/kerberos/gateway-ticket.sh
       # The protocol core of the browser client (ADR-0020): ostena-frame and
       # its WebAssembly binding; their tests run natively above.
       - run: cargo build --locked --release -p ostena-frame -p ostena-web-client --target wasm32-unknown-unknown
@@ -645,8 +678,13 @@ jobs:
           key: playwright-${{ runner.os }}-${{ hashFiles('portal/e2e/package-lock.json') }}
       - working-directory: portal/e2e
         run: npx --no-install playwright install --with-deps chromium firefox
+      # The isolated browser of the agent (ADR-0013) makes its sandbox as an
+      # ordinary account: Ubuntu forbids it by default, Debian does not.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - run: |
           chmod +x bin/ostena
+          OSTENA_TEST_BROWSER="$(cd portal/e2e && node -p 'require("@playwright/test").chromium.executablePath()')"
+          export OSTENA_TEST_BROWSER
           OSTENA_BIN="$PWD/bin/ostena" bash tests/portal/e2e.sh
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1020,6 +1058,9 @@ jobs:
           IMAGE: ${{ matrix.image }}
         run: |
           chmod +x core/test_core
+          # The container shares the kernel of the runner: Ubuntu forbids by
+          # default the sandboxes that Debian lets an ordinary account make.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           bash tests/packaging/debian-install.sh "$IMAGE" deb core/test_core
 
   # All-in-one node (ADR-0032): the offline bundle built twice and compared
@@ -1064,6 +1105,47 @@ jobs:
             echo
           } >> "$GITHUB_STEP_SUMMARY"
       - run: bash tests/packaging/all-in-one.sh out/bundle/ostena-bundle-*-debian12-amd64.tar
+
+  # The appliance (ADR-0050): the bundle of its whole system, pinned by its
+  # lock, its boot files, then its installation medium, built twice and
+  # compared; then installed, used and attacked in a virtual machine with
+  # Secure Boot and a software TPM.
+  appliance:
+    needs: [changes, release-linux]
+    if: contains(needs.changes.outputs.jobs, ' appliance ')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: ostena-x86_64-unknown-linux-musl
+          path: bin
+      - run: |
+          chmod +x bin/ostena
+          packaging/debian/build-deb.sh bin/ostena deb
+      - run: rustup toolchain install
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - run: >-
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends
+          mmdebstrap squashfs-tools dosfstools mtools gdisk qemu-system-x86 ovmf swtpm swtpm-tools
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: target/bundle-cache
+          key: appliance-${{ hashFiles('packaging/appliance/appliance-debian12-amd64.lock') }}
+      - name: Bundle, boot files and medium, built twice and compared
+        run: bash tests/packaging/appliance-build.sh deb out
+      - name: Installation, use and attacks
+        run: >-
+          sudo --preserve-env=GITHUB_STEP_SUMMARY "$(command -v node)" tests/packaging/appliance.mjs
+          out/ostena-appliance.img out/bundle/ostena-bundle-*.tar
+          out/next/bundle/ostena-bundle-*.tar out/keys out/vm
+      - if: failure()
+        run: sudo tail -c 20000 out/vm/serial.log | tr -d '\r' || true
 
   # The offline build of CONTRIBUTING.md with the network really cut: the
   # release binary and its portal, from the vendored dependencies only. No
@@ -1247,11 +1329,11 @@ jobs:
           cp signed/ostena "$tool"
           key="$RUNNER_TEMP/release-test.key"
           "$tool" release key new --use test --key-out "$key" \
-            --public-out "$RUNNER_TEMP/release-test.key.pub" --p256-out "$RUNNER_TEMP/release-test.pub"
+            --public-out "$RUNNER_TEMP/release-test.pub"
           # A machine in production, the default, never pins it.
           mkdir "$RUNNER_TEMP/machine"
-          if "$tool" update key add "$RUNNER_TEMP/release-test.key.pub" --root "$RUNNER_TEMP/machine" \
-              --fingerprint "$(cut -d: -f3 "$RUNNER_TEMP/release-test.key.pub" | { tr -d '\n' | tr '_-' '/+'; echo =; } \
+          if "$tool" update key add "$RUNNER_TEMP/release-test.pub" --root "$RUNNER_TEMP/machine" \
+              --fingerprint "$(cut -d: -f3 "$RUNNER_TEMP/release-test.pub" | tr -d '\n' | tr '_-' '/+' \
                 | base64 -d | sha256sum | cut -d' ' -f1)" 2> "$RUNNER_TEMP/refused"; then
             echo "::error::a test key was pinned in production"
             exit 1
@@ -1498,7 +1580,7 @@ jobs:
       - name: Sign with a test key, verify, refuse a modified copy
         run: |
           key="$RUNNER_TEMP/images-test.key"
-          bin/ostena ca key new --key-out "$key" --public-out images/images-test.pub
+          bin/ostena release key new --use test --key-out "$key" --public-out images/images-test.pub
           bin/ostena release sign --key "$key" --out images/ostena-images.manifest \
             images/ostena-core.oci.tar images/ostena-postgres.oci.tar
           shred -u "$key"
@@ -1711,6 +1793,7 @@ jobs:
       - install-debian
       - all-in-one
       - all-in-one-update
+      - appliance
       - vault-add
       - backup
       - offline-build

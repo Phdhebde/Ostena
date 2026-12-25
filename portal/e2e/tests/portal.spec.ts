@@ -62,6 +62,28 @@ test("refus sans dire pourquoi, annoncé et accessible", async ({ page }, info) 
   await clean(page, [/401/]);
 });
 
+test("retour d'une connexion à Entra ID : la réponse va au portail, jamais dans l'adresse", async ({ context, page }) => {
+  await page.goto("/");
+  await expect(gate(page)).toBeVisible();
+  await page.evaluate(() => {
+    const channel = new BroadcastChannel("ostena.signin");
+    channel.onmessage = ({ data }) => {
+      document.documentElement.dataset["answer"] = String(data);
+    };
+  });
+  const back = await context.newPage();
+  await watch(context, back);
+  await back.goto("/signin.html#error=access_denied&state=s1");
+  await expect(back.getByRole("heading")).toHaveText("La connexion n'a pas abouti. Revenez au portail.");
+  await expect(page.locator("html")).toHaveAttribute("data-answer", "error=access_denied&state=s1");
+  expect(new URL(back.url()).hash).toBe("");
+  await axe(back);
+  await clean(back);
+  // Accepted: the window may close itself, which some browsers refuse.
+  await back.goto("/signin.html?again#code=c1&state=s2");
+  await expect(page.locator("html")).toHaveAttribute("data-answer", "code=c1&state=s2");
+});
+
 test("thème imposé par l'utilisateur avant le premier affichage", async ({ page }) => {
   await page.emulateMedia({ colorScheme: "light" });
   await page.goto("/");
@@ -86,5 +108,26 @@ test("mention d'information sur la page de connexion, dans les deux langues", as
   const english = page.getByRole("region", { name: "Information on the recording of the sessions" });
   await expect(english).toContainText("Information notice of the E2E lab.");
   await expect(english).toContainText("Your sessions are recorded.");
+  await clean(page);
+});
+
+test("guides embarqués : recherche, page, titre et retour", async ({ page }, info) => {
+  const user = userFor(info, 44);
+  await page.goto("/");
+  await login(page, user);
+  await expect(home(page)).toBeVisible();
+  await page.getByRole("link", { name: "Aide" }).click();
+  await expect(page.getByRole("heading", { name: "Aide", level: 1 })).toBeFocused();
+  await axe(page);
+  await page.getByRole("searchbox").fill("durcissement windows");
+  await page.getByRole("link", { name: /^Durcissement Windows/ }).click();
+  await expect(page.getByRole("heading", { name: /^Durcissement Windows/, level: 1 })).toBeFocused();
+  await axe(page);
+  // A link to a heading of another guide stays inside the portal.
+  await page.getByRole("link", { name: "installation de l'agent" }).first().click();
+  await expect(page).toHaveURL(/#help\/exploitation-agent-installation\/windows$/);
+  await expect(page.getByRole("heading", { name: "Windows", exact: true })).toBeInViewport();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Windows", exact: true })).toBeInViewport();
   await clean(page);
 });

@@ -15,7 +15,6 @@
 
 mod common;
 
-use std::net::{Ipv4Addr, UdpSocket};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,6 +27,7 @@ use ostena_core::functions::Functions;
 use ostena_core::server::{Keys, RunningCore, StartInfo};
 use ostena_core::ssh_ca::SshAuthorities;
 use ostena_core::store::PgStore;
+use ostena_core::testing::free_port;
 use ostena_core::transcripts::{RecordingKey, RecordingKeys, Transcripts};
 use ostena_core::{inventory, login};
 use ostena_crypto::hmac::HmacKey;
@@ -52,14 +52,6 @@ const WAIT: Duration = Duration::from_secs(15);
 
 fn now() -> u64 {
     ostena_grant::unix_now()
-}
-
-fn free_port() -> u16 {
-    UdpSocket::bind((Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
 }
 
 struct Dir(PathBuf);
@@ -124,8 +116,15 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
         root: pki.root_anchor(),
         server: Identity::new(vec![server], server_pkcs8).unwrap(),
         issuing: Arc::new(pki.issuing),
-        audit: Arc::new(SigningKey::generate().unwrap().0),
-        grant: Arc::new(Issuer::new(SigningKey::generate().unwrap().0)),
+        audit: Arc::new(SigningKey::generate().unwrap().0).into(),
+        // In double signature (ADR-0004, v3), as a new installation.
+        grant: Arc::new(
+            Issuer::new(SigningKey::generate().unwrap().0).with_hybrid(
+                ostena_crypto::hybrid::signature::SigningKey::generate()
+                    .unwrap()
+                    .0,
+            ),
+        ),
         ssh: Some(Arc::new(
             SshAuthorities::new(
                 SigningKey::generate().unwrap().0,
@@ -136,6 +135,7 @@ fn keys(pki: TestPki, transcripts: &Path) -> Keys {
         )),
         listener: None,
         rdp_files: None,
+        federation: None,
         totp: None,
         transcripts: Some(Arc::new(
             Transcripts::open(
@@ -1969,7 +1969,7 @@ fn a_web_journal_is_written_as_received_and_sealed() {
             let pool = pool.clone();
             async move {
                 sqlx::query(
-                    "UPDATE access_grant SET protocol = 'web'
+                    "UPDATE access_grant SET protocol = 'web', channel = 'web', web_token = repeat('a', 26)
                      WHERE jti = (SELECT jti FROM access_session WHERE id = $1::uuid)",
                 )
                 .bind(session.to_string())
@@ -2074,6 +2074,45 @@ fn a_web_journal_is_written_as_received_and_sealed() {
             std::fs::read(transcripts.path(bad_id, ostena_core::transcripts::Format::WebJsonl))
                 .unwrap();
         assert!(valid.as_bytes().starts_with(&kept), "only what was valid");
+
+        // The session of another agent: nothing is recorded in its name.
+        let opened = gateway
+            .open_ssh_session(&access, now(), &replay)
+            .await
+            .unwrap();
+        let foreign = opened.session.session_id;
+        as_web(foreign).await;
+        db.execute(&format!(
+            "INSERT INTO agent (id, gateway_group) VALUES ('{foreign}', '{GROUP}');
+             UPDATE access_session SET agent_id = '{foreign}' WHERE id = '{foreign}';"
+        ))
+        .await;
+        let (tx, rx) = tokio::sync::mpsc::channel(4);
+        let pumped = tokio::spawn(ostena_tunnel::recording::pump(rx, opened.recording));
+        tx.send(journal_line(foreign, "request", "").into_bytes())
+            .await
+            .unwrap();
+        drop(tx);
+        assert!(pumped.await.unwrap().is_err(), "the agent sees the refusal");
+        // The stream is cut first, then the refusal is written to the chain.
+        let deadline = tokio::time::Instant::now() + WAIT;
+        let refusals = loop {
+            let count: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM audit_record WHERE event = 'transcript.refused'
+                 AND position('REC-E002'::bytea IN body) > 0",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if count > 0 || tokio::time::Instant::now() >= deadline {
+                break count;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        assert_eq!(refusals, 1);
+        assert_eq!(transcript_state(&pool, foreign).await, None);
+        let path = transcripts.path(foreign, ostena_core::transcripts::Format::WebJsonl);
+        assert!(!path.exists(), "nothing written");
 
         drop(gateway);
         core.stop().await;
@@ -2220,6 +2259,14 @@ fn hhmm(minute: u64) -> String {
     format!("{:02}:{:02}", m / 60, m % 60)
 }
 
+/// As [`hhmm`], for the end of a slot: midnight is written `24:00`.
+fn slot_end(minute: u64) -> String {
+    match hhmm(minute).as_str() {
+        "00:00" => "24:00".into(),
+        other => other.into(),
+    }
+}
+
 /// Cut of a session in progress (ADR-0031, section 6), end to end: the real
 /// core on PostgreSQL, an agent link, its gateway and its session manager in
 /// the same process. A session under a window ends at the end of the
@@ -2308,7 +2355,12 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
         // backup: a rule under a window open from a minute ago for the next
         // two to three minutes, in UTC.
         let minute = now() % 86_400 / 60;
-        let slot = parse_slot(&format!("*/{}-{}", hhmm(minute + 1_439), hhmm(minute + 3))).unwrap();
+        let slot = parse_slot(&format!(
+            "*/{}-{}",
+            hhmm(minute + 1_439),
+            slot_end(minute + 3)
+        ))
+        .unwrap();
         inventory::create_schedule(
             &pool,
             &NewSchedule {
@@ -2506,9 +2558,11 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
             gateway.reports().unwrap().pending() == 0
         })
         .await;
-        let pending = ostena_core::deadlines::pending(&pool, None, now())
-            .await
-            .unwrap();
+        let pending = ostena_core::deadlines::pending(&pool, None, now(), |_| {
+            ostena_tunnel::control::MESSAGES_VERSION
+        })
+        .await
+        .unwrap();
         assert!(pending.is_empty(), "{pending:?}");
         assert_ne!(backup_id, root_id);
         core.stop().await;

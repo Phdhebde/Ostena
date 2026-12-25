@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_session s SET closed_at = GREATEST(opened_at, $4),\n                      close_reason = 'renewed', bytes_to_target = 0, bytes_from_target = 0\n               FROM federation_session f, access_grant g\n               WHERE f.session_id = s.id AND g.jti = s.jti AND s.closed_at IS NULL\n                 AND s.cut_at IS NULL AND f.client_id = $1::text::uuid\n                 AND g.login_session_id = $2::text::uuid AND g.account = $3\n                 AND s.id <> $5::text::uuid\n               RETURNING s.id::text AS \"id!\", f.sid::text AS \"sid!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "sid!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "53b04a4c83325576c5bf8a81181e3493e260debd1cbab49749b40c9e1462cf26"
+}

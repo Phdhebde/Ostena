@@ -3,6 +3,7 @@
 //! pushes, accesses decided by the core (grant, jti consumed on both
 //! sides, scope control), revocations, bounded shutdown.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -27,7 +28,7 @@ use ostena_ssh::server::{
 use ostena_ssh::transcript::{SEND_TIMEOUT, Transcript};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::AgentMessage;
-use ostena_tunnel::gateway::{Gateway, SshAccess};
+use ostena_tunnel::gateway::{Gateway, SshAccess, SupervisorOrder};
 use ostena_tunnel::link::AgentLink;
 use ostena_tunnel::recording;
 use serde_json::{Value, json};
@@ -181,6 +182,14 @@ impl Authorizer for TunnelAuthorizer {
             .open_ssh_session(&access, ostena_grant::unix_now(), self.journal.as_ref())
             .await
         {
+            Ok(session) if crate::web_ssh::must_be_watched(&session.session) => {
+                // Opened by the core: reported closed at once.
+                let reason = crate::web_ssh::PORTAL_ONLY;
+                gateway
+                    .report_closed(session.session.session_id, reason.into(), 0, 0)
+                    .await;
+                Err(refusal("ACC-E012", reason))
+            }
             Ok(session) => {
                 // The transcript stream (ADR-0016): its loss cuts the session.
                 let session_id = session.session.session_id;
@@ -221,15 +230,23 @@ impl Authorizer for TunnelAuthorizer {
         let id = Uuid::from_bytes(summary.session_id);
         // The encrypted queue keeps it until the core acknowledges it
         // (ADR-0012).
-        if self.core.gateway.get().is_some_and(|gateway| {
-            gateway.queue_closed(
+        if let Some(gateway) = self.core.gateway.get()
+            && gateway.queue_closed(
                 id,
                 summary.reason,
                 summary.bytes_to_target,
                 summary.bytes_from_target,
                 None,
             )
-        }) {
+        {
+            // A stopping agent waits until it is on the disk.
+            if let Some(queue) = gateway.reports().cloned() {
+                let saving = self.reports.sending();
+                tokio::spawn(async move {
+                    queue.saved().await;
+                    drop(saving);
+                });
+            }
             return;
         }
         let Some(link) = self.core.link.get().cloned() else {
@@ -589,14 +606,19 @@ fn send_host_key(link: Arc<AgentLink>, host_key: SigningKey) -> JoinHandle<()> {
 }
 
 /// Follows what the core cuts: the revoked login sessions (the SSH server)
-/// and the deadlines of every session of the manager, the terminals and
-/// RDP sessions of the portal included (ADR-0031).
+/// and, for every session of the manager, the terminals and RDP sessions of
+/// the portal included, the deadlines (ADR-0031) and the orders of the
+/// supervisors (ADR-0045).
 fn follow_cuts(
     gateway: &Gateway,
     server: &SshServer<TunnelAuthorizer>,
     sessions: &ostena_session::SessionManager,
-) -> [JoinHandle<()>; 2] {
+) -> [JoinHandle<()>; 3] {
     [
+        tokio::spawn(follow_orders(
+            gateway.subscribe_supervisor_orders(),
+            sessions.clone(),
+        )),
         tokio::spawn(follow_revocations(
             gateway.subscribe_login_revocations(),
             server.clone(),
@@ -645,6 +667,105 @@ pub(crate) async fn follow_deadlines(
             }
             Err(broadcast::error::RecvError::Closed) => return,
         }
+    }
+}
+
+/// Follows the orders of the supervisors (ADR-0045), every protocol: a cut
+/// ends the session at once, a message goes to the driver that can show it.
+/// A cut lost by a lagging receiver comes back: the core repeats it every
+/// 5 s until the session ends. So does the number of observers: told
+/// nothing for [`OBSERVED_FOR`], the user learns that nobody watches.
+pub(crate) async fn follow_orders(
+    mut orders: broadcast::Receiver<SupervisorOrder>,
+    sessions: ostena_session::SessionManager,
+) {
+    // The sessions watched, and until when without another word.
+    let mut watched: HashMap<Uuid, tokio::time::Instant> = HashMap::new();
+    loop {
+        let next = watched.values().min().copied();
+        let order = tokio::select! {
+            order = orders.recv() => order,
+            () = sleep_until(next) => {
+                let now = tokio::time::Instant::now();
+                for (session, _) in watched.extract_if(|_, until| *until <= now) {
+                    if sessions.observed(session.to_bytes(), 0) == Some(true) {
+                        tracing::info!(
+                            event = "agent.session_observed",
+                            session = %session,
+                            observers = 0,
+                            "le core n'en dit plus rien"
+                        );
+                    }
+                }
+                continue;
+            }
+        };
+        match order {
+            Ok(SupervisorOrder::Cut { session_id }) => {
+                let id = session_id.to_bytes();
+                let cut = sessions
+                    .cut_where(|s| s.session_id == Some(id), ostena_session::EndReason::Cut);
+                tracing::warn!(
+                    event = "agent.session_cut_by_supervisor",
+                    session = %session_id,
+                    open = cut > 0,
+                    "session coupée par un superviseur"
+                );
+            }
+            Ok(SupervisorOrder::Tell { session_id, text }) => {
+                let told = sessions.tell(session_id.to_bytes(), text);
+                tracing::info!(
+                    event = "agent.supervisor_message",
+                    session = %session_id,
+                    told,
+                );
+            }
+            Ok(SupervisorOrder::Observed {
+                session_id,
+                observers,
+            }) => {
+                if observers > 0 {
+                    let kept = if sessions.is_supervised(session_id.to_bytes()) {
+                        SUPERVISED_FOR
+                    } else {
+                        OBSERVED_FOR
+                    };
+                    watched.insert(session_id, tokio::time::Instant::now() + kept);
+                } else {
+                    watched.remove(&session_id);
+                }
+                // Repeated by the core: only a change is worth a line.
+                if sessions.observed(session_id.to_bytes(), observers) == Some(true) {
+                    tracing::info!(
+                        event = "agent.session_observed",
+                        session = %session_id,
+                        observers,
+                    );
+                }
+            }
+            Err(broadcast::error::RecvError::Lagged(lost)) => {
+                tracing::warn!(
+                    event = "agent.supervisor_orders_lagged",
+                    lost,
+                    "ordres d'un superviseur en retard : le core répète les coupures et les observations"
+                );
+            }
+            Err(broadcast::error::RecvError::Closed) => return,
+        }
+    }
+}
+
+/// How long a session stays watched when the core says nothing more of it
+/// (it says it every 5 s): the core stopped, or the last word was lost.
+const OBSERVED_FOR: Duration = Duration::from_secs(20);
+/// The same for a supervised session, whose inputs stop then (ADR-0045,
+/// section 7): one word lost is forgiven, not two.
+const SUPERVISED_FOR: Duration = Duration::from_secs(12);
+
+async fn sleep_until(at: Option<tokio::time::Instant>) {
+    match at {
+        Some(at) => tokio::time::sleep_until(at).await,
+        None => std::future::pending().await,
     }
 }
 
@@ -1215,6 +1336,90 @@ mod tests {
             assert!(elapsed >= Duration::from_secs(15), "{elapsed:?}");
             assert!(elapsed < Duration::from_secs(16), "{elapsed:?}");
         });
+    }
+
+    #[tokio::test]
+    async fn orders_of_a_supervisor_reach_their_session_only() {
+        use ostena_session::{Claim, EndReason, Limits, SessionEvent, SessionManager};
+        let sessions = SessionManager::new(Limits::new(4), Vec::new());
+        let [one, two] = [1u8, 2].map(|n| Uuid::from_bytes([n; 16]));
+        let [mut first, second] = [one, two].map(|id| {
+            let claim = Claim {
+                protocol: ostena_session::Protocol::Vnc,
+                subject: [1; 16],
+                login_session: [2; 16],
+                target: Arc::from("srv"),
+            };
+            sessions
+                .open(claim, id.to_bytes(), Duration::from_secs(3600))
+                .unwrap()
+        });
+        let (tx, rx) = broadcast::channel(8);
+        let task = tokio::spawn(follow_orders(rx, sessions.clone()));
+        let text: Arc<str> = "Coupure à 18 h.".into();
+        let tell = SupervisorOrder::Tell {
+            session_id: one,
+            text: text.clone(),
+        };
+        tx.send(tell).unwrap();
+        assert_eq!(first.next().await, SessionEvent::Message(text));
+        for _ in 0..2 {
+            let observed = SupervisorOrder::Observed {
+                session_id: one,
+                observers: 1,
+            };
+            tx.send(observed).unwrap();
+        }
+        assert_eq!(first.next().await, SessionEvent::Observed(1));
+        // Repeated by the core until the end is reported.
+        for _ in 0..2 {
+            tx.send(SupervisorOrder::Cut { session_id: one }).unwrap();
+        }
+        assert_eq!(first.next().await, SessionEvent::Ended(EndReason::Cut));
+        drop((tx, first));
+        task.await.unwrap();
+        assert_eq!(sessions.len(), 1);
+        drop(second);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_session_is_no_longer_watched_when_the_core_says_nothing_more() {
+        use ostena_session::{Claim, Limits, SessionEvent, SessionManager};
+        let sessions = SessionManager::new(Limits::new(4), Vec::new());
+        let id = Uuid::from_bytes([1; 16]);
+        let claim = Claim {
+            protocol: ostena_session::Protocol::Ssh,
+            subject: [1; 16],
+            login_session: [2; 16],
+            target: Arc::from("srv"),
+        };
+        let mut session = sessions
+            .open(claim, id.to_bytes(), Duration::from_secs(3600))
+            .unwrap();
+        let (tx, rx) = broadcast::channel(8);
+        tokio::spawn(follow_orders(rx, sessions));
+        let start = tokio::time::Instant::now();
+        let observed = || SupervisorOrder::Observed {
+            session_id: id,
+            observers: 1,
+        };
+        tx.send(observed()).unwrap();
+        assert_eq!(session.next().await, SessionEvent::Observed(1));
+        tokio::time::sleep(Duration::from_secs(15)).await;
+        tx.send(observed()).unwrap();
+        assert_eq!(session.next().await, SessionEvent::Observed(0));
+        assert_eq!(start.elapsed(), Duration::from_secs(15) + OBSERVED_FOR);
+        // Sooner when nothing may be typed without a supervisor.
+        session.supervise();
+        let gate = session.gate();
+        assert!(!gate.is_open());
+        let start = tokio::time::Instant::now();
+        tx.send(observed()).unwrap();
+        assert_eq!(session.next().await, SessionEvent::Observed(1));
+        assert!(gate.is_open());
+        assert_eq!(session.next().await, SessionEvent::Observed(0));
+        assert!(!gate.is_open());
+        assert_eq!(start.elapsed(), SUPERVISED_FOR);
     }
 
     struct Dir(std::path::PathBuf);

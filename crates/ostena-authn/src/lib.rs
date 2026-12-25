@@ -5,11 +5,15 @@
 //!   algorithms of [`ostena_crypto::assertion`] only;
 //! - [`oidc`]: the ID tokens and back-channel logout tokens of `OpenID`
 //!   Connect, the token response, PKCE (RFC 7636);
+//! - [`provider`]: the other side of `OpenID` Connect, for the applications
+//!   that trust Ostena (ADR-0047);
 //! - [`form`]: the URL encoding of the redirections and of the form bodies;
 //! - [`xml`]: a minimal XML parser (no DTD, no entity but the five
 //!   predefined ones) and exclusive canonicalization (exc-c14n);
 //! - [`saml`]: the responses, assertions and logout messages of SAML 2.0,
 //!   with their enveloped XML signature;
+//! - [`saml_provider`]: the other side of SAML 2.0, for the applications
+//!   that trust Ostena (ADR-0047);
 //! - [`cbor`]: a minimal CBOR decoder (definite lengths, no tag, no float);
 //! - [`webauthn`]: the registrations and assertions of WebAuthn, with their
 //!   COSE keys.
@@ -26,14 +30,25 @@ pub mod form;
 pub mod jose;
 mod json;
 pub mod oidc;
+pub mod provider;
 pub mod saml;
+pub mod saml_provider;
 pub mod webauthn;
 pub mod xml;
 
 /// Entry points of the fuzz targets (`fuzz/fuzz_targets/`), also replayed
 /// on the corpora by the tests.
 pub mod fuzz {
-    use crate::{Algorithm, cbor, form, jose, oidc, saml, webauthn, xml};
+    use crate::{Algorithm, cbor, form, jose, oidc, provider, saml, saml_provider, webauthn, xml};
+
+    /// The generator of P-256: a key nobody signs with.
+    const POINT: [u8; 65] = [
+        0x04, 0x6b, 0x17, 0xd1, 0xf2, 0xe1, 0x2c, 0x42, 0x47, 0xf8, 0xbc, 0xe6, 0xe5, 0x63, 0xa4,
+        0x40, 0xf2, 0x77, 0x03, 0x7d, 0x81, 0x2d, 0xeb, 0x33, 0xa0, 0xf4, 0xa1, 0x39, 0x45, 0xd8,
+        0x98, 0xc2, 0x96, 0x4f, 0xe3, 0x42, 0xe2, 0xfe, 0x1a, 0x7f, 0x9b, 0x8e, 0xe7, 0xeb, 0x4a,
+        0x7c, 0x0f, 0x9e, 0x16, 0x2b, 0xce, 0x33, 0x57, 0x6b, 0x31, 0x5e, 0xce, 0xcb, 0xb6, 0x40,
+        0x68, 0x37, 0xbf, 0x51, 0xf5,
+    ];
 
     /// A compact JWS: parsed, then checked as an ID token and as a logout
     /// token against an empty key set; and as a form body.
@@ -67,6 +82,30 @@ pub mod fuzz {
         let _ = oidc::token_error(data);
     }
 
+    /// What an application sends to its provider: an authorization request,
+    /// a token request with its first line as `Authorization`, and a client
+    /// assertion.
+    pub fn provider(data: &[u8]) {
+        let Ok(text) = std::str::from_utf8(data) else {
+            return;
+        };
+        if let Ok(head) = provider::Head::parse(text) {
+            let _ = head.state();
+            for pkce in [false, true] {
+                let _ = head.request(pkce);
+            }
+        }
+        let (header, body) = match text.split_once('\n') {
+            Some((header, body)) => (Some(header), body),
+            None => (None, text),
+        };
+        if let Ok(request) = provider::TokenRequest::parse(body, header) {
+            let _ = provider::verifier_fits(None, request.verifier.as_deref());
+        }
+        let key = ostena_crypto::assertion::PublicKey::P256(POINT);
+        let _ = provider::check_client_assertion(text, &key, "app", &["https://b"], 1_800_000_000);
+    }
+
     /// A SAML message: parsed and canonicalized, checked as a response
     /// and as a logout request (the digests are computed, no key is
     /// trusted); and as a base64 form field.
@@ -93,6 +132,31 @@ pub mod fuzz {
         let _ = saml::validate_response(data, &rules, 1_800_000_000);
         let _ = saml::validate_logout_request(data, &rules, 1_800_000_000);
         let _ = saml::peek(data);
+    }
+
+    /// What a SAML application sends to its provider: a query
+    /// (HTTP-Redirect), a form (HTTP-POST), or the XML of the request
+    /// itself, so that the mutations reach past the two encodings.
+    pub fn saml_provider(data: &[u8]) {
+        use base64::Engine as _;
+
+        let check = |received: Result<saml_provider::Received, saml::SamlError>| {
+            let Ok(received) = received else {
+                return;
+            };
+            let _ = received.issuer();
+            let _ = received.relay_state();
+            let key = ostena_crypto::assertion::PublicKey::P256(POINT);
+            let _ = received.verify(&key);
+            let _ = received.request("https://b/sso", "https://a/acs", 1_800_000_000);
+        };
+        if let Ok(text) = std::str::from_utf8(data) {
+            check(saml_provider::Received::redirect(text));
+            check(saml_provider::Received::post(text));
+        }
+        let field = base64::engine::general_purpose::STANDARD.encode(data);
+        let body = form::body(&[("SAMLRequest", &field)]);
+        check(saml_provider::Received::post(&body));
     }
 
     /// WebAuthn data, the first byte picking how the rest is read: a CBOR

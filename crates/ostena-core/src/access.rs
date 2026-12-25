@@ -18,13 +18,18 @@
 //! `login_session`, `resource`, `target_account`, `access_right`. A
 //! transaction that locks two of them takes them in this order, or two
 //! transactions could wait for each other.
+//!
+//! [`federated`]: an application that trusts Ostena, whose grant the core
+//! consumes itself (ADR-0047).
+
+pub mod federated;
 
 use std::num::NonZeroU16;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, WebMode};
+use ostena_common::api::portal::{Protocol as AccessProtocol, RdpMode, WebAuth, WebMode};
 use ostena_common::api::web::{AccessChannel, Desktop};
 use ostena_grant::{
     Binding, Claims, GatewayGroupId, Grant, Protocol, ResourceId, Rights, SignedGrant, SubjectId,
@@ -32,8 +37,8 @@ use ostena_grant::{
 };
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{
-    CoreMessage, RdpFarmMemberParams, RdpFarmParams, RdpTargetParams, SessionProtocol,
-    VncTargetParams, WebTargetParams,
+    CoreMessage, RdpFarmMemberParams, RdpFarmParams, RdpRemoteAppParams, RdpTargetParams,
+    SessionProtocol, VncTargetParams, WebTargetParams,
 };
 use sqlx::PgPool;
 
@@ -41,10 +46,11 @@ use crate::audit::{self, Appended, Tx};
 use crate::error::CoreError;
 use crate::functions::{Function, Functions};
 use crate::grant_keys::GrantAuthority;
-use crate::inventory::with_file_limit;
+use crate::inventory::{Custody, with_file_limit};
 use crate::policy::{self, Policies};
 use crate::rdp_file::RdpFiles;
-use crate::store::{i64_of, truncate, uuid};
+use crate::store::{i64_of, truncate, unix_now, uuid};
+use crate::target_hold;
 use ostena_policy::{
     AccountId, Code, Decision, Protocol as PolicyProtocol, Request, UserId, file_reach,
 };
@@ -125,7 +131,12 @@ pub fn label(code: &str) -> &'static str {
         POLICY_UNAVAILABLE => "politique d'accès indisponible",
         OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
         WEB_NOT_CONFIGURED => "ressource non servie comme application web",
-        WEB_ISOLATED => "application web en mode isolé : non disponible dans cette version",
+        LAPS_NOT_USABLE => "mot de passe dans LAPS : non utilisable pour cet accès",
+        WEB_ISOLATED => "application web en mode isolé : l'agent ne peut pas l'ouvrir",
+        SUPERVISED_ONLY => "accès sous la surveillance d'un superviseur : par le portail seulement",
+        SUPERVISION_NEEDED => "surveillance par un superviseur exigée depuis le grant",
+        TARGET_HELD => "compte encore tenu par la session d'une autre personne",
+        ENTRA_PORTAL_ONLY => "machine jointe à Entra ID : par le portail seulement",
         NO_APPS_DOMAIN => "domaine des applications web non configuré (core.web.apps_domain)",
         _ => "accès refusé",
     }
@@ -155,6 +166,17 @@ pub const RATE_LIMITED: &str = "ACC-E009";
 /// `ACC-E010`: no valid right keeps every function the grant carries (a
 /// right revoked or replaced by one with fewer functions since the grant).
 pub const FUNCTIONS_REDUCED: &str = "ACC-E010";
+/// `ACC-E012`: the account is only used under the eyes of a supervisor, in
+/// a session of the portal (ADR-0045, section 7).
+pub const SUPERVISED_ONLY: &str = "ACC-E012";
+/// `ACC-E013`: a supervisor is required since the grant was issued.
+pub const SUPERVISION_NEEDED: &str = "ACC-E013";
+/// `ACC-E014`: the target may still hold the Windows session that someone
+/// else had with this account ([`crate::target_hold`]).
+pub const TARGET_HELD: &str = "ACC-E014";
+/// `ACC-E015`: a machine joined to Entra ID, where only the portal has the
+/// user sign in (ADR-0049, section 3).
+pub const ENTRA_PORTAL_ONLY: &str = "ACC-E015";
 /// `GTW-E003`: no agent of the group connected to the core (ADR-0020).
 pub const NO_AGENT: &str = "GTW-E003";
 /// `GTW-E001`: grant presented on the gateway absent, unknown, expired,
@@ -184,9 +206,13 @@ pub const RDP_NOT_CONFIGURED: &str = "INV-E006";
 pub const VNC_NOT_CONFIGURED: &str = "INV-E009";
 /// `INV-E007`: the resource is not a web application (ADR-0030).
 pub const WEB_NOT_CONFIGURED: &str = "INV-E007";
-/// `INV-E008`: the web application asks for the isolated browser (mode 3),
-/// which does not exist yet (ADR-0030).
+/// `INV-E008`: the web application asks for the isolated browser (mode 3,
+/// ADR-0013), of an agent too old to have one, or with an account that has
+/// a secret, which never enters it.
 pub const WEB_ISOLATED: &str = "INV-E008";
+/// `INV-E011`: the password is in Windows LAPS, which serves neither this
+/// protocol nor these settings (ADR-0049).
+pub const LAPS_NOT_USABLE: &str = "INV-E011";
 /// `GTW-E007`: no domain of the web applications (`core.web.apps_domain`).
 pub const NO_APPS_DOMAIN: &str = "GTW-E007";
 
@@ -280,13 +306,55 @@ pub struct Allowed {
     /// When the rule has a window (ADR-0031): the end of the window open
     /// now, which bounds `max_session_secs`.
     pub window_until: Option<u64>,
-    /// The vault keeps the password of the account (ADR-0038, section 10).
-    pub vault: bool,
+    /// Who keeps the secret that the agent plays.
+    pub custody: Custody,
     /// The emergency access the rule comes from (ADR-0039).
     pub emergency: Option<Uuid>,
+    /// Nothing typed reaches the target without a supervisor (ADR-0045,
+    /// section 7); never for an emergency access.
+    pub supervised: bool,
+    /// Where on the portal a web application opened by an agent asks who is
+    /// there, when it trusts Ostena (ADR-0047).
+    pub assertion: Option<&'static str>,
 }
 
 impl Allowed {
+    /// A machine where the user signs in to Entra ID.
+    fn is_entra(&self) -> bool {
+        matches!(
+            self.target,
+            Target::Rdp {
+                mode: RdpMode::Entra,
+                ..
+            }
+        )
+    }
+
+    /// Refuses an application that no agent opens: only its own request
+    /// lets a person in.
+    fn by_an_agent(self) -> Result<Self, Refusal> {
+        if self.target != Target::Federated {
+            return Ok(self);
+        }
+        Err(Refusal::new(
+            WEB_NOT_CONFIGURED,
+            "application fédérée : elle demande elle-même la connexion".to_owned(),
+        )
+        .version(Some(self.pdp_version)))
+    }
+
+    /// Refuses a door where nobody can be asked to wait for a supervisor.
+    fn unsupervised(self, door: &str) -> Result<Self, Refusal> {
+        if !self.supervised {
+            return Ok(self);
+        }
+        Err(Refusal::new(
+            SUPERVISED_ONLY,
+            format!("surveillance d'un superviseur exigée : accès {door} refusé"),
+        )
+        .version(Some(self.pdp_version)))
+    }
+
     /// `event` with the fields of the decision: the right (`right_id`, when
     /// the rule is one), the rule, the version and the refusal of functions
     /// that narrowed the access, the emergency access behind the rule.
@@ -322,6 +390,9 @@ pub enum Target {
     },
     /// A web application (ADR-0030).
     Web(crate::inventory::WebSettings),
+    /// A web application that trusts Ostena to sign its users in, and that
+    /// no agent opens (ADR-0047).
+    Federated,
     /// VNC (ADR-0029).
     Vnc(crate::inventory::VncSettings),
     /// RDP (ADR-0019).
@@ -334,6 +405,10 @@ pub enum Target {
         mode: RdpMode,
         /// The farm behind it (ADR-0042).
         farm: Option<RdpFarmParams>,
+        /// The application it opens instead of the desktop (ADR-0048).
+        remote_app: Option<RdpRemoteAppParams>,
+        /// The target ends its Windows sessions itself (ADR-0026, section 8).
+        target_ends_sessions: bool,
     },
 }
 
@@ -408,9 +483,12 @@ async fn allowed(
     let Some(r) = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", host, port,
                   ssh_host_p256_public, rdp_port, rdp_target_name, rdp_certificate_sha256,
-                  rdp_mode, rdp_load_balance_info, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
+                  rdp_mode, rdp_load_balance_info, rdp_remote_app,
+                  rdp_remote_app_arguments, rdp_target_ends_sessions, web_origins, web_spki_sha256, web_mode, web_tls12, web_paths,
                   web_auth, web_auth_params, vnc_port, vnc_security, vnc_target_name, vnc_certificate_sha256,
-                  vnc_legacy, vnc_credentials
+                  vnc_legacy, vnc_credentials,
+                  (SELECT f.protocol FROM federation_client f
+                   WHERE f.resource_id = resource.id AND f.removed_at IS NULL) AS federated
            FROM resource WHERE name = $1 AND disabled_at IS NULL FOR SHARE"#,
         resource,
     )
@@ -442,37 +520,54 @@ async fn allowed(
     } else {
         None
     };
-    let (port, target) = target_of(
-        protocol,
-        resource,
-        r.port,
-        r.ssh_host_p256_public,
-        TargetRdp {
-            port: r.rdp_port,
-            target_name: r.rdp_target_name,
-            certificate_sha256: r.rdp_certificate_sha256,
-            mode: r.rdp_mode,
-            farm,
-        },
-        crate::inventory::WebSettings::stored(
-            r.web_origins,
-            r.web_spki_sha256,
-            r.web_mode.as_deref(),
-            r.web_tls12,
-            r.web_paths,
-            (&r.web_auth, &r.web_auth_params),
-        ),
-        crate::inventory::VncSettings::stored(
-            r.vnc_port,
-            r.vnc_security.as_deref(),
-            r.vnc_target_name,
-            r.vnc_certificate_sha256,
-            &r.vnc_legacy,
-            r.vnc_credentials.as_deref(),
-        ),
-    )?;
+    let is_farm = farm.is_some();
+    let web = crate::inventory::WebSettings::stored(
+        r.web_origins,
+        r.web_spki_sha256,
+        r.web_mode.as_deref(),
+        r.web_tls12,
+        r.web_paths,
+        (&r.web_auth, &r.web_auth_params),
+    );
+    let federated = r.federated.is_some() && web.is_none() && protocol == AccessProtocol::Web;
+    let assertion = r
+        .federated
+        .filter(|_| web.is_some())
+        .map(|by| crate::federation::carried::path(&by));
+    let (port, target) = if federated {
+        (r.port, Target::Federated)
+    } else {
+        target_of(
+            protocol,
+            resource,
+            r.port,
+            r.ssh_host_p256_public,
+            TargetRdp {
+                port: r.rdp_port,
+                target_name: r.rdp_target_name.clone(),
+                certificate_sha256: r.rdp_certificate_sha256,
+                mode: r.rdp_mode,
+                farm,
+                remote_app: r.rdp_remote_app.map(|program| RdpRemoteAppParams {
+                    program,
+                    arguments: r.rdp_remote_app_arguments,
+                }),
+                // A farm belongs to a domain: the agent logs its sessions off.
+                target_ends_sessions: r.rdp_target_ends_sessions && !is_farm,
+            },
+            web,
+            crate::inventory::VncSettings::stored(
+                r.vnc_port,
+                r.vnc_security.as_deref(),
+                r.vnc_target_name,
+                r.vnc_certificate_sha256,
+                &r.vnc_legacy,
+                r.vnc_credentials.as_deref(),
+            ),
+        )?
+    };
     let Some(found) = sqlx::query!(
-        r#"SELECT id::text AS "id!", secret_source = 'vault' AS "vault!" FROM target_account
+        r#"SELECT id::text AS "id!", secret_source FROM target_account
            WHERE resource_id = $1::text::uuid AND name = $2 AND disabled_at IS NULL FOR SHARE"#,
         r.id,
         account,
@@ -491,7 +586,11 @@ async fn allowed(
     let account_uuid = uuid(&found.id)?;
     // Nothing is asked of the vault for an application where the user logs in
     // by hand.
-    let plays_secret = !matches!(&target, Target::Web(w) if w.auth == ostena_common::api::portal::WebAuth::None {});
+    let plays_secret = match &target {
+        Target::Web(w) => w.auth != (WebAuth::None {}),
+        Target::Federated => false,
+        _ => true,
+    };
     let right = decided(
         tx,
         policies,
@@ -504,6 +603,88 @@ async fn allowed(
         &format!("{}@{resource}", truncate(account)),
     )
     .await?;
+    // For SSH, a certificate made for the session (ADR-0038, section 11),
+    // and never the key of the gateway: LAPS keeps nothing for it.
+    let custody = match Custody::parse(&found.secret_source) {
+        Some(custody) if plays_secret => custody,
+        Some(_) => Custody::Local,
+        None => return Err(Refusal::new(LAPS_NOT_USABLE, "source de secret inconnue")),
+    };
+    let custody = match (custody, &target) {
+        (Custody::Laps, Target::Ssh { .. }) => Custody::Local,
+        (
+            Custody::Laps,
+            Target::Rdp {
+                target_name,
+                mode,
+                farm,
+                ..
+            },
+        ) if crate::inventory::laps_admits(
+            account,
+            *mode,
+            target_name.as_deref(),
+            farm.is_some(),
+        ) =>
+        {
+            Custody::Laps
+        }
+        // Never the file of the gateway instead.
+        (Custody::Laps, _) => {
+            return Err(Refusal::new(
+                LAPS_NOT_USABLE,
+                format!(
+                    "compte « {}@{resource} » : mot de passe dans LAPS, pour RDP en Restricted \
+                     Admin seulement, avec le nom DNS de la machine et hors d'une ferme",
+                    truncate(account)
+                ),
+            )
+            .version(Some(right.pdp_version)));
+        }
+        (custody, _) => custody,
+    };
+    if let Target::Rdp {
+        mode: RdpMode::Entra,
+        farm,
+        target_ends_sessions,
+        ..
+    } = &target
+        && let Some(why) =
+            crate::inventory::entra_refusal(account, custody, farm.is_some(), *target_ends_sessions)
+    {
+        return Err(Refusal::new(
+            RDP_NOT_CONFIGURED,
+            format!("« {}@{resource} », Entra ID : {why}", truncate(account)),
+        )
+        .version(Some(right.pdp_version)));
+    }
+    if let Target::Rdp {
+        target_name,
+        target_ends_sessions: true,
+        ..
+    } = &target
+        && let Some(left) = target_hold::held_secs(
+            tx,
+            (&r.host, target_name.as_deref()),
+            account,
+            &user.to_string(),
+            now,
+        )
+        .await?
+    {
+        return Err(Refusal::new(
+            TARGET_HELD,
+            format!(
+                "« {}@{resource} » peut encore tenir la session d'une autre personne : libre dans \
+                 {left} s au plus",
+                truncate(account)
+            ),
+        )
+        .version(Some(right.pdp_version)));
+    }
+    // Changed with the version of nothing: read in the same transaction.
+    let supervised = right.emergency.is_none()
+        && crate::inventory::supervision_required(tx, account_uuid).await?;
     let max = u64::from(right.max_session_secs)
         .min(right.valid_until.saturating_sub(now))
         .max(1);
@@ -522,10 +703,10 @@ async fn allowed(
         max_file_mib: right.max_file_mib,
         pdp_version: right.pdp_version,
         window_until: right.window_until,
-        // For SSH, a certificate made for the session (ADR-0038, section
-        // 11), and never the key of the gateway.
-        vault: found.vault && plays_secret,
+        custody,
         emergency: right.emergency,
+        supervised,
+        assertion,
     })
 }
 
@@ -556,12 +737,14 @@ struct TargetRdp {
     certificate_sha256: Option<Vec<u8>>,
     mode: Option<String>,
     farm: Option<RdpFarmParams>,
+    remote_app: Option<RdpRemoteAppParams>,
+    target_ends_sessions: bool,
 }
 
 /// The port and what the agent needs of `resource` for `protocol`: the
 /// pinned SSH host key (`INV-E004` without), the RDP settings (`INV-E006`
 /// without), the VNC settings (`INV-E009` without), or the settings of a
-/// web application in proxy mode (`INV-E007` without, `INV-E008` for the
+/// web application (`INV-E007` without, `INV-E008` for a secret in the
 /// isolated browser).
 fn target_of(
     protocol: AccessProtocol,
@@ -601,6 +784,8 @@ fn target_of(
                         .and_then(|c| <[u8; 32]>::try_from(c.as_slice()).ok()),
                     mode,
                     farm: rdp.farm,
+                    remote_app: rdp.remote_app,
+                    target_ends_sessions: rdp.target_ends_sessions,
                 },
             ))
         }
@@ -609,12 +794,15 @@ fn target_of(
                 WEB_NOT_CONFIGURED,
                 format!("« {resource} » n'est pas une application web"),
             )),
-            Some(w) if w.mode == WebMode::Isolated => Err(Refusal::new(
-                WEB_ISOLATED,
-                format!(
-                    "« {resource} » demande le navigateur isolé (mode 3), absent de cette version"
-                ),
-            )),
+            Some(w) if w.mode == WebMode::Isolated && w.auth != (WebAuth::None {}) => {
+                Err(Refusal::new(
+                    WEB_ISOLATED,
+                    format!(
+                        "« {resource} » demande le navigateur isolé (mode 3), où aucun secret \
+                         n'entre"
+                    ),
+                ))
+            }
             Some(w) => {
                 let port = w
                     .origins
@@ -965,6 +1153,7 @@ pub async fn ssh_grant(
     authority: &GrantAuthority,
     agent: Uuid,
     group: Uuid,
+    hybrid: bool,
     request: &SshRequest,
     now: u64,
 ) -> Result<Issued, Refusal> {
@@ -992,7 +1181,8 @@ pub async fn ssh_grant(
         (Functions::NONE, 0),
         now,
     )
-    .await?;
+    .await?
+    .unsupervised("SSH natif")?;
     // Nor later than the login session.
     let max_session_secs = session_secs(
         &[u64::from(allowed.max_session_secs)],
@@ -1008,9 +1198,7 @@ pub async fn ssh_grant(
         max_file_mib: allowed.max_file_mib,
         binding: Binding::of(request.login_session.to_bytes(), &request.account),
     };
-    let (content, signed) = authority
-        .issuer()
-        .issue_grant(&claims, now)
+    let (content, signed) = issue(authority, &claims, now, hybrid)
         .map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
     sqlx::query!(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
@@ -1114,7 +1302,8 @@ pub struct WebIssued {
     pub rdp_file: Option<String>,
 }
 
-/// The rights a web session may carry: upload, download, write (ADR-0030).
+/// The rights a web session may carry: upload, download, write (ADR-0030);
+/// the clipboard too in an isolated browser ([`granted_rights`]).
 const WEB_RIGHTS: Rights = Rights::FILE_UPLOAD
     .with(Rights::FILE_DOWNLOAD)
     .with(Rights::WEB_WRITE);
@@ -1160,7 +1349,7 @@ const CLIPBOARD_RIGHTS: Rights = Rights::CLIPBOARD_TO_TARGET.with(Rights::CLIPBO
 const fn servable(protocol: AccessProtocol, channel: AccessChannel) -> Rights {
     match protocol {
         AccessProtocol::Ssh => Rights::NONE,
-        AccessProtocol::Web => WEB_RIGHTS,
+        AccessProtocol::Web => WEB_RIGHTS.with(CLIPBOARD_RIGHTS),
         AccessProtocol::Rdp if channel.is_native_rdp() => CLIPBOARD_RIGHTS
             .with(Rights::DRIVE_REDIRECTION)
             .with(Rights::FILE_UPLOAD)
@@ -1169,15 +1358,40 @@ const fn servable(protocol: AccessProtocol, channel: AccessChannel) -> Rights {
     }
 }
 
+/// Whether a session can stay shut until a supervisor watches it: one that
+/// can be watched, whose user is told (ADR-0045, section 5).
+fn can_wait(protocol: AccessProtocol, channel: AccessChannel, target: &Target) -> bool {
+    channel == AccessChannel::Web && (protocol != AccessProtocol::Web || is_isolated(target))
+}
+
+/// Whether `target` is a web application of the isolated browser (ADR-0013).
+fn is_isolated(target: &Target) -> bool {
+    matches!(target, Target::Web(w) if w.mode == WebMode::Isolated)
+}
+
+/// `event`, which says so when `rights` ask for a supervisor.
+fn with_supervision(event: Event, rights: Rights) -> Event {
+    if rights.contains(Rights::SUPERVISED) {
+        event.bool(field::SUPERVISED, true)
+    } else {
+        event
+    }
+}
+
 /// The rights of the grant: those of the rule that the session can carry.
 /// Over RDP, files only cross on a drive, and a drive is only there for
-/// files: one without the other gives neither.
+/// files: one without the other gives neither. The clipboard of a web
+/// application is that of its isolated browser (ADR-0013): behind the
+/// proxy, it is the one of the workstation, which no right holds back.
 fn granted_rights(allowed: &Allowed, protocol: AccessProtocol, channel: AccessChannel) -> Rights {
     let rights = masked(allowed.functions.rights(), servable(protocol, channel));
     if protocol == AccessProtocol::Rdp
         && !(transfers(rights) && rights.contains(Rights::DRIVE_REDIRECTION))
     {
         return masked(rights, CLIPBOARD_RIGHTS);
+    }
+    if protocol == AccessProtocol::Web && !is_isolated(&allowed.target) {
+        return masked(rights, WEB_RIGHTS);
     }
     rights
 }
@@ -1229,9 +1443,11 @@ fn desktop_of(request: &WebRequest) -> Result<Option<Desktop>, Refusal> {
 }
 
 /// Web: the label of the public origin and the number of origins
-/// (ADR-0030); nothing for the other protocols.
+/// (ADR-0030); nothing for the isolated browser (ADR-0013) nor for the
+/// other protocols.
 fn site_of(allowed: &Allowed) -> Result<Option<(String, usize)>, Refusal> {
     match &allowed.target {
+        Target::Web(w) if w.mode == WebMode::Isolated => Ok(None),
         Target::Web(w) => Ok(Some((new_site_label()?, w.origins.len()))),
         _ => Ok(None),
     }
@@ -1252,12 +1468,12 @@ fn site_of(allowed: &Allowed) -> Result<Option<(String, usize)>, Refusal> {
 ///
 /// The refusal; the caller records `access.web_refused`
 /// ([`web_refused_event`]).
-pub async fn web_grant(
+pub async fn web_grant<P: Into<Picked>>(
     pool: &PgPool,
     policies: &Policies,
     authority: &GrantAuthority,
     request: &WebRequest,
-    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    pick: impl FnOnce(Uuid) -> Option<P>,
     now: u64,
 ) -> Result<WebIssued, Refusal> {
     issue_web(pool, (policies, authority, None), request, pick, now).await
@@ -1273,11 +1489,11 @@ pub async fn web_grant(
 /// # Errors
 ///
 /// As [`web_grant`].
-pub async fn portal_grant(
+pub async fn portal_grant<P: Into<Picked>>(
     pool: &PgPool,
     (policies, authority, files): (&Policies, &GrantAuthority, Option<&RdpFiles>),
     request: &WebRequest,
-    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    pick: impl FnOnce(Uuid) -> Option<P>,
     now: u64,
 ) -> Result<WebIssued, Refusal> {
     issue_web(pool, (policies, authority, files), request, pick, now).await
@@ -1297,12 +1513,47 @@ async fn file_host(tx: &mut Tx<'_>, group: Uuid) -> Result<String, Refusal> {
         })
 }
 
+/// An agent chosen for a session of the portal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Picked {
+    /// The agent.
+    pub agent: Uuid,
+    /// Whether it verifies the grants in double signature.
+    pub hybrid: bool,
+}
+
+impl From<Uuid> for Picked {
+    /// An agent of this version.
+    fn from(agent: Uuid) -> Self {
+        Self {
+            agent,
+            hybrid: true,
+        }
+    }
+}
+
+/// A grant in the strongest format the core signs, for an agent that
+/// verifies it; a grant v2 for an older one (`hybrid` false).
+fn issue(
+    authority: &GrantAuthority,
+    claims: &Claims,
+    now: u64,
+    hybrid: bool,
+) -> Result<(Grant, SignedGrant), ostena_crypto::CryptoError> {
+    let issuer = authority.issuer();
+    if hybrid {
+        issuer.issue_grant(claims, now)
+    } else {
+        issuer.issue_compact_grant(claims, now, None)
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
-async fn issue_web(
+async fn issue_web<P: Into<Picked>>(
     pool: &PgPool,
     (policies, authority, files): (&Policies, &GrantAuthority, Option<&RdpFiles>),
     request: &WebRequest,
-    pick: impl FnOnce(Uuid) -> Option<Uuid>,
+    pick: impl FnOnce(Uuid) -> Option<P>,
     now: u64,
 ) -> Result<WebIssued, Refusal> {
     let file_of = match (request.channel, files) {
@@ -1334,12 +1585,33 @@ async fn issue_web(
         now,
     )
     .await?;
+    let allowed = allowed.by_an_agent()?;
+    let allowed = if can_wait(request.protocol, request.channel, &allowed.target) {
+        allowed
+    } else {
+        allowed.unsupervised(request.channel.as_str())?
+    };
     let native = request.channel != AccessChannel::Web;
-    let rights = granted_rights(&allowed, request.protocol, request.channel);
+    if native && allowed.is_entra() {
+        return Err(Refusal::new(
+            ENTRA_PORTAL_ONLY,
+            format!(
+                "machine jointe à Entra ID : accès {} refusé",
+                request.channel.as_str()
+            ),
+        )
+        .version(Some(allowed.pdp_version)));
+    }
+    let functions = granted_rights(&allowed, request.protocol, request.channel);
+    let rights = if allowed.supervised {
+        functions.with(Rights::SUPERVISED)
+    } else {
+        functions
+    };
     let site = site_of(&allowed)?;
     let desktop = desktop_of(request)?;
     let group = allowed.group;
-    let agent = pick(group).ok_or_else(|| {
+    let Picked { agent, hybrid } = pick(group).map(Into::into).ok_or_else(|| {
         Refusal::new(
             NO_AGENT,
             format!("aucun agent du groupe {group} connecté au core"),
@@ -1365,11 +1637,14 @@ async fn issue_web(
         Some(_) => Some(file_host(&mut tx, group).await?),
         None => None,
     };
-    let issued = match file_of {
-        Some(files) => authority
+    // A native client carries it in a password field, or its file does.
+    let issued = if native {
+        let ttl_secs = file_of.map(|files| files.ttl_secs);
+        authority
             .issuer()
-            .issue_grant_for(&claims, now, files.ttl_secs),
-        None => authority.issuer().issue_grant(&claims, now),
+            .issue_compact_grant(&claims, now, ttl_secs)
+    } else {
+        issue(authority, &claims, now, hybrid)
     };
     let (content, signed) =
         issued.map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
@@ -1380,7 +1655,7 @@ async fn issue_web(
                 files,
                 &request.account,
                 &request.resource,
-                rights,
+                functions,
                 mode,
                 &signed.to_text(),
             )
@@ -1424,7 +1699,7 @@ async fn issue_web(
     } else {
         EventKind::AccessWebGranted
     };
-    let event = web_event(kind, Outcome::Success, request)
+    let event = with_supervision(web_event(kind, Outcome::Success, request), rights)
         .text(field::FUNCTIONS, functions_of(rights).label())
         .bytes(field::JTI, content.jti.to_bytes())
         .uuid(field::RESOURCE_ID, allowed.resource.to_bytes())
@@ -1458,6 +1733,25 @@ async fn issue_web(
     })
 }
 
+/// What the core shows of itself to a web application (ADR-0030).
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Public<'a> {
+    /// The public side of the applications of the proxy.
+    pub apps: Option<&'a AppsSite>,
+    /// The origin of the portal, where the applications that trust Ostena
+    /// ask who is there, for an agent that carries the answer (ADR-0047).
+    pub assertions: Option<&'a str>,
+}
+
+impl<'a> From<Option<&'a AppsSite>> for Public<'a> {
+    fn from(apps: Option<&'a AppsSite>) -> Self {
+        Self {
+            apps,
+            assertions: None,
+        }
+    }
+}
+
 /// A grant of the portal presented by its browser session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Presented {
@@ -1473,6 +1767,8 @@ pub struct Presented {
     /// number of origins of the application and its first allowed path
     /// prefix, if any (where the launch leads).
     pub site: Option<(String, usize, Option<String>)>,
+    /// Web in an isolated browser (ADR-0013).
+    pub isolated: bool,
 }
 
 /// Who presents a grant on the gateway.
@@ -1528,7 +1824,7 @@ pub fn web_app_launched_event(by: &Presenter<'_>, session: Uuid, jti: Uuid, host
 }
 
 /// Checks a grant presented on the gateway (ADR-0020, § 4) and marks it
-/// presented, atomically: its ECDSA signature for the group it names, then
+/// presented, atomically: its signature for the group it names, then
 /// its row, which must be of channel `web`, issued for this login session,
 /// unexpired, never presented nor consumed. The granting `gateway.opened`
 /// record is written in the same transaction.
@@ -1557,8 +1853,8 @@ pub async fn present_web_grant(
         r#"UPDATE access_grant g SET presented_at = $3
            WHERE jti = $1 AND channel = 'web' AND login_session_id = $2::text::uuid
              AND presented_at IS NULL AND consumed_at IS NULL AND expires_at > $3
-             AND (protocol = 'web') = $4
-           RETURNING agent_id::text AS "agent!", web_token,
+             AND (web_token IS NOT NULL) = $4
+           RETURNING agent_id::text AS "agent!", web_token, protocol = 'web' AS "web!",
                      (SELECT cardinality(r.web_origins) FROM resource r
                       WHERE r.id = g.resource_id) AS origins,
                      (SELECT r.web_paths[1] FROM resource r
@@ -1587,6 +1883,7 @@ pub async fn present_web_grant(
             )));
         }
     };
+    let isolated = row.web && !web_app;
     let event = gateway_event(EventKind::GatewayOpened, Outcome::Success, by)
         .bytes(field::JTI, jti.to_bytes())
         .uuid(field::GROUP_ID, group.to_bytes())
@@ -1602,6 +1899,7 @@ pub async fn present_web_grant(
         agent,
         appended,
         site,
+        isolated,
     })
 }
 
@@ -1641,7 +1939,8 @@ pub fn jti_of(grant: &str) -> Option<[u8; 16]> {
         .and_then(|g| g.as_bytes().get(16..32)?.try_into().ok())
 }
 
-/// Every check of `grant` but the jti, with the keys of the core.
+/// Every check of `grant` but the jti, with the keys of the core. A grant v2
+/// passes: what the core issued is in its register ([`as_registered`]).
 fn verify(
     authority: &GrantAuthority,
     group: Uuid,
@@ -1654,8 +1953,58 @@ fn verify(
         ostena_grant::Policy::default(),
     );
     SignedGrant::from_text(grant)
-        .and_then(|signed| verifier.check(signed.as_bytes(), now))
+        .and_then(|signed| verifier.check_compact(signed.as_bytes(), now))
         .map_err(|e| Refusal::new(e.code(), e.to_string()))
+}
+
+/// The grant to show to the vault instead of `grant`: the vault of a core
+/// that signs in double signature refuses the grants v2, those of the
+/// password fields included.
+fn shown_to_vault(
+    authority: &GrantAuthority,
+    grant: &str,
+    checked: &Grant,
+) -> Result<Option<String>, Refusal> {
+    if grant.len() != ostena_grant::TEXT_LEN {
+        return Ok(None);
+    }
+    let signed = authority
+        .issuer()
+        .countersign(checked)
+        .map_err(|e| Refusal::new("CORE-E006", format!("signature du grant : {e}")))?;
+    Ok(signed.map(|s| s.to_text()))
+}
+
+/// What a grant says must be what the core registered under its jti: a
+/// signature forged over a jti seen elsewhere, by whoever broke P-256
+/// alone, changes neither the rights nor the account.
+fn as_registered(checked: &Grant, registered: &Registered<'_>) -> Result<(), Refusal> {
+    let claims = &checked.claims;
+    let same = i64::from(claims.rights.bits()) == i64::from(registered.rights)
+        && claims.max_file_mib.map(|m| i32::from(m.get())) == registered.max_file_mib
+        && i64::from(claims.max_session_secs) == i64::from(registered.max_session_secs)
+        && claims.resource.to_string() == registered.resource
+        && claims.binding == Binding::of(registered.login.to_bytes(), registered.account);
+    if same {
+        return Ok(());
+    }
+    Err(Refusal::new(
+        GRANT_UNKNOWN,
+        format!(
+            "grant {} différent de celui que le core a émis",
+            checked.jti
+        ),
+    ))
+}
+
+/// The row of a grant in the register.
+struct Registered<'a> {
+    login: Uuid,
+    resource: &'a str,
+    account: &'a str,
+    rights: i32,
+    max_file_mib: Option<i32>,
+    max_session_secs: i32,
 }
 
 /// A grant of the registry must not be consumed yet (`GRT-E010`) and must
@@ -1701,9 +2050,23 @@ fn transfers(rights: Rights) -> bool {
 
 /// The right retained at the opening must keep every function of the grant
 /// and files as large as it lets through, which the agent enforces
-/// (`ACC-E010`).
+/// (`ACC-E010`). A supervisor required meanwhile is required of this session
+/// too (`ACC-E013`).
 fn keeps_functions(allowed: Allowed, checked: &Grant) -> Result<Allowed, Refusal> {
-    if allowed.functions.rights().contains(checked.claims.rights) {
+    if allowed.supervised && !checked.claims.rights.contains(Rights::SUPERVISED) {
+        return Err(Refusal::new(
+            SUPERVISION_NEEDED,
+            format!(
+                "surveillance d'un superviseur exigée depuis le grant {}",
+                checked.jti
+            ),
+        ));
+    }
+    if allowed
+        .functions
+        .rights()
+        .contains(checked.claims.rights.functions())
+    {
         let signed = checked.claims.max_file_mib;
         if !transfers(checked.claims.rights)
             || file_reach(signed) <= file_reach(allowed.max_file_mib)
@@ -1802,7 +2165,7 @@ fn presented_if_web(unpresented: bool, checked: &Grant) -> Result<(), Refusal> {
 }
 
 /// Web (ADR-0030): the label of the public origin of the grant and the
-/// public side of the core, both required.
+/// public side of the core, both required; neither for the isolated browser.
 fn web_site(
     target: &Target,
     token: Option<String>,
@@ -1810,6 +2173,12 @@ fn web_site(
     checked: &Grant,
 ) -> Result<Option<(String, AppsSite)>, Refusal> {
     match (target, token, apps) {
+        // A grant with an origin was opened by the core, not by the page.
+        (Target::Web(w), None, _) if w.mode == WebMode::Isolated => Ok(None),
+        (Target::Web(w), Some(_), _) if w.mode == WebMode::Isolated => Err(Refusal::new(
+            WEB_ISOLATED,
+            format!("grant {} : émis pour le proxy", checked.jti),
+        )),
         (Target::Web(_), Some(site), Some(apps)) => Ok(Some((site, apps.clone()))),
         (Target::Web(_), _, _) => Err(Refusal::new(
             NO_APPS_DOMAIN,
@@ -1844,11 +2213,13 @@ pub async fn open_session(
     authority: &GrantAuthority,
     agent: Uuid,
     group: Uuid,
+    hybrid: bool,
     request_id: u64,
     grant: &str,
-    apps: Option<&AppsSite>,
+    public: impl Into<Public<'_>>,
     now: u64,
 ) -> Result<Opened, Refusal> {
+    let Public { apps, assertions } = public.into();
     let checked = verify(authority, group, grant, now)?;
     let jti = checked.jti.to_bytes();
     let mut tx = pool.begin().await?;
@@ -1857,7 +2228,7 @@ pub async fn open_session(
                   resource_id::text AS "resource!", account, protocol, max_session_secs,
                   consumed_at IS NOT NULL AS "consumed!", channel,
                   (channel = 'web' AND presented_at IS NULL) AS "unpresented!",
-                  desktop_width, desktop_height, web_token
+                  desktop_width, desktop_height, web_token, rights, max_file_mib
            FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE"#,
         &jti[..],
         group.to_string(),
@@ -1874,6 +2245,17 @@ pub async fn open_session(
     presented_if_web(row.unpresented, &checked)?;
     let subject = Uuid::from_bytes(checked.claims.subject.to_bytes());
     let login = uuid(&row.login)?;
+    as_registered(
+        &checked,
+        &Registered {
+            login,
+            resource: &row.resource,
+            account: &row.account,
+            rights: row.rights,
+            max_file_mib: row.max_file_mib,
+            max_session_secs: row.max_session_secs,
+        },
+    )?;
     // Lock order (ADR-0014): the grant, the user, then the login session.
     let user = UserLock::take(&mut tx, subject).await?;
     let login_expires = login_session(&mut tx, login, subject, None, now).await?;
@@ -1906,6 +2288,7 @@ pub async fn open_session(
         now,
     )
     .await
+    .and_then(Allowed::by_an_agent)
     .and_then(|allowed| keeps_functions(allowed, &checked))?;
     let web = web_site(&allowed.target, row.web_token, apps, &checked)?;
     // Computed again now: no longer than the grant (its row and its
@@ -1944,11 +2327,20 @@ pub async fn open_session(
         functions_of(checked.claims.rights).label(),
     );
     let event = with_file_limit(allowed.record(event), checked.claims.max_file_mib);
+    let event = with_supervision(event, checked.claims.rights);
     // What `ostena audit reconcile` expects a release of the vault for.
-    let event = if allowed.vault {
-        event.text(field::CUSTODY, "vault")
-    } else {
+    let event = if allowed.custody == Custody::Local {
         event
+    } else {
+        event.text(field::CUSTODY, allowed.custody.as_str())
+    };
+    let event = match &allowed.target {
+        Target::Rdp {
+            remote_app: Some(app),
+            ..
+        } => event.text(field::REMOTE_APP, truncate(&app.program)),
+        target if is_isolated(target) => event.bool(field::ISOLATED, true),
+        _ => event,
     };
     // Granting, last statement before the commit.
     let appended = audit::append(&mut tx, event).await?;
@@ -1956,20 +2348,29 @@ pub async fn open_session(
         .await
         .map_err(|e| Refusal::new("CORE-E010", e.to_string()))?;
     let opening = Opening::of(
-        (&row.channel, allowed.vault),
+        (&row.channel, allowed.custody == Custody::Vault),
         (row.desktop_width, row.desktop_height),
         login,
         resource_name,
     );
-    let params = session_params(
+    let mut params = session_params(
         request_id,
         session,
         allowed,
         max_session_secs,
         row.account,
         opening,
-        web,
+        (web, assertions),
     );
+    if let CoreMessage::SessionParams {
+        vault: true,
+        vault_grant,
+        ..
+    } = &mut params
+        && hybrid
+    {
+        *vault_grant = shown_to_vault(authority, grant, &checked)?;
+    }
     Ok(Opened {
         session,
         params,
@@ -2023,9 +2424,15 @@ fn session_params(
     max_session_secs: u32,
     account: String,
     opening: Opening,
-    web: Option<(String, AppsSite)>,
+    (web, assertions): (Option<(String, AppsSite)>, Option<&str>),
 ) -> CoreMessage {
     match allowed.target {
+        // Never here: refused by `by_an_agent`.
+        Target::Federated => CoreMessage::SessionRefused {
+            request_id,
+            code: WEB_NOT_CONFIGURED.to_owned(),
+            message: label(WEB_NOT_CONFIGURED).to_owned(),
+        },
         // The agent pins the entry origin of the application; the engine
         // pins each origin again at its first use.
         Target::Web(w) => {
@@ -2068,11 +2475,17 @@ fn session_params(
                         tls12: w.tls12,
                         paths: w.paths,
                         auth: w.auth,
+                        isolated: w.mode == WebMode::Isolated,
+                        assertion_url: allowed
+                            .assertion
+                            .zip(assertions)
+                            .map(|(path, portal)| format!("{portal}{path}")),
                     }
                     .to_value(),
                 ),
                 vnc: None,
-                vault: allowed.vault,
+                vault: allowed.custody == Custody::Vault,
+                vault_grant: None,
             }
         }
         Target::Ssh { host_p256_public } => CoreMessage::SessionParams {
@@ -2088,7 +2501,8 @@ fn session_params(
             login_session: opening.login_session,
             web: None,
             vnc: None,
-            vault: allowed.vault,
+            vault: allowed.custody == Custody::Vault,
+            vault_grant: None,
         },
         // The account and the target travel in the RDP part, which the
         // driver of the Windows agent reads (ADR-0019); never a secret.
@@ -2097,6 +2511,8 @@ fn session_params(
             certificate_sha256,
             mode,
             farm,
+            remote_app,
+            target_ends_sessions,
         } => CoreMessage::SessionParams {
             request_id,
             session_id: session.to_string(),
@@ -2115,13 +2531,17 @@ fn session_params(
                     width: desktop_side(opening.desktop.0),
                     height: desktop_side(opening.desktop.1),
                     farm,
+                    laps: allowed.custody == Custody::Laps,
+                    remote_app,
+                    target_ends_sessions,
                 }
                 .to_value(),
             ),
             login_session: opening.login_session,
             web: None,
             vnc: None,
-            vault: allowed.vault,
+            vault: allowed.custody == Custody::Vault,
+            vault_grant: None,
         },
         // The account names the secret the agent reads itself; the resource
         // is the name a native client may type (ADR-0029).
@@ -2149,7 +2569,8 @@ fn session_params(
                 }
                 .to_value(),
             ),
-            vault: allowed.vault,
+            vault: allowed.custody == Custody::Vault,
+            vault_grant: None,
         },
     }
 }
@@ -2217,7 +2638,11 @@ pub async fn close_session(
     let mut tx = pool.begin().await?;
     let found = sqlx::query!(
         "UPDATE access_session SET closed_at = GREATEST(opened_at, $3), close_reason = $4,
-                bytes_to_target = $5, bytes_from_target = $6
+                bytes_to_target = $5, bytes_from_target = $6,
+                target_free_at = (SELECT $7::bigint FROM access_grant g
+                                  JOIN resource r ON r.id = g.resource_id
+                                  WHERE g.jti = access_session.jti AND g.protocol = 'rdp'
+                                    AND r.rdp_target_ends_sessions)
          WHERE id = $1::text::uuid AND agent_id = $2::text::uuid AND closed_at IS NULL",
         session.to_string(),
         agent.to_string(),
@@ -2225,6 +2650,9 @@ pub async fn close_session(
         reason,
         i64_of(bytes_to_target),
         i64_of(bytes_from_target),
+        // From the clock of the core, when it learns it: a late report holds
+        // the account longer, never less.
+        target_hold::free_at(&reason, unix_now()),
     )
     .execute(&mut *tx)
     .await?
@@ -2290,6 +2718,8 @@ mod tests {
             ACCOUNT_UNKNOWN,
             HOST_KEY_MISSING,
             NO_HOST_NAME,
+            SUPERVISED_ONLY,
+            SUPERVISION_NEEDED,
         ] {
             assert_ne!(label(code), "accès refusé", "{code}");
         }

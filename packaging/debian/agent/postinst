@@ -5,6 +5,7 @@
 set -e
 
 CONFIG=/etc/ostena/ostena.toml
+WEBISO=ostena-webiso.service
 UNIT=/etc/systemd/system/ostena-agent.service
 
 case "$1" in
@@ -14,7 +15,18 @@ configure)
         useradd --system --user-group --no-create-home --home-dir /nonexistent \
             --shell /usr/sbin/nologin ostena
     fi
+    # The one of the isolated browser (ADR-0013), which owns nothing.
+    if ! getent passwd ostena-web >/dev/null; then
+        useradd --system --user-group --no-create-home --home-dir /nonexistent \
+            --shell /usr/sbin/nologin ostena-web
+    fi
     install -d -m 0755 /etc/ostena
+    if [ -d /run/systemd/system ]; then
+        systemd-tmpfiles --create ostena-webiso.conf
+        systemctl daemon-reload
+        # Upgrade: only if it runs, its sessions end.
+        systemctl try-restart "$WEBISO" || true
+    fi
     if [ -e "$UNIT" ] && [ -f "$CONFIG" ]; then
         # Upgrade of an installed agent: the unit is written again for this
         # binary and the service restarted.

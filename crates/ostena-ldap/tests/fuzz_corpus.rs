@@ -1,5 +1,5 @@
 //! Replays the cargo-fuzz corpora (`fuzz/corpus/ldap_message`,
-//! `fuzz/corpus/ldap_filter`) on the stable toolchain: every seed goes
+//! `fuzz/corpus/ldap_laps`, `fuzz/corpus/ldap_filter`) on the stable toolchain: every seed goes
 //! through the fuzzing entry point, and the seeds of real messages and
 //! filters must be accepted.
 
@@ -39,6 +39,21 @@ fn replay_ldap_message_corpus() {
             };
             assert!(ok, "{name} must decode");
         }
+    }
+}
+
+#[test]
+fn replay_ldap_laps_corpus() {
+    let seeds = corpus("ldap_laps");
+    assert!(seeds.len() >= 3);
+    for (name, data) in seeds {
+        ostena_ldap::fuzz::laps(&data);
+        let accepted = if name.starts_with("seed-envelope") {
+            ostena_ldap::laps::encrypted_part(&data).is_ok()
+        } else {
+            ostena_ldap::laps::password_of(&data, "Administrator").is_ok()
+        };
+        assert!(accepted, "{name} must be read");
     }
 }
 

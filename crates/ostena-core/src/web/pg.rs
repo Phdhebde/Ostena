@@ -11,7 +11,9 @@ mod checkout;
 mod emergency;
 mod review;
 mod saml;
+mod search;
 mod sso;
+mod supervision;
 mod views;
 mod webauthn;
 
@@ -32,6 +34,8 @@ use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryV
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
+use ostena_common::api::search::{SearchAnswer, SearchRequest};
+use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
     AccessChannel, AccessGrant, AccessProtocol, AccessRequest, Channel, LoginSessionItem,
     LoginSessionList, MAX_LISTED_SESSIONS, NegotiateRequest, ProviderList, ReauthenticateRequest,
@@ -43,12 +47,16 @@ use ostena_common::api::webauthn::{
 };
 use ostena_common::secret::SecretBytes;
 use ostena_tunnel::browser::{Opening as AgentOpening, RESUMABLE_SINCE};
+use ostena_tunnel::control::HYBRID_GRANTS_SINCE;
+use ostena_tunnel::control::ISOLATED_SINCE;
 use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
 use super::gateway::{self, Continuity, GatewayStream, Opening as StreamOpening, Relayed, Relays};
 use super::resume::{self, Refused};
-use super::session::{InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend};
+use super::session::{
+    IDLE_REASON, InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend,
+};
 use super::sso::{Callback, SamlPost};
 use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
@@ -58,6 +66,7 @@ use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::oidc::OidcProviders;
 use crate::identity::saml::SamlProviders;
+use crate::observation::Observations;
 use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
@@ -75,6 +84,18 @@ pub trait Agents: Send + Sync + 'static {
     /// Every connected agent of `group` and its tunnel: the grants of the
     /// direct door are pushed to all of them (ADR-0028).
     fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)>;
+}
+
+/// The agent chosen for a session of `group`, and whether it verifies the
+/// grants in double signature. Not whether all of its group do: during an
+/// update, an agent that does refuses the others ([`agent_for`] keeps the
+/// one chosen while it is connected).
+fn picked(agents: &dyn Agents, group: Uuid) -> Option<access::Picked> {
+    let agent = agents.pick(group)?;
+    let hybrid = agents
+        .tunnel(agent)
+        .is_some_and(|tunnel| tunnel.peer_messages() >= HYBRID_GRANTS_SINCE);
+    Some(access::Picked { agent, hybrid })
 }
 
 /// What the access decisions of the portal need (ADR-0020, § 4).
@@ -156,6 +177,13 @@ pub struct PgWebBackend {
     openings: views::Openings,
     /// The bound of the reads of recordings (PT-M3-03).
     reads: views::ReadSlots,
+    /// The searches in progress (ADR-0046); `None`: no search.
+    searches: Option<Arc<tokio::sync::Semaphore>>,
+    /// Who watches which session (ADR-0045), shared with the core, which
+    /// ends those left by their page.
+    observations: Arc<Observations>,
+    /// The identity provider of the applications (ADR-0047).
+    federation: Option<Arc<crate::federation::Federation>>,
     /// Whether the writes wait for the other node of the pair (ADR-0041).
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -180,6 +208,9 @@ impl PgWebBackend {
             suspend_after_days: None,
             openings: views::Openings::default(),
             reads: views::ReadSlots::default(),
+            searches: None,
+            observations: Arc::default(),
+            federation: None,
             stalled: None,
         }
     }
@@ -189,6 +220,25 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
         self.stalled = Some(stalled);
+        self
+    }
+
+    /// The same store, with the search in the history of the sessions
+    /// (ADR-0046) if `enabled`; it needs the recordings and their key.
+    #[must_use]
+    pub fn with_search(mut self, enabled: bool) -> Self {
+        self.searches =
+            enabled.then(|| Arc::new(tokio::sync::Semaphore::new(search::MAX_SEARCHES)));
+        self
+    }
+
+    /// The same store, provider of the applications of `federation`.
+    #[must_use]
+    pub fn with_federation(
+        mut self,
+        federation: Option<Arc<crate::federation::Federation>>,
+    ) -> Self {
+        self.federation = federation;
         self
     }
 
@@ -218,6 +268,14 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_suspend_after_days(mut self, days: Option<u32>) -> Self {
         self.suspend_after_days = days;
+        self
+    }
+
+    /// The same store, with the observations of `observations`, which the
+    /// core ends when their page leaves them.
+    #[must_use]
+    pub fn with_observations(mut self, observations: Arc<Observations>) -> Self {
+        self.observations = observations;
         self
     }
 
@@ -291,7 +349,7 @@ async fn push_direct_grant(agents: &dyn Agents, request: &WebRequest, issued: &a
     }
 }
 
-fn access_refused(refusal: &Refusal) -> WebError {
+pub(super) fn access_refused(refusal: &Refusal) -> WebError {
     let status = match refusal.code {
         access::NO_AGENT => StatusCode::SERVICE_UNAVAILABLE,
         access::RATE_LIMITED => StatusCode::TOO_MANY_REQUESTS,
@@ -460,6 +518,28 @@ fn not_kept(session: Uuid, result: Result<(), CoreError>) {
     }
 }
 
+/// The agent refused the grant.
+fn refused_by_agent(agent: Uuid, code: &str) -> Refusal {
+    Refusal {
+        code: if code == "GTW-E006" {
+            "GTW-E006"
+        } else {
+            access::GATEWAY_GRANT
+        },
+        reason: format!("refus de l'agent {agent} : {code}"),
+        pdp_version: None,
+    }
+}
+
+/// The agent knows nothing of the isolated browser.
+fn too_old_for_a_browser(agent: Uuid) -> Refusal {
+    Refusal {
+        code: access::WEB_ISOLATED,
+        reason: format!("agent {agent} sans navigateur isolé : à mettre à jour"),
+        pdp_version: None,
+    }
+}
+
 /// The agent chosen at issue, or another agent of the group.
 fn agent_for(agents: &dyn Agents, agent: Uuid, group: Uuid) -> Option<(Uuid, Arc<CoreTunnel>)> {
     if let Some(tunnel) = agents.tunnel(agent) {
@@ -593,6 +673,10 @@ impl WebBackend for PgWebBackend {
         self.stalled
             .as_ref()
             .is_none_or(|stalled| !*stalled.borrow())
+    }
+
+    fn federation(&self) -> Option<&Arc<crate::federation::Federation>> {
+        self.federation.as_ref()
     }
 
     async fn open(
@@ -889,7 +973,7 @@ impl WebBackend for PgWebBackend {
             },
             SessionEnd::Idle => Revocation {
                 revoked_by: CORE_ACTOR.into(),
-                reason: "inactivité du portail",
+                reason: IDLE_REASON,
                 event: core_event(EventKind::WebSessionExpired)
                     .u64(field::EXPIRES_AT, session.last_activity_at)
                     .text(field::CLIENT_ADDR, peer.to_string()),
@@ -949,7 +1033,7 @@ impl WebBackend for PgWebBackend {
             let id = uuid(&row.id).map_err(|e| broken(&e))?;
             let revocation = Revocation {
                 revoked_by: CORE_ACTOR.into(),
-                reason: "inactivité du portail",
+                reason: IDLE_REASON,
                 event: Event::new(
                     EventKind::WebSessionExpired,
                     Outcome::Success,
@@ -1003,6 +1087,7 @@ impl WebBackend for PgWebBackend {
         // Watched before the grant is presented: a revocation in between
         // still cuts the session.
         let cut = web.relays.watch(session.login_session);
+        let asked = std::time::Instant::now();
         let presented = match access::present_web_grant(
             self.auth.pool(),
             &web.grants,
@@ -1025,6 +1110,9 @@ impl WebBackend for PgWebBackend {
                 pdp_version: None,
             }));
         };
+        if presented.isolated && tunnel.peer_messages() < ISOLATED_SINCE {
+            return Err(refuse(too_old_for_a_browser(agent)));
+        }
         // An agent that cannot hold a session is not asked to.
         let holds = tunnel.peer_messages() >= RESUMABLE_SINCE;
         let ticket = ticket.filter(|_| holds);
@@ -1038,6 +1126,7 @@ impl WebBackend for PgWebBackend {
                 if let Some(ticket) = ticket {
                     self.ticket_kept(id, session.login_session, ticket).await;
                 }
+                crate::metrics::OPENINGS.observe(asked.elapsed());
                 tracing::info!(
                     event = "gateway.opened",
                     login_session = %session.login_session,
@@ -1060,18 +1149,7 @@ impl WebBackend for PgWebBackend {
                     },
                 })
             }
-            Ok(StreamOpening::Refused(code)) => {
-                let known = if code == "GTW-E006" {
-                    "GTW-E006"
-                } else {
-                    access::GATEWAY_GRANT
-                };
-                Err(refuse(Refusal {
-                    code: known,
-                    reason: format!("refus de l'agent {agent} : {code}"),
-                    pdp_version: None,
-                }))
-            }
+            Ok(StreamOpening::Refused(code)) => Err(refuse(refused_by_agent(agent, &code))),
             Err(e) => Err(refuse(Refusal {
                 code: access::NO_AGENT,
                 reason: format!("flux navigateur vers l'agent {agent} : {e}"),
@@ -1279,6 +1357,64 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
     ) -> Result<AccessSessionList, ApiError> {
         self.access_sessions_of(session).await
+    }
+
+    async fn live_sessions(&self, filter: Option<String>) -> Result<LiveSessionList, WebError> {
+        self.sessions_in_progress(filter).await
+    }
+
+    async fn cut_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ReasonRequest,
+        peer: SocketAddr,
+    ) -> Result<CutAnswer, WebError> {
+        self.session_cut(session, id, &request, peer).await
+    }
+
+    async fn search(
+        &self,
+        session: &SessionRecord,
+        request: SearchRequest,
+        peer: SocketAddr,
+    ) -> Result<SearchAnswer, WebError> {
+        self.searched(session, request, peer).await
+    }
+
+    async fn tell_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: MessageRequest,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
+        self.session_told(session, id, &request, peer).await
+    }
+
+    async fn watch_session(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        request: ReasonRequest,
+        peer: SocketAddr,
+    ) -> Result<(), WebError> {
+        self.observation_started(session, id, &request, peer).await
+    }
+
+    async fn watched_window(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        (offset, index): (u64, u64),
+    ) -> Result<RecordingFile, WebError> {
+        let from = crate::transcripts::Cursor { offset, index };
+        self.observation_window(session, id, from).await
+    }
+
+    async fn unwatch_session(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        self.observation_stopped(session, id).await;
+        Ok(())
     }
 
     async fn audit_sessions(
@@ -1534,7 +1670,7 @@ impl WebBackend for PgWebBackend {
                     self.auth.pool(),
                     (&web.policies, &web.grants, web.rdp_files.as_deref()),
                     &request_of,
-                    |group| web.agents.pick(group),
+                    |group| picked(&*web.agents, group),
                     unix_now(),
                 )
                 .await
@@ -1571,7 +1707,13 @@ impl WebBackend for PgWebBackend {
                     expires_at: issued.content.expires_at,
                     max_session_secs: issued.content.claims.max_session_secs,
                     launch: None,
+                    isolated: request.protocol == AccessProtocol::Web && issued.site.is_none(),
                     rdp_file: issued.rdp_file,
+                    supervised: issued
+                        .content
+                        .claims
+                        .rights
+                        .contains(ostena_grant::Rights::SUPERVISED),
                 })
             }
             Err(refusal) => {

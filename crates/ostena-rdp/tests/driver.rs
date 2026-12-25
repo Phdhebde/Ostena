@@ -23,6 +23,7 @@ use ostena_rdp::target_sessions::{
     OpenError, Opened, SessionControl, SessionState, SessionView, TargetNames, TargetSession,
     Unsupported, ViewRequest,
 };
+use ostena_rdp::upstream::{Joining, Link, Upstream};
 use ostena_session::{Driver, DriverConnection};
 use support::{LOGON_SESSION, Options, PASSWORD, Script, Target, USER, loopback};
 
@@ -206,10 +207,14 @@ fn params(target: &Target, account: &str) -> TargetParams {
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
+            remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: format!("{account}@target"),
         graphics: None,
+        entra: None,
     }
 }
 
@@ -371,6 +376,35 @@ async fn no_mechanism_refuses_and_keep_is_development_only() {
     assert!(target.join().accepted);
 }
 
+/// ADR-0026, section 8: a target that ends its sessions itself is opened in
+/// production without the management channel, which is never asked.
+#[tokio::test]
+async fn a_target_that_ends_its_sessions_needs_no_mechanism() {
+    let target = Target::start(Options {
+        restricted_admin: true,
+        script: Script::LogonThenWait,
+        ..Options::default()
+    });
+    let pinned = loopback(target.addr.port()).await;
+    let control = FakeControl::with(vec![session(4, SessionState::Active, USER)]);
+    let mut by_target = params(&target, USER);
+    by_target.session.target_ends_sessions = true;
+    let connection = driver_with(true, true, DisconnectedSessions::Logoff)
+        .with_session_control(Arc::new(control.clone()))
+        .connect(&pinned, by_target, Duration::from_secs(20))
+        .await
+        .unwrap();
+    connection.close().await;
+    assert!(connection.is_closed());
+    assert_eq!(control.logged_off(), Vec::<u32>::new());
+    {
+        let state = control.0.lock().unwrap();
+        assert_eq!(state.probed, Vec::new());
+        assert_eq!(state.opened_with, Vec::new());
+    }
+    assert!(target.join().accepted);
+}
+
 fn params_named(target: &Target, name: Option<&str>) -> TargetParams {
     let mut p = params(target, USER);
     p.session.target_name = name.map(Into::into);
@@ -470,4 +504,83 @@ async fn smb_signing_is_required_in_production() {
         .unwrap();
     connection.close().await;
     assert!(target.join().accepted);
+}
+
+/// A gateway of the customer in front of the port `covers`, whose own
+/// connection goes to the test target.
+struct Behind {
+    covers: u16,
+    target: SocketAddr,
+    refuses: bool,
+    joined: Arc<Mutex<Vec<(SocketAddr, String)>>>,
+}
+
+impl Upstream for Behind {
+    fn join<'a>(&'a self, addr: SocketAddr, name: &'a str) -> Option<Joining<'a>> {
+        (addr.port() == self.covers).then(|| {
+            self.joined.lock().unwrap().push((addr, name.to_owned()));
+            let joining: Joining<'a> = Box::pin(async move {
+                if self.refuses {
+                    return Err(RdpError::UpstreamGateway("stratégie RAP".into()));
+                }
+                let mut tcp = tokio::net::TcpStream::connect(self.target).await.unwrap();
+                let (stream, mut inner) = tokio::io::duplex(64 * 1024);
+                tokio::spawn(async move {
+                    let _ = tokio::io::copy_bidirectional(&mut inner, &mut tcp).await;
+                });
+                Ok(Link {
+                    stream,
+                    clipboard: false,
+                    drives: false,
+                })
+            });
+            joining
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_target_behind_the_gateway_of_the_customer() {
+    let target = Target::start(Options {
+        restricted_admin: true,
+        script: Script::WaitClient,
+        ..Options::default()
+    });
+    // Nothing listens there: only the gateway leads to the target.
+    let closed = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let pinned = loopback(closed).await;
+    let joined = Arc::new(Mutex::new(Vec::new()));
+    let behind = |covers, refuses| Behind {
+        covers,
+        target: target.addr,
+        refuses,
+        joined: joined.clone(),
+    };
+    let connect = |upstream: Behind| {
+        let driver = driver(true, true).with_upstream(Arc::new(upstream));
+        let params = params(&target, USER);
+        let pinned = pinned.clone();
+        async move {
+            driver
+                .connect(&pinned, params, Duration::from_secs(20))
+                .await
+        }
+    };
+    // Refused by the gateway, never tried directly; not covered: direct.
+    let refused = connect(behind(closed, true)).await.err().unwrap();
+    assert_eq!(refused.code(), "RDP-E039");
+    let direct = connect(behind(1, false)).await.err().unwrap();
+    assert_eq!(direct.code(), "RDP-E002");
+    // The same checks of the target as without a gateway: its certificate
+    // and CredSSP.
+    let connection = connect(behind(closed, false)).await.unwrap();
+    assert!(connection.report().ntlm_used);
+    connection.close().await;
+    assert!(target.join().accepted);
+    let addr = pinned.addrs()[0];
+    assert_eq!(*joined.lock().unwrap(), vec![(addr, NAME.to_owned()); 2]);
 }

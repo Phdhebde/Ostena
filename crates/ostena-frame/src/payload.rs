@@ -8,7 +8,7 @@ use alloc::vec::Vec;
 use core::fmt;
 
 use crate::error::{Code, FrameError};
-use crate::header::{FrameType, MAX_FRAGMENT, MAX_TERMINAL_INPUT};
+use crate::header::{FrameType, MAX_FRAGMENT, MAX_NOTICE, MAX_SIGN_IN, MAX_TERMINAL_INPUT};
 
 /// Largest terminal side, in characters (as the transcripts, ADR-0016).
 pub const MAX_TERMINAL_CELLS: u16 = 10_000;
@@ -122,6 +122,81 @@ impl<'a> FileName<'a> {
     }
 
     /// The name.
+    pub const fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// The size of a [`Payload::FileOffer`] whose source does not say it.
+pub const UNKNOWN_SIZE: u64 = u64::MAX;
+
+/// The text of a [`Payload::Notice`], validated: one line of UTF-8, 1 to
+/// [`MAX_NOTICE`] bytes, no control character.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NoticeText<'a>(&'a str);
+
+impl<'a> NoticeText<'a> {
+    /// Validates a text.
+    ///
+    /// # Errors
+    ///
+    /// `FRM-E008` for an empty or overlong text, or a control character.
+    pub fn new(text: &'a str) -> Result<Self, FrameError> {
+        if text.is_empty() || text.len() > MAX_NOTICE {
+            return Err(invalid("message vide ou de plus de 1 Kio"));
+        }
+        if text.chars().any(char::is_control) {
+            return Err(invalid("caractère de contrôle dans un message"));
+        }
+        Ok(Self(text))
+    }
+
+    /// The text.
+    pub const fn as_str(&self) -> &'a str {
+        self.0
+    }
+}
+
+/// What goes round a sign-in, validated: 1 to [`MAX_SIGN_IN`] printable
+/// ASCII characters, without space.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct SignInText<'a>(&'a str);
+
+impl fmt::Debug for SignInText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "SignInText({} bytes)", self.0.len())
+    }
+}
+
+impl<'a> SignInText<'a> {
+    /// The address of an identity provider.
+    ///
+    /// # Errors
+    ///
+    /// `FRM-E008` for anything but an `https` address.
+    pub fn address(text: &'a str) -> Result<Self, FrameError> {
+        if !text.starts_with("https://") {
+            return Err(invalid("adresse de connexion sans https"));
+        }
+        Self::answer(text)
+    }
+
+    /// The answer of an identity provider.
+    ///
+    /// # Errors
+    ///
+    /// `FRM-E008` for an empty or overlong text, or another character.
+    pub fn answer(text: &'a str) -> Result<Self, FrameError> {
+        if text.is_empty() || text.len() > MAX_SIGN_IN {
+            return Err(invalid("connexion vide ou de plus de 8 Kio"));
+        }
+        if !text.bytes().all(|b| b.is_ascii_graphic()) {
+            return Err(invalid("caractère inattendu dans une connexion"));
+        }
+        Ok(Self(text))
+    }
+
+    /// The text.
     pub const fn as_str(&self) -> &'a str {
         self.0
     }
@@ -412,6 +487,8 @@ pub mod close_reason {
     pub const REFUSED: u16 = 7;
     /// The target could not be joined.
     pub const UNREACHABLE: u16 = 8;
+    /// Cut by a supervisor (ADR-0045).
+    pub const CUT: u16 = 9;
 }
 
 /// A terminal size, in characters (v2).
@@ -513,11 +590,26 @@ pub enum Payload<'a> {
     /// Clipboard text fragment (v2): UTF-8, checked once the message is
     /// whole (a character may straddle two fragments).
     ClipboardText(Opaque<'a>),
+    /// The target waits for files (v4).
+    FileRequest {
+        /// Number of the request.
+        request: u32,
+        /// Whether it takes several files.
+        multiple: bool,
+    },
+    /// The answer to a `FileRequest` (v4).
+    FileAnswer {
+        /// Number of the request.
+        request: u32,
+        /// How many files follow, one after the other; 0: refused.
+        count: u16,
+    },
     /// File transfer announcement.
     FileOffer {
         /// Transfer identifier.
         transfer: u32,
-        /// Total size in bytes.
+        /// Total size in bytes, [`UNKNOWN_SIZE`] when the source does not
+        /// say it.
         size: u64,
         /// Validated name.
         name: FileName<'a>,
@@ -568,6 +660,12 @@ pub enum Payload<'a> {
         /// The identifier.
         layout: u32,
     },
+    /// Message of a supervisor to the user (v4, ADR-0045).
+    Notice(NoticeText<'a>),
+    /// Where the user signs in (v5).
+    SignIn(SignInText<'a>),
+    /// What the identity provider answered (v5).
+    SignInAnswer(SignInText<'a>),
 }
 
 /// Bounds-checked big-endian reader over a payload.
@@ -626,9 +724,18 @@ const fn fixed_len(t: FrameType) -> usize {
         | FrameType::TerminalSize
         | FrameType::KeyboardLayout => 4,
         FrameType::Pointer | FrameType::Touch | FrameType::DisplayUpdate => 9,
-        FrameType::DisplaySize | FrameType::ResizeRequest | FrameType::FileCancel => 6,
+        FrameType::DisplaySize
+        | FrameType::ResizeRequest
+        | FrameType::FileCancel
+        | FrameType::FileAnswer => 6,
+        FrameType::FileRequest => 5,
         FrameType::ClipboardData | FrameType::GraphicsPdu => 1,
-        FrameType::TerminalInput | FrameType::TerminalOutput | FrameType::ClipboardText => 0,
+        FrameType::TerminalInput
+        | FrameType::TerminalOutput
+        | FrameType::ClipboardText
+        | FrameType::Notice
+        | FrameType::SignIn
+        | FrameType::SignInAnswer => 0,
         FrameType::FileOffer => 13,
         FrameType::FileChunk => 12,
         FrameType::FileEnd => 36,
@@ -670,6 +777,8 @@ impl<'a> Payload<'a> {
             Self::GraphicsAck(_) => FrameType::GraphicsAck,
             Self::ClipboardOffer(_) => FrameType::ClipboardOffer,
             Self::ClipboardData { .. } => FrameType::ClipboardData,
+            Self::FileRequest { .. } => FrameType::FileRequest,
+            Self::FileAnswer { .. } => FrameType::FileAnswer,
             Self::FileOffer { .. } => FrameType::FileOffer,
             Self::FileChunk { .. } => FrameType::FileChunk,
             Self::FileEnd { .. } => FrameType::FileEnd,
@@ -680,6 +789,9 @@ impl<'a> Payload<'a> {
             Self::TerminalSize(_) => FrameType::TerminalSize,
             Self::KeyboardLayout { .. } => FrameType::KeyboardLayout,
             Self::ClipboardText(_) => FrameType::ClipboardText,
+            Self::Notice(_) => FrameType::Notice,
+            Self::SignIn(_) => FrameType::SignIn,
+            Self::SignInAnswer(_) => FrameType::SignInAnswer,
         }
     }
 
@@ -706,6 +818,9 @@ impl<'a> Payload<'a> {
                 | FrameType::TerminalInput
                 | FrameType::TerminalOutput
                 | FrameType::ClipboardText
+                | FrameType::Notice
+                | FrameType::SignIn
+                | FrameType::SignInAnswer
         );
         if buf.len() < fixed || (!variable && buf.len() != fixed) {
             return Err(length("longueur de charge utile incorrecte pour le type"));
@@ -899,6 +1014,19 @@ impl<'a> Payload<'a> {
                     data: Opaque(data),
                 }
             }
+            FrameType::FileRequest => {
+                let request = r.u32();
+                let flags = r.u8();
+                reserved(flags & !1 == 0)?;
+                Self::FileRequest {
+                    request,
+                    multiple: flags == 1,
+                }
+            }
+            FrameType::FileAnswer => Self::FileAnswer {
+                request: r.u32(),
+                count: r.u16(),
+            },
             FrameType::FileOffer => {
                 let transfer = r.u32();
                 let size = r.u64();
@@ -973,6 +1101,20 @@ impl<'a> Payload<'a> {
                 Self::TerminalSize(size)
             }
             FrameType::KeyboardLayout => Self::KeyboardLayout { layout: r.u32() },
+            FrameType::Notice => {
+                let text =
+                    core::str::from_utf8(r.rest()).map_err(|_| invalid("message hors UTF-8"))?;
+                Self::Notice(NoticeText::new(text)?)
+            }
+            FrameType::SignIn | FrameType::SignInAnswer => {
+                let text =
+                    core::str::from_utf8(r.rest()).map_err(|_| invalid("connexion hors UTF-8"))?;
+                if t == FrameType::SignIn {
+                    Self::SignIn(SignInText::address(text)?)
+                } else {
+                    Self::SignInAnswer(SignInText::answer(text)?)
+                }
+            }
             FrameType::ClipboardText => {
                 let data = r.rest();
                 if data.len() > MAX_FRAGMENT {
@@ -996,6 +1138,8 @@ impl<'a> Payload<'a> {
                 | Self::TerminalOutput(data)
                 | Self::ClipboardText(data) => data.len(),
                 Self::FileOffer { name, .. } => name.as_str().len(),
+                Self::Notice(text) => text.as_str().len(),
+                Self::SignIn(text) | Self::SignInAnswer(text) => text.as_str().len(),
                 _ => 0,
             }
     }
@@ -1096,6 +1240,14 @@ impl<'a> Payload<'a> {
                 out.push(format as u8);
                 out.extend_from_slice(data.as_bytes());
             }
+            Self::FileRequest { request, multiple } => {
+                out.extend_from_slice(&request.to_be_bytes());
+                out.push(u8::from(multiple));
+            }
+            Self::FileAnswer { request, count } => {
+                out.extend_from_slice(&request.to_be_bytes());
+                out.extend_from_slice(&count.to_be_bytes());
+            }
             Self::FileOffer {
                 transfer,
                 size,
@@ -1139,6 +1291,10 @@ impl<'a> Payload<'a> {
                 out.extend_from_slice(&size.rows.to_be_bytes());
             }
             Self::KeyboardLayout { layout } => out.extend_from_slice(&layout.to_be_bytes()),
+            Self::Notice(text) => out.extend_from_slice(text.as_str().as_bytes()),
+            Self::SignIn(text) | Self::SignInAnswer(text) => {
+                out.extend_from_slice(text.as_str().as_bytes());
+            }
         }
     }
 }
@@ -1264,6 +1420,45 @@ mod tests {
             let e = Payload::parse(FrameType::KeyboardLayout, bad).unwrap_err();
             assert_eq!(e.code, Code::Length);
         }
+    }
+
+    #[test]
+    fn a_notice_is_one_line_of_text() {
+        let text = "Coupure à 18 h, merci d'enregistrer.";
+        let parsed = Payload::parse(FrameType::Notice, text.as_bytes()).unwrap();
+        assert_eq!(parsed, Payload::Notice(NoticeText::new(text).unwrap()));
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, text.as_bytes());
+        for bad in [&b"a\nb"[..], b"a\x1b[2Jb", b"\xff\xfe", b"\xc2\x9b2J"] {
+            let e = Payload::parse(FrameType::Notice, bad).unwrap_err();
+            assert_eq!(e.code, Code::InvalidField, "{bad:?}");
+        }
+        assert!(NoticeText::new("").is_err());
+        assert!(NoticeText::new(&"a".repeat(MAX_NOTICE)).is_ok());
+        assert!(NoticeText::new(&"a".repeat(MAX_NOTICE + 1)).is_err());
+    }
+
+    #[test]
+    fn a_sign_in_is_an_https_address_and_its_answer() {
+        let address = "https://login.example/authorize?state=a";
+        let parsed = Payload::parse(FrameType::SignIn, address.as_bytes()).unwrap();
+        assert_eq!(parsed.frame_type(), FrameType::SignIn);
+        let mut out = Vec::new();
+        parsed.write(&mut out);
+        assert_eq!(out, address.as_bytes());
+        for bad in ["", "http://login.example/", "javascript:alert(1)"] {
+            assert!(SignInText::address(bad).is_err(), "{bad}");
+        }
+        let answer = Payload::parse(FrameType::SignInAnswer, b"code=c&state=a").unwrap();
+        // The code never reaches a log.
+        assert!(!alloc::format!("{answer:?}").contains("code="));
+        for bad in [&b"a b"[..], b"a\n", b"\xff", "\u{e9}".as_bytes()] {
+            let e = Payload::parse(FrameType::SignInAnswer, bad).unwrap_err();
+            assert_eq!(e.code, Code::InvalidField, "{bad:?}");
+        }
+        assert!(SignInText::answer(&"a".repeat(MAX_SIGN_IN)).is_ok());
+        assert!(SignInText::answer(&"a".repeat(MAX_SIGN_IN + 1)).is_err());
     }
 
     #[test]

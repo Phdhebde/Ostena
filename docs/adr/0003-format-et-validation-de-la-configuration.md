@@ -32,8 +32,14 @@
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `vault.listen`, `[core.vault]` et `[agent.vault]` (ADR-0038, PR 8)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.limits]` et `agent.vault.via` (ADR-0038, PR 9a)
 - **Révisé** : 2026-12-24 — `CFG-V028` couvre `[vault.rotation]` et `[vault.scope]` ; `CFG-P021` s'applique aussi à `vault.rotation.directory_tls_min_version` (ADR-0038, PR 11)
+- **Révisé** : 2026-12-25 — `CFG-V022` couvre `[agent.rdp.laps]` ; `CFG-P021` s'applique aussi à `agent.rdp.laps.tls_min_version` (ADR-0049)
+- **Révisé** : 2026-12-25 — `CFG-V022` couvre `[[agent.rdp.gateways]]` : `server` autre que nom:port, `account` hors d'un domaine de `[[agent.rdp.kerberos]]`, `networks` vide, de plus de 64 entrées ou invalide, plus de 16 passerelles ; `CFG-P021` s'applique aussi à leur `tls_min_version` (ADR-0049, section 2)
+- **Révisé** : 2026-12-25 — `CFG-V022` couvre `[agent.rdp.entra]` : `tenant` ou `client_id` qui n'est pas un identifiant, `redirect_uri` autre que la page `/signin.html` en https, `authority` avec un chemin, `timeout_secs` hors de 1 à 30 ; `CFG-P021` s'applique aussi à son `tls_min_version` (ADR-0049, section 3)
 - **Révisé** : 2026-12-24 — bornes de `[core.rights_review]` sous `CFG-V012` (ADR-0040, section 10)
 - **Révisé** : 2026-12-24 — `core.audit.siem_names` ; avec `siem_pseudonym_key`, refusé sous `CFG-V012` (ADR-0036)
+- **Révisé** : 2026-12-25 — `CFG-V031` et `CFG-P041`, sections `[webiso]` et `[agent.web.isolated]` du navigateur isolé (ADR-0013)
+- **Révisé** : 2026-12-25 — `CFG-V032`, section `[metrics]` (ADR-0051)
+- **Révisé** : 2026-12-25 — `CFG-V033`, section `[core.federation]` (ADR-0047)
 
 ## Contexte
 
@@ -98,7 +104,7 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P015` | production, **écart accepté** | TOTP HMAC-SHA-1 (`core.login.totp_algorithm = "sha1"`, la valeur par défaut) : jamais refusé, journalisé (`config.waiver`) et écrit dans l'audit (`config.waiver`) à chaque démarrage, sans échéance (ADR-0009) ; `"sha256"` le supprime |
 | `CFG-P016` | production | `core.ssh.transcripts_dir` accessible au-delà du compte du service : il doit appartenir à root ou au compte du service, sans aucun droit pour le groupe ni les autres (0700) ; tant qu'il n'existe pas, son parent ne doit être modifiable que par eux (ADR-0016) |
 
-| `CFG-V018` | cohérence | section `[agent.sessions]` (ADR-0018) : valeur hors bornes (`max_sessions` 1 à 1 024, `max_sessions_per_user` et `max_sessions_per_target` 1 à 256, `idle_timeout_secs` 0 ou 60 à 86 400, `end_warning_secs` 0 à 300, ADR-0031, `desktop_grace_secs` 0 à 300, ADR-0041) |
+| `CFG-V018` | cohérence | section `[agent.sessions]` (ADR-0018) : valeur hors bornes (`max_sessions` 1 à 5 000, `max_sessions_per_user` et `max_sessions_per_target` 1 à 256, `idle_timeout_secs` 0 ou 60 à 86 400, `end_warning_secs` 0 à 300, ADR-0031, `desktop_grace_secs` 0 à 300, ADR-0041) |
 | `CFG-P017` | production | `agent.sessions.idle_timeout_secs = 0` : sessions jamais coupées pour inactivité (ADR-0018) |
 | `CFG-V019` | cohérence | section `[core.web]` (ADR-0020) : section `[core.login]` absente, adresse égale à celle de `ostena login`, du tunnel ou de l'enrôlement, `origin` qui n'est pas une origine exacte `https://<hôte>[:<port>]` en minuscules, valeur hors bornes (`session_max_hours` 1 à 8, `idle_minutes` 5 à 60, `max_connections` 1 à 4096, `connections_per_source` 1 à 256) |
 | `CFG-P018` | production | `core.web.bind_source = false` : la session du portail n'est plus liée à sa source (ADR-0020) |
@@ -133,6 +139,10 @@ Les codes font partie de l'interface du produit. Ils ne sont jamais renuméroté
 | `CFG-P039` | production | `pair.private_key` ou `witness.private_key` lue dans un fichier : un credential systemd chiffré est exigé (ADR-0041) |
 | `CFG-P040` | production | `[core.approval.emergency]` sans collecteur syslog TLS dans `[[audit.outputs]]` (personne ne serait alerté), ou sans `[core.ssh]` (ni enregistrement, ni empreinte des motifs) (ADR-0039) |
 | `CFG-V030` | cohérence | section `[core.scim]` (ADR-0040) : `listen` déjà pris par un autre écouteur du core, `url` qui n'est pas une origine `https://`, aucune source OIDC ni SAML, `requests_per_minute` hors de 60 à 6 000, `max_users` hors de 1 à 100 000, `departures_percent` hors de 1 à 50, `departures_floor` hors de 1 à 100 |
+| `CFG-V031` | cohérence | section `[webiso]` (ADR-0013) : sous Windows, à côté d'un autre rôle, `agent_account` vide, `max_browser_age_days` hors de 1 à 365, `max_sessions` hors de 1 à 64, `memory_max_mib` hors de 512 à 16 384, `cpu_max_percent` hors de 10 à 1 600 ; section `[agent.web.isolated]` : sous Windows, ou `service_dir` et `egress_dir` identiques |
+| `CFG-P041` | production | `webiso.allow_jit = true` : JavaScript compilé à la volée dans le navigateur isolé (ADR-0013) |
+| `CFG-V032` | cohérence | section `[metrics]` (ADR-0051) : adresse hors de la boucle locale, port 0, ou à côté de `[webiso]` ou `[witness]`, qui n'ont pas de métriques |
+| `CFG-V033` | cohérence | section `[core.federation]` (ADR-0047) : pas de portail, `listen` sans `issuer` ou l'inverse, `listen` déjà pris par un autre écouteur du core, `issuer` qui n'est pas une origine `https://` ou qui est celle du portail, plus de 4 `published_keys`, chemin de `logout_ca_bundle` relatif |
 
 | `CFG-V023` | cohérence | section `[core.notice]` : texte et fichier donnés pour une même langue, aucun texte français (`fr` ou `fr_file`), texte vide après retrait des blancs, de plus de 4 096 octets, ou avec un caractère de contrôle autre que la fin de ligne ou une marque bidirectionnelle ou invisible ; au démarrage du core, fichier illisible ou contenu refusé par les mêmes règles (un chemin relatif ou vide donne `CFG-V008` ou `CFG-V003`) |
 | `CFG-W001` | avertissement | mention d'information des personnes enregistrées non personnalisée : le texte modèle, ou un texte qui garde un blanc `[[…]]`, est en vigueur. Jamais refusé : journalisé à chaque démarrage en production (`config.warning`, champ `code`), pas écrit dans l'audit |

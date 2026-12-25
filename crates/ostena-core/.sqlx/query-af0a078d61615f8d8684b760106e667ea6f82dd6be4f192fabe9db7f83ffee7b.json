@@ -1,0 +1,102 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"id!\", r.name, c.redirect_uris, c.start_url, c.rsa,\n                      c.request_key, c.attributes, r.web_mode IS NOT NULL AS \"by_agent!\"\n               FROM federation_client c JOIN resource r ON r.id = c.resource_id\n               WHERE c.entity_id = $1 AND c.protocol = 'saml' AND c.removed_at IS NULL\n                 AND r.disabled_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "redirect_uris",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "redirect_uris"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "start_url",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "start_url"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "request_key",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "request_key"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "attributes",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "attributes"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "by_agent!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "af0a078d61615f8d8684b760106e667ea6f82dd6be4f192fabe9db7f83ffee7b"
+}

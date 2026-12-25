@@ -17,6 +17,7 @@ use ostena_audit::{
     UnsignedHead, field, verify_export,
 };
 use ostena_common::secret::SecretBytes;
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 
 fn corpus_dir(target: &str) -> PathBuf {
@@ -63,7 +64,7 @@ fn replay_siem_check_corpus() {
 fn write_siem_check_seeds() {
     let dir = corpus_dir("siem_check");
     std::fs::create_dir_all(&dir).unwrap();
-    let s = seeds();
+    let s = seeds(false);
     let messages = siem_messages(&s, Format::Ocsf);
     let framed = |ms: &[Vec<u8>]| -> Vec<u8> {
         ms.iter()
@@ -108,7 +109,7 @@ fn siem_messages(s: &Seeds, format: Format) -> Vec<Vec<u8>> {
 #[test]
 fn the_complete_siem_seed_is_proved() {
     use ostena_audit::siem::check::{Received, check};
-    let s = seeds();
+    let s = seeds(false);
     for format in [Format::Ocsf, Format::Cef] {
         let mut received = Received::new(ostena_audit::fuzz::keys());
         for m in siem_messages(&s, format) {
@@ -129,7 +130,7 @@ fn write_syslog_seeds() {
 
     let dir = corpus_dir("syslog_frame");
     std::fs::create_dir_all(&dir).unwrap();
-    let records: Vec<_> = seeds()
+    let records: Vec<_> = seeds(false)
         .records
         .iter()
         .map(|body| Record::decode(body).unwrap())
@@ -160,11 +161,24 @@ fn harness_key() -> SigningKey {
     SigningKey::from_scalar(&SecretBytes::from(scalar)).expect("RFC 6979 key")
 }
 
+/// The hybrid key of the harness, from fixed bytes: a test key, no secret.
+fn harness_hybrid_key() -> hybrid::SigningKey {
+    // Magic, version, kind and suite, then the seed and the scalar.
+    let mut encoded = b"OSTH\x01\x05\x01\x01".to_vec();
+    encoded.extend_from_slice(&[0x11; 32]);
+    encoded.extend_from_slice(&[0x22; 32]);
+    hybrid::SigningKey::from_bytes(&SecretBytes::from(encoded)).expect("fixed key")
+}
+
 #[test]
-fn harness_key_matches_the_fuzz_key() {
+fn harness_keys_match_the_fuzz_keys() {
     assert_eq!(
         harness_key().verifying_key().to_bytes(),
         ostena_audit::fuzz::FUZZ_KEY
+    );
+    assert_eq!(
+        key_file::encode_public(harness_hybrid_key().verifying_key()),
+        ostena_audit::fuzz::FUZZ_HYBRID_KEY
     );
 }
 
@@ -177,7 +191,8 @@ struct Seeds {
     partial: Vec<u8>,
 }
 
-fn seeds() -> Seeds {
+/// With `switch`, the second head is hybrid (ADR-0044).
+fn seeds(switch: bool) -> Seeds {
     let key = harness_key();
     let chain_id = ChainId::from_bytes([0x0a; 16]);
     let mut tip = ChainTip::empty(chain_id);
@@ -221,9 +236,12 @@ fn seeds() -> Seeds {
                 tip.hash,
                 t0 + seq * 1000 + 1,
                 60,
-            )
-            .sign(&key)
-            .unwrap();
+            );
+            let head = if switch && seq == 5 {
+                head.sign_hybrid(&harness_hybrid_key()).unwrap()
+            } else {
+                head.sign(&key).unwrap()
+            };
             heads.push(head);
             after.push(seq);
         }
@@ -260,7 +278,13 @@ fn seeds() -> Seeds {
 #[test]
 #[ignore = "writes files; run on demand"]
 fn write_seed_corpus() {
-    let s = seeds();
+    let public = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src/fuzz/hybrid.pub");
+    std::fs::write(
+        public,
+        key_file::encode_public(harness_hybrid_key().verifying_key()),
+    )
+    .unwrap();
+    let (s, switched) = (seeds(false), seeds(true));
     let decode = corpus_dir("audit_decode");
     std::fs::create_dir_all(&decode).unwrap();
     std::fs::write(decode.join("seed-record-1.bin"), &s.records[0]).unwrap();
@@ -269,11 +293,14 @@ fn write_seed_corpus() {
     std::fs::write(decode.join("seed-record-short.bin"), &s.records[1][..40]).unwrap();
     std::fs::write(decode.join("seed-head.bin"), s.heads[0].encode()).unwrap();
     std::fs::write(decode.join("seed-head.txt"), s.heads[1].to_text()).unwrap();
+    std::fs::write(decode.join("seed-head-v2.bin"), switched.heads[1].encode()).unwrap();
+    std::fs::write(decode.join("seed-head-v2.txt"), switched.heads[1].to_text()).unwrap();
     std::fs::write(decode.join("seed-export.bin"), &s.full).unwrap();
     std::fs::write(decode.join("seed-empty.bin"), b"").unwrap();
     let verify = corpus_dir("audit_verify");
     std::fs::create_dir_all(&verify).unwrap();
     std::fs::write(verify.join("seed-full.bin"), &s.full).unwrap();
+    std::fs::write(verify.join("seed-hybrid.bin"), &switched.full).unwrap();
     std::fs::write(verify.join("seed-partial.bin"), &s.partial).unwrap();
     std::fs::write(
         verify.join("seed-truncated.bin"),
@@ -287,7 +314,7 @@ fn write_seed_corpus() {
 /// never reaches the code behind the signatures.
 #[test]
 fn valid_seeds_pass_the_harness_verifier() {
-    for name in ["seed-full.bin", "seed-partial.bin"] {
+    for name in ["seed-full.bin", "seed-hybrid.bin", "seed-partial.bin"] {
         let seed = std::fs::read(corpus_dir("audit_verify").join(name)).expect("seed");
         let report = verify_export(
             seed.as_slice(),
@@ -298,8 +325,8 @@ fn valid_seeds_pass_the_harness_verifier() {
         assert_eq!(report.exit_code(), 0, "{name}: {:?}", report.findings);
     }
     // Freshly generated seeds pass too (the files may be older).
-    let s = seeds();
-    for export in [&s.full, &s.partial] {
+    let (s, switched) = (seeds(false), seeds(true));
+    for export in [&s.full, &s.partial, &switched.full] {
         let report = verify_export(
             export.as_slice(),
             ostena_audit::fuzz::keys(),

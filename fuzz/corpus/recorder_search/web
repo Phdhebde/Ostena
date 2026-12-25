@@ -1,0 +1,2 @@
+	{"v":"web-jsonl-v1","ts_ms":1796000000123,"session":"s","kind":"request","origin":"https://a.example","method":"GET","path":"/x","status":200,"bytes_in":0,"bytes_out":1,"duration_ms":4}
+{"v":"web-jsonl-v1","ts_ms":1,"session":"s","kind":"end","reason":"closed"}

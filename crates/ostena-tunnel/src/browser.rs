@@ -55,8 +55,8 @@ pub const RESUMABLE_SINCE: u16 = 4;
 /// Code of an attachment the agent refuses: the session is over.
 pub const NOT_HELD: &str = "GTW-E009";
 
-/// Longest grant accepted on a browser stream (the text form is 246 bytes).
-pub const MAX_GRANT: usize = 512;
+/// Longest grant accepted on a browser stream: the text form of a v3.
+pub const MAX_GRANT: usize = ostena_grant::HYBRID_TEXT_LEN;
 
 /// Longest wait for the opening message, then for the answer of the agent
 /// (which includes the round trip of `session_request` to the core).
@@ -319,9 +319,9 @@ pub trait BrowserDriver: Send + Sync + 'static {
     /// Whether this agent serves `protocol` in the browser.
     fn serves(&self, protocol: Protocol) -> bool;
 
-    /// How long a session of `protocol` waits for its browser when the
-    /// stream is lost; zero (the default): not at all.
-    fn grace(&self, _protocol: Protocol) -> Duration {
+    /// How long `session` waits for its browser when the stream is lost;
+    /// zero (the default): not at all.
+    fn grace(&self, _session: &Session) -> Duration {
         Duration::ZERO
     }
 
@@ -398,7 +398,7 @@ pub async fn serve<S: ReplayStore, D: BrowserDriver>(
         return;
     }
     tracing::info!(event = "agent.browser_opened", session = %session_id);
-    let grace = driver.grace(session.grant.claims.protocol);
+    let grace = driver.grace(&session);
     let ended = if resumable && !grace.is_zero() {
         let mut held = gateway.holds().hold(session_id, channel, grace);
         match held.take() {

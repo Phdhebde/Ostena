@@ -15,7 +15,7 @@ ostena-scope.workspace = true
 thiserror.workspace = true
 # Cut signal (watch) and deadlines (time): features already enabled by the
 # workspace.
-tokio.workspace = true
+tokio = { workspace = true, features = ["macros"] }
 
 [dev-dependencies]
 proptest.workspace = true

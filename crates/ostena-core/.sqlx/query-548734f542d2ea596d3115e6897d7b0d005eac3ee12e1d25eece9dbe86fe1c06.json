@@ -1,0 +1,102 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.id::text AS \"id!\", c.entity_id, r.name, c.redirect_uris,\n                  c.key_p256 IS NOT NULL OR c.request_key IS NOT NULL AS \"key!\", c.pkce_required, c.rsa,\n                  c.logout_url IS NOT NULL AS \"logout!\", r.web_mode IS NOT NULL AS \"by_agent!\"\n           FROM federation_client c JOIN resource r ON r.id = c.resource_id\n           WHERE c.removed_at IS NULL ORDER BY r.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "entity_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "entity_id"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "redirect_uris",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "redirect_uris"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "key!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "pkce_required",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "pkce_required"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "logout!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "by_agent!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      true,
+      false,
+      false,
+      null,
+      false,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "548734f542d2ea596d3115e6897d7b0d005eac3ee12e1d25eece9dbe86fe1c06"
+}

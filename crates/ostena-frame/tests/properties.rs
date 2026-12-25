@@ -8,8 +8,8 @@
 )]
 
 use ostena_frame::payload::{
-    ClipboardFormat, ClipboardFormats, Codec, FileName, KeyInput, KeyKind, Opaque, PointerInput,
-    Rect, Size, TerminalSize, TouchInput, TouchPhase,
+    ClipboardFormat, ClipboardFormats, Codec, FileName, KeyInput, KeyKind, NoticeText, Opaque,
+    PointerInput, Rect, SignInText, Size, TerminalSize, TouchInput, TouchPhase,
 };
 use ostena_frame::{
     Class, DecoderCapabilities, Direction, Flags, GraphicsAck, GraphicsKind, MAX_FRAGMENT,
@@ -50,7 +50,7 @@ impl Owned {
         } else {
             &self.data
         });
-        match self.kind % 28 {
+        match self.kind % 31 {
             0 => Payload::Hello {
                 versions: b.max(1),
                 capabilities: DecoderCapabilities::from_bits(u32::from(e) & 0b111)
@@ -161,6 +161,17 @@ impl Owned {
                 time_diff_edr: d,
             }),
             26 => Payload::KeyboardLayout { layout: b },
+            27 => Payload::Notice(NoticeText::new(&self.name).unwrap()),
+            28 => Payload::FileRequest {
+                request: b,
+                multiple: e % 2 == 1,
+            },
+            29 => Payload::FileAnswer {
+                request: b,
+                count: c,
+            },
+            30 => Payload::SignIn(SignInText::address("https://login.example/a?s=1").unwrap()),
+            31 => Payload::SignInAnswer(SignInText::answer("code=c&state=s").unwrap()),
             _ => Payload::TerminalSize(TerminalSize {
                 cols: c % 10_000 + 1,
                 rows: d % 10_000 + 1,

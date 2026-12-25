@@ -627,6 +627,11 @@ impl TestCore {
         })
     }
 
+    /// The TLS configuration of the core, for a listener of its own.
+    pub fn server_tls(&self) -> Arc<ServerConfig> {
+        self.server_tls.clone()
+    }
+
     /// The term sent to the agents from now on (1 at the start).
     pub fn set_term(&self, term: u64) {
         self.state.term.store(term, Ordering::SeqCst);
@@ -699,7 +704,15 @@ impl TestCore {
             .map_or(0, |t| t.iter().filter(|(_, t)| !t.is_closed()).count())
     }
 
-    /// Sends `message` on every open tunnel.
+    /// Waits until `count` tunnels are open here too: an agent is connected
+    /// a moment before the core holds its tunnel.
+    pub async fn opened(&self, count: usize) {
+        while self.tunnels() < count {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
+
+    /// Sends `message` on every open tunnel ([`TestCore::opened`]).
     pub async fn broadcast(&self, message: &CoreMessage) {
         let tunnels: Vec<_> = self
             .state
@@ -1229,6 +1242,8 @@ async fn echo_channels(tunnel: Arc<CoreTunnel>, state: Arc<State>, behaviour: Be
             continue;
         }
         tokio::spawn(async move {
+            // Whole, or its count would end here (disjoint captures).
+            let mut channel: Channel = channel;
             let mut buf = vec![0u8; 16 * 1024];
             while let Ok(Some(n)) = channel.recv.read(&mut buf).await {
                 if channel.send.write_all(&buf[..n]).await.is_err() {
@@ -1484,5 +1499,6 @@ async fn session(
         vnc: (protocol == SessionProtocol::Vnc)
             .then(|| vnc.map_or_else(|| serde_json::json!({}), |v| v.0)),
         vault: false,
+        vault_grant: None,
     }
 }

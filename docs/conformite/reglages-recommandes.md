@@ -12,6 +12,7 @@
 | Chiffrement des volumes | LUKS2 sur `/var/lib/ostena` et PostgreSQL | consigne, non vérifiée par le core | obligatoire |
 | Information | `[core.notice]` | texte modèle, avertissement `CFG-W001` | personnalisé, sans blanc |
 | Export SIEM | `core.audit.siem_pseudonym_key`, `core.audit.siem_names` | aucun nom vers le SIEM, références seules | garder le défaut ; la clé si le SIEM doit corréler par adresse ou par compte ; `siem_names` seulement si justifié au registre |
+| Recherche dans les sessions d'autrui | motif `reason` ; `[core.search] enabled` | **motif toujours exigé** ; recherche active, à couper si l'AIPD ne la justifie pas | revue périodique des `recording.searched` |
 | Rejeu de la session d'autrui | motif `reason` (10 à 256 caractères) | **toujours exigé** (`WEB-E013`) | revue périodique des `recording.viewed` |
 | Droit d'accès | `ostena audit user-export` | rôle `audit` seulement | procédure de réponse écrite |
 | Séparation des rôles | `core.admin.allow_role_cumulation` | `false` | laisser `false` |

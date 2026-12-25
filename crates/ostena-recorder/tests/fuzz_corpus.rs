@@ -1,8 +1,8 @@
 //! Replays the cargo-fuzz corpora (`fuzz/corpus/recorder_decode`,
-//! `fuzz/corpus/recorder_cast`, `fuzz/corpus/recorder_graphics` and
-//! `fuzz/corpus/recorder_web`) on the
-//! stable toolchain, so that every
-//! input the fuzzer kept is a regression test.
+//! `fuzz/corpus/recorder_cast`, `fuzz/corpus/recorder_graphics`,
+//! `fuzz/corpus/recorder_web` and `fuzz/corpus/recorder_search`) on the
+//! stable toolchain, so that every input the fuzzer kept is a regression
+//! test.
 
 #![allow(
     clippy::unwrap_used,
@@ -42,6 +42,11 @@ fn replay_cast_corpus() {
 #[test]
 fn replay_web_corpus() {
     replay("recorder_web", ostena_recorder::fuzz::web);
+}
+
+#[test]
+fn replay_search_corpus() {
+    replay("recorder_search", ostena_recorder::fuzz::search);
 }
 
 #[test]

@@ -25,6 +25,116 @@ fn mapping() -> Option<&'static Mapping> {
         .as_ref()
 }
 
+/// The `CONNECT` request of an isolated browser: what is accepted names one
+/// destination, that reads the same when written again.
+pub fn connect(data: &[u8]) {
+    if let Ok((host, port)) = crate::egress::parse_connect(data) {
+        let again = format!("CONNECT {host}:{port} HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            crate::egress::parse_connect(again.as_bytes()),
+            Ok((host, port))
+        );
+    }
+}
+
+/// Never asked: the answers are made here.
+struct NoProvider;
+
+impl crate::identity::Provider for NoProvider {
+    fn ask(&self, _: bool, _: String) -> crate::identity::Asking<'_> {
+        Box::pin(std::future::ready(Err(String::new())))
+    }
+}
+
+/// The messages of an isolated browser, that a hostile page may control:
+/// a first byte for the rights, then one message by line.
+///
+/// Properties: a request that goes on is for an allowed origin and a method
+/// the session has; the size read in an image is never zero.
+pub fn browser(data: &[u8]) {
+    use crate::error::{Code, Denial};
+    use crate::isolated::{cdp, control, files, keys};
+    static ORIGINS: OnceLock<Vec<AppOrigin>> = OnceLock::new();
+    let origins = ORIGINS.get_or_init(|| {
+        AppOrigin::parse("https://app.lan.example")
+            .into_iter()
+            .collect()
+    });
+    let Some((rights, data)) = data.split_first() else {
+        return;
+    };
+    let read_only = rights & 1 != 0;
+    let rules = control::Rules {
+        session: "fuzz".into(),
+        origins: origins.clone(),
+        read_only,
+        paths: Vec::new(),
+        upload: rights & 2 != 0,
+        download: rights & 4 != 0,
+        identity: Some(crate::identity::Identity {
+            url: "https://bastion.example/sso".into(),
+            provider: std::sync::Arc::new(NoProvider),
+        }),
+    };
+    let journal = std::sync::Arc::new(crate::journal::MemoryJournal::default());
+    let mut control = control::Control::new(rules, journal);
+    let mut keyboard = keys::Keyboard::default();
+    for line in data.split(|b| *b == b'\n').take(16) {
+        if let Some((width, height)) = ostena_recorder::jpeg::size(line) {
+            assert!(width > 0 && height > 0);
+        }
+        if let [a, b, c, d, pressed, ..] = line {
+            let _ = keyboard.key(u32::from_be_bytes([*a, *b, *c, *d]), pressed & 1 != 0);
+        }
+        if let Ok(text) = std::str::from_utf8(line) {
+            let _ = files::told(text);
+            let _ = files::data_url(text);
+        }
+        let params = match cdp::parse(line) {
+            Ok(cdp::Message::Event { params, .. }) => params,
+            Ok(cdp::Message::Answer { result, .. }) => {
+                let _ = files::piece(&result);
+                continue;
+            }
+            Err(_) => continue,
+        };
+        let command = match control.decide("", &params) {
+            control::Outcome::Go((command, _)) | control::Outcome::Denied((command, _), _) => {
+                command
+            }
+            control::Outcome::Assert(asked) => {
+                let refused = Denial::new(Code::Assertion, asked.parameters.as_str());
+                let (command, _) = control.answer(&asked, Err(refused));
+                assert_eq!(command, "Fetch.fulfillRequest");
+                let _ = crate::identity::posting_page("https://app/", &asked.parameters);
+                continue;
+            }
+            control::Outcome::File(taken) => {
+                assert!(rights & 4 != 0);
+                assert!(ostena_frame::payload::FileName::new(&taken.name).is_ok());
+                continue;
+            }
+        };
+        if command == "Fetch.failRequest" {
+            continue;
+        }
+        let url = params["request"]["url"].as_str().unwrap_or_default();
+        let answered =
+            params["responseStatusCode"].is_u64() || params["responseErrorReason"].is_string();
+        let local = ["data:", "blob:", "about:"]
+            .iter()
+            .any(|s| url.starts_with(s));
+        if answered || local {
+            continue;
+        }
+        let known = matches!(classify(url), Ok(UrlRef::Https { host, port, .. })
+            if origins.iter().any(|o| o.matches(&host, port)));
+        assert!(known, "foreign origin");
+        let method = params["request"]["method"].as_str().unwrap_or_default();
+        assert!(!read_only || ["GET", "HEAD", "OPTIONS"].contains(&method));
+    }
+}
+
 /// URL classification and translation, both ways, on arbitrary text.
 ///
 /// Properties: a translated URL to the browser is relative or names a

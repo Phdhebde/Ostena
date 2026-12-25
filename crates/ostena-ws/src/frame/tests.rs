@@ -402,3 +402,42 @@ proptest! {
         prop_assert!(reason.starts_with(r));
     }
 }
+
+#[test]
+fn frames_of_a_server_have_no_mask() {
+    let mut input = Vec::new();
+    encode(Opcode::Binary, &[7; 300], &mut input);
+    encode(Opcode::Ping, b"ok", &mut input);
+    encode_close(CloseCode::NORMAL, "fin", &mut input);
+    let mut parser = Parser::of_server(1024);
+    let (first, event) = parser.parse(&input).unwrap();
+    assert_eq!(event, Some(Event::Binary(&[7; 300])));
+    let (second, event) = parser.parse(&input[first..]).unwrap();
+    assert_eq!(event, Some(Event::Ping(b"ok")));
+    let (_, event) = parser.parse(&input[first + second..]).unwrap();
+    assert_eq!(event, Some(Event::Close(Some((CloseCode::NORMAL, "fin")))));
+    // What a client sends is refused there, and the bound holds.
+    let mut parser = Parser::of_server(1024);
+    assert_eq!(
+        parser.parse(&masked(Opcode::Binary, true, b"x")),
+        Err(WsError::Masked)
+    );
+    let mut large = Vec::new();
+    encode(Opcode::Binary, &[0; 1025], &mut large);
+    assert_eq!(parser.parse(&large[..4]), Err(WsError::TooBig));
+}
+
+#[test]
+fn masked_frames_are_read_by_the_server() {
+    for len in [0, 125, 126, 70_000] {
+        let payload = vec![9; len];
+        let mut out = Vec::new();
+        encode_masked(Opcode::Binary, &payload, MASK, &mut out);
+        assert_eq!(out, masked(Opcode::Binary, true, &payload));
+        let mut parser = Parser::new(MAX_LIMIT);
+        assert_eq!(
+            parser.parse(&out),
+            Ok((out.len(), Some(Event::Binary(&payload))))
+        );
+    }
+}

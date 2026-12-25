@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE resource SET rdp_remote_app = $2, rdp_remote_app_arguments = $3\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3b8d28149f73694989ba7565c5c3fbf44be59ad15af31abd147131967c56f552"
+}

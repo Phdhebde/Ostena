@@ -2,6 +2,10 @@
 
 - **Statut** : Accepté. Implémenté dans le lot M1, PR 5b.
 - **Date** : 2026-11-25
+- **Révision** : 2026-12-25, mot de passe d'un compte dans Windows LAPS (migration `0052_laps_source`, réversible) et `INV-E011` (jalon M5, ligne 15a, [ADR-0049](0049-acces-aux-parcs-windows-existants.md))
+- **Révision** : 2026-12-25, mode RDP `entra` (migration `0056_rdp_entra`, réversible) et `ACC-E015` (jalon M5, ligne 15c, [ADR-0049](0049-acces-aux-parcs-windows-existants.md), section 3)
+- **Révision** : 2026-12-25, fermeture des sessions Windows par la cible (migration `0055_target_ends_sessions`, réversible) et `ACC-E014` (jalon M5, ligne 15d, [ADR-0026](0026-fermeture-des-sessions-windows-des-cibles.md), section 8)
+- **Révision** : 2026-12-25, application publiée d'une ressource RDP (migration `0053_remote_app`, réversible tant qu'aucune ressource n'en ouvre une) (jalon M5, ligne 14, [ADR-0048](0048-remoteapp.md))
 - **Révision** : 2026-12-07, réglages VNC d'une ressource (migration `0024_vnc_targets`, réversible) et `INV-E009` (jalon M3, PR 6b1, ADR-0029)
 - **Révision** : 2026-11-30, réglages RDP d'une ressource (migration `0016_rdp_targets`, réversible) et `INV-E006` (jalon M2, PR 13c, ADR-0019)
 - **Révision** : 2026-11-27, le droit retenu est choisi par le point de décision des accès, chargé depuis les droits et confirmé dans la transaction (ADR-0022, jalon M2, PR 10b)
@@ -115,6 +119,10 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `ACC-E009` | trop de demandes de l'agent (limite par agent) |
 | `ACC-E010` | aucun droit valide ne garde les fonctions signées dans le grant |
 | `ACC-E011` | fichiers `.rdp` non configurés sur le core (`[core.rdp_files]`, ADR-0028) |
+| `ACC-E012` | un superviseur doit suivre ces sessions : elles s'ouvrent depuis le portail seulement (ADR-0045, section 7) |
+| `ACC-E013` | un superviseur est exigé depuis l'émission de ce grant, qui ne le dit pas |
+| `ACC-E014` | la cible peut encore tenir la session Windows d'une autre personne sur ce compte (ADR-0026, section 8) |
+| `ACC-E015` | machine jointe à Entra ID : la personne s'y connecte dans le portail seulement (ADR-0049, section 3) |
 | `INV-E001` | ressource inconnue |
 | `INV-E002` | ressource d'un autre groupe de passerelles |
 | `INV-E003` | compte inconnu sur la ressource |
@@ -123,6 +131,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 | `INV-E006` | ressource sans réglages RDP (ADR-0019) |
 | `INV-E009` | ressource sans réglages VNC (ADR-0029) |
 | `INV-E010` | retiré (application web dont le secret est au coffre, PR 9a seulement ; ADR-0038) ; jamais réemployé |
+| `INV-E011` | mot de passe dans Windows LAPS, pour un protocole ou des réglages qu'il ne sert pas (ADR-0049) |
 | `CORE-E012` | requête d'administration invalide |
 | `CFG-V016` | deux clés du core ont la même source (ADR-0003) |
 
@@ -131,6 +140,7 @@ Un droit porte la liste de ses **fonctions** au-delà du terminal et des command
 ### Clés et autorités
 
 - `core.grant_signing_key` : la clé P-256 qui signe les grants. Elle est **activée au démarrage** (`grant.key_activated`, accordant) si elle est nouvelle. La clé qu'elle remplace reçoit une date de retrait : maintenant, plus la durée de vie maximale d'un grant (300 s), plus la tolérance d'horloge (5 s). Le jeu poussé contient la clé active et les clés dont le retrait est postérieur à son activation, 16 au plus.
+- `core.grant_hybrid_key`, facultative : la clé en double signature des grants v3 ([ADR-0004](0004-format-des-grants.md), révision du 2026-12-24). Mêmes règles d'activation et de retrait, 4 clés poussées au plus ; ôtée de la configuration, elle est retirée (`grant.key_withdrawn`) et le core revient à P-256 seul.
 - `[core.ssh] user_ca_key` : l'autorité des certificats utilisateur. Le core en expose l'émission (`SshAuthorities::issue_user`) : principal l'utilisateur, identifiant de clé la session de connexion, 8 h au plus. Aucune commande ne l'émet : c'est le rôle du service de connexion (PR 7).
 - `[core.ssh] host_ca_key` : l'autorité des certificats d'hôte des agents.
 - `[core.ssh] host_certificate_days` : validité d'un certificat d'hôte, de 1 à 90 jours (30 par défaut).
@@ -176,7 +186,7 @@ Nouveau type d'acteur **4, utilisateur** (ADR-0012), pour les décisions prises 
 - `access.session_refused` et `access.session_closed` restent au nom de l'agent. Dans le premier, l'utilisateur n'est pas établi (grant illisible ou invalide) ; dans le second, c'est l'agent qui rapporte la fin ;
 - la PR 7 l'emploie aussi pour `ostena login`.
 
-Nouveaux événements : `grant.key_activated`, `access.ssh_granted`, `access.ssh_refused`, `access.session_opened`, `access.session_refused`, `access.session_closed`, `ssh.host_certified`, `ssh.host_key_refused`, `login_session.revoked`, `login_session.revocation_applied`, `user.created`, `user.disabled`, `resource.created`, `target_account.created`, `right.granted`, `right.revoked`, `gateway_group.updated`.
+Nouveaux événements : `grant.key_activated`, `grant.key_withdrawn` (jalon M5), `access.ssh_granted`, `access.ssh_refused`, `access.session_opened`, `access.session_refused`, `access.session_closed`, `ssh.host_certified`, `ssh.host_key_refused`, `login_session.revoked`, `login_session.revocation_applied`, `user.created`, `user.disabled`, `resource.created`, `target_account.created`, `right.granted`, `right.revoked`, `gateway_group.updated`.
 
 ### Dépendances
 

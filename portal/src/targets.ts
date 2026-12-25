@@ -8,6 +8,11 @@ export interface Target {
   account: string;
   protocol: AccessProtocol;
   name: string;
+  /** Web in an isolated browser (ADR-0013): a session of this page. */
+  isolated?: boolean;
+  /** An application that trusts Ostena: opened at its own address, which
+   *  sends the browser back (ADR-0047). */
+  startUrl?: string;
 }
 
 /** Where the passage starts from, in the window. */
@@ -29,7 +34,7 @@ const DESKTOP_MAX = 8192;
 /** The height of the band of a session, above the desktop (app.css). */
 const BAND = 64;
 
-/** The desktop asked for RDP: the room the page gives it, in CSS pixels,
+/** The desktop asked for RDP or an isolated browser: the room the page gives it, in CSS pixels,
  *  within the bounds of the core (even width). */
 export function desktopSize(): Desktop {
   const clamp = (v: number) => Math.max(DESKTOP_MIN, Math.min(DESKTOP_MAX, Math.floor(v)));
@@ -38,6 +43,11 @@ export function desktopSize(): Desktop {
     height: clamp(window.innerHeight - BAND),
   };
 }
+
+/** Whether it opens in a tab of its own, under its own origin (ADR-0030):
+ *  its session has a journal, not a screen. */
+export const inTab = (target: { protocol: string; isolated?: boolean }) =>
+  target.protocol === "web" && target.isolated !== true;
 
 /** The centre of the element clicked: the passage opens from there, with
  *  the keyboard too. */

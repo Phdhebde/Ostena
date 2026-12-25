@@ -4,6 +4,9 @@
 - **Date** : 2026-11-11
 - **Révision** : 2026-11-30, PR 12 (SSH web) et PR 13 (RDP navigateur) : version 2, trois types pour le terminal et deux pour le graphique (« Types v2 »)
 - **Révision** : 2026-11-30, PR 17 (canaux RDP) : type v2 `0x32` pour le presse-papiers texte, et fonctions de la session dans le HelloAck v2 (« Types v2 (presse-papiers texte) »)
+- **Révision** : 2026-12-24 — version 4, un type pour le message d'un superviseur (« Types v4 »)
+- **Révision** : 2026-12-25 — version 5, deux types pour la connexion de la personne chez son fournisseur d'identité (« Types v5 »)
+- **Révision** : 2026-12-25 — version 4 encore, deux types pour les fichiers que demande une application en navigateur isolé, et les types de fichiers servis pour la première fois (« Types v4 (fichiers) »)
 - **Révision** : 2026-12-22 — version 3, un type pour la disposition du clavier d'une session RDP (« Types v3 »)
 
 ## Contexte
@@ -61,7 +64,7 @@ Tout est en big-endian. **Cet en-tête est figé pour toutes les versions** ; se
 | `0x41` | Fichier : morceau (identifiant, offset, données) | les deux | 12 o + 16 Kio |
 | `0x42` | Fichier : fin (empreinte de 32 octets calculée hors de ce crate) | les deux | 36 o |
 | `0x43` | Fichier : annulation | les deux | 6 o |
-| `0x50` | Présence d'observateurs et enregistrement en cours | passerelle → navigateur | 4 o |
+| `0x50` | Présence d'observateurs et enregistrement en cours ([ADR-0045](0045-supervision-des-sessions-en-direct.md), section 5) | passerelle → navigateur | 4 o |
 
 - **Sens** : chaque type indique les sens où il est permis. Le décodeur refuse un type reçu dans un sens interdit (`FRM-E005`), et l'encodeur refuse de le produire.
 - **Canaux** : le contrôle et l'audit sont toujours sur le canal 0.
@@ -118,6 +121,43 @@ La version 3 ajoute un type, avec les mêmes règles de version d'apparition : u
 - **Place** : première trame du navigateur après le HelloAck d'une session RDP. L'agent l'attend avant de joindre la cible, qui reçoit la disposition à la connexion et plus ensuite.
 - **Compatibilité** : un agent resté en v2 ne reçoit rien ; un navigateur resté en v2 n'est pas attendu. Dans les deux cas la cible garde sa disposition, comme avant.
 - **Contrôle** : la trame accepte tout u32 ; la liste admise est appliquée par l'agent (ADR-0019, section 14).
+
+### Types v4 (message d'un superviseur)
+
+La version 4 ajoute un type : un `0x51` dans une trame v1 à v3 est refusé (`FRM-E003`).
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x51` | Message d'un superviseur : une ligne de texte UTF-8, sans caractère de contrôle (`FRM-E008` sinon) | passerelle → navigateur | 1 Kio | audit |
+
+- **Compatibilité** : l'agent n'envoie rien à un navigateur resté en v3 ; dans un terminal, il écrit alors le message dans le flux affiché (ADR-0045, section 3).
+- **Fermeture** : la raison 9 de la trame Close dit qu'un superviseur a coupé la session. Elle ne demande pas la version 4 : un portail plus ancien affiche une fin de session sans autre précision.
+
+### Types v4 (fichiers)
+
+Le navigateur isolé (ADR-0013) est le premier à servir les fichiers. Il emploie les types `0x40` à `0x43` de la version 1, et deux autres, ajoutés à la version 4 avant sa première publication :
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x44` | Fichier : demande de l'application (numéro, plusieurs fichiers ou un seul) | passerelle → navigateur | 5 o | fichiers |
+| `0x45` | Fichier : réponse de la personne (numéro, nombre de fichiers qui suivent, 0 pour refuser) | navigateur → passerelle | 6 o | fichiers |
+
+- **Envoi** : réponse, puis chaque fichier l'un après l'autre : annonce, morceaux dans l'ordre, fin. Un envoi que rien n'a demandé est refusé.
+- **Taille inconnue** : l'annonce d'un téléchargement dont la source ne dit pas la taille porte `2^64 - 1`. La fin fait foi.
+- **Empreinte** : SHA-256 du fichier entier, vérifiée par celui qui reçoit.
+- **Annulation** : dans les deux sens ; celui qui la reçoit jette ce qu'il a déjà.
+
+### Types v5 (connexion à Entra ID)
+
+La version 5 ajoute deux types, pour ouvrir une machine jointe à Entra ID ([ADR-0049](0049-acces-aux-parcs-windows-existants.md), section 3) :
+
+| Code | Type | Sens | Charge maximale | Classe |
+|---|---|---|---|---|
+| `0x52` | Connexion demandée : l'adresse `https` où la personne se connecte | passerelle → navigateur | 8 Kio | contrôle |
+| `0x16` | Réponse du fournisseur, telle qu'elle est revenue à la page | navigateur → passerelle | 8 Kio | contrôle |
+
+- **Contenu** : des caractères ASCII visibles seulement (`FRM-E008` sinon). La page n'ouvre l'adresse que si elle est en `https`.
+- **Compatibilité** : l'agent refuse la session d'une page restée en v4, avec un message qui demande de la recharger. Aucune autre session n'est concernée.
 
 ### Fragmentation
 

@@ -30,6 +30,7 @@ use crate::error::CoreError;
 use crate::inventory::{self, Admin};
 use crate::policy;
 use crate::store::{i64_of, unix_now, uuid};
+use crate::stored::{self, StoredFile, read_files};
 use crate::transcripts::{Cursor, Format, Transcripts, Unreadable, WindowRead};
 use crate::web::session::{InventoryChange, RecordingFile, SessionRecord};
 use crate::web::{WebCode, WebError, recording_unknown};
@@ -55,11 +56,19 @@ struct Named {
     pinned: bool,
     /// The resource has RDP settings: the desktop can open (ADR-0019).
     rdp: bool,
-    /// The resource is a web application of the isolated proxy (ADR-0030).
+    /// The machine is joined to Entra ID (ADR-0049, section 3).
+    entra: bool,
+    /// The resource is a web application the portal can open (ADR-0030).
     web: bool,
+    /// It opens in the isolated browser (ADR-0013).
+    isolated: bool,
     /// The resource has VNC settings: the desktop can open (ADR-0029).
     vnc: bool,
     display_name: Option<String>,
+    /// Used under the eyes of a supervisor only (ADR-0045, section 7).
+    supervised: bool,
+    /// Where the application that trusts Ostena starts (ADR-0047).
+    start_url: Option<String>,
 }
 
 impl PgWebBackend {
@@ -115,7 +124,12 @@ impl PgWebBackend {
                             browser: match protocol {
                                 Protocol::Ssh => n.pinned,
                                 Protocol::Rdp => n.rdp,
-                                Protocol::Web => n.web,
+                                // Out of the isolated browser, nobody can
+                                // watch it.
+                                Protocol::Web => {
+                                    (n.web && n.isolated)
+                                        || ((n.web || n.start_url.is_some()) && !n.supervised)
+                                }
                                 Protocol::Vnc => n.vnc,
                             },
                             max_session_secs: e.max_session_secs,
@@ -126,6 +140,8 @@ impl PgWebBackend {
                                 .get(&(id, e.protocol))
                                 .copied()
                                 .filter(|_| e.window_closed),
+                            isolated: protocol == Protocol::Web && n.isolated,
+                            entra: protocol == Protocol::Rdp && n.entra,
                         }
                     })
                     .collect();
@@ -134,6 +150,8 @@ impl PgWebBackend {
                     account: n.account,
                     accesses,
                     display_name: n.display_name,
+                    supervised: n.supervised,
+                    start_url: n.start_url,
                 })
             })
             .collect();
@@ -173,9 +191,21 @@ impl PgWebBackend {
             r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource,
                       r.ssh_host_p256_public IS NOT NULL AS "pinned!",
                       r.rdp_port IS NOT NULL AS "rdp!",
-                      coalesce(r.web_mode = 'proxy', false) AS "web!",
-                      r.vnc_port IS NOT NULL AS "vnc!", r.display_name
+                      coalesce(r.rdp_mode = 'entra', false) AS "entra!",
+                      r.web_mode IS NOT NULL
+                          AND (r.web_mode = 'proxy' OR r.web_auth = 'none') AS "web!",
+                      coalesce(r.web_mode = 'isolated', false) AS "isolated!",
+                      r.vnc_port IS NOT NULL AS "vnc!", r.display_name,
+                      EXISTS (SELECT 1 FROM supervision_requirement q
+                              WHERE (q.resource_id IS NULL AND q.account_group_id IS NULL)
+                                 OR q.resource_id = r.id
+                                 OR q.account_group_id IN
+                                        (SELECT m.group_id FROM account_group_member m
+                                         WHERE m.account_id = a.id)) AS "supervised!",
+                      f.start_url AS "start_url?"
                FROM target_account a JOIN resource r ON r.id = a.resource_id
+               LEFT JOIN federation_client f ON f.resource_id = r.id AND f.removed_at IS NULL
+                    AND r.web_mode IS NULL
                WHERE a.id = ANY($1::text[]::uuid[])
                  AND a.disabled_at IS NULL AND r.disabled_at IS NULL
                  AND ($2::text IS NULL
@@ -198,9 +228,13 @@ impl PgWebBackend {
                         account: r.account,
                         pinned: r.pinned,
                         rdp: r.rdp,
+                        entra: r.entra,
                         web: r.web,
+                        isolated: r.isolated,
                         vnc: r.vnc,
                         display_name: r.display_name,
+                        supervised: r.supervised,
+                        start_url: r.start_url,
                     },
                 ))
             })
@@ -218,7 +252,8 @@ impl PgWebBackend {
                       g.channel, s.opened_at, s.closed_at, s.close_reason,
                       CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
-                                AND ar.emergency_id IS NOT NULL) AS "emergency!"
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!",
+                      (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -249,6 +284,7 @@ impl PgWebBackend {
                     recording: r.recording,
                     user: None,
                     emergency: r.emergency,
+                    isolated: r.isolated,
                 }
                 .item()
             })
@@ -272,7 +308,8 @@ impl PgWebBackend {
                       CASE WHEN t.purged_at IS NULL THEN t.state END AS "recording?",
                       u.name AS "user!",
                       EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
-                                AND ar.emergency_id IS NOT NULL) AS "emergency!"
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!",
+                      (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
                FROM access_session s
                JOIN access_grant g ON g.jti = s.jti
                JOIN login_session l ON l.id = g.login_session_id
@@ -307,6 +344,7 @@ impl PgWebBackend {
                     recording: r.recording,
                     user: Some(r.user),
                     emergency: r.emergency,
+                    isolated: r.isolated,
                 }
                 .item()
             })
@@ -318,6 +356,58 @@ impl PgWebBackend {
             count = sessions.len(),
         );
         Ok(AccessSessionList { sessions })
+    }
+
+    /// The sessions `ids`, for the results of a search (ADR-0046), each with
+    /// its user if `named`.
+    pub(super) async fn sessions_by_id(
+        &self,
+        ids: &[String],
+        named: bool,
+    ) -> Result<HashMap<String, AccessSessionItem>, WebError> {
+        let rows = sqlx::query!(
+            r#"SELECT s.id::text AS "id!", r.name AS resource, r.display_name,
+                      g.account, g.protocol,
+                      g.channel, s.opened_at, s.closed_at, s.close_reason,
+                      t.state AS recording, u.name AS "user!",
+                      EXISTS (SELECT 1 FROM access_rule ar WHERE ar.id = g.rule_id
+                                AND ar.emergency_id IS NOT NULL) AS "emergency!",
+                      (g.channel = 'web' AND g.protocol = 'web' AND g.web_token IS NULL) AS "isolated!"
+               FROM access_session s
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN login_session l ON l.id = g.login_session_id
+               JOIN app_user u ON u.id = l.user_id
+               JOIN resource r ON r.id = g.resource_id
+               JOIN session_transcript t ON t.session_id = s.id AND t.purged_at IS NULL
+               WHERE s.id = ANY ($1::text[]::uuid[])"#,
+            ids,
+        )
+        .fetch_all(self.auth.pool())
+        .await
+        .map_err(|e| broken(&e.into()))?;
+        rows.into_iter()
+            .map(|r| {
+                let id = r.id.clone();
+                SessionRow {
+                    id: r.id,
+                    resource: r.resource,
+                    display_name: r.display_name,
+                    account: r.account,
+                    protocol: r.protocol,
+                    channel: r.channel,
+                    opened_at: r.opened_at,
+                    closed_at: r.closed_at,
+                    close_reason: r.close_reason,
+                    recording: Some(r.recording),
+                    user: named.then_some(r.user),
+                    emergency: r.emergency,
+                    isolated: r.isolated,
+                }
+                .item()
+                .map(|item| (id, item))
+            })
+            .collect::<Result<_, CoreError>>()
+            .map_err(|e| broken(&e).into())
     }
 
     /// `GET /api/v1/access-sessions/{id}/recording` (ADR-0023, § 7). The
@@ -377,7 +467,9 @@ impl PgWebBackend {
             return Err(recording_unknown());
         };
         let mut files = if row.segment > 1 {
-            self.closed_files(id).await?
+            stored::closed_files(self.auth.pool(), id)
+                .await
+                .map_err(|e| broken(&e))?
         } else {
             Vec::new()
         };
@@ -393,11 +485,6 @@ impl PgWebBackend {
             return Err(recording_unknown());
         }
         let size: u64 = files.iter().map(|f| f.size).sum();
-        let content_type = match format {
-            Format::Mkv => "video/x-matroska",
-            Format::Asciicast => "application/x-asciicast",
-            Format::WebJsonl => "application/jsonl",
-        };
         if from.is_none() && size > WINDOW as u64 {
             tracing::warn!(
                 event = "web.recording_too_large",
@@ -427,35 +514,90 @@ impl PgWebBackend {
         }
         let (bytes, next) = read_window(transcripts, id, format, files, from, slot).await?;
         Ok(RecordingFile {
-            content_type,
+            content_type: content_type(format),
             bytes,
             next: next.map(|c| (c.offset, c.index)),
             by_audit: !owner,
         })
     }
 
-    /// The files of a recording closed by a takeover, by rank; those of
-    /// which nothing was kept left out.
-    async fn closed_files(&self, id: Uuid) -> Result<Vec<StoredFile>, WebError> {
-        let rows = sqlx::query!(
-            "SELECT segment, sha256, size, wrapped_key, key_kid FROM transcript_segment
-             WHERE session_id = $1::text::uuid ORDER BY segment",
+    /// What the recording of the session `id`, in progress, has from `from`
+    /// on, for a supervisor who watches it (ADR-0045): waits for something to
+    /// show, at most `wait`, then answers with nothing. No position
+    /// follows once the recording is sealed and read to its end.
+    pub(super) async fn growing_window(
+        &self,
+        session: &SessionRecord,
+        id: Uuid,
+        from: Cursor,
+        wait: Duration,
+    ) -> Result<RecordingFile, WebError> {
+        let Some(transcripts) = self.transcripts.clone() else {
+            return Err(recording_unknown());
+        };
+        let deadline = tokio::time::Instant::now() + wait;
+        loop {
+            // Before the read: what is written after it wakes the wait.
+            let mut growing = transcripts.growing(id);
+            if let Some(growing) = &mut growing {
+                growing.borrow_and_update();
+            }
+            let (format, files) = self.files_so_far(id).await?;
+            let slot = self.reads.acquire(session.user).await?;
+            let (bytes, next) =
+                read_window(transcripts.clone(), id, format, files, Some(from), slot).await?;
+            let now = tokio::time::Instant::now();
+            if !bytes.is_empty() || next.is_none() || now >= deadline {
+                return Ok(RecordingFile {
+                    content_type: content_type(format),
+                    bytes,
+                    next: next.map(|c| (c.offset, c.index)),
+                    by_audit: false,
+                });
+            }
+            // Under a steady stream, the writer tells nothing before its
+            // queue is empty, and nothing is told between the end of the
+            // file and its seal.
+            let step = (now + GROWING_STEP).min(deadline);
+            match growing {
+                Some(mut growing) => {
+                    if let Ok(Err(_)) = tokio::time::timeout_at(step, growing.changed()).await {
+                        tokio::time::sleep(SEAL_STEP).await;
+                    }
+                }
+                None => tokio::time::sleep_until(step.min(now + SEAL_STEP)).await,
+            }
+        }
+    }
+
+    /// The files of the recording of `id`, the one being written included.
+    async fn files_so_far(&self, id: Uuid) -> Result<(Format, Vec<StoredFile>), WebError> {
+        let row = sqlx::query!(
+            "SELECT format, sha256, size, state, wrapped_key, key_kid, segment
+             FROM session_transcript
+             WHERE session_id = $1::text::uuid AND purged_at IS NULL",
             id.to_string(),
         )
-        .fetch_all(self.auth.pool())
+        .fetch_optional(self.auth.pool())
         .await
-        .map_err(|e| broken(&e.into()))?;
-        Ok(rows
-            .into_iter()
-            .filter_map(|r| {
-                StoredFile::of(
-                    r.segment,
-                    (r.sha256, r.size),
-                    (r.wrapped_key, Some(r.key_kid)),
-                    false,
-                )
-            })
-            .collect())
+        .map_err(|e| broken(&e.into()))?
+        .ok_or_else(recording_unknown)?;
+        let format = Format::parse(&row.format).ok_or_else(recording_unknown)?;
+        let mut files = if row.segment > 1 {
+            stored::closed_files(self.auth.pool(), id)
+                .await
+                .map_err(|e| broken(&e))?
+        } else {
+            Vec::new()
+        };
+        let key = (row.wrapped_key, row.key_kid);
+        files.extend(if row.state == "recording" {
+            StoredFile::growing(row.segment, key)
+        } else {
+            let complete = row.state == "sealed";
+            StoredFile::of(row.segment, (row.sha256, row.size), key, complete)
+        });
+        Ok((format, files))
     }
 
     /// Writes `recording.viewed`, granting: nothing is served if the
@@ -635,6 +777,20 @@ impl ReadSlots {
     }
 }
 
+/// How often a file being written is looked at again, when nothing is told.
+const GROWING_STEP: Duration = Duration::from_millis(500);
+/// The same for a file written but not sealed yet.
+const SEAL_STEP: Duration = Duration::from_millis(100);
+
+/// The media type of the recordings of `format`.
+const fn content_type(format: Format) -> &'static str {
+    match format {
+        Format::Mkv | Format::MkvWeb => "video/x-matroska",
+        Format::Asciicast => "application/x-asciicast",
+        Format::WebJsonl => "application/jsonl",
+    }
+}
+
 /// The bytes of a window with the slot of their read: the slot is released
 /// when the server drops the body, once sent or once the connection ends.
 struct HeldWindow {
@@ -674,100 +830,6 @@ async fn check_seal(
     }
 }
 
-/// A sealed file of a recording. Several follow one another when another
-/// core went on with it (ADR-0041, section 8): their clear texts, end to
-/// end, are the recording.
-struct StoredFile {
-    segment: u16,
-    sha256: [u8; 32],
-    size: u64,
-    /// Its key, wrapped, and the identifier of the master key.
-    key: Option<(Vec<u8>, String)>,
-    /// Sealed complete: with its final chunk.
-    complete: bool,
-}
-
-impl StoredFile {
-    /// `None` without a file, or for a row out of its bounds.
-    fn of(
-        segment: i32,
-        (sha256, size): (Option<Vec<u8>>, Option<i64>),
-        key: (Option<Vec<u8>>, Option<String>),
-        complete: bool,
-    ) -> Option<Self> {
-        Some(Self {
-            segment: u16::try_from(segment).ok()?,
-            sha256: sha256?.try_into().ok()?,
-            size: u64::try_from(size?).ok()?,
-            key: key.0.zip(key.1),
-            complete,
-        })
-    }
-}
-
-/// Reads `files` end to end from `from`: a window, or all of them without
-/// it. The offset of a cursor counts the bytes of the files before; its
-/// index is the one of the chunk in its file.
-fn read_files(
-    transcripts: &Transcripts,
-    (id, format): (Uuid, Format),
-    files: &[StoredFile],
-    from: Option<Cursor>,
-) -> Result<WindowRead, Unreadable> {
-    let mut at = from.unwrap_or(Cursor::START);
-    let mut read = Vec::new();
-    loop {
-        let mut base = 0;
-        let mut found = None;
-        for file in files {
-            if base <= at.offset {
-                found = Some((file, base));
-            }
-            base += file.size;
-        }
-        let Some((file, base)) = found else {
-            return Ok(WindowRead::BadCursor);
-        };
-        let window = transcripts.read_window(
-            (id, file.segment),
-            format,
-            (file.size, file.complete),
-            file.key.as_ref().map(|(w, k)| (w.as_slice(), k.as_str())),
-            Cursor {
-                offset: at.offset - base,
-                index: at.index,
-            },
-            WINDOW,
-        )?;
-        let WindowRead::Bytes { plain, next } = window else {
-            return Ok(window);
-        };
-        if read.is_empty() {
-            read = plain;
-        } else {
-            read.extend_from_slice(&plain);
-        }
-        let next = match next {
-            Some(next) => Some(Cursor {
-                offset: base + next.offset,
-                index: next.index,
-            }),
-            None => files
-                .iter()
-                .any(|f| f.segment > file.segment)
-                .then_some(Cursor {
-                    offset: base + file.size,
-                    index: 0,
-                }),
-        };
-        match next {
-            // A window is never empty, but the last one.
-            Some(next) if from.is_none() || read.is_empty() => at = next,
-            next => return Ok(WindowRead::Bytes { plain: read, next }),
-        }
-    }
-}
-
 /// One window of the sealed files of `id`, off the runtime, holding `slot`
 /// until it is sent.
 async fn read_window(
@@ -779,7 +841,7 @@ async fn read_window(
     slot: ReadSlot,
 ) -> Result<(Bytes, Option<Cursor>), WebError> {
     let read = tokio::task::spawn_blocking(move || {
-        let read = read_files(&transcripts, (id, format), &files, from);
+        let read = read_files(&transcripts, (id, format), &files, from, WINDOW);
         (read, slot)
     })
     .await;
@@ -833,6 +895,7 @@ struct SessionRow {
     recording: Option<String>,
     user: Option<String>,
     emergency: bool,
+    isolated: bool,
 }
 
 impl SessionRow {
@@ -844,10 +907,10 @@ impl SessionRow {
             resource: self.resource,
             account: self.account,
             protocol: Protocol::parse(&self.protocol).unwrap_or(Protocol::Ssh),
-            channel: if self.channel == "web" {
-                SessionChannel::Web
-            } else {
-                SessionChannel::Cli
+            channel: match self.channel.as_str() {
+                "web" => SessionChannel::Web,
+                "federation" => SessionChannel::Federation,
+                _ => SessionChannel::Cli,
             },
             opened_at,
             closed_at,
@@ -860,6 +923,7 @@ impl SessionRow {
             user: self.user,
             display_name: self.display_name,
             emergency: self.emergency,
+            isolated: self.isolated,
         })
     }
 }

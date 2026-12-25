@@ -57,19 +57,22 @@ use tokio::task::JoinHandle;
 
 use crate::cliprdr::{Clipboard, ClipboardPolicy};
 use crate::connect::PhaseMeasure;
-use crate::connect::{Attempt, ConnectParams, ConnectReport, Established, Route, connect};
+use crate::connect::{Attempt, ConnectParams, ConnectReport, Established, Logon, Route, connect};
 use crate::credssp::{Authentication, Kdcs, Mechanism};
 use crate::egfx::{Egfx, GraphicsObserver};
+use crate::entra::EntraLogon;
 use crate::error::RdpError;
 use crate::farm::{Farm, Trail};
 use crate::keyboard::KeyboardLayout;
 use crate::license::{LicenseFiles, Licenses, SessionLicense};
 use crate::profile::{TargetProfile, client_identity, from_hex};
+use crate::remote_app::RemoteApp;
 use crate::session::{BrowserLink, Counters, SessionEnd, SessionLoop};
 use crate::target_sessions::{
     self, DISCONNECT_WAIT, LoggedOff, SessionControl, TargetNames, ViewRequest, after_session,
     before_session,
 };
+use crate::upstream::Upstream;
 
 /// Bounds of the desktop size requested.
 const DESKTOP_MIN: u16 = 200;
@@ -89,6 +92,9 @@ pub enum RdpMode {
     Delegation,
     /// CredSSP `CredentialLess` with `RESTRICTED_ADMIN_MODE_REQUIRED`.
     RestrictedAdmin,
+    /// RDS AAD Auth: a machine joined to Entra ID, where the user signs in
+    /// (ADR-0049, section 3).
+    Entra,
 }
 
 /// The RDP part of `session_params`, sent by the core.
@@ -117,6 +123,16 @@ pub struct RdpSessionParams {
     /// absent, a redirection is refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub farm: Option<Farm>,
+    /// The password of the account is read in Windows LAPS (ADR-0049).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub laps: bool,
+    /// The application to open instead of the desktop (ADR-0048).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remote_app: Option<RemoteApp>,
+    /// The target ends its Windows sessions itself, by its own policy, where
+    /// the agent cannot (ADR-0026, section 8).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub target_ends_sessions: bool,
 }
 
 impl RdpSessionParams {
@@ -147,6 +163,32 @@ impl RdpSessionParams {
             if !(DESKTOP_MIN..=DESKTOP_MAX).contains(&side) {
                 return bad("width/height");
             }
+        }
+        // The account of one machine, whose password never leaves the agent.
+        if self.laps
+            && (self.target_name.is_none()
+                || self.mode != RdpMode::RestrictedAdmin
+                || self.farm.is_some()
+                || self.account.contains(['\\', '@']))
+        {
+            return bad("laps");
+        }
+        // One machine, found by the name it has in Entra ID, for a person
+        // named by the inventory; nothing there lets the agent log off.
+        if self.mode == RdpMode::Entra
+            && (self.target_name.is_none()
+                || self.farm.is_some()
+                || !self.target_ends_sessions
+                || !self.account.contains('@'))
+        {
+            return bad("mode entra");
+        }
+        // The machines of a farm belong to a domain.
+        if self.target_ends_sessions && self.farm.is_some() {
+            return bad("target_ends_sessions");
+        }
+        if let Some(app) = &self.remote_app {
+            app.validate()?;
         }
         self.farm.as_ref().map_or(Ok(()), Farm::validate)
     }
@@ -215,6 +257,17 @@ fn realm_of(account: &str) -> Option<String> {
         .map(|(domain, _)| domain.to_ascii_uppercase())
 }
 
+/// The KDCs of `account` among `realms`: its realm, or the one its NetBIOS
+/// name begins (`CORP\user`).
+#[must_use]
+pub fn kdcs_of<'a>(realms: &'a [Kdcs], account: &str) -> Option<&'a Kdcs> {
+    let realm = realm_of(account)?;
+    realms.iter().find(|k| {
+        let configured = k.realm.to_ascii_uppercase();
+        configured == realm || configured.starts_with(&format!("{realm}."))
+    })
+}
+
 /// Decides the mechanism (table of the module documentation).
 ///
 /// # Errors
@@ -222,19 +275,12 @@ fn realm_of(account: &str) -> Option<String> {
 /// [`RdpError::Params`] for delegation not admitted, [`RdpError::NtlmRefused`]
 /// when only NTLM would remain and it is not admitted.
 pub fn mechanism(policy: &RdpPolicy, params: &RdpSessionParams) -> Result<Mechanism, RdpError> {
-    let kdcs = params.target_name.as_ref().and_then(|_| {
-        let realm = realm_of(&params.account)?;
-        policy
-            .realms
-            .iter()
-            .find(|k| {
-                // The realm itself, or its NetBIOS name (`CORP\user`).
-                let configured = k.realm.to_ascii_uppercase();
-                configured == realm || configured.starts_with(&format!("{realm}."))
-            })
-            .cloned()
-    });
+    let kdcs = params
+        .target_name
+        .as_ref()
+        .and_then(|_| kdcs_of(&policy.realms, &params.account).cloned());
     let ntlm = match params.mode {
+        RdpMode::Entra => return Err(RdpError::Params("mode entra".into())),
         RdpMode::RestrictedAdmin => policy.ntlm_fallback,
         RdpMode::Delegation => {
             if !policy.password_delegation {
@@ -269,6 +315,8 @@ pub struct TargetParams {
     /// The graphics pipeline relayed to a browser; `None` for a session
     /// without image (native passthrough, probes).
     pub graphics: Option<Graphics>,
+    /// The user signed in to Entra ID, for [`RdpMode::Entra`] only.
+    pub entra: Option<Arc<EntraLogon>>,
 }
 
 impl std::fmt::Debug for TargetParams {
@@ -278,6 +326,7 @@ impl std::fmt::Debug for TargetParams {
             .field("keyboard", &self.keyboard)
             .field("label", &self.label)
             .field("graphics", &self.graphics.is_some())
+            .field("entra", &self.entra)
             .finish()
     }
 }
@@ -363,6 +412,7 @@ pub struct RdpDriver {
     names: Arc<dyn TargetNames>,
     control: Arc<dyn SessionControl>,
     licenses: Option<Arc<LicenseFiles>>,
+    upstream: Option<Arc<dyn Upstream>>,
 }
 
 impl std::fmt::Debug for RdpDriver {
@@ -390,7 +440,16 @@ impl RdpDriver {
             names,
             control: target_sessions::platform_control(),
             licenses: None,
+            upstream: None,
         }
+    }
+
+    /// The same driver joining through `upstream` the targets that an RD
+    /// Gateway of the customer covers (ADR-0049, section 2).
+    #[must_use]
+    pub fn with_upstream(mut self, upstream: Arc<dyn Upstream>) -> Self {
+        self.upstream = Some(upstream);
+        self
     }
 
     /// The same driver keeping the RDS licences in `files`. Without them, a
@@ -498,7 +557,6 @@ impl RdpDriver {
                 TargetTrust::Pki(anchors.clone())
             }
         };
-        let mechanism = mechanism(&self.policy, &session)?;
         let server_name = session
             .target_name
             .clone()
@@ -506,19 +564,28 @@ impl RdpDriver {
             .or_else(|| target.addrs().first().map(|a| a.ip().to_string()))
             .ok_or_else(|| RdpError::Params("cible sans nom ni adresse".into()))?;
         let spn = format!("TERMSRV/{server_name}");
-        let password = self.secrets.password(&session.account)?;
+        let auth = match (session.mode, params.entra) {
+            (RdpMode::Entra, Some(logon)) if logon.username == session.account => {
+                Logon::Entra(logon)
+            }
+            (RdpMode::Entra, _) => {
+                return Err(RdpError::Entra("personne ne s'est connecté".into()));
+            }
+            (mode, _) => Authentication {
+                mechanism: mechanism(&self.policy, &session)?,
+                password: self.secrets.password(&session.account)?,
+                username: session.account,
+                spn,
+                restricted_admin: mode == RdpMode::RestrictedAdmin,
+                workstation: self.policy.workstation.clone(),
+            }
+            .into(),
+        };
         let (client_name, hardware_id) = client_identity(&self.policy.identity_key, &server_name);
         Ok(ConnectParams {
             server_name,
             trust,
-            auth: Authentication {
-                username: session.account,
-                password,
-                spn,
-                mechanism,
-                restricted_admin: session.mode == RdpMode::RestrictedAdmin,
-                workstation: self.policy.workstation.clone(),
-            },
+            auth,
             desktop: DesktopSize {
                 width: session.width,
                 height: session.height,
@@ -527,6 +594,7 @@ impl RdpDriver {
             client_name,
             hardware_id,
             profile: session.profile,
+            remote_app: session.remote_app,
             licenses: Licenses::new(None),
             label: params.label,
             graphics: params.graphics.is_some(),
@@ -726,6 +794,7 @@ struct Opening {
     keyboard: KeyboardLayout,
     label: String,
     channels: Channels,
+    entra: Option<Arc<EntraLogon>>,
 }
 
 impl Opening {
@@ -746,14 +815,23 @@ impl Opening {
                 keyboard: self.keyboard,
                 label: self.label.clone(),
                 graphics: None,
+                entra: self.entra.clone(),
             },
         )?;
         params.graphics = self.channels.graphics;
         params.clipboard = self.channels.clipboard;
         params.drives = self.channels.drives;
-        let cleanup = self
-            .driver
-            .cleanup(address, name, &self.session.account, &self.label)?;
+        let cleanup = if self.session.target_ends_sessions {
+            tracing::info!(
+                event = "rdp.session_end_by_target",
+                target = self.label,
+                "la cible ferme elle-même les sessions Windows, par sa stratégie"
+            );
+            None
+        } else {
+            self.driver
+                .cleanup(address, name, &self.session.account, &self.label)?
+        };
         Ok(Planned { params, cleanup })
     }
 
@@ -805,7 +883,8 @@ impl Opening {
             let started = Instant::now();
             let licenses = license.next();
             planned.params.licenses = licenses.clone();
-            let attempt = connect(addr, planned.params, &route).await;
+            let upstream = self.driver.upstream.as_deref();
+            let attempt = connect(addr, planned.params, &route, upstream).await;
             if license.settle(&licenses, attempt.as_ref().err()) {
                 // The same host, planned and checked as the first time.
                 planned = self.plan(host.clone(), address)?;
@@ -889,6 +968,7 @@ impl Driver for RdpDriver {
     ) -> impl Future<Output = Result<RdpConnection, RdpError>> + Send {
         let label = params.label.clone();
         let graphics = params.graphics;
+        let remote_app = params.session.remote_app.clone();
         let opening = Opening {
             driver: self.clone(),
             target: target.clone(),
@@ -896,6 +976,7 @@ impl Driver for RdpDriver {
             keyboard: params.keyboard,
             label: params.label,
             channels: Channels::of(graphics.as_ref()),
+            entra: params.entra,
         };
         let planned = opening.plan(
             opening.session.clone(),
@@ -918,7 +999,7 @@ impl Driver for RdpDriver {
             };
             match outcome {
                 Ok((established, cleanup)) => {
-                    RdpConnection::start(established, label, cleanup, graphics)
+                    RdpConnection::start(established, label, cleanup, graphics, remote_app)
                 }
                 Err(e) => {
                     log_failure(&label, &e);
@@ -968,6 +1049,7 @@ impl RdpConnection {
         label: String,
         cleanup: Option<Cleanup>,
         graphics: Option<Graphics>,
+        remote_app: Option<RemoteApp>,
     ) -> Result<Self, RdpError> {
         let Established {
             transport,
@@ -992,6 +1074,11 @@ impl RdpConnection {
             }
             if drives {
                 session_loop = session_loop.with_drives();
+            }
+            if let Some(app) = remote_app {
+                session_loop = session_loop
+                    .with_remote_app(app)
+                    .inspect_err(|e| log_failure(&label, e))?;
             }
         }
         let (inputs, input_rx) = mpsc::channel(INPUT_QUEUE);
@@ -1111,6 +1198,9 @@ mod tests {
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
+            remote_app: None,
+            target_ends_sessions: false,
         }
     }
 
@@ -1119,6 +1209,26 @@ mod tests {
             realm: "CORP.EXAMPLE.TEST".into(),
             servers: Vec::new(),
         }]
+    }
+
+    #[test]
+    fn a_password_of_laps_is_the_one_of_a_local_account() {
+        let laps = |account, name, mode| RdpSessionParams {
+            laps: true,
+            remote_app: None,
+            target_ends_sessions: false,
+            ..params(account, name, mode)
+        };
+        let (name, mode) = (Some("srv.corp.example"), RdpMode::RestrictedAdmin);
+        laps("admin", name, mode).validate().unwrap();
+        for refused in [
+            laps("admin", None, mode),
+            laps("admin", name, RdpMode::Delegation),
+            laps(r"CORP\admin", name, mode),
+            laps("admin@corp.example", name, mode),
+        ] {
+            assert!(refused.validate().is_err(), "{refused:?}");
+        }
     }
 
     /// The text the core sends for a farm (`ostena-tunnel`,
@@ -1138,6 +1248,22 @@ mod tests {
             farm.first_token().unwrap().as_str(),
             "tsv://MS Terminal Services Plugin.1.Admins"
         );
+    }
+
+    /// The application, as the core sends it (`ostena-tunnel`).
+    #[test]
+    fn the_application_of_the_core_is_read() {
+        let read = |app: &str| {
+            let json = format!(
+                r#"{{"account":"adm","mode":"restricted_admin","width":1280,"height":720,"remote_app":{app}}}"#
+            );
+            serde_json::from_str::<RdpSessionParams>(&json)
+        };
+        let params = read(r#"{"program":"||mmc","arguments":"/s"}"#).unwrap();
+        params.validate().unwrap();
+        assert_eq!(params.remote_app.unwrap().program, "||mmc");
+        assert!(read(r#"{"program":" "}"#).unwrap().validate().is_err());
+        assert!(read(r#"{"program":"a","directory":"C:"}"#).is_err());
     }
 
     #[test]

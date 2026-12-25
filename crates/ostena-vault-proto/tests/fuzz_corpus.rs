@@ -16,7 +16,7 @@ use ostena_vault_proto::message::{
     Answer, Blob, Bytes, Claim, EnvelopeKey, GrantKey, GrantKeys, KeySetState, Message, PROTOCOL,
     PairRequest, PeerRequest, PublicKey, Role, decode, encode,
 };
-use ostena_vault_proto::release::{Carried, GRANT_LEN, ReleaseRequest};
+use ostena_vault_proto::release::{Carried, GRANT_LENS, ReleaseRequest};
 use ostena_vault_proto::token::PairingToken;
 
 fn corpus() -> PathBuf {
@@ -51,6 +51,7 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
                 retire_at,
             })
             .to_vec(),
+        hybrid_keys: vec![],
     };
     let pair = |claim| {
         encode(&PairRequest::Pair {
@@ -138,9 +139,10 @@ fn seeds() -> Vec<(&'static str, Vec<u8>)> {
 /// Those of the release of a secret, direct and through the core.
 fn release_seeds(id: Id, envelope: &RecipientKey) -> Vec<(&'static str, Vec<u8>)> {
     let identity = identity();
-    let request = ReleaseRequest::new(&identity, &[6; GRANT_LEN], id, "CORP\\svc").unwrap();
+    let request = ReleaseRequest::new(&identity, &[6; GRANT_LENS[0]], id, "CORP\\svc").unwrap();
     let (session, _) = SigningKey::generate().unwrap();
-    let ssh = ReleaseRequest::for_ssh(&identity, &[6; GRANT_LEN], id, "root", &session).unwrap();
+    let ssh =
+        ReleaseRequest::for_ssh(&identity, &[6; GRANT_LENS[0]], id, "root", &session).unwrap();
     let carried_pair = Carried::pair(
         &[1; 32],
         &PairingToken::generate().unwrap(),

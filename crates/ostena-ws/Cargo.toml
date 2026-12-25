@@ -1,6 +1,6 @@
 [package]
 name = "ostena-ws"
-description = "WebSocket (RFC 6455), server side only: handshake checks and a sans-I/O frame codec (ADR-0020)."
+description = "WebSocket (RFC 6455): handshake checks of the server side and a sans-I/O frame codec (ADR-0020, ADR-0049)."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

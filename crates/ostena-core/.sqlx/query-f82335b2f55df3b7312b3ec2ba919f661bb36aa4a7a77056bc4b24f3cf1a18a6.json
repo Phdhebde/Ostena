@@ -1,0 +1,67 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id::text AS \"id!\", r.id::text AS \"resource!\", a.secret_source,\n                  r.rdp_mode, r.rdp_target_name\n             FROM target_account a JOIN resource r ON r.id = a.resource_id\n            WHERE r.name = $1 AND a.name = $2\n              AND r.disabled_at IS NULL AND a.disabled_at IS NULL FOR UPDATE OF a",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "resource!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "secret_source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "secret_source"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "rdp_mode",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_mode"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "rdp_target_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "rdp_target_name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "f82335b2f55df3b7312b3ec2ba919f661bb36aa4a7a77056bc4b24f3cf1a18a6"
+}

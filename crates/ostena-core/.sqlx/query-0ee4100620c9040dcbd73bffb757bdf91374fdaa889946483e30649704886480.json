@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"n!\" FROM session_transcript\n           WHERE indexed_at IS NULL AND purged_at IS NULL AND state <> 'recording'\n             AND format IN ('asciicast', 'web-jsonl', 'mkv-web')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0ee4100620c9040dcbd73bffb757bdf91374fdaa889946483e30649704886480"
+}

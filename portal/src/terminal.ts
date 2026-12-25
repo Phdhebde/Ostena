@@ -19,6 +19,8 @@ import {
   Client,
   closeType,
   helloAckType,
+  noticeType,
+  observerPresenceType,
   resumeType,
   terminalOutputType,
 } from "./wasm/ostena_web_client.js";
@@ -37,6 +39,10 @@ export interface TerminalOptions {
    *  back. */
   onAway: () => void;
   onBack: () => void;
+  /** A message of a supervisor to the user (ADR-0045). */
+  onNotice: (text: string) => void;
+  /** How many supervisors observe the session (ADR-0045). */
+  onObserved: (observers: number) => void;
   /** Called once, when the session ends. */
   onEnd: (ending: Ending) => void;
 }
@@ -95,6 +101,10 @@ export async function openTerminal(
       frame: (type) => {
         if (type === terminalOutputType()) {
           term.write(client.takeData());
+        } else if (type === noticeType()) {
+          options.onNotice(new TextDecoder().decode(client.takeData()));
+        } else if (type === observerPresenceType()) {
+          options.onObserved(client.lastCode());
         }
       },
       away: () => {

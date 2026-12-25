@@ -20,7 +20,7 @@ ostena-crypto = { path = "../crates/ostena-crypto" }
 ostena-frame = { path = "../crates/ostena-frame" }
 ostena-grant = { path = "../crates/ostena-grant" }
 ostena-kerberos = { path = "../crates/ostena-kerberos" }
-ostena-ldap = { path = "../crates/ostena-ldap" }
+ostena-ldap = { path = "../crates/ostena-ldap", features = ["laps"] }
 ostena-vault-proto = { path = "../crates/ostena-vault-proto" }
 ostena-pair = { path = "../crates/ostena-pair" }
 ostena-radius = { path = "../crates/ostena-radius" }
@@ -120,6 +120,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "ldap_laps"
+path = "fuzz_targets/ldap_laps.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "ldap_filter"
 path = "fuzz_targets/ldap_filter.rs"
 test = false
@@ -210,6 +217,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "recorder_search"
+path = "fuzz_targets/recorder_search.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "recorder_cast"
 path = "fuzz_targets/recorder_cast.rs"
 test = false
@@ -280,6 +294,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "rdp_remote_app"
+path = "fuzz_targets/rdp_remote_app.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "rdp_redirection"
 path = "fuzz_targets/rdp_redirection.rs"
 test = false
@@ -336,6 +357,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "oidc_provider"
+path = "fuzz_targets/oidc_provider.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "saml_provider"
+path = "fuzz_targets/saml_provider.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "oidc_jws"
 path = "fuzz_targets/oidc_jws.rs"
 test = false
@@ -366,6 +401,20 @@ bench = false
 [[bin]]
 name = "webauthn_cbor"
 path = "fuzz_targets/webauthn_cbor.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_browser"
+path = "fuzz_targets/webproxy_browser.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "webproxy_connect"
+path = "fuzz_targets/webproxy_connect.rs"
 test = false
 doc = false
 bench = false
@@ -485,6 +534,13 @@ bench = false
 [[bin]]
 name = "tsgu_packets"
 path = "fuzz_targets/tsgu_packets.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tsgu_upstream"
+path = "fuzz_targets/tsgu_upstream.rs"
 test = false
 doc = false
 bench = false

@@ -651,7 +651,9 @@ async fn standing(
     let (store, parts) = (store.clone(), abandoned.parts.clone());
     tokio::task::spawn_blocking(move || match format {
         Format::Asciicast => standing_cast(&store, session, segment, &parts),
-        Format::Mkv | Format::WebJsonl => standing_raw(&store, (session, segment, format), &parts),
+        Format::Mkv | Format::WebJsonl | Format::MkvWeb => {
+            standing_raw(&store, (session, segment, format), &parts)
+        }
     })
     .await
     .map_err(|e| e.to_string())?

@@ -18,11 +18,16 @@ use crate::session::Demux;
 use crate::{credssp, guard, profile};
 
 /// X.224 Connection Confirm, negotiation response or failure, through the
-/// guard in both modes.
+/// guard in every mode.
 pub fn x224(data: &[u8]) {
     let _ = decode::<X224<ConnectionConfirm>>(data);
-    let _ = guard::check_connection_confirm(data, false);
-    let _ = guard::check_connection_confirm(data, true);
+    for required in [
+        guard::Required::Nla,
+        guard::Required::RestrictedAdmin,
+        guard::Required::Entra,
+    ] {
+        let _ = guard::check_connection_confirm(data, required);
+    }
 }
 
 /// MCS Connect Response with the server GCC blocks, channel join confirms
@@ -107,6 +112,33 @@ pub fn redirection(data: &[u8]) {
     let _ = crate::redirect::decode(data);
     if let Ok(indication) = ironrdp_pdu::mcs::decode_send_data_indication(data) {
         let _ = crate::redirect::decode(indication.user_data);
+    }
+}
+
+/// `RemoteApp` (ADR-0048): what the target sends on `rail` and its window
+/// orders, in records of one byte (channel message, fast-path frame, bare
+/// orders) and a length on two bytes (little-endian).
+pub fn remote_app(data: &[u8]) {
+    let app = crate::remote_app::RemoteApp {
+        program: "||app".into(),
+        arguments: None,
+    };
+    let mut client = crate::remote_app::RemoteAppClient::new(app, 1280, 720);
+    let mut rest = data;
+    let mut out = Vec::new();
+    while let Some(([kind, a, b], tail)) = rest.split_first_chunk::<3>() {
+        let end = usize::from(u16::from_le_bytes([*a, *b])).min(tail.len());
+        let (record, next) = tail.split_at(end);
+        rest = next;
+        let read = match kind % 3 {
+            0 => client.message(record, &mut out),
+            1 => client.frame(record, &mut out),
+            _ => client.orders(record, &mut out),
+        };
+        if read.is_err() {
+            return;
+        }
+        out.clear();
     }
 }
 

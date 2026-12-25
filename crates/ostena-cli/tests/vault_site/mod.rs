@@ -4,6 +4,8 @@
 
 #![allow(dead_code, reason = "each test uses a part of it")]
 
+mod netns;
+
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::net::{Ipv4Addr, TcpListener, UdpSocket};
@@ -12,6 +14,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
+#[allow(unused_imports, reason = "each test uses a part of it")]
+pub(crate) use netns::Namespace;
+use ostena_crypto::hybrid::{key_file, signature as hybrid};
 use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::testing::{TestPki, valid};
 use ostena_crypto::pki::{encode_public_key, pem_certificate, pem_private_key};
@@ -252,6 +257,14 @@ impl Site {
             }
             signing.push((name, pkcs8));
         }
+        // The grants in double signature: the vault then refuses the others.
+        let (_, hybrid) = hybrid::SigningKey::generate().unwrap();
+        // SECRET-EXPOSURE: test only, as below.
+        #[expect(clippy::disallowed_methods)]
+        write_private(
+            &credentials.join("grant-hybrid.key"),
+            key_file::encode_private(&hybrid).expose_secret(),
+        );
         let issuing = ("issuing.key", &pki.issuing_key);
         let all = signing.iter().map(|(name, pkcs8)| (*name, pkcs8));
         for (name, pkcs8) in all.chain([issuing]) {
@@ -309,7 +322,8 @@ impl Site {
              enrollment_listen = \"127.0.0.1:{enrollment}\"\ntls_root_ca = \"{}\"\n\
              tls_certificate = \"{}\"\ntls_private_key = {{ credential = \"server.key\" }}\n\
              issuing_certificate = \"{}\"\nissuing_private_key = {{ credential = \"issuing.key\" }}\n\
-             grant_signing_key = {{ credential = \"grant.key\" }}\n\n\
+             grant_signing_key = {{ credential = \"grant.key\" }}\n\
+             grant_hybrid_key = {{ credential = \"grant-hybrid.key\" }}\n\n\
              [core.ssh]\nuser_ca_key = {{ credential = \"user_ca.key\" }}\n\
              host_ca_key = {{ credential = \"host_ca.key\" }}\n\
              command_mac_key = {{ credential = \"mac.key\" }}\n\
@@ -524,68 +538,4 @@ pub(crate) fn reconciled_as(site: &Site, name: &str, options: &[&str]) -> (i32, 
         .unwrap();
     let text = [out.stdout, out.stderr].concat();
     (out.status.code().unwrap(), String::from_utf8(text).unwrap())
-}
-
-/// A network namespace with one interface, joined to this host: the scope
-/// control refuses the addresses of the host itself as targets.
-pub(crate) struct Namespace {
-    pub(crate) name: String,
-    /// The three first bytes of its network: this host is `.1`, the
-    /// namespace `.2` and `.3`.
-    pub(crate) net: String,
-    /// What runs in it, killed at the end.
-    pub(crate) processes: Vec<Child>,
-}
-
-fn ip(args: &[&str]) -> bool {
-    Command::new("ip")
-        .args(args)
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-impl Namespace {
-    /// `None` without root or `ip netns`. `prefix`: two bytes, and one
-    /// letter of its own for each test.
-    pub(crate) fn new(prefix: &str, letter: char) -> Option<Self> {
-        let pid = std::process::id();
-        let name = format!("ov{letter}{pid}");
-        if !ip(&["netns", "add", &name]) {
-            return None;
-        }
-        let this = Self {
-            net: format!("{prefix}.{}", pid % 250),
-            name,
-            processes: Vec::new(),
-        };
-        let (here, there) = (format!("o{letter}h{pid}"), format!("o{letter}t{pid}"));
-        let (one, two) = (format!("{}.1/24", this.net), format!("{}.2/24", this.net));
-        let three = format!("{}.3/24", this.net);
-        let link = ["link", "add", &here, "type", "veth", "peer", "name", &there];
-        let done = ip(&[&link[..], &["netns", &this.name]].concat())
-            && ip(&["addr", "add", &one, "dev", &here])
-            && ip(&["link", "set", &here, "up"])
-            && ip(&["-n", &this.name, "addr", "add", &two, "dev", &there])
-            && ip(&["-n", &this.name, "addr", "add", &three, "dev", &there])
-            && ip(&["-n", &this.name, "link", "set", &there, "up"]);
-        done.then_some(this)
-    }
-
-    /// `program` in the namespace, to complete and to spawn.
-    pub(crate) fn command(&self, program: &Path) -> Command {
-        let mut command = Command::new("ip");
-        command.args(["netns", "exec", &self.name]).arg(program);
-        command
-    }
-}
-
-impl Drop for Namespace {
-    fn drop(&mut self) {
-        for child in &mut self.processes {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        ip(&["netns", "del", &self.name]);
-    }
 }

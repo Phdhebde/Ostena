@@ -316,6 +316,9 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 | `RDP-E036` | redirection vers un hôte non membre de la ferme (ADR-0042) | `rdp.redirection_refused` |
 | `RDP-E037` | adresse de l'hôte désigné refusée : hors périmètre, ou autre que celle désignée (ADR-0042) | `rdp.redirection_refused` |
 | `RDP-E038` | redirections en boucle ou trop nombreuses (ADR-0042) | `rdp.redirection_refused` |
+| `RDP-E039` | RD Gateway du client injoignable, ou qui refuse (ADR-0049) | `rdp.upstream_gateway_failed` |
+| `RDP-E040` | application publiée non ouverte par la cible (ADR-0048) | `rdp.remote_app_failed` |
+| `RDP-E041` | connexion à Entra ID : page fermée ou délai dépassé, refus de Microsoft, autre personne, Microsoft injoignable, `[agent.rdp.entra]` absent (ADR-0049) | `rdp.entra_failed` |
 | `RDP-E099` | panique d'une dépendance, session coupée | `rdp.internal_error` |
 
 Événements de succès : `rdp.connect_phases` (durée et allers-retours par phase : `tcp`, `x224`, `tls`, `credssp`, `mcs`, `licensing`, `activation`), `rdp.ntlm_used`, `rdp.profile_changed`, et depuis l'ADR-0026 `rdp.session_logged_off`, `rdp.session_cleanup_skipped`, `rdp.session_channel_ntlm` et `rdp.smb_signing_not_required` (avertissements du développement), `rdp.session_closed` (debug, raison d'une fermeture vue par le transport).
@@ -492,6 +495,8 @@ Décision :
 - un seul changement de code : le numéro 0 est admis en plus du numéro attendu pour le `mechListMIC` de l'accepteur ; la somme de contrôle, calculée avec la sous-clé de session, reste vérifiée ;
 - tests de régression dans la copie (jeton de l'accepteur au numéro 0 accepté, autre numéro refusé, somme de contrôle fausse refusée, jeton de l'initiateur au numéro 0 refusé), joués par le job `linux` ;
 - `third_party/sspi/OSTENA-PATCH.md` décrit le changement, la référence amont (signalement déposé par le responsable du projet) et la condition de retrait : une version publiée de `sspi` qui corrige le défaut et reste compatible avec `ironrdp-connector`.
+
+**Second changement (2026-12-25).** L'option de liaison au canal du client Kerberos est écrite sur quatre octets, comme le demande [MS-KILE] section 3.2.5.8. Choix de maintenance, postérieur à la décision ci-dessus et nécessaire à la RD Gateway du client (ADR-0049, section 2). Les sessions RDP n'emploient pas cette option.
 
 Conséquences : aucun écart cryptographique nouveau (aucun algorithme ajouté, ADR-0009 inchangé) ; les avis de sécurité visant `sspi` 0.23.0 sont à suivre à la main, `cargo deny` ne les rapprochant pas d'une crate locale ; la SBOM désigne `sspi` par son chemin local.
 

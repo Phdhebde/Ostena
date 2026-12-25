@@ -31,13 +31,15 @@
   const PROTOCOLS: readonly Protocol[] = ["rdp", "ssh", "vnc", "web"];
   const OTHER = "other";
   // The view is made again for each draft (App.svelte): its first value.
-  const chosen = untrack(() => draft);
+  const given = untrack(() => draft);
+  // Without account (ADR-0047), the rest is to be completed.
+  const chosen = given !== null && given.account !== "" ? given : null;
   const keyOf = (w: Wanted) => `${w.protocol}:${techOf(w)}`;
 
   let places = $state<(Wanted & { name: string })[]>(chosen === null ? [] : [{ ...chosen, name: chosen.resource }]);
   let place = $state(chosen === null ? OTHER : keyOf(chosen));
   let urgent = $state<{ item: CatalogItem; access: CatalogAccess }[]>([]);
-  let other = $state<Wanted>({ resource: "", account: "", protocol: "rdp" });
+  let other = $state<Wanted>(given ?? { resource: "", account: "", protocol: "rdp" });
   let start = $state<"now" | "tonight" | "tomorrow" | "date">("now");
   let date = $state("");
   let duration = $state(3600);

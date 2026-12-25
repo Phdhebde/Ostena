@@ -1,0 +1,2 @@
+// /tmp is mounted noexec.
+APT::ExtractTemplates::TempDir "/var/tmp";

@@ -31,6 +31,17 @@ mod tempdir {
     }
 }
 
+fn flush(queue: &ReportQueue) {
+    let _one = queue.writing.blocking_lock();
+    queue.write_changes();
+}
+
+/// As the task that runs the queue: written, then sent.
+fn due(queue: &ReportQueue, now: Instant) -> Vec<AgentMessage> {
+    flush(queue);
+    queue.due(now)
+}
+
 fn session(n: u8) -> Uuid {
     Uuid::from_bytes([n; 16])
 }
@@ -59,6 +70,9 @@ fn reports_survive_a_restart_encrypted_until_acknowledged() {
         queue.push(session(2), "coupée\u{7}", 0, 0, None),
         Pushed::Queued
     );
+    // Nothing leaves before it is in the file.
+    assert_eq!(queue.due(Instant::now()).len(), 0);
+    flush(&queue);
     let key = std::fs::read(d.0.join(KEY_FILE)).unwrap();
     assert_eq!(key.len(), 32);
     let file = std::fs::read(d.0.join(QUEUE_FILE)).unwrap();
@@ -68,7 +82,7 @@ fn reports_survive_a_restart_encrypted_until_acknowledged() {
 
     let queue = ReportQueue::open(&d.0, write).unwrap();
     assert_eq!(queue.pending(), 2);
-    let messages = queue.due(Instant::now());
+    let messages = due(&queue, Instant::now());
     assert_eq!(messages.len(), 2);
     let AgentMessage::SessionClosed {
         report_id,
@@ -94,17 +108,85 @@ fn reports_survive_a_restart_encrypted_until_acknowledged() {
     assert!(*closed_at > 1_700_000_000);
     messages[1].validate().unwrap();
     // Not sent again before RESEND, then sent again.
-    assert_eq!(queue.due(Instant::now()).len(), 0);
-    assert_eq!(queue.due(Instant::now() + RESEND).len(), 2);
+    assert_eq!(due(&queue, Instant::now()).len(), 0);
+    assert_eq!(due(&queue, Instant::now() + RESEND).len(), 2);
     queue.ack(*report_id);
     queue.ack(*report_id);
     drop(queue);
     let queue = ReportQueue::open(&d.0, write).unwrap();
     assert_eq!(queue.pending(), 1);
-    let AgentMessage::SessionClosed { reason, .. } = &queue.due(Instant::now())[0] else {
+    let AgentMessage::SessionClosed { reason, .. } = &due(&queue, Instant::now())[0] else {
         panic!();
     };
     assert_eq!(reason, "coupée");
+}
+
+/// Every session of a gateway ends at once: nothing is lost, and the file
+/// is that of the last change whatever the order of the writers.
+#[test]
+fn thousands_of_sessions_end_at_once() {
+    // As the private files of the agent: never over an existing one.
+    fn write_new(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        use std::io::Write;
+        std::fs::File::create_new(path)?.write_all(bytes)
+    }
+    let d = dir();
+    let queue = ReportQueue::open(&d.0, write_new).unwrap();
+    std::thread::scope(|s| {
+        for n in 0..8u16 {
+            let queue = &queue;
+            s.spawn(move || {
+                for i in 0..640u16 {
+                    let mut id = [0; 16];
+                    id[..2].copy_from_slice(&(n * 640 + i).to_be_bytes());
+                    let pushed = queue.push(Uuid::from_bytes(id), "fermée", 1, 2, None);
+                    assert_eq!(pushed, Pushed::Queued);
+                    if i % 16 == 0 {
+                        flush(queue);
+                        let on_disk = std::fs::read(&queue.path).unwrap();
+                        assert!(queue.decode(&on_disk).is_some());
+                    }
+                }
+            });
+        }
+    });
+    assert_eq!(due(&queue, Instant::now()).len(), 5_120);
+    for id in ids(&queue).into_iter().skip(20) {
+        queue.ack(id);
+    }
+    drop(queue);
+    assert_eq!(ReportQueue::open(&d.0, write).unwrap().pending(), 20);
+}
+
+/// The end of a session waits for its report to be in the file; those that
+/// end meanwhile share the next writing.
+#[tokio::test]
+async fn a_saved_report_is_in_the_file() {
+    static WRITTEN: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn slow(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+        std::thread::sleep(Duration::from_millis(20));
+        WRITTEN.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        std::fs::write(path, bytes)
+    }
+    let d = dir();
+    let queue = Arc::new(ReportQueue::open(&d.0, slow).unwrap());
+    let before = WRITTEN.load(std::sync::atomic::Ordering::SeqCst);
+    let mut ending = tokio::task::JoinSet::new();
+    for n in 0..200 {
+        let queue = queue.clone();
+        ending.spawn(async move {
+            queue.push(session(n), "x", 0, 0, None);
+            queue.saved().await;
+            let on_disk = queue.decode(&std::fs::read(&queue.path).unwrap()).unwrap();
+            let id = session(n).to_string();
+            assert!(on_disk.reports.iter().any(|r| r.session_id == id));
+        });
+    }
+    while let Some(ended) = ending.join_next().await {
+        ended.unwrap();
+    }
+    let writes = WRITTEN.load(std::sync::atomic::Ordering::SeqCst) - before;
+    assert!(writes < 20, "{writes} écritures");
 }
 
 #[test]
@@ -119,7 +201,7 @@ fn a_full_queue_counts_and_reports_what_it_drops() {
     let lost = queue.lost().unwrap();
     assert_eq!((lost.count, lost.unreadable), (2, false));
     // The notice goes first, then the reports.
-    let messages = queue.due(Instant::now());
+    let messages = due(&queue, Instant::now());
     assert!(matches!(
         messages[0],
         AgentMessage::ReportsLost {
@@ -192,7 +274,7 @@ fn a_long_accented_reason_is_cut_to_what_the_core_accepts() {
     );
     assert!(reason.chars().count() > 100 && reason.len() > MAX_REASON);
     queue.push(session(1), &reason, 0, 24, None);
-    let messages = queue.due(Instant::now());
+    let messages = due(&queue, Instant::now());
     let AgentMessage::SessionClosed { reason: sent, .. } = &messages[0] else {
         panic!("{messages:?}");
     };
@@ -207,7 +289,7 @@ fn a_report_queued_too_long_by_an_older_agent_is_sent_valid() {
     let queue = ReportQueue::open(&d.0, write).unwrap();
     queue.push(session(1), "x", 0, 0, None);
     queue.state.lock().unwrap().stored.reports[0].reason = "é".repeat(128);
-    let messages = queue.due(Instant::now());
+    let messages = due(&queue, Instant::now());
     messages[0].validate().unwrap();
 }
 
@@ -235,7 +317,7 @@ fn the_queue_of_an_older_agent_is_read_and_written_the_same() {
     drop(queue);
     let queue = ReportQueue::open(&d.0, write).unwrap();
     assert_eq!((queue.pending(), queue.lost()), (1, None));
-    let messages = queue.due(Instant::now());
+    let messages = due(&queue, Instant::now());
     let AgentMessage::SessionClosed {
         report_id,
         redirected_to,
@@ -277,7 +359,7 @@ fn the_final_host_is_kept_and_an_invalid_one_left_out() {
     }
     drop(queue);
     let queue = ReportQueue::open(&d.0, write).unwrap();
-    let messages = queue.due(Instant::now());
+    let messages = due(&queue, Instant::now());
     assert_eq!(messages.len(), hosts.len());
     for (message, (host, kept)) in messages.iter().zip(hosts) {
         message.validate().unwrap();

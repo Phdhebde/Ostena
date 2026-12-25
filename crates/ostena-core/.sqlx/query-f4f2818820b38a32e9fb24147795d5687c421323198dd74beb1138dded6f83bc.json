@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE session_transcript SET indexed_at = $2\n             WHERE session_id = $1::text::uuid AND purged_at IS NULL AND indexed_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f4f2818820b38a32e9fb24147795d5687c421323198dd74beb1138dded6f83bc"
+}

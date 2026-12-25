@@ -231,3 +231,70 @@ pub fn web(data: &[u8]) {
         assert_eq!(raw.len(), stream.len(), "a complete stream is all lines");
     }
 }
+
+/// The text of a recording (ADR-0046) on untrusted input: the first byte
+/// sets the format and the chunk size, the rest is the plaintext. Must never
+/// panic; the passages must not depend on the chunking, each must be read
+/// again alone from its start, and a query made of a line must find it.
+pub fn search(data: &[u8]) {
+    use crate::search::{MAX_QUERY, Passage, Query, Reader, Source, normalise, words};
+    let Some((&first, file)) = data.split_first() else {
+        return;
+    };
+    let source = match first & 3 {
+        0 | 2 => Source::Terminal,
+        1 => Source::Web,
+        _ => Source::WebScreen,
+    };
+    let read = |file: &[u8], chunk: usize| {
+        let mut reader = Reader::at(source);
+        let mut passages: Vec<Passage> = Vec::new();
+        for piece in file.chunks(chunk.max(1)) {
+            passages.extend(reader.feed(piece));
+        }
+        passages.extend(reader.finish());
+        passages
+    };
+    let whole = read(file, file.len());
+    assert_eq!(
+        read(file, usize::from(first >> 2)),
+        whole,
+        "passages independent of the chunking"
+    );
+    for passage in &whole {
+        assert!(!passage.lines.is_empty(), "a passage has lines");
+        let from = usize::try_from(passage.start).unwrap_or(usize::MAX);
+        let again = read(&file[from..], file.len());
+        assert_eq!(
+            again.first().map(|p| &p.lines),
+            Some(&passage.lines),
+            "a passage depends on nothing before it"
+        );
+    }
+    let Some(line) = whole.first().and_then(|p| p.lines.first()) else {
+        return;
+    };
+    assert!(
+        !line
+            .text
+            .chars()
+            .any(|c| c.is_control() || crate::search::is_unseen(c))
+    );
+    let quoted: String = line
+        .text
+        .chars()
+        .filter(|c| *c != '"')
+        .take(MAX_QUERY)
+        .collect();
+    let Ok(query) = Query::parse(&quoted) else {
+        return;
+    };
+    let text = normalise(&line.text);
+    let mut known = std::collections::HashSet::new();
+    words(&text, |w| {
+        known.insert(w);
+    });
+    if query.find(std::slice::from_ref(line)).is_some() {
+        query.words(|w| assert!(known.contains(w), "the index has the words of a match"));
+    }
+}

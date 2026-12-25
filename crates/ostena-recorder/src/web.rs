@@ -10,7 +10,7 @@
 //!   duplicate key);
 //! - the fields of the format are all there with their type, `v` is
 //!   [`FORMAT`], `session` is the session of the stream, `kind` is one of
-//!   the four kinds, and a refusal (`denied`) carries its `code`;
+//!   its kinds, and a refusal (`denied`) carries its `code`;
 //! - fields it does not know are accepted, as the format asks of a reader,
 //!   if they are strings or unsigned integers.
 //!
@@ -59,6 +59,8 @@ pub enum Kind {
     WsClose,
     /// A request of the login form, sent by the bastion itself.
     Login,
+    /// A file that went through the page of the portal (isolated browser).
+    File,
     /// The end of the journal, last line.
     End,
 }
@@ -71,6 +73,7 @@ impl Kind {
             "ws_open" => Some(Self::WsOpen),
             "ws_close" => Some(Self::WsClose),
             "login" => Some(Self::Login),
+            "file" => Some(Self::File),
             "end" => Some(Self::End),
             _ => None,
         }
@@ -415,6 +418,43 @@ impl Cursor<'_> {
             .parse()
             .map_err(|_| RecorderError::Malformed("entier hors limites"))
     }
+}
+
+/// The values of the fields `names` of an object already checked, numbers as
+/// they are written; reads up to the first value that is neither a string
+/// nor an integer. For the search (ADR-0046), which judges nothing.
+pub(crate) fn flat_strings<const N: usize>(
+    text: &str,
+    names: &[&str; N],
+) -> Option<[Option<String>; N]> {
+    let mut c = Cursor { text, at: 0 };
+    let mut found = [const { None }; N];
+    c.expect('{').ok()?;
+    loop {
+        let key = c.string().ok()?;
+        c.expect(':').ok()?;
+        let value = match c.peek()? {
+            '"' => c.string().ok()?,
+            '0'..='9' => c.number().ok()?.to_string(),
+            _ => break,
+        };
+        if let Some(i) = names.iter().position(|n| *n == key) {
+            found[i] = Some(value);
+        }
+        if c.bump() != Some(',') {
+            break;
+        }
+    }
+    Some(found)
+}
+
+/// `"a","b"`, and nothing else.
+pub(crate) fn two_strings(text: &str) -> Option<[String; 2]> {
+    let mut c = Cursor { text, at: 0 };
+    let first = c.string().ok()?;
+    c.expect(',').ok()?;
+    let second = c.string().ok()?;
+    c.peek().is_none().then_some([first, second])
 }
 
 /// A flat JSON object: string keys, string or unsigned integer values.

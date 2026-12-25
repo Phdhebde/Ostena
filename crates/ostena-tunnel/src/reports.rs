@@ -1,7 +1,7 @@
 //! The encrypted queue of the session reports of the agent (ADR-0012,
 //! « File chiffrée de l'agent »).
 //!
-//! A report ([`AgentMessage::SessionClosed`]) is written to the queue
+//! A report ([`AgentMessage::SessionClosed`]) is written to the file
 //! before it is sent, and leaves it only when the core acknowledges it
 //! ([`CoreMessage::ReportAck`](crate::control::CoreMessage::ReportAck)),
 //! once it is written there. A core that cannot be reached, a lost link or
@@ -18,8 +18,10 @@
 //!   ([`AgentMessage::ReportsLost`]), which records it in the chain
 //!   (`agent.reports_lost`). An unreadable queue file is kept aside and
 //!   reported the same way, the number lost unknown.
-//! - **Atomic**: every change rewrites the file (private rights, synced,
-//!   renamed over the old one).
+//! - **Atomic**: the file is rewritten as a whole (private rights, synced,
+//!   renamed over the old one), by one writer at a time, off the threads
+//!   of the sessions. Changes that arrive meanwhile go together in the next
+//!   one: thousands of sessions may end at once (NF-05).
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -36,7 +38,7 @@ use crate::link::{AgentLink, KeyWriter};
 use crate::{TunnelError, Uuid};
 
 /// Most reports kept while the core cannot be reached.
-pub const MAX_REPORTS: usize = 1024;
+pub const MAX_REPORTS: usize = 8 * 1024;
 /// Name of the queue file, next to the replay journal.
 pub const QUEUE_FILE: &str = "reports.queue";
 /// Name of its key file.
@@ -137,13 +139,15 @@ pub enum Pushed {
     Dropped,
 }
 
-/// The queue: in memory, and on disk after every change.
+/// The queue: in memory, and on disk soon after every change ([`ReportQueue::run`]).
 pub struct ReportQueue {
     path: PathBuf,
     key: AeadKey,
     write: KeyWriter,
     capacity: usize,
     state: Mutex<State>,
+    /// Held while the file is rewritten.
+    writing: Arc<tokio::sync::Mutex<()>>,
     changed: Notify,
 }
 
@@ -154,6 +158,11 @@ struct State {
     sent: HashMap<u64, Instant>,
     /// The notice of dropped reports last sent, and the count it carried.
     lost_sent: Option<(u64, u64)>,
+    /// Counts the changes; `written` is the last one in the file.
+    version: u64,
+    written: u64,
+    /// The reports not in the file yet, and the change that added each.
+    unwritten: HashMap<u64, u64>,
 }
 
 impl std::fmt::Debug for ReportQueue {
@@ -227,6 +236,7 @@ impl ReportQueue {
             write,
             capacity,
             state: Mutex::new(State::default()),
+            writing: Arc::default(),
             changed: Notify::new(),
         };
         let stored = match std::fs::read(&queue.path) {
@@ -306,6 +316,41 @@ impl ReportQueue {
         }
     }
 
+    /// Returns once every change made so far is in the file. Those who wait
+    /// for the same writing hold no thread.
+    pub async fn saved(self: &Arc<Self>) {
+        let Ok(version) = self.state.lock().map(|state| state.version) else {
+            return;
+        };
+        let one = self.writing.clone().lock_owned().await;
+        if self.state.lock().is_ok_and(|s| s.written >= version) {
+            return;
+        }
+        let queue = self.clone();
+        // Cannot fail: neither cancelled nor panicking. The lock goes along:
+        // the writing goes on if the caller stops waiting.
+        let _ = tokio::task::spawn_blocking(move || {
+            queue.write_changes();
+            drop(one);
+        })
+        .await;
+    }
+
+    /// Writes the changes not in the file yet; one caller at a time.
+    fn write_changes(&self) {
+        let (stored, version) = match self.state.lock() {
+            Ok(state) if state.written < state.version => (state.stored.clone(), state.version),
+            _ => return,
+        };
+        self.persist(&stored);
+        // Also after a failure, which is logged: a disk that refuses the
+        // reports does not keep them from the core.
+        if let Ok(mut state) = self.state.lock() {
+            state.written = version;
+            state.unwritten.retain(|_, change| *change > version);
+        }
+    }
+
     /// Queues the report of a session that ended now, on the host
     /// `redirected_to` of a farm if the target redirected it (ADR-0042).
     pub fn push(
@@ -323,6 +368,8 @@ impl ReportQueue {
         let Ok(mut state) = self.state.lock() else {
             return Pushed::Dropped;
         };
+        state.version += 1;
+        let change = state.version;
         let pushed = if state.stored.reports.len() < self.capacity {
             state.stored.reports.push(Report {
                 id,
@@ -333,6 +380,7 @@ impl ReportQueue {
                 closed_at: now,
                 redirected_to: redirected_to.and_then(fit_host),
             });
+            state.unwritten.insert(id, change);
             Pushed::Queued
         } else {
             let lost = state.stored.lost.get_or_insert(Lost {
@@ -353,9 +401,7 @@ impl ReportQueue {
             );
             Pushed::Dropped
         };
-        let stored = state.stored.clone();
         drop(state);
-        self.persist(&stored);
         self.changed.notify_one();
         pushed
     }
@@ -386,12 +432,13 @@ impl ReportQueue {
             state.lost_sent = None;
         }
         state.sent.remove(&id);
+        state.unwritten.remove(&id);
         if state.stored.reports.len() == before && !lost {
             return;
         }
-        let stored = state.stored.clone();
+        state.version += 1;
         drop(state);
-        self.persist(&stored);
+        self.changed.notify_one();
     }
 
     /// Reports waiting for the core.
@@ -404,8 +451,8 @@ impl ReportQueue {
         self.state.lock().ok().and_then(|s| s.stored.lost)
     }
 
-    /// The messages to send now: those never sent on this connection, or
-    /// sent more than [`RESEND`] ago.
+    /// The messages to send now: those in the file, never sent on this
+    /// connection or sent more than [`RESEND`] ago.
     fn due(&self, now: Instant) -> Vec<AgentMessage> {
         let Ok(mut state) = self.state.lock() else {
             return Vec::new();
@@ -414,6 +461,8 @@ impl ReportQueue {
             stored,
             sent,
             lost_sent,
+            unwritten,
+            ..
         } = &mut *state;
         let mut out = Vec::new();
         let mut due = |id: u64| {
@@ -438,7 +487,7 @@ impl ReportQueue {
             });
         }
         for report in &stored.reports {
-            if due(report.id) {
+            if !unwritten.contains_key(&report.id) && due(report.id) {
                 out.push(AgentMessage::SessionClosed {
                     report_id: report.id,
                     session_id: report.session_id.clone(),
@@ -454,12 +503,14 @@ impl ReportQueue {
         out
     }
 
-    /// Sends the queue on `link`, at every connection and every change,
+    /// Writes the queue at every change, then sends it on `link`, also at
+    /// every connection,
     /// again after [`RESEND`] for what the core did not acknowledge;
     /// forever.
     pub async fn run(self: Arc<Self>, link: Arc<AgentLink>) {
         let mut connected = link.subscribe_connected();
         loop {
+            self.saved().await;
             if connected.borrow_and_update().is_some() {
                 for message in self.due(Instant::now()) {
                     if let Err(e) = link.send(&message).await {
@@ -489,6 +540,13 @@ impl ReportQueue {
                 () = tokio::time::sleep(RESEND) => {}
             }
         }
+    }
+}
+
+/// What the task that writes the file did not see.
+impl Drop for ReportQueue {
+    fn drop(&mut self) {
+        self.write_changes();
     }
 }
 

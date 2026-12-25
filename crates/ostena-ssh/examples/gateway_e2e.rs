@@ -206,6 +206,7 @@ async fn run(args: Args) {
     core.push(&CoreMessage::KeySet {
         version: 1,
         keys: vec![core.grant_key()],
+        hybrid_keys: vec![],
     })
     .await;
     core.push(&CoreMessage::Policy { version: 1, policy }).await;

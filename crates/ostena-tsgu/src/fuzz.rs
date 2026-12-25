@@ -1,11 +1,12 @@
 //! Entry points shared by the cargo-fuzz targets `tsgu_http`,
-//! `tsgu_packets` and `tsgu_websocket` (`fuzz/`) and the stable tests that
-//! replay their corpus. Not part of the API.
+//! `tsgu_packets`, `tsgu_websocket` and `tsgu_upstream` (`fuzz/`) and the
+//! stable tests that replay their corpus. Not part of the API.
 
 use crate::http::{self, Body, HttpPolicy};
 use crate::packet::{self, MAX_PACKET, PacketReader};
 use crate::serve::Inbound;
 use crate::tunnel::{Step, Tunnel};
+use crate::upstream::Opening;
 
 const POLICIES: [HttpPolicy; 2] = [
     HttpPolicy {
@@ -184,5 +185,47 @@ pub fn websocket(data: &[u8]) {
     assert_eq!(whole.0[..n], cut.0[..n], "packets depend on the cut");
     if !whole.2 && !cut.2 {
         assert_eq!(whole, cut, "events depend on the cut");
+    }
+}
+
+/// What a gateway sends to the agent, on arbitrary input: a response head,
+/// then frames and packets. Never panic; the head is the one of the whole
+/// input whatever the prefix; the channel opens only after the four answers
+/// of the gateway, in order.
+pub fn upstream(data: &[u8]) {
+    let parsed = http::parse_response(data);
+    let mut body = data;
+    if let Ok(Some(head)) = &parsed {
+        assert!(head.len <= data.len() && head.len <= http::MAX_HEAD);
+        assert!(head.headers.len() <= http::MAX_HEADERS && head.status < 1000);
+        assert_eq!(
+            http::parse_response(&data[..head.len]).as_ref(),
+            Ok(&Some(head.clone())),
+            "head depends on what follows"
+        );
+        body = &data[head.len..];
+    }
+    let mut inbound = Inbound::of_gateway();
+    let mut opening = Opening::new("OSTENA", "192.0.2.10", 3389);
+    let mut answers = 0;
+    for piece in body.chunks(1024) {
+        let fed = inbound.feed(piece);
+        while let Ok(Some(packet)) = inbound.next_packet() {
+            if opening.is_open() {
+                continue;
+            }
+            match opening.on_packet(&packet) {
+                Ok(Some(next)) => {
+                    answers += 1;
+                    assert!(next.encode(&mut Vec::new()).is_ok(), "what is sent encodes");
+                }
+                Ok(None) => {}
+                Err(_) => return,
+            }
+            assert!(!opening.is_open() || answers == 3, "opened too early");
+        }
+        if fed.is_err() {
+            return;
+        }
     }
 }

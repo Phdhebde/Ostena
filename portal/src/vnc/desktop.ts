@@ -8,6 +8,9 @@
 // with the account's secret (never in the browser), decodes its screen and
 // applies the functions of the right (clipboard). The target imposes the
 // size of the screen (DisplaySize): the canvas follows it.
+//
+// The isolated browser of a web application (ADR-0013) is displayed by the
+// same module: whole JPEG images, at the size that this page asks for.
 import "../rdp/desktop.css";
 import { loadClient } from "../client";
 import { GatewayLink } from "../gateway";
@@ -18,17 +21,33 @@ import {
   clipboardTextType,
   closeType,
   displaySizeType,
+  fileCancelType,
+  fileChunkType,
+  fileEndType,
+  fileOfferType,
+  fileRequestType,
   helloAckType,
+  noticeType,
+  observerPresenceType,
   resumeType,
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "../rdp/clipboard";
 import { pointerButtons, wheelUnits } from "../rdp/keymap";
+import { KeysAfterPaste } from "../rdp/paste";
 import { drawChanged } from "../rdp/viewer";
+import { SessionFiles, saveFile } from "./files";
 import { HeldKeys } from "./keysym";
 import { Painter } from "./painter";
+import { Pictures } from "./pictures";
 
 /** Graphics kind of the bitmap updates. */
 const BITMAP = 2;
+/** Graphics kind of the whole images. */
+const IMAGE = 3;
+/** Close reason of a frame refused by the page. */
+const REFUSED = 6;
+/** The window must rest this long before another size is asked for. */
+const RESIZE_MS = 200;
 /** The tile codecs bit of the Hello: the bitmaps are decoded in
  *  WebAssembly. */
 const TILES = 4;
@@ -41,16 +60,31 @@ export interface VncOptions {
   /** The size of the screen of the target, at the start and when it
    *  changes. */
   onSize: (width: number, height: number) => void;
+  /** An isolated browser: the size the page gives it, asked again when the
+   *  window changes. */
+  fit?: () => { width: number; height: number };
   /** The connection is lost, the session goes on: no input until it is
    *  back. */
   onAway: () => void;
   onBack: () => void;
+  /** A message of a supervisor to the user (ADR-0045). */
+  onNotice: (text: string) => void;
+  /** How many supervisors observe the session (ADR-0045). */
+  onObserved: (observers: number) => void;
+  /** An isolated browser: the application asks for files, or for one;
+   *  `VncHandle.give` answers. */
+  onFiles?: (multiple: boolean) => void;
+  /** An isolated browser: the file under way, null when there is none any
+   *  more. */
+  onPassing?: (passing: { name: string; sending: boolean } | null) => void;
   onEnd: (ending: Ending) => void;
 }
 
 export interface VncHandle {
   close: () => void;
   focus: () => void;
+  /** Gives the application the files it asked for, none to refuse. */
+  give: (files: File[]) => void;
   dispose: () => void;
 }
 
@@ -68,7 +102,33 @@ export async function openVnc(
   const client = new Client();
   let screen: RdpScreen | null = null;
   const clipboard = new RdpClipboard(client);
+  const keys = new KeysAfterPaste({
+    canPaste: () => clipboard.canPaste,
+    paste: async () => {
+      if (await clipboard.paste()) {
+        link.flush();
+      }
+    },
+    isLeaving: () => link.live && client.isPasting(),
+  });
   const held = new HeldKeys();
+  const files = new SessionFiles(
+    client,
+    {
+      request: fileRequestType(),
+      offer: fileOfferType(),
+      chunk: fileChunkType(),
+      end: fileEndType(),
+      cancel: fileCancelType(),
+    },
+    {
+      queue: (action) => link.queue(action),
+      ended: () => link.ended,
+      asked: (multiple) => options.onFiles?.(multiple),
+      passing: (passing) => options.onPassing?.(passing),
+      save: saveFile,
+    },
+  );
 
   const send = (action: () => void) => link.send(action);
 
@@ -76,7 +136,39 @@ export async function openVnc(
     return screen === null ? 0 : drawChanged(ctx, screen);
   });
 
+  const pictures = new Pictures(
+    (data) => createImageBitmap(new Blob([data as BlobPart], { type: "image/jpeg" })),
+    (picture) => {
+      // The size changes with the image, not before: no blank meanwhile.
+      if (canvas.width !== picture.width || canvas.height !== picture.height) {
+        canvas.width = picture.width;
+        canvas.height = picture.height;
+        options.onSize(picture.width, picture.height);
+      }
+      ctx.drawImage(picture, 0, 0);
+    },
+    () => {
+      send(() => client.close(REFUSED));
+    },
+  );
+
+  /** Asks for the size of the room the page has. */
+  function ask() {
+    const room = options.fit?.();
+    if (room !== undefined) {
+      send(() => client.displaySize(room.width, room.height));
+    }
+  }
+  let resting: ReturnType<typeof setTimeout> | undefined;
+  const resized = () => {
+    clearTimeout(resting);
+    resting = setTimeout(ask, RESIZE_MS);
+  };
+
   function resize(width: number, height: number) {
+    if (options.fit !== undefined) {
+      return;
+    }
     screen?.free();
     screen = new RdpScreen(width, height);
     canvas.width = width;
@@ -102,11 +194,11 @@ export async function openVnc(
       type === "keydown" &&
       ((event.ctrlKey && event.code === "KeyV") || (event.shiftKey && event.code === "Insert"))
     ) {
-      void clipboard.paste().then(() => link.flush());
+      void keys.paste();
     }
     const sym = held.event(type, event.key, event.code);
     if (sym !== undefined) {
-      send(() => client.keysym(sym, type === "keydown"));
+      keys.run(() => send(() => client.keysym(sym, type === "keydown")));
     }
   }
 
@@ -114,7 +206,7 @@ export async function openVnc(
    *  none stays down. */
   function release() {
     for (const sym of held.releaseAll()) {
-      link.queue(() => client.keysym(sym, false));
+      keys.run(() => link.queue(() => client.keysym(sym, false)));
     }
   }
 
@@ -157,6 +249,9 @@ export async function openVnc(
   canvas.addEventListener("pointermove", pointer);
   canvas.addEventListener("wheel", wheel, { passive: false });
   canvas.addEventListener("contextmenu", menu);
+  if (options.fit !== undefined) {
+    window.addEventListener("resize", resized);
+  }
 
   function ended(ending: Ending) {
     canvas.removeEventListener("keydown", key);
@@ -168,7 +263,10 @@ export async function openVnc(
     canvas.removeEventListener("pointermove", pointer);
     canvas.removeEventListener("wheel", wheel);
     canvas.removeEventListener("contextmenu", menu);
+    window.removeEventListener("resize", resized);
+    clearTimeout(resting);
     painter.stop();
+    pictures.stop();
     client.free();
     screen?.free();
     screen = null;
@@ -181,7 +279,10 @@ export async function openVnc(
     grant,
     {
       hello: () => client.helloGraphics(TILES),
-      open: options.onOpen,
+      open: () => {
+        ask();
+        options.onOpen();
+      },
       frame: (type) => {
         const kind = client.graphicsKind();
         if (kind !== 0) {
@@ -189,19 +290,31 @@ export async function openVnc(
           if (data !== undefined && kind === BITMAP && screen !== null) {
             screen.apply(data);
             painter.changed();
+          } else if (data !== undefined && kind === IMAGE) {
+            pictures.show(data);
           }
         } else if (type === displaySizeType()) {
           const size = client.lastSize();
           resize(size >>> 16, size & 0xffff);
         } else if (type === clipboardTextType()) {
           void clipboard.received();
+        } else if (files.frame(type)) {
+          return;
+        } else if (type === noticeType()) {
+          options.onNotice(new TextDecoder().decode(client.takeData()));
+        } else if (type === observerPresenceType()) {
+          options.onObserved(client.lastCode());
         }
       },
       away: () => {
         release();
         options.onAway();
       },
-      back: options.onBack,
+      back: () => {
+        options.onBack();
+        // The window may have changed meanwhile.
+        ask();
+      },
       end: ended,
     },
   );
@@ -209,6 +322,7 @@ export async function openVnc(
   return {
     close: () => link.close(),
     focus: () => canvas.focus(),
+    give: (chosen) => void files.give(chosen),
     dispose: () => link.finish(null),
   };
 }

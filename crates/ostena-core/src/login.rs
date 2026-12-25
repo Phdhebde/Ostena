@@ -171,7 +171,7 @@ fn truncate_reason(reason: &str) -> String {
 pub async fn agents_to_notify(pool: &PgPool, session: Uuid) -> Result<Vec<Uuid>, CoreError> {
     let rows = sqlx::query_scalar!(
         r#"SELECT agent_id::text AS "agent!" FROM access_grant
-           WHERE login_session_id = $1::text::uuid
+           WHERE login_session_id = $1::text::uuid AND agent_id IS NOT NULL
            UNION
            SELECT consumed_by::text AS "agent!" FROM access_grant
            WHERE login_session_id = $1::text::uuid AND consumed_by IS NOT NULL"#,

@@ -1,0 +1,144 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM federation_request q\n               USING federation_client c, resource r\n               WHERE q.id = $1::text::uuid AND q.expires_at > $2\n                 AND c.id = q.client_id AND c.removed_at IS NULL AND r.id = c.resource_id\n               RETURNING c.id::text AS \"client!\", r.name, c.rsa, q.redirect_uri, q.state, q.nonce,\n                         q.challenge, q.max_age, q.created_at, q.saml_id,\n                         q.saml_unspecified",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "client!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rsa",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_client",
+            "name": "rsa"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "redirect_uri",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "redirect_uri"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "state",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "nonce",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "nonce"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "challenge",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "challenge"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "max_age",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "max_age"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "created_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "created_at"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "saml_id",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "saml_id"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "saml_unspecified",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "federation_request",
+            "name": "saml_unspecified"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "06cae655ca91abef046db712d2a109e164855940d1a8a30c82593cd64b1d8b26"
+}

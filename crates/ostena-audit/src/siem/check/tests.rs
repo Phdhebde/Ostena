@@ -635,3 +635,36 @@ fn a_name_changed_in_a_copy_is_found_with_the_directory() {
         assert_eq!(codes(&report), ["AUD-E024", "AUD-E025"]);
     }
 }
+
+#[test]
+fn a_hybrid_head_is_received_in_both_formats() {
+    let (key, _) = ostena_crypto::hybrid::signature::SigningKey::generate().unwrap();
+    let mut chain = Chain::new(4, &[2, 4]);
+    // The same chain, its heads signed again.
+    let mut heads: Vec<Head> = Vec::new();
+    for old in &chain.heads {
+        let head = UnsignedHead::after(
+            heads.last(),
+            chain.id,
+            old.record_seq(),
+            old.record_hash(),
+            old.time_ms(),
+            60,
+        );
+        heads.push(head.sign_hybrid(&key).unwrap());
+    }
+    chain.heads = heads;
+    for format in [Format::Ocsf, Format::Cef] {
+        let mut keys = TrustedKeys::new();
+        keys.insert(key.verifying_key().clone()).unwrap();
+        let mut received = Received::new(keys.clone());
+        for (_, message) in chain.messages_as(format, None) {
+            // RFC 5425, section 4.3.1: what a collector should accept.
+            assert!(message.len() <= 8192, "{}", message.len());
+            received.push(&message);
+        }
+        let export = chain.export(1, 4);
+        let report = check(received, &export[..], Options::default(), None).unwrap();
+        assert_eq!(report.exit_code(), 0, "{:?}", report.findings);
+    }
+}

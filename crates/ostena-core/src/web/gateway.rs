@@ -31,7 +31,7 @@ use ostena_tunnel::browser::{self, Answer};
 use ostena_tunnel::held::DETACHED;
 use ostena_tunnel::{Channel, ChannelRecv, ChannelSend, CoreTunnel, StreamClass, Uuid};
 use ostena_ws::{CloseCode, Event, Opcode, Parser};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadHalf};
 use tokio::sync::{mpsc, watch};
 
 /// The sub-protocol of the frames, the only one the `101` selects.
@@ -65,6 +65,9 @@ pub const STALL: Duration = Duration::from_secs(30);
 
 /// Close code of a browser too slow (ADR-0020).
 pub const STALLED: CloseCode = CloseCode(4003);
+
+/// How long the browser has to answer the close of the core.
+const LINGER: Duration = Duration::from_secs(2);
 
 /// Reads from the browser and from the tunnel.
 const READ_BUFFER: usize = 16 * 1024;
@@ -252,7 +255,9 @@ pub async fn refuse<IO: AsyncRead + AsyncWrite>(io: IO, code: CloseCode, reason:
 /// Relays the WebSocket `io` and the browser stream `channel` until one
 /// side ends, the login session is revoked (`cut`) or the browser stalls
 /// for `stall`. `touch` is called on each frame of the user, not on those
-/// the page sends by itself.
+/// the page sends by itself. The connection is given back when the close of
+/// the core was sent: dropped at once, it could be reset before the browser
+/// reads it ([`Leaving::closed`]).
 pub async fn relay<IO>(
     io: IO,
     channel: Channel,
@@ -260,7 +265,7 @@ pub async fn relay<IO>(
     stall: Duration,
     continuity: Continuity,
     touch: impl Fn() + Send,
-) -> Relayed
+) -> (Relayed, Option<Leaving<IO>>)
 where
     IO: AsyncRead + AsyncWrite + Send,
 {
@@ -273,53 +278,80 @@ where
         over: AtomicBool::new(continuity == Continuity::Single),
         resumed: continuity == Continuity::Resumed,
     };
-    let send = ToAgent {
-        send,
-        over: &learnt.over,
-    };
     let (tx, rx) = mpsc::channel(TO_BROWSER_QUEUE);
     let writing = write_loop(writer, rx, stall);
-    let up = uplink(reader, send, tx.clone(), (&counts.0, &learnt), touch);
-    let down = downlink(recv, tx.clone(), (&counts.1, &learnt));
-    tokio::pin!(writing, up, down);
-    let (mut up_done, mut down_done) = (false, false);
-    let mut ending: Option<Ending> = None;
-    let stalled = loop {
-        tokio::select! {
-            stalled = &mut writing => break stalled,
-            end = &mut up, if !up_done => {
-                up_done = true;
-                ending.get_or_insert(end);
-                let _ = tx.try_send(Out::Close(end.2, end.0));
-            }
-            end = &mut down, if !down_done => {
-                down_done = true;
-                ending.get_or_insert(end);
-                let _ = tx.try_send(Out::Close(end.2, end.0));
-            }
-            changed = cut.changed(), if ending.is_none() => {
-                if changed.is_err() || *cut.borrow() {
-                    let end = ("session de connexion révoquée", Some("WEB-E001"), CloseCode::POLICY);
-                    ending = Some(end);
-                    learnt.over.store(true, Ordering::SeqCst);
-                    let _ = tx.try_send(Out::Close(end.2, end.0));
+    tokio::pin!(writing);
+    let mut browser = FromBrowser::new(reader);
+    // The first end decides. Nothing is relayed after it: both directions
+    // are dropped here, and the stream of the agent with them.
+    let ending = {
+        let send = ToAgent {
+            send,
+            over: &learnt.over,
+        };
+        let up = uplink(&mut browser, send, tx.clone(), (&counts.0, &learnt), touch);
+        let down = downlink(recv, tx.clone(), (&counts.1, &learnt));
+        tokio::pin!(up, down);
+        loop {
+            tokio::select! {
+                stalled = &mut writing => {
+                    if stalled {
+                        learnt.over.store(true, Ordering::SeqCst);
+                    }
+                    break Err(stalled);
+                }
+                end = &mut up => break Ok(end),
+                end = &mut down => break Ok(end),
+                changed = cut.changed() => {
+                    if changed.is_err() || *cut.borrow() {
+                        learnt.over.store(true, Ordering::SeqCst);
+                        break Ok((
+                            "session de connexion révoquée",
+                            Some("WEB-E001"),
+                            CloseCode::POLICY,
+                        ));
+                    }
                 }
             }
         }
     };
-    if stalled {
-        learnt.over.store(true, Ordering::SeqCst);
-    }
+    let (ending, stalled) = match ending {
+        Err(stalled) => (None, stalled),
+        Ok(end) => {
+            // The close waits for its place after the frames already queued,
+            // for as long as the browser reads them.
+            let close = async {
+                let _ = tx.send(Out::Close(end.2, end.0)).await;
+            };
+            let ((), stalled) = tokio::join!(close, &mut writing);
+            (Some(end), stalled)
+        }
+    };
+    let leaving = (ending.is_some() && !stalled).then_some(Leaving(browser));
     let (reason, code, _) = if stalled {
         ("navigateur trop lent", Some("GTW-E004"), STALLED)
     } else {
         ending.unwrap_or(("WebSocket fermée", None, CloseCode::NORMAL))
     };
-    Relayed {
+    let relayed = Relayed {
         reason,
         code,
         from_browser: counts.0.load(Ordering::Relaxed),
         to_browser: counts.1.load(Ordering::Relaxed),
+    };
+    (relayed, leaving)
+}
+
+/// A connection whose relay ended and whose browser has the close of the
+/// core on its way. The end of the session does not depend on it: it is
+/// recorded first.
+pub struct Leaving<IO>(FromBrowser<ReadHalf<IO>>);
+
+impl<IO: AsyncRead + AsyncWrite> Leaving<IO> {
+    /// Waits for the close of the browser, for [`LINGER`] at most, then
+    /// drops the connection.
+    pub async fn closed(mut self) {
+        let _ = tokio::time::timeout(LINGER, self.0.closed()).await;
     }
 }
 
@@ -366,36 +398,83 @@ async fn write_loop<W: AsyncWrite>(
     false
 }
 
+/// What the browser sends, and how far it was read.
+struct FromBrowser<R> {
+    reader: R,
+    parser: Parser,
+    /// A read stops anywhere: the start of a message waits for its end.
+    unread: Vec<u8>,
+    /// The bytes of `unread` already handled.
+    done: usize,
+    /// The connection ended.
+    ended: bool,
+}
+
+impl<R: AsyncRead + Unpin> FromBrowser<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader,
+            parser: Parser::default(),
+            unread: Vec::with_capacity(READ_BUFFER),
+            done: 0,
+            ended: false,
+        }
+    }
+
+    /// Reads more; `false` once the connection ended.
+    async fn more(&mut self) -> bool {
+        self.unread.drain(..self.done);
+        self.done = 0;
+        self.unread.reserve(READ_BUFFER);
+        self.ended = !matches!(self.reader.read_buf(&mut self.unread).await, Ok(n) if n > 0);
+        !self.ended
+    }
+
+    /// Waits for the close of the browser, or for the end of its
+    /// connection, and drops the rest. A connection dropped with data not
+    /// read, or before data on its way, is reset: the browser would lose the
+    /// close of the core, and take the end of its session for a lost network.
+    async fn closed(&mut self) {
+        while !self.ended && !self.parser.closed() {
+            match self.parser.parse(&self.unread[self.done..]) {
+                Ok((0, _)) => {
+                    self.more().await;
+                }
+                Ok((used, _)) => self.done += used,
+                // Not a WebSocket any more: until the connection ends.
+                Err(_) => {
+                    self.done = self.unread.len();
+                    self.more().await;
+                }
+            }
+        }
+    }
+}
+
 /// Browser → agent: each message decoded as one frame towards the gateway,
 /// in sequence, then written to the stream (whose flow control applies).
-async fn uplink<R: AsyncRead>(
-    reader: R,
+async fn uplink<R: AsyncRead + Unpin>(
+    browser: &mut FromBrowser<R>,
     mut to: ToAgent<'_>,
     tx: mpsc::Sender<Out>,
     (relayed, learnt): (&AtomicU64, &Learnt),
     touch: impl Fn(),
 ) -> Ending {
-    tokio::pin!(reader);
-    let mut parser = Parser::default();
     let mut frames = Receiver::default();
-    let mut buf = vec![0u8; READ_BUFFER];
     // The `Resume` of the browser, outside of its sequence.
     let mut joined = !learnt.resumed;
     loop {
-        let n = match reader.read(&mut buf).await {
-            // Without a word: the session may go on elsewhere.
-            Ok(0) | Err(_) => {
-                return (
-                    "WebSocket coupée par le navigateur",
-                    None,
-                    CloseCode::GOING_AWAY,
-                );
-            }
-            Ok(n) => n,
-        };
-        let mut input = &buf[..n];
-        while !input.is_empty() {
-            let (used, event) = match parser.parse(input) {
+        // Without a word: the session may go on elsewhere.
+        if !browser.more().await {
+            return (
+                "WebSocket coupée par le navigateur",
+                None,
+                CloseCode::GOING_AWAY,
+            );
+        }
+        while browser.done < browser.unread.len() {
+            let unread = &browser.unread[browser.done..];
+            let (used, event) = match browser.parser.parse(unread) {
                 Ok(parsed) => parsed,
                 Err(e) => {
                     learnt.over.store(true, Ordering::SeqCst);
@@ -409,7 +488,7 @@ async fn uplink<R: AsyncRead>(
             if used == 0 {
                 break;
             }
-            input = &input[used..];
+            browser.done += used;
             match event {
                 None | Some(Event::Pong(_)) => {}
                 Some(Event::Binary(message)) => {

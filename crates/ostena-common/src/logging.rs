@@ -29,6 +29,7 @@ use tracing_subscriber::layer::{Context, SubscriberExt};
 use tracing_subscriber::registry::{LookupSpan, Registry};
 
 use crate::config::{LogLevel, LoggingConfig, Output};
+use crate::metrics::EventCounter;
 use crate::secret::Redacted;
 
 /// Fragments that make a field name sensitive (matched case-insensitively,
@@ -101,9 +102,11 @@ pub fn init(config: &LoggingConfig) -> Result<(), LoggingError> {
             Output::SyslogUnix { .. } => return Err(LoggingError::Unsupported("syslog-unix")),
         });
     }
+    let level = level_filter(config.level);
+    // The metrics count what a quieter log leaves out.
     let subscriber = Registry::default()
-        .with(level_filter(config.level))
-        .with(JsonLayer::new(writers));
+        .with(JsonLayer::new(writers).with_filter(level))
+        .with(EventCounter.with_filter(LevelFilter::INFO));
     tracing::subscriber::set_global_default(subscriber)
         .map_err(|_| LoggingError::AlreadyInitialised)
 }

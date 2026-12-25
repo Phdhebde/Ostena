@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM supervision_requirement q\n               WHERE (q.resource_id IS NULL AND q.account_group_id IS NULL)\n                  OR q.resource_id = (SELECT resource_id FROM target_account\n                                      WHERE id = $1::text::uuid)\n                  OR q.account_group_id IN (SELECT group_id FROM account_group_member\n                                            WHERE account_id = $1::text::uuid)) AS \"is!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "e4e1c39edb1838e2c1c4e9f32d45142c94e77428514aa7406204b232ee15a486"
+}

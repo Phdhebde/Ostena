@@ -56,6 +56,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
         CoreMessage::KeySet {
             version: 2,
             keys: vec![grant_key(), grant_key()],
+            hybrid_keys: vec![],
         },
         CoreMessage::SessionParams {
             request_id: 7,
@@ -71,6 +72,7 @@ fn valid_core_messages() -> Vec<CoreMessage> {
             web: None,
             vnc: None,
             vault: false,
+            vault_grant: None,
         },
         CoreMessage::SessionRefused {
             request_id: 7,
@@ -88,6 +90,16 @@ fn valid_core_messages() -> Vec<CoreMessage> {
         CoreMessage::VaultAnswer {
             request_id: 8,
             answer: r#"{"type":"done"}"#.into(),
+        },
+        CoreMessage::AssertionAnswer {
+            request_id: 9,
+            url: "https://app.example/cb?code=x&state=y".into(),
+            form: None,
+        },
+        CoreMessage::AssertionAnswer {
+            request_id: 10,
+            url: "https://app.example/acs".into(),
+            form: Some("SAMLResponse=PHg%2BPA%3D%3D&RelayState=r".into()),
         },
     ]
 }
@@ -117,6 +129,12 @@ fn every_valid_agent_message_round_trips() {
         AgentMessage::VaultRequest {
             request_id: 2,
             request: r#"{"for":"release"}"#.into(),
+        },
+        AgentMessage::AssertionRequest {
+            request_id: 3,
+            session_id: GROUP.into(),
+            post: false,
+            parameters: "client_id=x&state=y".into(),
         },
         AgentMessage::SessionRequest {
             request_id: 1,
@@ -295,7 +313,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 4);
+    assert_eq!(MESSAGES_VERSION, 9);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -303,10 +321,12 @@ fn the_messages_of_this_version_are_frozen() {
             "ping: seq",
             "pong: seq",
             "policy: version policy",
-            "key_set: version keys",
+            "key_set: version keys hybrid_keys",
             "session_params: request_id session_id protocol host port max_session_secs account \
-             target_p256_public rdp login_session web vnc vault",
+             target_p256_public rdp login_session web vnc vault \
+             vault_grant",
             "vault_answer: request_id answer",
+            "assertion_answer: request_id url form",
             "session_refused: request_id code message",
             "certificate: certificate not_before not_after",
             "shutdown: reason",
@@ -316,6 +336,9 @@ fn the_messages_of_this_version_are_frozen() {
             "rdp_direct_grant: account target grant expires_at",
             "rdp_listener_certificate: certificate not_after",
             "session_deadline: session_id deadline_secs code",
+            "session_cut: session_id",
+            "session_message: session_id text",
+            "session_observed: session_id observers",
             "report_ack: report_id",
             "notice: banner",
         ]
@@ -336,6 +359,7 @@ fn the_messages_of_this_version_are_frozen() {
              resource client_address",
             "rdp_listener_key: p256_public proof names",
             "vault_request: request_id request",
+            "assertion_request: request_id session_id post parameters",
         ]
     );
     // The tolerant reading of the first message keeps every field we know.
@@ -398,6 +422,42 @@ fn hello_fields_are_checked() {
 }
 
 #[test]
+fn assertion_messages_are_checked() {
+    let asked = |session: &str, parameters: String| {
+        let m = AgentMessage::AssertionRequest {
+            request_id: 1,
+            session_id: session.to_owned(),
+            post: true,
+            parameters,
+        };
+        m.validate().is_ok()
+    };
+    assert!(asked(GROUP, "x".repeat(MAX_ASSERTION)));
+    assert!(!asked("not-a-uuid", "x".into()));
+    assert!(!asked(GROUP, "x".repeat(MAX_ASSERTION + 1)));
+    assert!(!asked(GROUP, "a\nb".into()));
+    let answered = |url: &str, form: Option<String>| CoreMessage::AssertionAnswer {
+        request_id: 1,
+        url: url.to_owned(),
+        form,
+    };
+    for bad in [
+        answered("http://app.example/cb", None),
+        answered("https://app.example/\r\n", None),
+        answered(
+            "https://app.example/acs",
+            Some("x".repeat(MAX_ASSERTION + 1)),
+        ),
+    ] {
+        assert!(refused_core(&bad), "{bad:?}");
+    }
+    assert_eq!(
+        answered("https://a.example/", None).since(),
+        ASSERTIONS_SINCE
+    );
+}
+
+#[test]
 fn grant_and_renewal_are_checked() {
     for grant in ["", "short", &"*".repeat(246)] {
         let m = AgentMessage::SessionRequest {
@@ -433,11 +493,16 @@ fn key_set_is_checked() {
         vec![dup.clone(), dup],
         (0..=MAX_KEYS).map(|_| grant_key()).collect(),
     ] {
-        assert!(refused_core(&CoreMessage::KeySet { version: 1, keys }));
+        assert!(refused_core(&CoreMessage::KeySet {
+            version: 1,
+            keys,
+            hybrid_keys: vec![]
+        }));
     }
     assert!(refused_core(&CoreMessage::KeySet {
         version: 0,
-        keys: vec![grant_key()]
+        keys: vec![grant_key()],
+        hybrid_keys: vec![]
     }));
 }
 
@@ -482,6 +547,7 @@ fn session_params_are_checked() {
         web: None,
         vnc: None,
         vault: false,
+        vault_grant: None,
     };
     assert!(params("10.0.0.1", 22, 60, GROUP).validate().is_ok());
     assert!(refused_core(&params("", 22, 60, GROUP)));
@@ -599,6 +665,17 @@ fn ssh_messages_round_trip() {
             deadline_secs: MAX_DEADLINE_SECS,
             code: "POL-E007".into(),
         },
+        CoreMessage::SessionCut {
+            session_id: GROUP.into(),
+        },
+        CoreMessage::SessionMessage {
+            session_id: GROUP.into(),
+            text: "Merci d'enregistrer : coupure à 18 h.".into(),
+        },
+        CoreMessage::SessionObserved {
+            session_id: GROUP.into(),
+            observers: 1,
+        },
         CoreMessage::ReportAck { report_id: 7 },
         CoreMessage::Notice {
             banner: ostena_common::config::Notice::template().banner(),
@@ -617,6 +694,7 @@ fn ssh_messages_round_trip() {
             web: None,
             vnc: None,
             vault: false,
+            vault_grant: None,
         },
     ];
     for m in core {
@@ -672,6 +750,29 @@ fn ssh_grant_request_values_are_checked() {
         };
         *certificate_sha256 = "AB".repeat(32);
     }));
+}
+
+#[test]
+fn the_orders_of_a_supervisor_are_checked() {
+    assert!(refused_core(&CoreMessage::SessionCut {
+        session_id: "x".into()
+    }));
+    for (session_id, text) in [
+        ("x", "a"),
+        (GROUP, ""),
+        (GROUP, "a\nb"),
+        (GROUP, "a\u{1b}[2Jb"),
+        (GROUP, "a\u{202E}b"),
+        (GROUP, &"a".repeat(201)),
+    ] {
+        assert!(
+            refused_core(&CoreMessage::SessionMessage {
+                session_id: session_id.into(),
+                text: text.into(),
+            }),
+            "{session_id} {text:?}"
+        );
+    }
 }
 
 #[test]
@@ -780,6 +881,7 @@ fn ssh_session_params_need_account_and_host_key() {
             web: None,
             vnc: None,
             vault: false,
+            vault_grant: None,
         };
     assert!(
         params(SessionProtocol::Ssh, Some("root"), Some(point()))
@@ -837,6 +939,7 @@ fn rdp_session_params_are_an_object_for_rdp_only() {
         web: None,
         vnc: None,
         vault: false,
+        vault_grant: None,
     };
     let object = serde_json::json!({"account": "CORP\\admin", "mode": "restricted_admin"});
     assert!(
@@ -879,6 +982,7 @@ fn web_session_params_are_an_object_for_web_only() {
         web,
         vnc: None,
         vault: false,
+        vault_grant: None,
     };
     let object = WebTargetParams {
         account: "admin".into(),
@@ -893,8 +997,11 @@ fn web_session_params_are_an_object_for_web_only() {
             name: "X-Api-Key".into(),
             prefix: String::new(),
         },
+        isolated: false,
+        assertion_url: None,
     }
     .to_value();
+    assert!(!object.as_object().unwrap().contains_key("assertion_url"));
     assert!(!object.as_object().unwrap().contains_key("paths"));
     let back: WebTargetParams = serde_json::from_value(object.clone()).unwrap();
     assert_eq!(back.auth.kind(), "header");
@@ -937,6 +1044,7 @@ fn vnc_session_params_are_an_object_for_vnc_only() {
         web: None,
         vnc,
         vault: false,
+        vault_grant: None,
     };
     let object = VncTargetParams {
         account: "vnc".into(),
@@ -993,6 +1101,7 @@ fn a_secret_of_the_vault_is_asked_with_its_login_session() {
         web: None,
         vnc: None,
         vault,
+        vault_grant: None,
     };
     assert!(params(true, Some(GROUP)).validate().is_ok());
     assert!(refused_core(&params(true, None)));
@@ -1024,6 +1133,7 @@ fn a_secret_of_the_vault_is_asked_with_its_login_session() {
         web: None,
         vnc: None,
         vault: true,
+        vault_grant: None,
     };
     assert_eq!(web.since(), 3);
     assert_eq!(params(false, None).since(), 0);
@@ -1053,6 +1163,9 @@ fn rdp_target_params_round_trip() {
         width: 1280,
         height: 720,
         farm: None,
+        laps: false,
+        remote_app: None,
+        target_ends_sessions: false,
     };
     let value = params.to_value();
     assert_eq!(
@@ -1069,6 +1182,36 @@ fn rdp_target_params_round_trip() {
         serde_json::from_value::<RdpTargetParams>(value).unwrap(),
         params
     );
+    // LAPS (ADR-0049): said only when it is so, which a former agent refuses.
+    let laps = RdpTargetParams {
+        laps: true,
+        ..params.clone()
+    };
+    assert_eq!(laps.to_value()["laps"], true);
+    // An application (ADR-0048), as `ostena-rdp` reads it.
+    let app = |program: &str, arguments: Option<&str>| RdpRemoteAppParams {
+        program: program.into(),
+        arguments: arguments.map(Into::into),
+    };
+    let with_app = RdpTargetParams {
+        remote_app: Some(app("||mmc", Some("/s"))),
+        target_ends_sessions: false,
+        ..params
+    };
+    assert_eq!(
+        with_app.to_value()["remote_app"],
+        serde_json::json!({ "program": "||mmc", "arguments": "/s" })
+    );
+    assert!(app(&"é".repeat(260), Some(&"a".repeat(2048))).is_valid());
+    for refused in [
+        app(" ", None),
+        app(&"a".repeat(261), None),
+        app("a\u{7}", None),
+        app("a", Some("")),
+        app("a", Some(&"a".repeat(2049))),
+    ] {
+        assert!(!refused.is_valid(), "{refused:?}");
+    }
     assert!(
         serde_json::from_value::<RdpTargetParams>(serde_json::json!({
             "account": "a", "mode": "delegation", "width": 1, "height": 1, "x": 1
@@ -1101,6 +1244,9 @@ fn the_farm_travels_with_the_rdp_parameters() {
             ],
             load_balance_info: Some("tsv://MS Terminal Services Plugin.1.Admins".into()),
         }),
+        laps: false,
+        remote_app: None,
+        target_ends_sessions: false,
     };
     assert_eq!(serde_json::to_string(&params).unwrap(), json);
     assert_eq!(

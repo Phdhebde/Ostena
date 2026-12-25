@@ -139,6 +139,8 @@
           account: item.account,
           protocol: access.protocol as AccessProtocol,
           name: nameOf(item),
+          isolated: access.isolated === true,
+          ...(access.protocol === "web" && item.start_url !== undefined ? { startUrl: item.start_url } : {}),
         },
         centreOf(event),
       );
@@ -162,6 +164,9 @@
   function subtitle(item: CatalogItem): string {
     const access = mainAccess(item);
     if (access !== null) {
+      if (!access.browser && item.supervised === true) {
+        return t("home.supervised");
+      }
       return t((access.browser ? `kind.${access.protocol}` : "home.native") as Key);
     }
     const asked = requestOf(item);

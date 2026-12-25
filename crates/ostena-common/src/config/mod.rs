@@ -15,7 +15,9 @@
 pub mod agent;
 pub mod core;
 pub mod emergency;
+pub mod federation;
 pub mod identity;
+pub mod metrics;
 pub mod notice;
 pub mod pair;
 mod permissions;
@@ -24,6 +26,7 @@ pub mod scim;
 pub mod scope;
 mod validation;
 pub mod vault;
+pub mod webiso;
 
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -38,17 +41,20 @@ pub use self::core::{
     is_web_origin,
 };
 pub use agent::{
-    AgentConfig, AgentRdGatewayConfig, AgentRdpConfig, AgentSessionsConfig, AgentSshConfig,
-    AgentVncConfig, AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm,
-    SecretStorage, SessionBounds, SshPaths, TunnelTransport,
+    AgentConfig, AgentEntraConfig, AgentIsolatedConfig, AgentLapsConfig, AgentRdGatewayConfig,
+    AgentRdpConfig, AgentSessionsConfig, AgentSshConfig, AgentUpstreamGateway, AgentVncConfig,
+    AgentVncNativeConfig, AgentWebConfig, InfrastructureEndpoint, RdpKerberosRealm, SecretStorage,
+    SessionBounds, SshPaths, TunnelTransport, UpstreamTargetBy,
 };
 pub use emergency::{CoreEmergencyConfig, EMERGENCY_SECS, TicketWebhookConfig};
+pub use federation::CoreFederationConfig;
 pub use identity::{
     ASSERTION_ALGORITHMS, ClaimGroupRule, CoreIdentityConfig, DirectoryKind, DirectoryTlsVersion,
     GroupRule, KerberosRealmConfig, LOCAL_SOURCE, LdapSourceConfig, LdapsServer,
     MIN_IDP_INITIATED_JUSTIFICATION, OidcSourceConfig, RadiusSourceConfig, RadsecServer,
     SAML_ALGORITHMS, SamlSourceConfig, parse_https_url,
 };
+pub use metrics::MetricsConfig;
 pub use notice::{CoreNoticeConfig, Notice};
 pub use pair::{
     PAIR_ACCOUNT, PairConfig, PairWitness, REPLICATION_ROLE, REPLICATION_SLOT, WitnessConfig,
@@ -64,6 +70,7 @@ pub use vault::{
     CoreVaultConfig, VAULT_APP_ROLE, VAULT_OWNER_ROLE, VaultConfig, VaultDatabaseConfig,
     VaultLimitsConfig, VaultLinkConfig, VaultPath, VaultRotationConfig,
 };
+pub use webiso::{WEBISO_ACCOUNT, WebisoConfig};
 
 /// The whole configuration file.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -91,6 +98,10 @@ pub struct Config {
     pub pair: Option<PairConfig>,
     /// The witness of a pair (only on its own machine).
     pub witness: Option<WitnessConfig>,
+    /// The isolated browser (only in its own file, beside an agent).
+    pub webiso: Option<WebisoConfig>,
+    /// The metrics of the core, the agent or the vault.
+    pub metrics: Option<MetricsConfig>,
 }
 
 /// Run mode. Production refuses every weakening option.

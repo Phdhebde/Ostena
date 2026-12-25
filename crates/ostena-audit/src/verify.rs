@@ -83,6 +83,12 @@ pub enum Finding {
         /// Head number found.
         got: u64,
     },
+    /// `AUD-E029`: a head signed by ECDSA P-256 alone after a hybrid one
+    /// (ADR-0044): whoever breaks a former classical key could write it.
+    HeadDowngrade {
+        /// Head number.
+        head_no: u64,
+    },
     /// `AUD-E013`: the export disagrees with an external head.
     External {
         /// Number of the external head.
@@ -289,7 +295,11 @@ impl SshSession {
             None => "cast",
             Some(Value::Text(p)) if p == "ssh" => "cast",
             Some(Value::Text(p)) if p == "rdp" => "mkv",
-            Some(Value::Text(p)) if p == "web" => "jsonl",
+            // Its images too, in an isolated browser (ADR-0013).
+            Some(Value::Text(p)) if p == "web" => match get(crate::field::ISOLATED) {
+                Some(Value::Bool(true)) => "mkv",
+                _ => "jsonl",
+            },
             Some(_) => return None,
         };
         let session = match get(crate::field::ACCESS_SESSION)? {
@@ -334,10 +344,10 @@ fn extension_of(format: Option<&Value>) -> Option<(&'static str, bool)> {
         None => Some(("cast", false)),
         Some(Value::Text(f)) => match f.as_str() {
             "asciicast" => Some(("cast", false)),
-            "mkv" => Some(("mkv", false)),
+            "mkv" | "mkv-web" => Some(("mkv", false)),
             "web-jsonl" => Some(("jsonl", false)),
             "asciicast-segment" => Some(("cast", true)),
-            "mkv-segment" => Some(("mkv", true)),
+            "mkv-segment" | "mkv-web-segment" => Some(("mkv", true)),
             "web-jsonl-segment" => Some(("jsonl", true)),
             _ => None,
         },
@@ -552,6 +562,7 @@ impl Finding {
             Self::HashLink { .. } => "AUD-E007",
             Self::HeadMismatch { .. } => "AUD-E011",
             Self::HeadSequence { .. } => "AUD-E012",
+            Self::HeadDowngrade { .. } => "AUD-E029",
             Self::External { .. } => "AUD-E013",
             Self::NoAnchor { .. } => "AUD-E014",
             Self::UncoveredTail { .. } => "AUD-W001",
@@ -642,6 +653,11 @@ impl fmt::Display for Finding {
                 f,
                 "[{code}] suite des têtes rompue : tête n° {got} au lieu de la n° {expected}, ou \
                  hash de la tête précédente différent (tête supprimée ou rejouée)"
+            ),
+            Self::HeadDowngrade { head_no } => write!(
+                f,
+                "[{code}] la tête n° {head_no} est signée par ECDSA P-256 seul après une tête en \
+                 double signature : retour refusé, l'ancienne clé ne signe plus cette chaîne"
             ),
             Self::External {
                 head_no,
@@ -918,6 +934,8 @@ struct LastHead {
     heartbeat_secs: u32,
     /// It covers a record that announces that no head follows for a time.
     quiet: bool,
+    /// Its signature is hybrid: every later one must be.
+    hybrid: bool,
 }
 
 /// Whether `event` announces that the signer has no key any more: a vault
@@ -930,7 +948,7 @@ fn silences(event: &str) -> bool {
         .any(|k| k.name() == event)
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 struct External {
     head: Head,
     seen: bool,
@@ -1131,6 +1149,7 @@ impl Verifier {
             time_ms: head.time_ms(),
             heartbeat_secs: head.heartbeat_secs(),
             quiet: false,
+            hybrid: head.is_hybrid(),
         });
         self.remember_head(head);
         let mut ignored = None;
@@ -1410,6 +1429,14 @@ impl Verifier {
                         },
                     );
                 }
+                if previous.hybrid && !head.is_hybrid() {
+                    self.flag(
+                        &mut first,
+                        Finding::HeadDowngrade {
+                            head_no: head.head_no(),
+                        },
+                    );
+                }
                 let allowed_secs =
                     u64::from(previous.heartbeat_secs).saturating_add(self.head_gap_tolerance_secs);
                 let gap_ms = head.time_ms().saturating_sub(previous.time_ms);
@@ -1453,6 +1480,9 @@ impl Verifier {
             time_ms: head.time_ms(),
             heartbeat_secs: head.heartbeat_secs(),
             quiet: matches_tip && self.tip_silences,
+            // Once hybrid, always hybrid: a second classical head is
+            // refused like the first.
+            hybrid: head.is_hybrid() || self.last_head.is_some_and(|h| h.hybrid),
         });
         self.remember_head(head);
         if matches_tip {

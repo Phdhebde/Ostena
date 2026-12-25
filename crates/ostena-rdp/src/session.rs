@@ -51,6 +51,7 @@ use crate::cliprdr::{Clipboard, ClipboardCounters};
 use crate::egfx::Egfx;
 use crate::error::RdpError;
 use crate::pipeline::{GraphicsPipeline, Output, Relayed};
+use crate::remote_app::{RemoteApp, RemoteAppClient};
 use crate::server::output::{NativeOutput, Verdict};
 use crate::transport::{MAX_PDU, Transport};
 
@@ -383,6 +384,21 @@ impl SessionLoop {
         self
     }
 
+    /// The same loop opening an application instead of the desktop (after
+    /// [`SessionLoop::with_graphics`] or
+    /// [`SessionLoop::with_native_graphics`], ADR-0048).
+    ///
+    /// # Errors
+    ///
+    /// [`RdpError::RemoteApp`] if the target did not join its channel.
+    pub fn with_remote_app(mut self, app: RemoteApp) -> Result<Self, RdpError> {
+        let size = self.result.desktop_size;
+        if let Some(pipeline) = self.demux.graphics.as_mut() {
+            pipeline.set_remote_app(RemoteAppClient::new(app, size.width, size.height))?;
+        }
+        Ok(self)
+    }
+
     /// The same loop passing the `rdpdr` messages of the target to the
     /// relay of a native client and back (after
     /// [`SessionLoop::with_native_graphics`], with a [`DriveLink`] in its
@@ -580,13 +596,21 @@ impl SessionLoop {
                 Step::End(end) => return Ok(Some(end)),
                 Step::Reactivate => self.reactivate().await?,
             }
-            for response in std::mem::take(&mut self.demux.responses) {
-                self.transport.write_all(&response).await?;
-            }
+            self.respond().await?;
             self.flush_relay().await?;
         }
+        // Those of the fast-path frames read since.
+        self.respond().await?;
         self.flush_relay().await?;
         Ok(None)
+    }
+
+    /// Writes the answers to the target.
+    async fn respond(&mut self) -> Result<(), RdpError> {
+        for response in std::mem::take(&mut self.demux.responses) {
+            self.transport.write_all(&response).await?;
+        }
+        Ok(())
     }
 
     /// Hands the validated graphics to the browser bridge, in order, then
@@ -746,6 +770,9 @@ impl Demux {
     /// everything else counted and dropped.
     fn process_fast_path(&mut self, frame: &[u8]) -> Result<(), RdpError> {
         self.counters.fast_path += 1;
+        if let Some(graphics) = self.graphics.as_mut() {
+            self.responses.extend(graphics.follow_windows(frame)?);
+        }
         if let Some(native) = self.native.as_mut() {
             let mut updates = Vec::new();
             let verdict = native.check(frame, &mut updates)?;

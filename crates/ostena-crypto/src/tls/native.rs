@@ -99,6 +99,21 @@ pub fn native_listener_config(
     Ok(Arc::new(config))
 }
 
+/// The listener that the servers of the federated applications call
+/// (`core.federation.listen`, ADR-0047 section 7): the groups of
+/// [`NATIVE_GROUPS`], the classical ones as a fallback — an accepted
+/// deviation —, TLS 1.3 only, ALPN `http/1.1`.
+///
+/// # Errors
+///
+/// [`TlsError::Config`] if rustls refuses the configuration.
+pub fn federation_listener_config(identity: &Identity) -> Result<Arc<ServerConfig>, TlsError> {
+    let config = native_listener_config(identity, NativeVersions::Tls13)?;
+    let mut config = Arc::unwrap_or_clone(config);
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
 /// The `subjectPublicKey` of the listener certificate (the content of its
 /// BIT STRING), bound by CredSSP to the exchange; `None` if the
 /// certificate cannot be read.
@@ -239,6 +254,21 @@ mod tests {
                 (ProtocolVersion::TLSv1_3, name)
             );
         }
+    }
+
+    #[test]
+    fn the_servers_of_the_applications_get_http_over_tls13() {
+        let (pki, identity) = fixture();
+        let server = federation_listener_config(&identity).unwrap();
+        assert_eq!(server.alpn_protocols, [b"http/1.1".to_vec()]);
+        let group = || vec![aws_lc_rs::kx_group::SECP256R1];
+        let modern = client(&pki.root_anchor(), group(), false);
+        assert_eq!(
+            handshake(server.clone(), modern).unwrap(),
+            (ProtocolVersion::TLSv1_3, NamedGroup::secp256r1)
+        );
+        let old = client(&pki.root_anchor(), group(), true);
+        assert!(handshake(server, old).is_err());
     }
 
     #[test]

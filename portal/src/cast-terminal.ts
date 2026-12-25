@@ -33,8 +33,15 @@ export async function openReplayTerminal(
     allowProposedApi: false,
   });
   withConstructableStyles(() => term.open(element));
+  let unwritten = 0;
   return {
-    write: (data) => term.write(data),
+    write: (data) => {
+      unwritten += data.length;
+      term.write(data, () => {
+        unwritten -= data.length;
+      });
+    },
+    unwritten: () => unwritten,
     resize: (cols, rows) => term.resize(cols, rows),
     reset: () => term.reset(),
     dispose: () => term.dispose(),

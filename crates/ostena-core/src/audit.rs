@@ -47,11 +47,11 @@ use std::time::{Duration, Instant};
 use ostena_audit::event::Appended as Encoded;
 use ostena_audit::store::{Breaks, Segment, acknowledges, stored_head, stored_tip};
 use ostena_audit::{
-    ActorKind, ChainId, ChainTip, Digest, Event, EventKind, ExportWriter, Head, Kid, Options,
-    Outcome, Record, Report, TrustedKeys, UnsignedHead, Value, Verifier, field, unix_now_ms,
+    ActorKind, ChainId, ChainTip, Digest, Event, EventKind, ExportWriter, Head, HeadSigningKey,
+    HeadVerifyingKey, Kid, Options, Outcome, Record, Report, TrustedKeys, UnsignedHead, Verifier,
+    field, unix_now_ms,
 };
 use ostena_common::config::CoreAuditConfig;
-use ostena_crypto::p256::{SigningKey, VerifyingKey};
 use sqlx::{Acquire, PgConnection, PgPool, Postgres, Transaction};
 use tokio::sync::{Notify, mpsc};
 
@@ -149,8 +149,9 @@ async fn insert(
     )
     .execute(&mut *conn)
     .await
-    .map(|_| ())
-    .map_err(write_error)
+    .map_err(write_error)?;
+    ostena_common::metrics::audited(kind.name());
+    Ok(())
 }
 
 /// `names`: the schema has the table of the names, so that `event` holds
@@ -708,7 +709,7 @@ pub(crate) async fn read_last_head(conn: &mut PgConnection) -> Result<Option<Hea
 async fn announced_key(
     conn: &mut PgConnection,
     kid: Kid,
-) -> Result<Option<VerifyingKey>, CoreError> {
+) -> Result<Option<HeadVerifyingKey>, CoreError> {
     // `audit.epoch_started` announces the key again in every epoch, so
     // that it survives the retirement of the epoch that first announced it
     // (ADR-0034).
@@ -725,10 +726,8 @@ async fn announced_key(
         let Ok(record) = Record::decode(&row.body) else {
             continue;
         };
-        if let Some(Value::Bytes(bytes)) = record.field(field::P256_PUBLIC)
-            && let Ok(bytes) = <&[u8; 65]>::try_from(bytes.as_slice())
-            && let Ok(key) = VerifyingKey::from_bytes(bytes)
-            && Kid::of(&key) == kid
+        if let Some(key) = HeadVerifyingKey::announced(&record)
+            && key.kid() == kid
         {
             return Ok(Some(key));
         }
@@ -739,7 +738,7 @@ async fn announced_key(
 /// Signs the heads of the chain (ADR-0012).
 pub struct HeadSigner {
     pool: PgPool,
-    key: Arc<SigningKey>,
+    key: HeadSigningKey,
     kid: Kid,
     cadence: Cadence,
     clock: Arc<dyn Clock>,
@@ -762,12 +761,13 @@ impl HeadSigner {
     /// about.
     pub fn new(
         pool: PgPool,
-        key: Arc<SigningKey>,
+        key: impl Into<HeadSigningKey>,
         cadence: Cadence,
         clock: Arc<dyn Clock>,
         recorder: Arc<Recorder>,
     ) -> Self {
-        let kid = Kid::of(&key.verifying_key());
+        let key = key.into();
+        let kid = key.verifying_key().kid();
         let capacity = usize::try_from(cadence.max_records).unwrap_or(usize::MAX);
         recorder.own_capacity.store(capacity, Ordering::Relaxed);
         Self {
@@ -787,9 +787,23 @@ impl HeadSigner {
         self.kid
     }
 
-    /// The public key, uncompressed SEC1.
-    pub fn public_key(&self) -> [u8; 65] {
-        self.key.verifying_key().to_bytes()
+    /// The public key.
+    pub fn public_key(&self) -> HeadVerifyingKey {
+        self.key.verifying_key()
+    }
+
+    /// Refuses to go back from a hybrid key to a classical one (ADR-0044):
+    /// a verifier would refuse the head (`AUD-E029`).
+    fn check_key(&self, last: Option<&Head>) -> Result<(), CoreError> {
+        if self.key.may_follow(last) {
+            return Ok(());
+        }
+        Err(CoreError::Keys(
+            "core.audit.signing_key : la chaîne d'audit est déjà signée en double signature \
+             (ECDSA P-256 et ML-DSA-65), une clé P-256 seule ne peut plus la signer ; remettre \
+             la clé hybride, ou en créer une par « ostena ca key new --hybrid »"
+                .into(),
+        ))
     }
 
     /// Whether a broken segment stopped the signer.
@@ -799,18 +813,17 @@ impl HeadSigner {
 
     /// The `audit.signing_started` event of this signer.
     pub fn signing_started(&self) -> Event {
-        Event::new(
-            EventKind::AuditSigningStarted,
-            Outcome::Success,
-            ActorKind::Core,
-            CORE_ACTOR,
-        )
-        .bytes(field::KID, self.kid.to_bytes())
-        .bytes(field::P256_PUBLIC, self.public_key())
-        .u64(
-            field::HEARTBEAT_SECS,
-            u64::from(self.cadence.heartbeat_secs),
-        )
+        self.public_key()
+            .announce(Event::new(
+                EventKind::AuditSigningStarted,
+                Outcome::Success,
+                ActorKind::Core,
+                CORE_ACTOR,
+            ))
+            .u64(
+                field::HEARTBEAT_SECS,
+                u64::from(self.cadence.heartbeat_secs),
+            )
     }
 
     /// Checks the segment since the last head and signs the next head if
@@ -846,7 +859,8 @@ impl HeadSigner {
         let mut tx = self.pool.begin().await.map_err(write_error)?;
         lock(&mut tx).await?;
         let anchor = read_last_head(&mut tx).await?;
-        *last = anchor;
+        self.check_key(anchor.as_ref())?;
+        last.clone_from(&anchor);
         let Some(tip) = self.check_segment(&mut tx, anchor.as_ref()).await? else {
             return Ok(None);
         };
@@ -867,11 +881,11 @@ impl HeadSigner {
             now,
             self.cadence.heartbeat_secs,
         )
-        .sign(&self.key)
+        .sign_with(&self.key)
         .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         insert_head(&mut tx, &head).await?;
         tx.commit().await.map_err(write_error)?;
-        *last = Some(head);
+        *last = Some(head.clone());
         self.recorder.covered(tip.seq);
         tracing::info!(
             event = "audit.head_signed",
@@ -915,7 +929,8 @@ impl HeadSigner {
         let mut tx = self.pool.begin().await.map_err(write_error)?;
         lock(&mut tx).await?;
         let anchor = read_last_head(&mut tx).await?;
-        *last = anchor;
+        self.check_key(anchor.as_ref())?;
+        last.clone_from(&anchor);
         let tip = self
             .check_segment(&mut tx, anchor.as_ref())
             .await?
@@ -947,29 +962,29 @@ impl HeadSigner {
             self.clock.now_ms(),
             self.cadence.heartbeat_secs,
         )
-        .sign(&self.key)
+        .sign_with(&self.key)
         .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
         insert_head(&mut tx, &head).await?;
         let next = current.epoch.saturating_add(1);
         let started = append_locked(
             &mut tx,
             vec![
-                Event::new(
-                    EventKind::AuditEpochStarted,
-                    Outcome::Success,
-                    ActorKind::Core,
-                    CORE_ACTOR,
-                )
-                .u64(field::EPOCH, next)
-                .u64(field::HEAD_NO, head.head_no())
-                .bytes(field::HEAD_HASH, head.hash())
-                .bytes(field::KID, self.kid.to_bytes())
-                .bytes(field::P256_PUBLIC, self.public_key()),
+                self.public_key().announce(
+                    Event::new(
+                        EventKind::AuditEpochStarted,
+                        Outcome::Success,
+                        ActorKind::Core,
+                        CORE_ACTOR,
+                    )
+                    .u64(field::EPOCH, next)
+                    .u64(field::HEAD_NO, head.head_no())
+                    .bytes(field::HEAD_HASH, head.hash()),
+                ),
             ],
         )
         .await?;
         tx.commit().await.map_err(write_error)?;
-        *last = Some(head);
+        *last = Some(head.clone());
         self.recorder.covered(closed.seq);
         // The start of the next epoch gets its head soon.
         self.recorder.critical(&started);
@@ -1080,7 +1095,7 @@ impl HeadSigner {
         let Some(tip) = tip else {
             return Ok(false);
         };
-        let last = *self.last.lock().await;
+        let last = self.last.lock().await.clone();
         let Some(head) = last else {
             return Ok(true);
         };
@@ -1097,7 +1112,7 @@ impl HeadSigner {
     /// Time until the next periodic look: the interval, or the heartbeat
     /// if it ends sooner.
     async fn next_wait(&self) -> Duration {
-        let last = *self.last.lock().await;
+        let last = self.last.lock().await.clone();
         let interval = self.cadence.head_interval;
         let Some(head) = last else {
             return interval;
@@ -1149,7 +1164,7 @@ async fn insert_head(conn: &mut PgConnection, head: &Head) -> Result<(), CoreErr
         "INSERT INTO audit_head (head_no, record_seq, body, hash) VALUES ($1, $2, $3, $4)",
         i64_of(head.head_no()),
         i64_of(head.record_seq()),
-        &head.encode()[..],
+        head.encode(),
         &head.hash()[..],
     )
     .execute(&mut *conn)
@@ -1159,7 +1174,7 @@ async fn insert_head(conn: &mut PgConnection, head: &Head) -> Result<(), CoreErr
 }
 
 /// An epoch closed by [`HeadSigner::close_epoch`] (ADR-0034).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EpochClosed {
     /// Number of the epoch closed.
     pub epoch: u64,
@@ -1717,6 +1732,8 @@ pub async fn verify_online(
 
 #[cfg(test)]
 mod tests {
+    use ostena_audit::Value;
+
     use super::*;
 
     #[test]

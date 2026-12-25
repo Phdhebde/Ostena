@@ -37,7 +37,7 @@ en_file = "/etc/ostena/notice.en.txt"   # ou en = """…""" ; à défaut, le tex
 
 Règles (`CFG-V023`) : texte brut UTF-8, 4 096 octets au plus par langue, aucun caractère de contrôle autre que la fin de ligne (tabulation comprise), aucune marque bidirectionnelle ou invisible. Sans la section, le texte modèle du dépôt (`crates/ostena-common/notice/information.fr.txt` et `information.en.txt`) est affiché tel quel ; tant qu'un blanc `[[…]]` reste, le core écrit l'avertissement `CFG-W001` à chaque démarrage en production. Une modification prend effet au redémarrage du core. Détail : [installation du core](../exploitation/core-installation.md#information-des-personnes-enregistrées).
 
-### Texte proposé (français, environ 1 600 octets)
+### Texte proposé (français, environ 1 800 octets)
 
 C'est le texte modèle livré (`crates/ostena-common/notice/information.fr.txt`), qui correspond au comportement actuel du produit (voir l'[inventaire](inventaire-des-donnees.md)).
 
@@ -54,7 +54,7 @@ Finalité : sécurité du système d'information, traçabilité et preuve des op
 Base légale : [[base légale du traitement, par exemple l'intérêt légitime de l'organisme]].
 Responsable du traitement : [[nom et adresse de l'organisme]].
 Durée de conservation : [[par exemple 6 mois pour les enregistrements et 1 an pour le journal d'audit]].
-Destinataires : les seules personnes habilitées au rôle d'audit du bastion [[et, le cas échéant, les autres destinataires]]. Toute consultation de vos enregistrements par un tiers est motivée et tracée.
+Destinataires : les seules personnes habilitées au rôle d'audit du bastion [[et, le cas échéant, les autres destinataires]]. Toute consultation de vos enregistrements par un tiers est motivée et tracée, y compris une recherche par mots dans ce qu'ils montrent. Un superviseur habilité peut observer une session en cours : vous en êtes averti pendant qu'il regarde, et c'est motivé et tracé.
 Vos droits : vous pouvez accéder aux données qui vous concernent, en demander la rectification, la limitation ou vous opposer au traitement, en écrivant au délégué à la protection des données : [[adresse de contact du DPO]]. Vous pouvez adresser une réclamation à la CNIL.
 ```
 
@@ -75,7 +75,7 @@ Purpose: information system security, traceability and proof of administration o
 Legal basis: [[legal basis, for example the legitimate interest of the organisation]].
 Controller: [[name and address of the organisation]].
 Retention: [[for example 6 months for recordings and 1 year for the audit log]].
-Recipients: only the persons holding the audit role of the bastion [[and other recipients, if any]]. Any viewing of your recordings by someone else is justified and logged.
+Recipients: only the persons holding the audit role of the bastion [[and other recipients, if any]]. Any viewing of your recordings by someone else is justified and logged. An authorised supervisor may watch a session in progress: you are told while they watch, and it is justified and logged.
 Your rights: you may access the data about you, ask for its rectification or restriction, or object to the processing, by writing to the data protection officer: [[DPO contact address]]. You may lodge a complaint with the CNIL.
 ```
 
@@ -95,7 +95,7 @@ Modèle à intégrer à la charte d'administration ou à remettre aux prestatair
 > - Le contenu de vos sessions : pour SSH, ce que le terminal affiche (y compris les commandes lancées directement et les noms des fichiers transférés, pas leur contenu) ; pour RDP et VNC, l'image de l'écran ; pour les applications web, l'adresse des pages demandées, sans leur contenu. **Vos frappes au clavier, vos mouvements de souris et leurs instants ne sont jamais enregistrés.** Ce qui s'affiche à l'écran, y compris ce que vous tapez lorsqu'il s'affiche, figure dans l'image ou le texte.
 > - Un journal d'audit scellé de ces événements, dont l'intégrité peut être vérifiée.
 >
-> **Qui y a accès.** Vous, pour vos propres sessions, depuis le portail. Les personnes habilitées au rôle d'audit `[[fonction]]`, qui ne consultent l'enregistrement de votre session qu'en indiquant un motif, lui-même enregistré. Les administrateurs techniques du bastion `[[équipe]]`, pour son exploitation. `[[Le centre de supervision de sécurité reçoit une copie du journal, sous pseudonyme.]]`
+> **Qui y a accès.** Vous, pour vos propres sessions, depuis le portail. Les personnes habilitées au rôle d'audit `[[fonction]]`, qui ne consultent l'enregistrement de votre session qu'en indiquant un motif, lui-même enregistré. Les superviseurs `[[fonction]]` voient quelles sessions sont en cours ; ils peuvent vous écrire, couper une session, et l'observer en direct en indiquant un motif. Le journal enregistre chacun de ces actes. **Votre session vous avertit tant que quelqu'un l'observe** ; une session qui ne peut pas vous avertir (client RDP ou VNC natif, application web) ne s'observe pas. Les administrateurs techniques du bastion `[[équipe]]`, pour son exploitation. `[[Le centre de supervision de sécurité reçoit une copie du journal, sous pseudonyme.]]`
 >
 > **Combien de temps.** Enregistrements des sessions : `[[durée]]`. Journal d'audit : `[[durée]]` (et jusqu'à `[[durée d'une époque]]` de plus, le temps de clore la période en cours). Sessions et connexions : `[[durée]]`. Votre compte : jusqu'à votre départ, puis `[[durée]]` ; votre mot de passe et votre second facteur sont supprimés dès sa désactivation (sous trois jours si l'annuaire ne fait que ne plus le montrer). À l'échéance, les enregistrements sont supprimés et rendus illisibles dans toutes leurs copies (destruction de leur clé). Une session visée par un contentieux peut être conservée au-delà, sur décision motivée et tracée. `[[Copies hors du bastion : SIEM, archives, sauvegardes, durées.]]`
 >

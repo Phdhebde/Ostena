@@ -27,6 +27,7 @@
 //! number, and the caller chooses which ones it accepts.
 
 pub mod envelope;
+pub mod key_file;
 pub mod signature;
 
 const MAGIC: [u8; 4] = *b"OSTH";

@@ -47,3 +47,11 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0041](0041-haute-disponibilite.md) | Haute disponibilité | Proposé |
 | [0042](0042-fermes-rds.md) | Fermes RDS et redirection par le Connection Broker | Proposé |
 | [0043](0043-sauvegarde-et-restauration.md) | Sauvegarde et restauration | Proposé |
+| [0044](0044-signatures-durables-hybrides.md) | Signatures durables en double signature | Proposé |
+| [0045](0045-supervision-des-sessions-en-direct.md) | Supervision des sessions en direct | Proposé |
+| [0046](0046-recherche-dans-l-historique.md) | Recherche dans l'historique des sessions | Accepté |
+| [0047](0047-ostena-fournisseur-d-identite.md) | Ostena fournisseur d'identité pour les applications web | Accepté |
+| [0048](0048-remoteapp.md) | Une application publiée au lieu du bureau (RemoteApp) | Proposé |
+| [0049](0049-acces-aux-parcs-windows-existants.md) | Accès aux parcs Windows existants (LAPS, RD Gateway en amont, Entra ID) | Proposé |
+| [0050](0050-appliance.md) | Appliance | Proposé |
+| [0051](0051-metriques.md) | Métriques | Proposé |

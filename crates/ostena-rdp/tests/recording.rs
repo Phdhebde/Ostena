@@ -201,6 +201,9 @@ async fn recorded_session_with(
             height: 720,
             profile: None,
             farm: None,
+            laps: false,
+            remote_app: None,
+            target_ends_sessions: false,
         },
         keyboard: ostena_rdp::keyboard::KeyboardLayout::UNSPECIFIED,
         label: "admin@target".into(),
@@ -217,6 +220,7 @@ async fn recorded_session_with(
             clipboard: ClipboardPolicy::DENIED,
             native: None,
         }),
+        entra: None,
     };
     let connection = driver()
         .connect(&pinned, params, Duration::from_secs(20))

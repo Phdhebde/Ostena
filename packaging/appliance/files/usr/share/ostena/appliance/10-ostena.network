@@ -1,0 +1,6 @@
+# Written again by the menu « Réseau » of the console.
+[Match]
+Type=ether
+
+[Network]
+DHCP=ipv4
