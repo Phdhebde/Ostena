@@ -58,6 +58,8 @@ const KIND_SCREEN = 3;
 /** Longest run of drawing in one animation frame, ms: the page stays
  *  responsive while the player catches up. */
 const SLICE_MS = 12;
+/** Messages the viewer may have waiting, in a session followed live. */
+const MAX_BACKLOG = 64;
 
 /** How a replay ended: complete, or the code that stopped its reading. */
 export interface Ending {
@@ -98,6 +100,9 @@ export class Player {
   /** `performance.now()` at position 0, at the current speed. */
   private origin = 0;
   private speed = 1;
+  /** Follows a session in progress (ADR-0045): every message is drawn as
+   *  soon as it is read, whatever its time. */
+  live = false;
   private readonly ticker = new Ticker(
     () => this.tick(),
     (callback) => requestAnimationFrame(callback),
@@ -217,12 +222,12 @@ export class Player {
 
   /** One animation frame of drawing; whether to go on. */
   private tick(): boolean {
-    const target = (performance.now() - this.origin) * this.speed;
+    const target = this.live ? Infinity : (performance.now() - this.origin) * this.speed;
     const caughtUp = this.drawUntil(target, performance.now() + SLICE_MS);
     if (this.fetching) {
       // Waiting for the next window: the clock waits as well.
       this.origin = performance.now() - this.position / this.speed;
-    } else if (caughtUp) {
+    } else if (caughtUp && !this.live) {
       this.position = target;
     }
     this.onProgress(this.position);
@@ -286,6 +291,9 @@ export class Player {
       }
       if (performance.now() > deadline) {
         this.position = this.ahead.time;
+        return false;
+      }
+      if (this.live && this.viewer.backlog > MAX_BACKLOG) {
         return false;
       }
       const data = this.source.takeData();

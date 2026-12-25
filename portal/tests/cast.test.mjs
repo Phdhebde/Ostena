@@ -5,7 +5,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CastReader, MAX_LINE, readEvent, readHeader } from "../src/cast.ts";
-import { CastPlayer, bytesFeed } from "../src/cast-player.ts";
+import { CastPlayer, bytesFeed, liveFeed } from "../src/cast-player.ts";
 
 const header = JSON.stringify({
   version: 2,
@@ -332,4 +332,63 @@ test("a refusal of the core while playing ends with its code", async () => {
     await time.advance(100);
   }
   assert.deepEqual(ending, { complete: false, error: "WEB-E012" });
+});
+
+test("a session followed live is shown at once, and waits for what comes", async () => {
+  const time = manual();
+  const s = screen();
+  let ending = null;
+  let caughtUp = 0;
+  const waiting = [];
+  const asked = [];
+  // The core: a first window, then whatever is given to `answer`.
+  const answer = (text, next) => waiting.shift()({ bytes: bytes(text), next });
+  const fetchWindow = (from) => {
+    asked.push(from);
+    return new Promise((resolve) => waiting.push(resolve));
+  };
+  const starting = CastPlayer.start(
+    s,
+    () => liveFeed(fetchWindow, () => (caughtUp += 1)),
+    true,
+    time.clock,
+  );
+  // Nothing written yet: the empty window stays in the feed.
+  answer("", "0.0");
+  await time.advance(0);
+  answer(`${header}\n[3600.0, "o", "un"]\n`, "0.90");
+  const player = await starting;
+  player.live = true;
+  player.onEnd = (e) => {
+    ending = e;
+  };
+  player.play();
+  // An hour into the session, shown in the first frame.
+  await time.advance(16);
+  assert.deepEqual(s.calls.slice(2), [["write", "un"]]);
+  assert.ok(caughtUp > 0);
+  answer("", "0.90");
+  await time.advance(16);
+  assert.equal(ending, null);
+  answer('[3601.0, "o", "deux"]\n', null);
+  await time.advance(16);
+  await time.advance(16);
+  await time.advance(16);
+  assert.deepEqual(s.calls.slice(3), [["write", "deux"]]);
+  assert.deepEqual(ending, { complete: true, error: undefined });
+  assert.deepEqual(asked, ["0.0", "0.0", "0.90", "0.90"]);
+});
+
+test("a session followed live never outruns the terminal", async () => {
+  const time = manual();
+  const s = screen();
+  s.unwritten = () => 2 << 20;
+  const player = await CastPlayer.start(s, () => bytesFeed(bytes(cast)), true, time.clock);
+  player.live = true;
+  player.play();
+  await time.advance(16);
+  assert.equal(s.calls.length, 2);
+  s.unwritten = () => 0;
+  await time.advance(16);
+  assert.ok(s.calls.length > 2);
 });

@@ -13,13 +13,15 @@
     target: Target;
     /** When the session ends at the latest, in ms. */
     deadline: number;
+    /** Supervisors observing the session now (ADR-0045). */
+    observers: number;
     onQuit: () => void;
     /** Elsewhere in the portal, the session kept open. */
     onAside: () => void;
     /** The panel closed: the keyboard goes back to the session. */
     onResume: () => void;
   }
-  let { target, deadline, onQuit, onAside, onResume }: Props = $props();
+  let { target, deadline, observers, onQuit, onAside, onResume }: Props = $props();
 
   const SOON = 300;
   let button: HTMLButtonElement;
@@ -96,6 +98,7 @@
       <Ring /><span class="pill-title">{target.name}</span>
       <span class="recorded">{t("session.recorded")}</span>
     </button>
+    {#if observers > 0}<span class="observed">{t("session.observed")}</span>{/if}
     <span class={`left ${soon ? "soon" : ""}`} role="timer" aria-label={t("session.left", { time: leftText })}
       >{leftText}</span
     >
@@ -108,6 +111,7 @@
     <div class="pill-panel" role="group" aria-label={t("session.panel")} bind:this={panel}>
       <p class="big-left">{leftText}</p>
       <p>{t("session.leftHint")} {t(target.protocol === "ssh" ? "session.recordedTerminal" : "session.recordedScreen")}</p>
+      {#if observers > 0}<p>{t("session.observedLong")}</p>{/if}
       <p class="mono">{techOf(target)}</p>
       <button type="button" onclick={full}><Icon name="full" />{t("session.full")}</button>
       <button type="button" onclick={onAside}><Icon name="out" />{t("session.aside")}</button>

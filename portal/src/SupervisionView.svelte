@@ -1,6 +1,6 @@
 <script lang="ts">
   // The sessions in progress of every user, for the role supervisor
-  // (ADR-0045): who is where, a message to the user, a cut. The core
+  // (ADR-0045): who is where, a message to the user, an observation, a cut. The core
   // decides, records and sends; the list is read again every few seconds,
   // without counting as an activity of the supervisor.
   import { onMount, tick } from "svelte";
@@ -11,6 +11,7 @@
   import { formatTime, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { nameOf, techOf } from "./targets";
+  import WatchView from "./WatchView.svelte";
 
   interface Props {
     onFailure: (e: unknown) => string | null;
@@ -26,7 +27,9 @@
   let filter = $state("");
   let busy = $state(false);
   /** The session a dialog is open for, and what it asks. */
-  let asking = $state<{ session: LiveSession; act: "cut" | "message" } | null>(null);
+  type Act = "cut" | "message" | "watch";
+  let asking = $state<{ session: LiveSession; act: Act } | null>(null);
+  let watched = $state<LiveSession | null>(null);
   let draft = $state("");
   let refused = $state<string | null>(null);
   let dialog = $state<HTMLDialogElement | null>(null);
@@ -65,7 +68,7 @@
     void load();
   }
 
-  async function ask(session: LiveSession, act: "cut" | "message", from: string) {
+  async function ask(session: LiveSession, act: Act, from: string) {
     returnTo = from;
     draft = "";
     refused = null;
@@ -78,10 +81,23 @@
 
   async function closed() {
     asking = null;
+    if (watched !== null) {
+      return;
+    }
+    await back();
+  }
+
+  async function stopped() {
+    watched = null;
+    await back();
+    void load(true);
+  }
+
+  async function back() {
     await tick();
     // The button goes with a session that ended.
-    const back = returnTo === null ? null : document.getElementById(returnTo);
-    (back ?? document.getElementById("titre-live"))?.focus();
+    const button = returnTo === null ? null : document.getElementById(returnTo);
+    (button ?? document.getElementById("titre-live"))?.focus();
   }
 
   async function confirm(e: SubmitEvent) {
@@ -97,6 +113,9 @@
       if (act === "cut") {
         const { delivered } = await supervision.cut(session.id, draft.trim());
         done = t(delivered ? "live.cutDone" : "live.cutWaiting", names);
+      } else if (act === "watch") {
+        await supervision.watch(session.id, draft.trim());
+        watched = session;
       } else {
         await supervision.tell(session.id, draft.trim());
         done = t("live.told", names);
@@ -139,14 +158,14 @@
   <dialog class="confirm" bind:this={dialog} onclose={closed} aria-labelledby="titre-supervision">
     <form onsubmit={confirm}>
       <h2 id="titre-supervision">
-        {t(asking.act === "cut" ? "live.cutTitle" : "live.messageTitle", {
+        {t(`live.${asking.act}Title`, {
           target: nameOf(asking.session),
           user: asking.session.user,
         })}
       </h2>
-      <p class="muted">{t(asking.act === "cut" ? "live.cutIntro" : "live.messageIntro")}</p>
+      <p class="muted">{t(`live.${asking.act}Intro`)}</p>
       <div class="field">
-        <label for="supervision-text">{t(asking.act === "cut" ? "live.reason" : "live.message")}</label>
+        <label for="supervision-text">{t(asking.act === "message" ? "live.message" : "live.reason")}</label>
         <!-- One line: a terminal shows it. -->
         <input
           id="supervision-text"
@@ -163,12 +182,13 @@
       </div>
       {#if refused}<ErrorNote code={refused} />{/if}
       <button type="submit" class="wide" disabled={!fits || busy}>
-        {t(asking.act === "cut" ? "live.cutConfirm" : "live.messageConfirm")}
+        {t(`live.${asking.act}Confirm`)}
       </button>
       <button type="button" class="link wide" onclick={() => dialog?.close()}>{t("common.cancel")}</button>
     </form>
   </dialog>
 {/if}
+{#if watched !== null}<WatchView session={watched} onLeave={() => void stopped()} {onFailure} />{/if}
 {#if sessions === null}
   <p class="muted">{error === null ? t("sessions.loading") : ""}</p>
 {:else if sessions.length === 0}
@@ -186,6 +206,13 @@
           <span class="chip bad">{t("live.cutSent")}</span>
         {:else}
           {#if s.messages}
+            <button
+              type="button"
+              class="secondary"
+              id={`watch-${s.id}`}
+              aria-label={t("live.watchLabel", { user: s.user, target: nameOf(s) })}
+              onclick={() => void ask(s, "watch", `watch-${s.id}`)}>{t("live.watchAction")}</button
+            >
             <button
               type="button"
               class="secondary"

@@ -46,6 +46,8 @@
   let ending = $state<Ending | null>(null);
   /** The last message of a supervisor, until the user hides it. */
   let notice = $state<string | null>(null);
+  /** Supervisors observing the session now. */
+  let observers = $state(0);
   let size = $state<{ width: number; height: number } | null>(null);
   let deadline = $state(0);
   let destroyed = false;
@@ -78,6 +80,9 @@
     // The keyboard stays with the session: the message is only announced.
     onNotice: (text: string) => {
       notice = text;
+    },
+    onObserved: (count: number) => {
+      observers = count;
     },
     onEnd: (end: Ending) => finish(end),
   };
@@ -162,6 +167,10 @@
       {endingMessage(ending.reason)}
     {/if}
   </p>
+  <!-- The pill shows it as long as it lasts; this only announces it. -->
+  <p class="visually-hidden" role="alert">
+    {observers > 0 && phase === "open" ? t("session.observedLong") : ""}
+  </p>
   <div class="supervisor-zone" role="alert">
     {#if notice !== null && phase === "open"}
       <div class="supervisor-notice">
@@ -184,7 +193,7 @@
       </div>
     </div>
   {:else if phase === "open"}
-    <SessionPill bind:this={pill} {target} {deadline} onQuit={quit} {onAside} onResume={() => handle?.focus()} />
+    <SessionPill bind:this={pill} {target} {deadline} {observers} onQuit={quit} {onAside} onResume={() => handle?.focus()} />
     {#if away}
       <div class="away" aria-hidden="true">
         <Ring />

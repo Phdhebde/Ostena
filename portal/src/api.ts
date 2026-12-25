@@ -440,6 +440,19 @@ export const supervision = {
     return (await response.json()) as { delivered: boolean };
   },
   tell: (id: string, text: string) => change("POST", `${LIVE}/${encodeURIComponent(id)}/message`, { text }),
+  /** Starts to observe a session: recorded with the reason, and its user
+   *  told. It lasts as long as the windows are asked for. */
+  watch: (id: string, reason: string) => change("POST", `${LIVE}/${encodeURIComponent(id)}/watch`, { reason }),
+  /** The next window of an observed session: waits for something new, for
+   *  a few seconds, then comes back empty. `background`: the supervisor did
+   *  nothing since the last one, their own session may expire. */
+  watchWindow: async (id: string, from: string, background: boolean): Promise<RecordingWindow> => {
+    const params = new URLSearchParams({ from });
+    return windowOf(
+      await call("GET", `${LIVE}/${encodeURIComponent(id)}/watch?${params.toString()}`, undefined, background),
+    );
+  },
+  unwatch: (id: string) => change("DELETE", `${LIVE}/${encodeURIComponent(id)}/watch`, undefined),
 };
 
 /** A window of a recording (plan M3, PR 14b): its bytes, and the
@@ -453,6 +466,17 @@ export interface RecordingWindow {
 export const FIRST_WINDOW = "0.0";
 
 const POSITION = /^(0|[1-9][0-9]{0,19})\.(0|[1-9][0-9]{0,19})$/;
+
+async function windowOf(response: Response): Promise<RecordingWindow> {
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  const next = response.headers.get("Ostena-Recording-Next");
+  if (next !== null && !POSITION.test(next)) {
+    throw new ApiError(UNREACHABLE);
+  }
+  return { bytes: new Uint8Array(await response.arrayBuffer()), next };
+}
 
 /** One window of the sealed recording of session `id`, from `from` (4 MiB
  *  at most): the player reads a recording of any size in bounded memory.
@@ -470,18 +494,9 @@ export async function recordingWindow(
     params.set("reason", reason);
   }
   params.set("from", from);
-  const response = await call(
-    "GET",
-    `/api/v1/access-sessions/${encodeURIComponent(id)}/recording?${params.toString()}`,
+  return windowOf(
+    await call("GET", `/api/v1/access-sessions/${encodeURIComponent(id)}/recording?${params.toString()}`),
   );
-  if (!response.ok) {
-    throw await refusal(response);
-  }
-  const next = response.headers.get("Ostena-Recording-Next");
-  if (next !== null && !POSITION.test(next)) {
-    throw new ApiError(UNREACHABLE);
-  }
-  return { bytes: new Uint8Array(await response.arrayBuffer()), next };
 }
 
 /** The whole sealed recording of session `id`, read window after window:

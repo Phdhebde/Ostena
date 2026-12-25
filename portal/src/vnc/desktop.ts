@@ -20,6 +20,7 @@ import {
   displaySizeType,
   helloAckType,
   noticeType,
+  observerPresenceType,
   resumeType,
 } from "../wasm/ostena_web_client.js";
 import { RdpClipboard } from "../rdp/clipboard";
@@ -48,6 +49,8 @@ export interface VncOptions {
   onBack: () => void;
   /** A message of a supervisor to the user (ADR-0045). */
   onNotice: (text: string) => void;
+  /** How many supervisors observe the session (ADR-0045). */
+  onObserved: (observers: number) => void;
   onEnd: (ending: Ending) => void;
 }
 
@@ -200,6 +203,8 @@ export async function openVnc(
           void clipboard.received();
         } else if (type === noticeType()) {
           options.onNotice(new TextDecoder().decode(client.takeData()));
+        } else if (type === observerPresenceType()) {
+          options.onObserved(client.lastCode());
         }
       },
       away: () => {
