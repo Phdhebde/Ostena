@@ -1164,7 +1164,7 @@ async fn relay_gateway<B: WebBackend>(
     mut stream: gateway::GatewayStream,
 ) {
     let opened = (stream.session, stream.jti);
-    let ended = if let Ok(io) = on_upgrade.await {
+    let (ended, leaving) = if let Ok(io) = on_upgrade.await {
         let stall = shared.settings.gateway_stall;
         relay_touching(&*shared.backend, &session, TokioIo::new(io), stream, stall).await
     } else {
@@ -1173,17 +1173,21 @@ async fn relay_gateway<B: WebBackend>(
         if stream.continuity != gateway::Continuity::Single {
             let _ = stream.channel.send.reset(ostena_tunnel::held::DETACHED);
         }
-        gateway::Relayed {
+        let ended = gateway::Relayed {
             reason: "poignée de main WebSocket interrompue",
             code: None,
             from_browser: 0,
             to_browser: 0,
-        }
+        };
+        (ended, None)
     };
     shared
         .backend
         .gateway_closed(&session, peer, opened, &ended)
         .await;
+    if let Some(leaving) = leaving {
+        leaving.closed().await;
+    }
 }
 
 /// Whether the handshake presents a ticket in place of a grant.
@@ -1348,7 +1352,7 @@ async fn relay_touching<B: WebBackend, IO>(
     io: IO,
     stream: gateway::GatewayStream,
     stall: Duration,
-) -> gateway::Relayed
+) -> (gateway::Relayed, Option<gateway::Leaving<IO>>)
 where
     IO: tokio::io::AsyncRead + tokio::io::AsyncWrite + Send,
 {

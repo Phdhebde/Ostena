@@ -765,7 +765,7 @@ fn browser_gateway_end_to_end() {
         assert_eq!((opcode, close_code(&payload)), (Opcode::Close as u8, 1008));
 
         // The records: opened (granting), refused, closed.
-        let count = |event: &'static str| {
+        let count = |event: &'static str, least: i64| {
             let pool = pool.clone();
             async move {
                 let deadline = Instant::now() + WAIT;
@@ -776,16 +776,20 @@ fn browser_gateway_end_to_end() {
                             .fetch_one(&pool)
                             .await
                             .unwrap();
-                    if n > 0 || Instant::now() > deadline {
+                    if n >= least || Instant::now() > deadline {
                         return n;
                     }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
             }
         };
-        assert_eq!(count("gateway.opened").await, 3);
-        assert!(count("gateway.refused").await >= 2);
-        assert!(count("gateway.closed").await >= 2);
+        assert_eq!(count("gateway.opened", 3).await, 3);
+        assert!(count("gateway.refused", 2).await >= 2);
+        // Recorded before the browser answers the close, which it never does
+        // here: the last one in less than the 2 seconds the core waits.
+        let asked = Instant::now();
+        assert!(count("gateway.closed", 3).await >= 3);
+        assert!(asked.elapsed() < Duration::from_millis(1_500));
         let presented: i64 = sqlx::query_scalar(
             "SELECT count(*) FROM access_grant WHERE channel = 'web' AND presented_at IS NOT NULL",
         )
