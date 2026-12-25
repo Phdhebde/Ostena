@@ -6,7 +6,7 @@ use serde::Deserialize;
 
 use super::identity::DirectoryTlsVersion;
 use super::scope::{InfrastructureRole, PolicySpec};
-use super::validation::{Code, Violation, parse_host_port};
+use super::validation::{Code, Host, Violation, parse_host_port};
 use crate::secret::SecretBytes;
 
 /// Default bounded wait for sessions to end on shutdown, in seconds.
@@ -334,6 +334,50 @@ pub struct AgentRdpConfig {
     /// accounts the core declares there are refused.
     #[serde(default)]
     pub laps: Option<AgentLapsConfig>,
+    /// The RD Gateways of the customer in front of some targets (ADR-0049,
+    /// section 2); the first one that covers the address of a target is
+    /// used, and a target that none covers is joined directly.
+    #[serde(default)]
+    pub gateways: Vec<AgentUpstreamGateway>,
+}
+
+/// One RD Gateway of the customer, `[[agent.rdp.gateways]]` (ADR-0049,
+/// section 2): joined over WebSocket, with Kerberos only.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentUpstreamGateway {
+    /// `name:port` (port 443 usually). The name is the one its certificate
+    /// proves and the one of its Kerberos service; the scope control pins
+    /// it at each session.
+    pub server: String,
+    /// The account of the agent on the gateway, `user@realm` or
+    /// `DOMAIN\user`, of a realm of `[[agent.rdp.kerberos]]`; its password
+    /// is deposited like the one of a resource account (`ostena agent
+    /// rdp-secret`), and it never opens a session.
+    pub account: String,
+    /// The networks behind the gateway, CIDR or single addresses, compared
+    /// with the address of the target that the scope control pinned.
+    pub networks: Vec<String>,
+    /// The authorities that certify the gateway, PEM.
+    pub ca_bundle: PathBuf,
+    /// Lowest TLS version towards it: `"1.3"` or `"1.2"` (`CFG-P021`).
+    #[serde(default)]
+    pub tls_min_version: DirectoryTlsVersion,
+    /// How the target is named to the gateway.
+    #[serde(default)]
+    pub target_by: UpstreamTargetBy,
+}
+
+/// How a target is named to an RD Gateway of the customer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum UpstreamTargetBy {
+    /// The address that the scope control pinned (default).
+    #[default]
+    Address,
+    /// Its DNS name, which the gateway resolves itself: for the policies
+    /// that name computers of the directory.
+    Name,
 }
 
 /// Default time of a reading of LAPS, in seconds.
@@ -400,6 +444,29 @@ impl AgentRdpConfig {
         self.workstation
             .as_deref()
             .unwrap_or(DEFAULT_RDP_WORKSTATION)
+    }
+
+    /// Whether `account` (`user@realm`, `DOMAIN\user`) is of a declared
+    /// realm: itself, or its first label.
+    fn has_realm_of(&self, account: &str) -> bool {
+        let down_level = || {
+            account
+                .split_once('\\')
+                .map(|(domain, user)| (user, domain))
+        };
+        let Some((user, domain)) = account.rsplit_once('@').or_else(down_level) else {
+            return false;
+        };
+        let same = |realm: &str| {
+            realm.eq_ignore_ascii_case(domain)
+                || realm
+                    .split_once('.')
+                    .is_some_and(|(first, _)| first.eq_ignore_ascii_case(domain))
+        };
+        !user.is_empty()
+            && !domain.is_empty()
+            && !account.chars().any(char::is_control)
+            && self.kerberos.iter().any(|k| same(&k.realm))
     }
 }
 
@@ -1142,6 +1209,7 @@ fn rdp_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
             }
         }
     }
+    upstream_gateways_consistency(rdp, out);
 }
 
 /// Rules of `[agent.rdp.laps]` (`CFG-V022`, `CFG-V008`). `ntlm`: NTLM is
@@ -1181,6 +1249,46 @@ pub(crate) fn laps_consistency(laps: &AgentLapsConfig, ntlm: bool, out: &mut Vec
              [rdp] ntlm_fallback = true (Restricted Admin seulement, ADR-0009)."
                 .into(),
         );
+    }
+}
+
+/// Rules of `[[agent.rdp.gateways]]` (`CFG-V022`, `CFG-V008`).
+fn upstream_gateways_consistency(rdp: &AgentRdpConfig, out: &mut Vec<Violation>) {
+    if rdp.gateways.len() > 16 {
+        out.push(Violation::new(
+            Code::AgentRdp,
+            "agent.rdp.gateways : 16 passerelles au plus.",
+        ));
+    }
+    for (i, gateway) in rdp.gateways.iter().enumerate() {
+        let field = format!("agent.rdp.gateways[{i}]");
+        path_rule(out, &format!("{field}.ca_bundle"), &gateway.ca_bundle);
+        let mut bad =
+            |text: String| out.push(Violation::new(Code::AgentRdp, format!("{field}.{text}")));
+        if !matches!(parse_host_port(&gateway.server), Some((Host::Name(_), _))) {
+            bad(format!(
+                "server = « {} » : attendu nom:port (Kerberos demande un nom).",
+                gateway.server
+            ));
+        }
+        if gateway.account.len() > 256 || !rdp.has_realm_of(&gateway.account) {
+            bad(format!(
+                "account = « {} » : compte du domaine attendu (compte@DOMAINE ou DOMAINE\\compte), \
+                 d'un domaine déclaré dans [[agent.rdp.kerberos]] : NTLM n'est pas admis.",
+                gateway.account
+            ));
+        }
+        if gateway.networks.is_empty() || gateway.networks.len() > 64 {
+            bad("networks : 1 à 64 réseaux attendus.".into());
+        }
+        for (j, network) in gateway.networks.iter().enumerate() {
+            let address = network.split_once('/').map_or(&**network, |(a, _)| a);
+            if !is_address_like(network) || address.parse::<std::net::IpAddr>().is_err() {
+                bad(format!(
+                    "networks[{j}] = « {network} » : adresse IP ou réseau CIDR attendu."
+                ));
+            }
+        }
     }
 }
 
@@ -1422,6 +1530,19 @@ pub(crate) fn tolerated(agent: &AgentConfig, out: &mut Vec<Violation>) {
             "agent.rdp.laps.tls_min_version = « 1.2 » : TLS 1.2 admis vers les contrôleurs de \
              domaine (ECDHE, AES-256-GCM, extended master secret), écart accepté (ADR-0009).",
         ));
+    }
+    for (i, gateway) in agent.rdp.iter().flat_map(|r| &r.gateways).enumerate() {
+        if gateway.tls_min_version == DirectoryTlsVersion::Tls12 {
+            out.push(Violation::new(
+                Code::DirectoryTls12,
+                format!(
+                    "agent.rdp.gateways[{i}].tls_min_version = « 1.2 » : TLS 1.2 admis vers la \
+                     passerelle « {} » (ECDHE, AES-256-GCM, extended master secret), profil des \
+                     annuaires (ADR-0009, ADR-0049).",
+                    gateway.server
+                ),
+            ));
+        }
     }
     if let Some(native) = &agent.rdp_native {
         out.push(Violation::new(

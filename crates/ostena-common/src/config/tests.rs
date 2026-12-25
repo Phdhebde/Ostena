@@ -3106,6 +3106,45 @@ fn laps_needs_ldaps_servers_and_ntlm() {
 }
 
 #[test]
+fn upstream_gateways_are_joined_with_kerberos_only() {
+    let gateway = |edit: fn(&mut AgentUpstreamGateway)| {
+        let mut c = agent_rdp(
+            "[[agent.rdp.kerberos]]\nrealm = \"CORP.EXAMPLE.TEST\"\n\
+             kdcs = [\"dc1.corp.example.test:88\"]\n\
+             [[agent.rdp.gateways]]\nserver = \"rdgw.corp.example.test:443\"\n\
+             account = \"ostena@corp.example.test\"\nnetworks = [\"10.20.0.0/16\", \"2001:db8::7\"]\n\
+             ca_bundle = \"/etc/ostena/ad-ca.pem\"\n",
+        );
+        edit(&mut c.agent.as_mut().unwrap().rdp.as_mut().unwrap().gateways[0]);
+        c
+    };
+    let c = gateway(|g| assert_eq!(g.target_by, UpstreamTargetBy::Address));
+    assert!(c.validate_for_production().is_ok());
+    assert_eq!(tolerated_codes(&c), []);
+    let c = gateway(|g| g.account = "corp\\ostena".into());
+    assert_eq!(agent_codes(&c), []);
+    let c = gateway(|g| g.tls_min_version = DirectoryTlsVersion::Tls12);
+    assert!(c.validate_for_production().is_ok());
+    assert!(tolerated_codes(&c).contains(&Code::DirectoryTls12));
+    let refused: [fn(&mut AgentUpstreamGateway); 8] = [
+        |g| g.server = "10.0.0.1:443".into(),
+        |g| g.server = "rdgw.corp.example.test".into(),
+        // Without a realm, only NTLM would be left.
+        |g| g.account = "ostena".into(),
+        |g| g.account = "ostena@other.test".into(),
+        |g| g.account = "@corp.example.test".into(),
+        |g| g.networks.clear(),
+        |g| g.networks = vec!["srv1.corp.example.test".into()],
+        |g| g.networks = vec!["10.0.0.0/x".into()],
+    ];
+    for edit in refused {
+        assert_eq!(agent_codes(&gateway(edit)), vec![Code::AgentRdp]);
+    }
+    let c = gateway(|g| g.ca_bundle = "ca.pem".into());
+    assert_eq!(agent_codes(&c), vec![Code::RelativePath]);
+}
+
+#[test]
 fn p028_secrets_in_clear() {
     let c = agent_rdp("secret_storage = \"plain\"\n");
     assert!(c.validate().is_ok());

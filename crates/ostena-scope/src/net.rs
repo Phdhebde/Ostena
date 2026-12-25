@@ -152,6 +152,15 @@ impl Network {
         Ok(net)
     }
 
+    /// Whether `ip` is in this network; an IPv6 form of an IPv4 address is
+    /// that IPv4 address ([`normalize`]).
+    #[must_use]
+    pub fn contains(&self, ip: IpAddr) -> bool {
+        let (family, start, end) = self.range();
+        let (of, k) = key(normalize(ip).0);
+        family == of && (start..=end).contains(&k)
+    }
+
     /// Address family and inclusive key range.
     pub(crate) fn range(&self) -> (Family, u128, u128) {
         let (family, k) = key(self.addr);
@@ -201,6 +210,17 @@ impl PortRange {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_network_contains_its_addresses_whatever_their_form() {
+        let of = |n: &str, ip: &str| Network::parse(n).unwrap().contains(ip.parse().unwrap());
+        assert!(of("10.20.0.0/16", "10.20.255.255"));
+        assert!(of("10.20.0.0/16", "::ffff:10.20.0.1"));
+        assert!(!of("10.20.0.0/16", "10.21.0.0"));
+        assert!(!of("0.0.0.0/0", "2001:db8::1"));
+        assert!(of("2001:db8::7", "2001:db8::7"));
+        assert!(!of("2001:db8::7", "2001:db8::8"));
+    }
 
     #[test]
     fn strict_ipv4() {
