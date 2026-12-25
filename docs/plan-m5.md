@@ -66,7 +66,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | à faire |
 | 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | à faire |
 | 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | fusionnée (#236) |
-| 13b | `isolated-browser-recording` | L17 | Enregistrement de l'écran avec les requêtes, relecture, recherche et surveillance en direct. | 0013 | 13a | en relecture |
+| 13b | `isolated-browser-recording` | L17 | Enregistrement de l'écran avec les requêtes, relecture, recherche et surveillance en direct. | 0013 | 13a | fusionnée (#237) |
 | 13c | `isolated-browser-files` | L17 | Presse-papiers, envoi, téléchargement, impression ; preuve que rien ne subsiste. | 0013 | 13b | en relecture |
 | 14 | `remote-app` | L13 | RemoteApp ([MS-RDPERP]) vers la cible et dans les deux portes, native et navigateur. | 0048 | — | fusionnée (#235) |
 | 15a | `laps` | L13 | Lecture d'un mot de passe Windows LAPS dans l'annuaire, à la place du secret local. | 0049 | — | fusionnée (#233) |
