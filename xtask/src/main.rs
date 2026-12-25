@@ -1228,9 +1228,13 @@ const TESTING_MARKER: &[u8] = b"ostena-testing-core";
 /// the SSH server.
 const SSH_MARKER: &[u8] = b"SSH-2.0-Ostena";
 
-/// The event of the RDP service of the agent (`web_rdp`, ADR-0019): present
-/// in a binary that links the RDP driver, which only the Windows agent does.
+/// The event of the RDP service of the agent (`web_rdp`, ADR-0019).
 const RDP_STARTED: &str = "agent.rdp_started";
+
+/// The module of that service, as its events name it: present in a binary
+/// that links the RDP driver, which only the Windows agent does. Not the event
+/// itself: the guides embedded in the portal tell it.
+const RDP_MARKER: &[u8] = b"ostena::web_rdp";
 
 /// Fails if a test-only feature (`testing`) of an Ostena crate is enabled in
 /// the release build of ostena-cli, if the SSH server or the RDP feature is
@@ -1305,7 +1309,7 @@ fn check_release(binary: Option<&str>) -> Result<()> {
             );
         }
         eprintln!("{path}: SSH server linked");
-        let rdp = contains(&bytes, RDP_STARTED.as_bytes());
+        let rdp = contains(&bytes, RDP_MARKER);
         if pe::is_pe(&bytes) {
             // The Windows agent serves the RDP sessions of the portal.
             if !rdp {
