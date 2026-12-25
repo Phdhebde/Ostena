@@ -16,6 +16,7 @@ profile ostena-agent flags=(attach_disconnected) {
   signal (receive) peer=unconfined,
 
   /usr/bin/ostena mr,
+  /etc/hostname r,
   /etc/ostena/ostena.toml r,
   /etc/ostena/root.pem r,
   /etc/ostena/*.pem r,
