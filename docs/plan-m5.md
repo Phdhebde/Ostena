@@ -83,8 +83,8 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 17 | `metrics` | L15 | Métriques Prometheus en lecture seule, sans nom de personne. | 0051 | — | fusionnée (#239) |
 | 18 | `load-8h` | L15 | Banc de charge de 8 h, passerelle et tout-en-un ; correction de ce qu'il montre. | — | — | fusionnée (#244) ; 8 h à jouer sur une machine de 16 vCPU |
 | 19 | `offline-docs` | L15 | Documentation embarquée dans le portail ; durcissement Windows et Intune. | — | 15c, 16 | fusionnée (#244) |
-| 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | livré |
-| 21 | `m5-demo` | — | `lab/demo-m5.sh`, `docs/demo-m5.md`, matrice complète, gel fonctionnel, branche LTS. | — | toutes | livré, sauf la branche LTS |
+| 20 | `m5-pentest` | L16 | Grille écrite d'avance : supervision, fédération, navigateur isolé, appliance ; corrections ; rapport. | — | 1 à 17 | fusionnée (#245) |
+| 21 | `m5-demo` | — | `lab/demo-m5.sh`, `docs/demo-m5.md`, matrice complète, gel fonctionnel, branche LTS. | — | toutes | fusionnée (#245), sauf la branche LTS |
 
 L'OCR reste optionnel et part en dernier : il ne porte aucun critère de sortie.
 
