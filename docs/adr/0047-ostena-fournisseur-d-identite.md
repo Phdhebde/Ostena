@@ -1,7 +1,8 @@
 # ADR-0047 : Ostena fournisseur d'identité pour les applications web
 
-- **Statut** : Proposé. Les deux écarts à l'[ADR-0009](0009-choix-cryptographiques.md) de la section 7 sont acceptés (décision du responsable du projet, 2026-12-25)
+- **Statut** : Accepté pour OpenID Connect (ligne 12a, code et tests), proposé pour SAML. Les deux écarts à l'[ADR-0009](0009-choix-cryptographiques.md) de la section 7 sont acceptés (décision du responsable du projet, 2026-12-25)
 - **Date** : 2026-12-25
+- **Révision** : 2026-12-25, ligne 12a : ce que la mise en œuvre a précisé ou changé (section 9)
 - **Portée** : jalon M5, lignes 8 (cet ADR), 12a (OIDC) et 12b (SAML) de [plan-m5.md](../plan-m5.md)
 - **Complète** : [ADR-0030](0030-applications-web-par-proxy-isole.md) (applications web), [ADR-0004](0004-format-des-grants.md) (grants), [ADR-0021](0021-identites-multi-sources.md) (Ostena client d'un fournisseur), [ADR-0045](0045-supervision-des-sessions-en-direct.md) (coupure)
 
@@ -27,7 +28,7 @@ L'exigence est qu'une application fédérée ne soit accessible **que par Ostena
 
 Une réponse SAML non demandée (« IdP-initiated ») n'est **pas** émise : elle ne porte pas d'`InResponseTo` et permet de faire entrer quelqu'un sous un autre compte. L'application qui ne sait faire que cela relève du mode 1.
 
-Le cookie du portail est `SameSite=Strict` et ne part pas avec une navigation venue de l'application. Le point d'entrée répond donc par une page sans script, qui recharge la même demande depuis l'origine du portail (`<meta http-equiv="refresh">`, comme au lancement du mode 1). La demande est gardée par le core sous un identifiant à usage unique ; ses paramètres ne sont pas relus du navigateur.
+Le cookie du portail est `SameSite=Strict` et ne part pas avec une navigation venue de l'application. Le point d'entrée range donc la demande et redirige vers la page du portail, `/#federation=<identifiant>`, dont les appels partent de sa propre origine. La demande est gardée par le core sous un identifiant à usage unique ; ses paramètres ne sont pas relus du navigateur.
 
 ### 3. OpenID Connect (ligne 12a)
 
@@ -38,7 +39,7 @@ Le cookie du portail est `SameSite=Strict` et ne part pas avec une navigation ve
 | Adresse de retour | égalité stricte avec une adresse déclarée ; aucun joker |
 | Code | 256 bits, 60 s, un seul usage, lié au client, à l'adresse de retour, au défi PKCE et à la session de connexion ; un second usage révoque le jeton d'accès émis |
 | Client | `client_secret_basic`, `client_secret_post` ou `private_key_jwt` (ES256). Secret tiré par le core, montré une fois, gardé haché. Pas de client public, pas d'enregistrement dynamique |
-| Jeton d'identité | `iss`, `sub`, `aud`, `exp` (5 min), `iat`, `auth_time`, `nonce`, `acr`, `amr`, `sid`, et les attributs déclarés |
+| Jeton d'identité | `iss`, `sub`, `aud`, `exp` (5 min), `iat`, `auth_time`, `nonce`, `amr`, `sid`, et les attributs déclarés |
 | Jeton d'accès | opaque, 5 min, valable pour `/userinfo` seulement |
 | Jeton de rafraîchissement | aucun : prolonger, c'est redemander au point de décision |
 | Réponse | paramètre `iss` présent (RFC 9207), contre la confusion entre fournisseurs |
@@ -66,7 +67,7 @@ L'analyse des documents reçus réemploie l'analyseur XML strict d'`ostena-authn
 Une fois la personne entrée, le navigateur parle à l'application **sans passer par Ostena**. Donc :
 
 - la session figure dans l'historique, avec son début, son compte et sa fin prévue, mais **sans enregistrement**. Le portail et l'inventaire l'écrivent ;
-- la coupure (ADR-0045) envoie la déconnexion à l'application. Une application qui ne la gère pas garde sa session jusqu'à sa propre échéance : l'inventaire l'affiche comme « ne se coupe pas », et rien ne prétend le contraire ;
+- la coupure (ADR-0045) envoie la déconnexion à l'application. Une application qui ne la gère pas garde sa session jusqu'à sa propre échéance : `ostena core federation list` écrit « non prévenue de la fin des sessions » pour celle qui n'a pas d'adresse, et rien ne prétend le contraire ;
 - l'observation est refusée (`SUP-E002`).
 
 **Pour une application sensible, la fédération se combine au mode 1 ou au mode 3.** L'agent, qui voit la redirection vers l'adresse d'Ostena, porte lui-même la demande au core par le tunnel et rend la réponse à l'application : l'assertion n'atteint jamais le navigateur, les requêtes sont journalisées, et la coupure ferme le chemin. L'application n'accepte alors que des connexions venues de l'agent, ce qui se règle dans son pare-feu. C'est la **configuration recommandée**, et la seule qui tienne entièrement « accessible que par Ostena » : en accès direct, la page de connexion de l'application reste joignable, même si personne n'y entre sans Ostena.
@@ -105,7 +106,29 @@ Sans eux, la fédération se limiterait aux applications qui vérifient `ES256` 
 | `federation.logout_sent` | au mieux | application, résultat |
 | `federation.client_changed` | accordant | application, réglage modifié, jamais le secret |
 
-Les codes `FED-E…` sont attribués par la PR 12a. L'application reçoit l'erreur normalisée de son protocole, sans la cause ; la personne voit le code.
+Les codes sont à la section 9. L'application reçoit l'erreur normalisée de son protocole, sans la cause ; la personne voit le code.
+
+### 9. Mise en œuvre d'OpenID Connect (ligne 12a)
+
+- **Accès direct et droits réduits.** Une règle en lecture seule, ou qui limite la taille des fichiers, ne peut pas être respectée par une application qu'Ostena ne voit pas. L'entrée est refusée (`ACC-E010`) plutôt que d'ignorer la limite. Pour limiter quelqu'un, la règle vise un compte qui a moins de droits dans l'application.
+- **Inactivité du portail.** Elle ne ferme pas une session fédérée : la personne travaille dans l'application. La déconnexion, la révocation, le retrait du droit, la désactivation et la fin du grant la ferment, au plus tard 5 s après.
+- **Fin de session.** Aucun agent ne la rapporte : le core la constate toutes les 5 s, la clôt, puis prévient l'application, huit fois en une dizaine de minutes si elle ne répond pas.
+- **Authentification.** `prompt=login` et `max_age` sont suivis : le portail demande de s'authentifier à nouveau. `prompt=none` reçoit `login_required`, toujours : le choix du compte passe par le portail. `acr` n'est pas émis, faute d'une échelle commune ; `amr` vaut `["mfa"]`, car le portail exige toujours deux facteurs.
+- **Sans PKCE** (exception par application), un `nonce` est exigé : il lie le code à sa demande.
+- **Bornes** : une demande attend 10 minutes, 4 096 attendent au plus ; 600 requêtes par minute et par adresse pour les routes des serveurs.
+- **Écouteur séparé** : quand `listen` est réglé, les routes des serveurs disparaissent de l'écouteur du portail (404).
+- **Reste à faire (ligne 12c)** : l'assertion portée par l'agent, pour combiner la fédération au mode 1 ou au mode 3 (section 5). D'ici là, une ressource ainsi déclarée ne s'ouvre qu'en accès direct.
+
+| Code | Sens |
+|---|---|
+| `FED-E001` | application inconnue, ou adresse de retour non déclarée |
+| `FED-E002` | demande hors du profil |
+| `FED-E003` | demande inconnue, expirée ou déjà utilisée |
+| `FED-E004` | l'application n'a pas prouvé qui elle est |
+| `FED-E005` | code inconnu, expiré, déjà utilisé ou d'une autre demande |
+| `FED-E006` | jeton d'accès inconnu ou expiré |
+| `FED-E007` | application admise en RSA, sans clé RSA configurée |
+| `FED-E008` | trop de demandes en attente |
 
 ## Solutions écartées
 

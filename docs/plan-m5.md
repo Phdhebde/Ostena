@@ -54,7 +54,7 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 | 5 | `live-control` | L14 | Rôle de superviseur ; sessions en cours ; coupure et message à l'utilisateur ; audit de chaque acte. | 0045 | — | fusionnée (#228) |
 | 6 | `live-watch` | L14 | Observation d'un terminal, d'un bureau VNC et d'un bureau RDP par le flux de l'enregistrement ; la personne observée est prévenue. | 0045 | 5 | fusionnée (#229) |
 | 7 | `search-adr` | L14 | Essai de la recherche plein texte de PostgreSQL et d'un index embarqué (`tantivy`) sur 100 millions d'événements : temps, disque, mémoire, dépendances ; ADR. | 0046 | — | écrite |
-| 8 | `federation-adr` | L17 | Ostena fournisseur d'identité : OIDC et SAML, assertion liée à un grant, clés, algorithmes ; ADR. | 0047 | — | écrite ; deux écarts à décider |
+| 8 | `federation-adr` | L17 | Ostena fournisseur d'identité : OIDC et SAML, assertion liée à un grant, clés, algorithmes ; ADR. | 0047 | — | fusionnée ; deux écarts acceptés le 2026-12-25 |
 | 9 | `web-isolation-probe` | L17 | Prototype du bac à sable de Chromium : espaces de noms, cgroup, CDP par descripteurs ; empreinte mesurée. | 0013 (amendement) | — | prototype concluant |
 
 ### Vague 2 : web avancé, Windows avancé, recherche
@@ -63,8 +63,9 @@ Celles de M4 : une PR courte par ligne, base `dev`, fusion quand `ci-ok` est ver
 |----|-----|-----|---------|-----|-----------|------|
 | 10 | `co-session` | L14 | Session à quatre yeux : le superviseur doit être présent, sa sortie suspend la session. | 0045 | 6 | fusionnée (#232) |
 | 11 | `search` | L14 | Index des commandes SSH, titres de fenêtres et requêtes web ; droits, purge et effacement suivis ; page de recherche et rejeu à l'instant trouvé. Titres de fenêtres avec la ligne 14. | 0046 | 7 | fusionnée (#231) |
-| 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | à faire |
+| 12a | `oidc-provider` | L17 | Fournisseur OIDC : code avec PKCE, assertion sur présentation d'un grant, compte applicatif de la politique. | 0047 | 8 | en relecture |
 | 12b | `saml-provider` | L17 | Fournisseur SAML 2.0, mêmes règles. | 0047 | 12a | à faire |
+| 12c | `agent-assertion` | L17 | L'assertion portée par l'agent, pour les applications ouvertes par le proxy ou le navigateur isolé : elle n'atteint jamais le navigateur (configuration recommandée). | 0047 | 12b | à faire |
 | 13a | `isolated-browser` | L17 | Service d'isolement, proxy de périmètre, affichage et entrées dans le portail. | 0013 | 9 | fusionnée (#236) |
 | 13b | `isolated-browser-recording` | L17 | Enregistrement de l'écran avec les requêtes, relecture, recherche et surveillance en direct. | 0013 | 13a | fusionnée (#237) |
 | 13c | `isolated-browser-files` | L17 | Presse-papiers, envoi, téléchargement, impression ; preuve que rien ne subsiste. | 0013 | 13b | fusionnée (#238) |
