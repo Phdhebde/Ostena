@@ -3,6 +3,7 @@
 - **Statut** : Accepté. Implémenté dans le lot M1, PR 5b.
 - **Date** : 2026-11-25
 - **Révision** : 2026-12-25, mot de passe d'un compte dans Windows LAPS (migration `0052_laps_source`, réversible) et `INV-E011` (jalon M5, ligne 15a, [ADR-0049](0049-acces-aux-parcs-windows-existants.md))
+- **Révision** : 2026-12-25, application publiée d'une ressource RDP (migration `0053_remote_app`, réversible tant qu'aucune ressource n'en ouvre une) (jalon M5, ligne 14, [ADR-0048](0048-remoteapp.md))
 - **Révision** : 2026-12-07, réglages VNC d'une ressource (migration `0024_vnc_targets`, réversible) et `INV-E009` (jalon M3, PR 6b1, ADR-0029)
 - **Révision** : 2026-11-30, réglages RDP d'une ressource (migration `0016_rdp_targets`, réversible) et `INV-E006` (jalon M2, PR 13c, ADR-0019)
 - **Révision** : 2026-11-27, le droit retenu est choisi par le point de décision des accès, chargé depuis les droits et confirmé dans la transaction (ADR-0022, jalon M2, PR 10b)

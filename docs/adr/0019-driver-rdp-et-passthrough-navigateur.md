@@ -317,6 +317,7 @@ Comme russh pour SSH, IronRDP et `sspi` apportent leur propre cryptographie, et 
 | `RDP-E037` | adresse de l'hôte désigné refusée : hors périmètre, ou autre que celle désignée (ADR-0042) | `rdp.redirection_refused` |
 | `RDP-E038` | redirections en boucle ou trop nombreuses (ADR-0042) | `rdp.redirection_refused` |
 | `RDP-E039` | RD Gateway du client injoignable, ou qui refuse (ADR-0049) | `rdp.upstream_gateway_failed` |
+| `RDP-E040` | application publiée non ouverte par la cible (ADR-0048) | `rdp.remote_app_failed` |
 | `RDP-E099` | panique d'une dépendance, session coupée | `rdp.internal_error` |
 
 Événements de succès : `rdp.connect_phases` (durée et allers-retours par phase : `tcp`, `x224`, `tls`, `credssp`, `mcs`, `licensing`, `activation`), `rdp.ntlm_used`, `rdp.profile_changed`, et depuis l'ADR-0026 `rdp.session_logged_off`, `rdp.session_cleanup_skipped`, `rdp.session_channel_ntlm` et `rdp.smb_signing_not_required` (avertissements du développement), `rdp.session_closed` (debug, raison d'une fermeture vue par le transport).
