@@ -20,6 +20,8 @@ here=$(cd "$(dirname "$0")" && pwd)
 SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$here" log -1 --format=%ct)}
 export SOURCE_DATE_EPOCH
 export TZ=UTC
+# debconf writes its answers in the order of Perl.
+export PERL_HASH_SEED=0 PERL_PERTURB_KEYS=0
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
