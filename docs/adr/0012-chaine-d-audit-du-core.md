@@ -56,6 +56,7 @@
 - **Révision** : 2026-12-25, enregistrement du navigateur isolé (jalon M5, [ADR-0013](0013-applications-web-et-navigateur-isole.md)) : champ `isolated` d'`access.session_opened`, présent quand il est vrai ; `format` de `transcript.sealed` peut valoir `mkv-web` (fichier `<session>.mkv`). Un vérificateur plus ancien refuse un tel sceau (`AUD-E020`)
 - **Révision** : 2026-12-25, Ostena fournisseur d'identité (jalon M5, ligne 12a, [ADR-0047](0047-ostena-fournisseur-d-identite.md)) : `federation.asserted` et `federation.client_changed` (accordants), `federation.code_replayed` (protecteur), `federation.refused`, `federation.token_issued` et `federation.logout_sent` (au mieux). Une session fédérée se ferme par `access.session_closed`, écrit par le core ; en SAML (ligne 12b), mêmes événements, sans `federation.token_issued` ni `federation.logout_sent`
 - **Révision** : 2026-12-26, administration des personnes dans le portail ([ADR-0052](0052-administration-des-personnes-et-des-droits.md)) : `user.enabled`, `user.invited` et `user.invitation_used` (accordants) ; champ `advice` (code du conseil auquel la personne a passé outre) ; champs `length`, `reason_hmac` et `kid` de `user.disabled` quand un motif est donné
+- **Révision** : 2026-12-26, administration des droits dans le portail (ADR-0052, section 5) : champ `on_request` de `access_rule.created` ; champ `advice` de `access_rule.created` (`ADV-E002`, `ADV-E003`), et de `recertification.opened`, `right.confirmed` et `right.suspended` (`RVW-E005`) quand une personne relit ses propres droits
 
 ## Contexte
 

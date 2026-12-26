@@ -15,6 +15,7 @@
   import { formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { batches, byPerson, daysLeft, keyOf, refOf } from "./reviews";
+  import { NO_END } from "./rights";
 
   interface Props {
     session: SessionInfo;
@@ -206,7 +207,7 @@
                   <span class="muted">{detailsOf(r)}</span>
                   <span class="muted">
                     {r.user_group === null ? t("reviews.direct") : t("reviews.through", { name: r.user_group })}
-                    {t("reviews.until", { when: formatDate(r.valid_until) })}
+                    {r.valid_until >= NO_END ? `${t("rights.endless")}.` : t("reviews.until", { when: formatDate(r.valid_until) })}
                   </span>
                   <span class={r.dormant ? "review-unused" : "muted"}>
                     {r.last_used_at === null

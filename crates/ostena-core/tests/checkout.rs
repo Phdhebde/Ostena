@@ -194,6 +194,7 @@ async fn fixture(test: &str, enabled: bool) -> Option<Fixture> {
             effect: RuleEffect::Deny,
             valid_until: None,
             schedule: None,
+            on_request: false,
         },
     )
     .await
@@ -261,6 +262,7 @@ async fn allow(pool: &PgPool, who: &str, account: &str) -> Uuid {
             },
             valid_until: Some(now() + 30 * 86_400),
             schedule: None,
+            on_request: false,
         },
     )
     .await

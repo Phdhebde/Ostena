@@ -48,6 +48,7 @@ use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
 use super::people::{PeopleAnswer, PeopleRequest};
+use super::rights::{RightsAnswer, RightsRequest};
 use super::sso::{self, Callback, SamlPost};
 use crate::api::ApiError;
 
@@ -571,6 +572,17 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
         request: PeopleRequest,
     ) -> impl Future<Output = Result<PeopleAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads or changes the rights as the holder of the role `policy` of
+    /// `session` (ADR-0052). A store without inventory refuses (`503`).
+    fn rights(
+        &self,
+        session: &SessionRecord,
+        request: RightsRequest,
+    ) -> impl Future<Output = Result<RightsAnswer, WebError>> + Send {
         let _ = (session, request);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }

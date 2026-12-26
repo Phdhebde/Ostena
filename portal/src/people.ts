@@ -6,7 +6,7 @@ import type { AdminRole } from "./api";
 export const ROLES: readonly AdminRole[] = ["admin", "policy", "audit", "supervisor"];
 
 /** What the core advises against, and does once told to go on. */
-const ADVICE = new Set(["POL-E006", "ADV-E001"]);
+const ADVICE = new Set(["POL-E006", "ADV-E001", "RVW-E005"]);
 export const isAdvice = (code: string): boolean => ADVICE.has(code);
 
 /** The login name proposed for a person: the first letter of the first

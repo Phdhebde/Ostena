@@ -33,6 +33,7 @@ pub mod people;
 pub mod pg;
 pub mod portal;
 pub mod resume;
+pub mod rights;
 pub mod routes;
 pub mod session;
 pub mod sso;
@@ -1471,6 +1472,7 @@ async fn run<B: WebBackend>(
         Handler::Invitation => people::invitation(&c, body).await,
         Handler::AcceptInvitation => people::accept(&c, body).await,
         Handler::People(route) => people::respond(route, &c, body).await,
+        Handler::Rights(route) => rights::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {

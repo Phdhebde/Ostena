@@ -1078,6 +1078,14 @@ struct RuleCreate {
     /// refusal without it has no end.
     #[arg(long)]
     days: Option<u64>,
+    /// An allowing rule without end. An end is advised.
+    #[arg(long, conflicts_with_all = ["days", "deny", "deny_function"])]
+    no_end: bool,
+    /// An allowing rule that needs the agreement of someone each time: the
+    /// user asks for the access in the portal, a holder of the role policy
+    /// answers.
+    #[arg(long, conflicts_with_all = ["schedule", "deny", "deny_function"])]
+    on_request: bool,
     /// Longest session in minutes of an allowing rule, 1 to 720.
     #[arg(long, default_value_t = 60)]
     max_session_mins: u32,
@@ -1256,7 +1264,7 @@ enum CoreAccessRequestCommand {
 #[derive(Debug, Subcommand)]
 enum CoreRuleCommand {
     /// Create an access rule; prints its identifier.
-    Create(RuleCreate),
+    Create(Box<RuleCreate>),
     /// List the access rules.
     List {
         /// Configuration file.
@@ -2679,6 +2687,8 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             max_file_mib: rule.max_file_mib,
             schedule: rule.schedule.as_deref(),
             emergency_mins: rule.emergency_mins,
+            no_end: rule.no_end,
+            on_request: rule.on_request,
         }),
         CoreRuleCommand::List { config } => inv::rule_list(&config),
         CoreRuleCommand::Revoke { config, rule } => inv::rule_revoke(&config, &rule),

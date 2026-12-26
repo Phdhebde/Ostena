@@ -226,6 +226,7 @@ pub(crate) async fn inventory_of(pool: &Pool, host: &str, key: &VerifyingKey) ->
         },
         valid_until: Some(ostena_grant::unix_now() + 86_400),
         schedule: None,
+        on_request: false,
     };
     inventory::create_rule(pool, &rule).await.unwrap();
     (resource, user)

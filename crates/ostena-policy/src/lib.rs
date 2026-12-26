@@ -37,7 +37,7 @@ pub mod schedule;
 
 pub use compiled::{
     CatalogEntry, CompiledPolicy, MAX_ALLOW_SECS, MAX_ITEMS, MAX_SESSION_SECS, MIN_SESSION_SECS,
-    NamedDecision, Stats, file_reach,
+    NO_END, NamedDecision, Stats, file_reach,
 };
 pub use decision::{Allowed, Decision, Denied, Request};
 pub use error::{Code, PolicyError};

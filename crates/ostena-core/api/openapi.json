@@ -3866,6 +3866,180 @@
         }
       }
     },
+    "/api/v1/admin/rights": {
+      "get": {
+        "operationId": "adminListRights",
+        "summary": "Qui peut aller où.",
+        "description": "Les règles (ADR-0022) et les droits de l'ADR-0014, ni retirés ni finis, sans les accès passagers d'une approbation ou d'une urgence ; 1 000 au plus, par personne ou groupe, puis destination.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les droits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminGiveRight",
+        "summary": "Donne un droit, ou en remplace un.",
+        "description": "Une règle ne change pas : avec `replaces`, la nouvelle est créée et l'ancienne retirée dans la même transaction. Sans blocage, l'audit garde le conseil passé outre dans `advice` : compte très privilégié sans accord préalable (ADV-E002), droit sans fin (ADV-E003). Événements `access_rule.created` et, pour un remplacement, `access_rule.revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "policy",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewRight"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Donné.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/RightUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/rights/choices": {
+      "get": {
+        "operationId": "adminRightChoices",
+        "summary": "De quoi un droit est fait.",
+        "description": "Les personnes actives, les groupes, les comptes des destinations en service et les fenêtres d'accès ; 2 000 au plus par liste.",
+        "x-ostena-role": "policy",
+        "responses": {
+          "200": {
+            "description": "Les choix.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightChoices"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/rights/check": {
+      "post": {
+        "operationId": "adminCheckAccess",
+        "summary": "Cette personne peut-elle aller là ?",
+        "description": "Interroge le décideur qui ouvre les sessions, pour chaque compte et protocole de la destination, et nomme le droit qui décide. N'ouvre rien.",
+        "x-ostena-role": "policy",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccessQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La réponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccessAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/RightUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/rights/{id}/revoke": {
+      "post": {
+        "operationId": "adminTakeRightBack",
+        "summary": "Retire un droit.",
+        "description": "Aucune nouvelle session ne s'ouvre par ce droit, et celles qu'il autorisait seul se ferment. Événement protecteur `access_rule.revoked` (ou `right.revoked`).",
+        "x-ostena-role": "policy",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Retiré."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/RightUnknown"
+          }
+        }
+      }
+    },
     "/api/v1/admin/reviews": {
       "get": {
         "operationId": "adminListReviews",
@@ -3894,7 +4068,7 @@
       "post": {
         "operationId": "adminOpenReview",
         "summary": "Ouvre une campagne de revue des droits.",
-        "description": "La liste à confirmer est celle des accès en vigueur à l'instant de l'ouverture, reconstruite par l'historique des droits et figée. À l'échéance, un droit non confirmé est suspendu. Refusée sans relecteur possible pour chaque droit (RVW-E005), si un relecteur nommé ne convient pas (RVW-E006), sans droit à revoir (RVW-E009), si une campagne est ouverte sur le même périmètre (RVW-E010), au-delà de 200 000 droits ou de 10 campagnes ouvertes (RVW-E011), pour un groupe inconnu (RVW-E013). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.opened`.",
+        "description": "La liste à confirmer est celle des accès en vigueur à l'instant de l'ouverture, reconstruite par l'historique des droits et figée. À l'échéance, un droit non confirmé est suspendu. Refusée sans relecteur possible pour chaque droit (RVW-E005 ; avec `despite_advice`, le seul relecteur relit aussi ses propres droits), si un relecteur nommé ne convient pas (RVW-E006), sans droit à revoir (RVW-E009), si une campagne est ouverte sur le même périmètre (RVW-E010), au-delà de 200 000 droits ou de 10 campagnes ouvertes (RVW-E011), pour un groupe inconnu (RVW-E013). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.opened`.",
         "x-ostena-role": "admin",
         "x-ostena-fresh-authentication": true,
         "requestBody": {
@@ -5308,6 +5482,16 @@
       },
       "InvitationInvalid": {
         "description": "PPL-E001 : lien inconnu, déjà servi, remplacé ou périmé, sans dire lequel.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "RightUnknown": {
+        "description": "Personne, groupe, destination ou droit inconnu, ou plus en vigueur (CORE-E009).",
         "content": {
           "application/json": {
             "schema": {
@@ -9449,6 +9633,10 @@
               "maxLength": 128
             },
             "description": "Relecteurs nommés, actifs et porteurs du rôle policy ; absent : toute personne qui le tient."
+          },
+          "despite_advice": {
+            "type": "boolean",
+            "description": "Ouvrir bien que le seul relecteur relise aussi ses propres droits (RVW-E005)."
           }
         },
         "examples": [
@@ -9462,12 +9650,20 @@
               "bob",
               "carol"
             ]
+          },
+          {
+            "duration_days": 14,
+            "reviewers": [
+              "bob"
+            ],
+            "despite_advice": true
           }
         ],
         "x-ostena-optional": [
           "account_group",
           "user_group",
-          "reviewers"
+          "reviewers",
+          "despite_advice"
         ]
       },
       "ReviewExtension": {
@@ -9658,6 +9854,10 @@
             "type": "integer",
             "minimum": 0,
             "description": "Suspendus à l'échéance."
+          },
+          "self_review": {
+            "type": "boolean",
+            "description": "Le seul relecteur relit aussi ses propres droits, malgré le conseil."
           }
         },
         "examples": [
@@ -9678,6 +9878,9 @@
             "withdrawn": 2,
             "expired": 0
           }
+        ],
+        "x-ostena-optional": [
+          "self_review"
         ]
       },
       "ReviewList": {
@@ -11479,6 +11682,824 @@
         "x-ostena-optional": [
           "disabled_at",
           "disabled_reason"
+        ]
+      },
+      "RightEffect": {
+        "type": "string",
+        "enum": [
+          "allow",
+          "deny",
+          "deny_functions"
+        ],
+        "description": "Ce que fait un droit : autoriser, interdire, ou retirer des fonctions à ceux qui autorisent.",
+        "examples": [
+          "allow",
+          "deny_functions"
+        ]
+      },
+      "RightSubject": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Qui reçoit le droit.",
+        "required": [
+          "kind",
+          "id",
+          "name",
+          "display_name"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "user",
+              "group"
+            ],
+            "description": "Une personne ou un groupe."
+          },
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Identifiant, ou nom du groupe."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Nom à lire."
+          }
+        },
+        "examples": [
+          {
+            "kind": "group",
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "equipe-systemes",
+            "display_name": "Équipe systèmes"
+          },
+          {
+            "kind": "user",
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "name": "julie.moreau",
+            "display_name": "Julie Moreau"
+          }
+        ]
+      },
+      "RightTarget": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Où mène le droit.",
+        "required": [
+          "kind",
+          "id",
+          "name"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "account",
+              "group"
+            ],
+            "description": "Un compte ou un groupe de comptes."
+          },
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Destination, ou groupe de comptes."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Nom à lire de la destination."
+          },
+          "account": {
+            "type": "string",
+            "description": "Compte sur la destination ; absent pour un groupe."
+          }
+        },
+        "examples": [
+          {
+            "kind": "account",
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "name": "srv-web01",
+            "display_name": "Site public",
+            "account": "deploy"
+          },
+          {
+            "kind": "group",
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "name": "production"
+          }
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "account"
+        ]
+      },
+      "RightItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit.",
+        "required": [
+          "id",
+          "subject",
+          "target",
+          "protocols",
+          "effect",
+          "functions",
+          "on_request"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/RightSubject"
+          },
+          "target": {
+            "$ref": "#/components/schemas/RightTarget"
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            },
+            "description": "Protocoles."
+          },
+          "effect": {
+            "$ref": "#/components/schemas/RightEffect"
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "transfer",
+                "port-forwarding",
+                "agent-forwarding",
+                "x11-forwarding",
+                "upload",
+                "download",
+                "write",
+                "clipboard-to-target",
+                "clipboard-from-target",
+                "drive-redirection"
+              ]
+            },
+            "description": "Fonctions données ou retirées."
+          },
+          "schedule": {
+            "type": "string",
+            "description": "Fenêtre d'accès ; absente : à toute heure."
+          },
+          "on_request": {
+            "type": "boolean",
+            "description": "Une personne donne son accord à chaque fois."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin, secondes Unix ; absente : sans fin."
+          },
+          "max_session_secs": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Durée maximale d'une session, secondes ; absente pour une interdiction."
+          },
+          "last_used_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Début du dernier jour où il a servi, secondes Unix ; absent : jamais, que l'on sache."
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "subject": {
+              "kind": "group",
+              "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+              "name": "equipe-systemes",
+              "display_name": "Équipe systèmes"
+            },
+            "target": {
+              "kind": "account",
+              "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+              "name": "srv-web01",
+              "display_name": "Site public",
+              "account": "deploy"
+            },
+            "protocols": [
+              "ssh"
+            ],
+            "effect": "allow",
+            "functions": [
+              "transfer"
+            ],
+            "schedule": "jours-ouvres",
+            "on_request": false,
+            "valid_until": 1802592000,
+            "max_session_secs": 28800,
+            "last_used_at": 1799971200
+          },
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "subject": {
+              "kind": "user",
+              "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+              "name": "julie.moreau",
+              "display_name": "Julie Moreau"
+            },
+            "target": {
+              "kind": "group",
+              "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+              "name": "production"
+            },
+            "protocols": [
+              "rdp"
+            ],
+            "effect": "deny",
+            "functions": [],
+            "on_request": false
+          }
+        ],
+        "x-ostena-optional": [
+          "schedule",
+          "valid_until",
+          "max_session_secs",
+          "last_used_at"
+        ]
+      },
+      "RightList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les droits.",
+        "required": [
+          "rights",
+          "truncated"
+        ],
+        "properties": {
+          "rights": {
+            "type": "array",
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/RightItem"
+            },
+            "description": "Par personne ou groupe, puis destination."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres."
+          }
+        },
+        "examples": [
+          {
+            "rights": [
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "subject": {
+                  "kind": "group",
+                  "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                  "name": "equipe-systemes",
+                  "display_name": "Équipe systèmes"
+                },
+                "target": {
+                  "kind": "account",
+                  "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                  "name": "srv-web01",
+                  "display_name": "Site public",
+                  "account": "deploy"
+                },
+                "protocols": [
+                  "ssh"
+                ],
+                "effect": "allow",
+                "functions": [
+                  "transfer"
+                ],
+                "schedule": "jours-ouvres",
+                "on_request": false,
+                "valid_until": 1802592000,
+                "max_session_secs": 28800,
+                "last_used_at": 1799971200
+              },
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "subject": {
+                  "kind": "user",
+                  "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                  "name": "julie.moreau",
+                  "display_name": "Julie Moreau"
+                },
+                "target": {
+                  "kind": "group",
+                  "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                  "name": "production"
+                },
+                "protocols": [
+                  "rdp"
+                ],
+                "effect": "deny",
+                "functions": [],
+                "on_request": false
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "NamedChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une personne ou un groupe à choisir.",
+        "required": [
+          "id",
+          "name",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Son nom."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Nom à lire."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "name": "julie.moreau",
+            "display_name": "Julie Moreau"
+          }
+        ]
+      },
+      "AccountChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un compte à choisir.",
+        "required": [
+          "id",
+          "resource",
+          "account",
+          "protocols",
+          "privileged"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "resource": {
+            "type": "string",
+            "description": "Destination."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Nom à lire de la destination."
+          },
+          "account": {
+            "type": "string",
+            "description": "Compte."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            },
+            "description": "Protocoles auxquels la destination répond."
+          },
+          "privileged": {
+            "type": "boolean",
+            "description": "Très privilégié : un accord à chaque fois est conseillé (ADV-E002)."
+          }
+        },
+        "examples": [
+          {
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "resource": "srv-web01",
+            "display_name": "Site public",
+            "account": "root",
+            "protocols": [
+              "ssh"
+            ],
+            "privileged": true
+          }
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ]
+      },
+      "AccountGroupChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe de comptes à choisir.",
+        "required": [
+          "id",
+          "name",
+          "privileged"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Son nom."
+          },
+          "privileged": {
+            "type": "boolean",
+            "description": "Il contient un compte très privilégié (ADV-E002)."
+          }
+        },
+        "examples": [
+          {
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "name": "production",
+            "privileged": true
+          }
+        ]
+      },
+      "RightChoices": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "De quoi un droit est fait.",
+        "required": [
+          "people",
+          "groups",
+          "accounts",
+          "account_groups",
+          "schedules",
+          "truncated"
+        ],
+        "properties": {
+          "people": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "$ref": "#/components/schemas/NamedChoice"
+            },
+            "description": "Personnes actives."
+          },
+          "groups": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "$ref": "#/components/schemas/NamedChoice"
+            },
+            "description": "Groupes de personnes."
+          },
+          "accounts": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "$ref": "#/components/schemas/AccountChoice"
+            },
+            "description": "Comptes des destinations."
+          },
+          "account_groups": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "$ref": "#/components/schemas/AccountGroupChoice"
+            },
+            "description": "Groupes de comptes."
+          },
+          "schedules": {
+            "type": "array",
+            "maxItems": 2000,
+            "items": {
+              "type": "string"
+            },
+            "description": "Fenêtres d'accès, par nom."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Une liste est coupée."
+          }
+        },
+        "examples": [
+          {
+            "people": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "name": "julie.moreau",
+                "display_name": "Julie Moreau"
+              }
+            ],
+            "groups": [],
+            "accounts": [
+              {
+                "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "resource": "srv-web01",
+                "account": "deploy",
+                "protocols": [
+                  "ssh"
+                ],
+                "privileged": false
+              }
+            ],
+            "account_groups": [],
+            "schedules": [
+              "jours-ouvres"
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "NewRight": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un droit à donner, ou à mettre à la place d'un autre. Une personne ou un groupe ; un compte ou un groupe de comptes.",
+        "required": [
+          "protocols",
+          "effect"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "user_group": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "account": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "account_group": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "protocols": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 4,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            },
+            "description": "Protocoles."
+          },
+          "effect": {
+            "type": "string",
+            "enum": [
+              "allow",
+              "deny"
+            ],
+            "description": "Autoriser, ou interdire quels que soient les autres droits."
+          },
+          "functions": {
+            "type": "array",
+            "maxItems": 10,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "enum": [
+                "transfer",
+                "port-forwarding",
+                "agent-forwarding",
+                "x11-forwarding",
+                "upload",
+                "download",
+                "write",
+                "clipboard-to-target",
+                "clipboard-from-target",
+                "drive-redirection"
+              ]
+            },
+            "description": "Fonctions données."
+          },
+          "schedule": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Fenêtre d'accès ; pas avec on_request."
+          },
+          "on_request": {
+            "type": "boolean",
+            "description": "Une personne donne son accord à chaque fois."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin, secondes Unix, à 366 jours au plus ; absente : sans fin."
+          },
+          "max_session_secs": {
+            "type": "integer",
+            "minimum": 60,
+            "maximum": 43200,
+            "description": "Durée maximale d'une session ; absente : celle du droit remplacé, ou huit heures."
+          },
+          "replaces": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "user_group": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "account": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "protocols": [
+              "ssh"
+            ],
+            "effect": "allow",
+            "functions": [
+              "transfer"
+            ],
+            "schedule": "jours-ouvres",
+            "valid_until": 1802592000,
+            "replaces": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b"
+          },
+          {
+            "user": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "account": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "protocols": [
+              "ssh"
+            ],
+            "effect": "allow",
+            "on_request": true
+          },
+          {
+            "user": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "account_group": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "protocols": [
+              "rdp",
+              "vnc"
+            ],
+            "effect": "deny"
+          }
+        ],
+        "x-ostena-optional": [
+          "user",
+          "user_group",
+          "account",
+          "account_group",
+          "functions",
+          "schedule",
+          "on_request",
+          "valid_until",
+          "max_session_secs",
+          "replaces"
+        ]
+      },
+      "AccessQuestion": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Cette personne peut-elle aller là ?",
+        "required": [
+          "user",
+          "resource"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "resource": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Destination."
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand, secondes Unix ; absent ou passé : maintenant."
+          }
+        },
+        "examples": [
+          {
+            "user": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "resource": "srv-web01"
+          },
+          {
+            "user": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "resource": "srv-web01",
+            "at": 1800000000
+          }
+        ],
+        "x-ostena-optional": [
+          "at"
+        ]
+      },
+      "AccessVerdict": {
+        "type": "string",
+        "enum": [
+          "allowed",
+          "on_request",
+          "outside_window",
+          "denied",
+          "suspended",
+          "none"
+        ],
+        "description": "Réponse du décideur : ouvert ; après l'accord d'une personne ; hors des heures ; interdit ; droit suspendu par une revue ou faute d'usage ; aucun droit.",
+        "examples": [
+          "allowed",
+          "on_request"
+        ]
+      },
+      "CheckedAccess": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un chemin vers la destination.",
+        "required": [
+          "account",
+          "protocol",
+          "verdict"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Compte."
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "verdict": {
+            "$ref": "#/components/schemas/AccessVerdict"
+          },
+          "right": {
+            "$ref": "#/components/schemas/RightItem"
+          }
+        },
+        "examples": [
+          {
+            "account": "deploy",
+            "protocol": "ssh",
+            "verdict": "allowed",
+            "right": {
+              "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+              "subject": {
+                "kind": "group",
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "equipe-systemes",
+                "display_name": "Équipe systèmes"
+              },
+              "target": {
+                "kind": "account",
+                "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "name": "srv-web01",
+                "display_name": "Site public",
+                "account": "deploy"
+              },
+              "protocols": [
+                "ssh"
+              ],
+              "effect": "allow",
+              "functions": [
+                "transfer"
+              ],
+              "schedule": "jours-ouvres",
+              "on_request": false,
+              "valid_until": 1802592000,
+              "max_session_secs": 28800,
+              "last_used_at": 1799971200
+            }
+          },
+          {
+            "account": "root",
+            "protocol": "ssh",
+            "verdict": "none"
+          }
+        ],
+        "x-ostena-optional": [
+          "right"
+        ]
+      },
+      "AccessAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La réponse.",
+        "required": [
+          "active",
+          "gateway",
+          "accesses"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean",
+            "description": "La personne peut se connecter à Ostena."
+          },
+          "gateway": {
+            "type": "boolean",
+            "description": "Une passerelle qui atteint la destination est connectée."
+          },
+          "accesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/CheckedAccess"
+            },
+            "description": "Chaque compte et protocole de la destination."
+          }
+        },
+        "examples": [
+          {
+            "active": true,
+            "gateway": true,
+            "accesses": [
+              {
+                "account": "root",
+                "protocol": "ssh",
+                "verdict": "none"
+              }
+            ]
+          }
         ]
       }
     }

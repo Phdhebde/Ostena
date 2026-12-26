@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT name AS \"name!\" FROM app_user WHERE id = $1::text::uuid\n           UNION ALL SELECT name FROM user_group WHERE id = $2::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "862a42abb99857d58fdb1af7de018b01b2edead1d8f94cbcf7f4a8a59b3d7b8a"
+}

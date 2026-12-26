@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols, r.effect,\n                  r.functions, r.max_session_secs, r.valid_from, r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)",
+  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols, r.effect,\n                  r.functions, r.max_session_secs, r.valid_from, r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.on_request, r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)",
   "describe": {
     "columns": [
       {
@@ -107,6 +107,17 @@
       },
       {
         "ordinal": 12,
+        "name": "on_request",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "on_request"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "max_file_mib",
         "type_info": "Int4",
         "origin": {
@@ -117,7 +128,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "emergency_source?",
         "type_info": "Text",
         "origin": "Expression"
@@ -141,9 +152,10 @@
       false,
       true,
       null,
+      false,
       true,
       null
     ]
   },
-  "hash": "fccfa9365cf47c3a53f252b109e4d14a43c33a46e940e34551d3d5e25ef5edc3"
+  "hash": "2f78deb70bc00be5e2bd35c3a314c9d97b26a7d5b82f7b16371906147970ebe5"
 }

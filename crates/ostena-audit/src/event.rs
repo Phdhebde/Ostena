@@ -760,6 +760,8 @@ pub mod field {
     /// The code of the advice the person went against, told before
     /// (ADR-0052).
     pub const ADVICE: &str = "advice";
+    /// Someone agrees each time to the access of the rule (ADR-0052).
+    pub const ON_REQUEST: &str = "on_request";
     /// Number of lost events.
     pub const LOST_COUNT: &str = "lost_count";
     /// First sequence number of a range.

@@ -30,8 +30,11 @@ use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
 use ostena_common::api::people::{
     InvitationLink, InvitationView, PersonDetail, PersonList, PersonState, UserGroupDetail,
 };
-use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView};
+use ostena_common::api::portal::{
+    AccessSessionList, Catalog, Created, InventoryView, Protocol as WebProtocol,
+};
 use ostena_common::api::review::{ReviewList, ReviewedRights, SuspendedRights};
+use ostena_common::api::rights::{AccessAnswer, AccessVerdict, RightChoices, RightList};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::{CoreEmergencyConfig, CoreLoginConfig, WormSetting};
 use ostena_common::secret::{SecretBytes, SecretString};
@@ -1984,6 +1987,7 @@ fn an_emergency_is_opened_and_reviewed_through_the_portal() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("later"),
+                on_request: false,
             },
         )
         .await
@@ -2491,6 +2495,206 @@ fn people_are_administered_from_the_portal() {
             record.field("advice"),
             Some(&Value::Text("ADV-E001".into()))
         );
+        f.end().await;
+    });
+}
+
+/// Who may go where, from the portal: read, given, changed, taken back,
+/// and asked about (ADR-0052, section 5).
+#[test]
+fn rights_are_administered_from_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_rights").await else {
+            return;
+        };
+        inventory::grant_role(&f.pool, "paul", Role::Policy, Separation::Strict)
+            .await
+            .unwrap();
+        // In three days: closed now. The first day of Unix is a Thursday.
+        let days = ["thu", "fri", "sat", "sun", "mon", "tue", "wed"];
+        let closed = days[usize::try_from((now() / 86_400 + 3) % 7).unwrap()];
+        inventory::create_schedule(
+            &f.pool,
+            &inventory::NewSchedule {
+                name: "nuit",
+                time_zone: "Europe/Paris",
+                target_zone: false,
+                slots: vec![parse_slot(&format!("{closed}/00:00-00:01")).unwrap()],
+            },
+        )
+        .await
+        .unwrap();
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        let rights = "/api/v1/admin/rights";
+        assert_eq!(get(&root, rights).await.code(), "WEB-E004");
+        assert_eq!(post(&root, rights, "{}").await.code(), "WEB-E004");
+        let list = async || {
+            let reply = get(&paul, rights).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<RightList>(&reply.body)
+                .unwrap()
+                .rights
+        };
+        // The right of ADR-0014 is listed with the rules.
+        let old = list().await.remove(0);
+        assert_eq!(
+            (old.subject.name.as_str(), old.target.account.as_deref()),
+            ("alice", Some("root"))
+        );
+
+        let reply = get(&paul, &format!("{rights}/choices")).await;
+        let choices = serde_json::from_slice::<RightChoices>(&reply.body).unwrap();
+        assert_eq!(choices.people.len(), 3);
+        assert_eq!(choices.schedules, ["nuit"]);
+        let account = |name: &str| {
+            choices
+                .accounts
+                .iter()
+                .find(|a| a.account == name)
+                .unwrap()
+                .clone()
+        };
+        let person = |name: &str| {
+            let found = choices.people.iter().find(|p| p.name == name);
+            found.unwrap().id.clone()
+        };
+        assert!(account("root").privileged && !account("backup").privileged);
+        assert_eq!(account("root").protocols, [WebProtocol::Ssh]);
+
+        // Asked about: the reason of each answer.
+        let ask = async |user: &str| {
+            f.policies.reload(&f.pool, now()).await.unwrap();
+            let body = format!(r#"{{"user":"{user}","resource":"srv-lab01"}}"#);
+            let reply = post(&paul, &format!("{rights}/check"), &body).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<AccessAnswer>(&reply.body).unwrap()
+        };
+        let verdicts = |answer: &AccessAnswer| -> Vec<_> {
+            answer.accesses.iter().map(|a| a.verdict).collect()
+        };
+        let (alice, paul_id) = (person("alice"), person("paul"));
+        let answer = ask(&alice).await;
+        assert!(answer.active && answer.gateway);
+        // `backup`, then `root`.
+        assert_eq!(
+            verdicts(&answer),
+            [AccessVerdict::None, AccessVerdict::Allowed]
+        );
+        assert_eq!(answer.accesses[1].right.as_ref().unwrap().id, old.id);
+
+        // Changed: `root`, without end nor approval. Advised against, done,
+        // and written.
+        let give = async |body: String| post(&paul, rights, &body).await;
+        let reply = give(format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"allow","functions":["transfer"],"replaces":"{}"}}"#,
+            account("root").id,
+            old.id
+        ))
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let endless = Created::parse(&reply.body).unwrap().id;
+        let now_listed = list().await;
+        assert_eq!(now_listed.len(), 1);
+        assert_eq!(
+            (
+                now_listed[0].id.as_str(),
+                now_listed[0].valid_until,
+                now_listed[0].max_session_secs,
+                now_listed[0].functions.as_slice()
+            ),
+            (endless.as_str(), None, Some(3600), &["transfer".into()][..])
+        );
+        let record = last_record(&f.pool, "access_rule.created").await;
+        assert!(record.actor.starts_with("user:"), "{}", record.actor);
+        assert_eq!(
+            record.field("advice"),
+            Some(&Value::Text("ADV-E002,ADV-E003".into()))
+        );
+        // Its place is taken: not twice.
+        let again = give(format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"allow","replaces":"{}"}}"#,
+            account("root").id,
+            old.id
+        ))
+        .await;
+        assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.code());
+        assert_eq!(list().await.len(), 1);
+
+        // On request, and outside its hours.
+        for (who, rest, verdict) in [
+            (&paul_id, r#","on_request":true"#, AccessVerdict::OnRequest),
+            (
+                &alice,
+                r#","schedule":"nuit""#,
+                AccessVerdict::OutsideWindow,
+            ),
+        ] {
+            let until = now() + 86_400;
+            let reply = give(format!(
+                r#"{{"user":"{who}","account":"{}","protocols":["ssh"],"effect":"allow","valid_until":{until}{rest}}}"#,
+                account("backup").id
+            ))
+            .await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+            let answer = ask(who).await;
+            assert_eq!(answer.accesses[0].verdict, verdict);
+            assert!(answer.accesses[0].right.is_some());
+        }
+
+        // Forbidden, whatever the rest; taken back, allowed again.
+        let reply = give(format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"deny"}}"#,
+            account("root").id
+        ))
+        .await;
+        let refusal = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(ask(&alice).await.accesses[1].verdict, AccessVerdict::Denied);
+        let revoke = format!("{rights}/{refusal}/revoke");
+        assert_eq!(
+            post(&paul, &revoke, "{}").await.status,
+            StatusCode::NO_CONTENT
+        );
+        // Twice is once; an unknown one is told.
+        assert_eq!(
+            post(&paul, &revoke, "{}").await.status,
+            StatusCode::NO_CONTENT
+        );
+        let unknown = revoke.replace(&refusal, "00000000-0000-4000-8000-000000000001");
+        assert_eq!(post(&paul, &unknown, "{}").await.code(), "CORE-E009");
+        assert_eq!(
+            ask(&alice).await.accesses[1].verdict,
+            AccessVerdict::Allowed
+        );
+
+        // Bounds, unknown names, and a recent authentication.
+        let body = format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"allow","valid_until":1}}"#,
+            account("root").id
+        );
+        assert_eq!(give(body.clone()).await.code(), "CORE-E012");
+        let unknown = body
+            .replace(&alice, "00000000-0000-4000-8000-000000000001")
+            .replace(r#","valid_until":1"#, "");
+        assert_eq!(give(unknown).await.code(), "CORE-E009");
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(give(body).await.code(), "WEB-E007");
         f.end().await;
     });
 }

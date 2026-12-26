@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT c.self_review FROM review_campaign c\n           WHERE c.id = $1::text::uuid AND c.state = 'open' AND c.deadline_at > $3\n             AND (NOT c.named_reviewers\n                  OR EXISTS (SELECT 1 FROM review_reviewer w\n                              WHERE w.campaign_id = c.id AND w.user_id = $2::text::uuid))",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "self_review",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "self_review"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "2030bfa7fb9555295f3ca33c8cc8b9370e632c62e9cab281d710b5200345329a"
+}

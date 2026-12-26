@@ -41,7 +41,7 @@ export class Changes {
     } catch (e) {
       if (needsFreshAuthentication(e)) {
         this.pending = { change, despite };
-      } else if (e instanceof ApiError && isAdvice(e.code)) {
+      } else if (e instanceof ApiError && !despite && isAdvice(e.code)) {
         this.advice = { code: e.code, change };
       } else {
         this.error = this.#failed(e);

@@ -2025,7 +2025,7 @@ kbd {
 .admin-band nav {
   display: flex;
   gap: 0.25rem;
-  margin-left: 1rem;
+  margin-left: 0.5rem;
 }
 
 .admin-band a {
@@ -2033,11 +2033,12 @@ kbd {
   align-items: center;
   gap: 0.375rem;
   min-height: 2.75rem;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem clamp(0.625rem, 0.9vw, 1rem);
   border-radius: 99px;
   color: var(--pill-muted);
   font-weight: 500;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .admin-band a:hover {
@@ -2147,16 +2148,19 @@ kbd {
 /* ---- The people (ADR-0052) ---- */
 
 .shell main.view-people,
-.shell main.view-teams {
+.shell main.view-teams,
+.shell main.view-rights {
   max-width: 85rem;
   padding-inline: clamp(1.25rem, 3vw, 2.5rem);
 }
 
-.view-people .heading {
+.view-people .heading,
+.view-rights .heading {
   align-items: flex-end;
 }
 
-.view-people .segmented span {
+.view-people .segmented span,
+.view-rights .segmented span {
   white-space: nowrap;
 }
 
@@ -2348,6 +2352,147 @@ a.line {
   border-radius: 1rem;
   background: #ffffff;
   fill: #1a1214;
+}
+
+/* ---- The rights, in sentences (ADR-0052) ---- */
+
+.rights-search {
+  flex: 1 1 22rem;
+}
+
+.rights-list .line {
+  padding: 1rem 0.5rem;
+}
+
+.rights-list .line-text {
+  flex: 1 1 11rem;
+}
+
+.rights-list .to {
+  color: var(--accent);
+  transform: rotate(180deg);
+}
+
+.give,
+.give > form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.75rem;
+  width: 100%;
+}
+
+.give {
+  max-width: 58rem;
+  margin: 0 auto;
+}
+
+.give .sentence {
+  font-size: clamp(1.5rem, 3vw, 2.125rem);
+  line-height: 1.6;
+}
+
+.give .card,
+.give .advice,
+.give .hours {
+  width: 100%;
+}
+
+.during,
+.hours {
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+}
+
+.during legend,
+.hours legend {
+  float: left;
+  padding: 0 0 0.75rem;
+  font-size: 1.1875rem;
+  font-weight: 600;
+}
+
+.during legend + *,
+.hours legend + * {
+  clear: both;
+}
+
+.during .review-right {
+  padding: 0.875rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.during details strong {
+  display: inline-block;
+}
+
+.during details strong::first-letter {
+  text-transform: uppercase;
+}
+
+.during details > .field {
+  margin-top: 0.875rem;
+}
+
+.give > form + .card {
+  margin-top: 0.5rem;
+}
+
+.during details {
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--line);
+}
+
+.during summary {
+  min-height: 2.75rem;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hours {
+  padding: 0;
+  border: 0;
+}
+
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.days label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.days input {
+  width: 1.25rem;
+  min-height: 1.25rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.pair-times {
+  display: flex;
+  gap: 1rem;
+}
+
+.rows > .step-good > .icon {
+  color: var(--good);
+}
+
+.rows > .step-wait > .icon {
+  color: var(--wait);
+}
+
+.rows > .step-bad > .icon {
+  color: var(--error);
 }
 
 /* ---- Reviewing the rights ---- */
@@ -2662,10 +2807,16 @@ progress::-moz-progress-bar {
     animation-name: lift;
   }
 
+  .segmented > div {
+    flex-wrap: wrap;
+    border-radius: 1.5rem;
+  }
+
   .admin-band nav {
     order: 1;
     width: 100%;
     margin-left: 0;
+    overflow-x: auto;
   }
 
   .gate footer {

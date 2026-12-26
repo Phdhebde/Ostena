@@ -364,6 +364,44 @@ pub async fn open(
     reviewers: &[String],
     now: u64,
 ) -> Result<Opened, ReviewError> {
+    open_with(pool, opener, scope, duration_days, (reviewers, false), now).await
+}
+
+/// [`open`], where the only reviewer also decides on their own rights if
+/// `admin` goes on although it is advised against (ADR-0052): the
+/// campaign says so, and `recertification.opened` carries the advice.
+/// Nobody at all to review is still refused.
+///
+/// # Errors
+///
+/// As [`open`].
+pub async fn open_despite_advice(
+    pool: &PgPool,
+    admin: Admin,
+    scope: Scope<'_>,
+    duration_days: u32,
+    reviewers: &[String],
+    now: u64,
+) -> Result<Opened, ReviewError> {
+    open_with(
+        pool,
+        Opener::Admin(admin),
+        scope,
+        duration_days,
+        (reviewers, true),
+        now,
+    )
+    .await
+}
+
+async fn open_with(
+    pool: &PgPool,
+    opener: Opener<'_>,
+    scope: Scope<'_>,
+    duration_days: u32,
+    (reviewers, despite_advice): (&[String], bool),
+    now: u64,
+) -> Result<Opened, ReviewError> {
     if !(MIN_CAMPAIGN_DAYS..=MAX_CAMPAIGN_DAYS).contains(&duration_days)
         || reviewers.len() > MAX_REVIEWERS
     {
@@ -387,13 +425,14 @@ pub async fn open(
     let (account_group, user_group) = ids.texts();
     admit_scope(&mut tx, account_group.as_deref(), user_group.as_deref()).await?;
     let named = eligible(&mut tx, reviewers, matches!(opener, Opener::Admin(_))).await?;
-    // Everyone's rights need someone else to decide.
-    let alone = match named.as_slice() {
-        [] => true,
+    // Everyone's rights need someone else to decide, unless who opens was
+    // told that the only reviewer decides on theirs.
+    let self_review = match named.as_slice() {
+        [] => return refused(ReviewCode::NoReviewer),
         [one] => held.iter().any(|h| h.user == *one),
         _ => false,
     };
-    if alone {
+    if self_review && !despite_advice {
         return refused(ReviewCode::NoReviewer);
     }
     let (actor, schedule) = match opener {
@@ -402,8 +441,9 @@ pub async fn open(
     };
     sqlx::query!(
         "INSERT INTO review_campaign (id, schedule, account_group_id, user_group_id, opened_at,
-                                      opened_by, deadline_at, named_reviewers, notice)
-         VALUES ($1::text::uuid, $2, $3::text::uuid, $4::text::uuid, $5, $6, $7, $8, $9)",
+                                      opened_by, deadline_at, named_reviewers, notice,
+                                      self_review)
+         VALUES ($1::text::uuid, $2, $3::text::uuid, $4::text::uuid, $5, $6, $7, $8, $9, $10)",
         id.to_string(),
         schedule,
         account_group,
@@ -414,6 +454,7 @@ pub async fn open(
         !reviewers.is_empty(),
         // The opening itself announces the deadline.
         periods::notice(now, deadline_at, now),
+        self_review,
     )
     .execute(&mut *tx)
     .await?;
@@ -436,19 +477,16 @@ pub async fn open(
     .execute(&mut *tx)
     .await?;
     if let Opener::Schedule { name, opening } = opener {
-        sqlx::query!(
-            "UPDATE review_schedule SET handled_at = $2 WHERE name = $1",
-            name,
-            i64_of(opening),
-        )
-        .execute(&mut *tx)
-        .await?;
+        handled(&mut tx, name, opening).await?;
     }
-    let event = opened_event(opener, actor, scope, ids)
+    let mut event = opened_event(opener, actor, scope, ids)
         .uuid(field::CAMPAIGN_ID, id.to_bytes())
         .u64(field::AT, now)
         .u64(field::DEADLINE_AT, deadline_at)
         .u64(field::REVIEWED_RIGHTS, held.len() as u64);
+    if self_review {
+        event = event.text(field::ADVICE, ReviewCode::NoReviewer.as_str());
+    }
     seal(tx, vec![event]).await?;
     tracing::info!(
         event = "recertification.opened",
@@ -464,10 +502,23 @@ pub async fn open(
     })
 }
 
+/// The date `opening` of the schedule `name` has its campaign.
+async fn handled(tx: &mut Tx<'_>, name: &str, opening: u64) -> Result<(), ReviewError> {
+    sqlx::query!(
+        "UPDATE review_schedule SET handled_at = $2 WHERE name = $1",
+        name,
+        i64_of(opening),
+    )
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Checks that `reviewer` decides on the campaign `id` at `now`; both rows
 /// are locked until the end of the transaction, so that a decision and the
-/// deadline never cross.
-async fn admit(tx: &mut Tx<'_>, reviewer: Uuid, id: Uuid, now: u64) -> Result<(), ReviewError> {
+/// deadline never cross. Returns whether they also decide on their own
+/// rights.
+async fn admit(tx: &mut Tx<'_>, reviewer: Uuid, id: Uuid, now: u64) -> Result<bool, ReviewError> {
     let holds = sqlx::query_scalar!(
         r#"SELECT 1 AS "one!" FROM app_user u JOIN user_role r ON r.user_id = u.id
            WHERE u.id = $1::text::uuid AND u.state = 'active' AND r.role = 'policy'
@@ -480,7 +531,7 @@ async fn admit(tx: &mut Tx<'_>, reviewer: Uuid, id: Uuid, now: u64) -> Result<()
         return refused(ReviewCode::NotReviewer);
     }
     let Some(campaign) = sqlx::query!(
-        r#"SELECT c.state, c.deadline_at,
+        r#"SELECT c.state, c.deadline_at, c.self_review,
                   NOT c.named_reviewers
                   OR EXISTS (SELECT 1 FROM review_reviewer w
                               WHERE w.campaign_id = c.id AND w.user_id = $2::text::uuid)
@@ -500,7 +551,7 @@ async fn admit(tx: &mut Tx<'_>, reviewer: Uuid, id: Uuid, now: u64) -> Result<()
     if campaign.state != "open" || campaign.deadline_at <= i64_of(now) {
         return refused(ReviewCode::NotOpen);
     }
-    Ok(())
+    Ok(campaign.self_review)
 }
 
 /// Writes `decision` on `rights` of the campaign `id`: all of them, or
@@ -516,8 +567,8 @@ async fn decide(
     if rights.is_empty() || rights.len() > MAX_RIGHTS {
         return Err(CoreError::Invalid(format!("1 à {MAX_RIGHTS} droits par décision")).into());
     }
-    admit(tx, reviewer, id, now).await?;
-    if rights.iter().any(|r| r.user == reviewer) {
+    let self_review = admit(tx, reviewer, id, now).await?;
+    if !self_review && rights.iter().any(|r| r.user == reviewer) {
         return refused(ReviewCode::OwnRight);
     }
     let (users, sources) = columns(rights);
@@ -576,6 +627,16 @@ fn reviewer_event(kind: EventKind, reviewer: Uuid) -> Event {
     .text(field::CHANNEL, "web")
 }
 
+/// `event`, with the advice given at the opening when `reviewer` decides
+/// on their own right.
+fn advised(event: Event, reviewer: Uuid, held: &Held) -> Event {
+    if held.user == reviewer {
+        event.text(field::ADVICE, ReviewCode::NoReviewer.as_str())
+    } else {
+        event
+    }
+}
+
 /// Confirms `rights` as `reviewer` at `now`: they stay as they are, and
 /// count as used today. One granting `right.confirmed` for each.
 ///
@@ -599,8 +660,10 @@ pub async fn confirm(
     let events = decided
         .iter()
         .map(|(held, rule)| {
-            held.on(reviewer_event(EventKind::RightConfirmed, reviewer), *rule)
-                .uuid(field::CAMPAIGN_ID, id.to_bytes())
+            let event = held
+                .on(reviewer_event(EventKind::RightConfirmed, reviewer), *rule)
+                .uuid(field::CAMPAIGN_ID, id.to_bytes());
+            advised(event, reviewer, held)
         })
         .collect();
     seal(tx, events).await?;
@@ -630,7 +693,8 @@ pub async fn withdraw(
     notify_audit(&mut tx).await?;
     for right in decided {
         let event = reviewer_event(EventKind::RightSuspended, reviewer);
-        audit::append_protective(&mut tx, suspended_event(event, right, origin, Some(id))).await;
+        let event = suspended_event(event, right, origin, Some(id));
+        audit::append_protective(&mut tx, advised(event, reviewer, &right.0)).await;
     }
     tx.commit().await?;
     tracing::info!(event = "right.suspended", origin = "review", campaign = %id, reviewer = %reviewer, rights = rights.len());

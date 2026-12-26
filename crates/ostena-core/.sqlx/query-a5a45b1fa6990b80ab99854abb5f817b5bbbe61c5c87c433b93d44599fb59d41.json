@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT ar.id::text AS \"id!\",\n                  coalesce('user:' || u.name, 'group:' || ug.name) AS \"subject!\",\n                  coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS \"target!\",\n                  ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,\n                  s.name AS \"schedule?\", ar.max_file_mib, ar.revoked_at IS NOT NULL AS \"revoked!\",\n                  ar.emergency_secs, ar.emergency_id IS NOT NULL AS \"of_emergency!\"\n           FROM access_rule ar\n           LEFT JOIN access_schedule s ON s.id = ar.schedule_id\n           LEFT JOIN app_user u ON u.id = ar.user_id\n           LEFT JOIN user_group ug ON ug.id = ar.user_group_id\n           LEFT JOIN target_account a ON a.id = ar.account_id\n           LEFT JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN account_group ag ON ag.id = ar.account_group_id\n           ORDER BY ar.created_at DESC, ar.id",
+  "query": "SELECT ar.id::text AS \"id!\",\n                  coalesce('user:' || u.name, 'group:' || ug.name) AS \"subject!\",\n                  coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS \"target!\",\n                  ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,\n                  s.name AS \"schedule?\", ar.on_request, ar.max_file_mib,\n                  ar.revoked_at IS NOT NULL AS \"revoked!\",\n                  ar.emergency_secs, ar.emergency_id IS NOT NULL AS \"of_emergency!\"\n           FROM access_rule ar\n           LEFT JOIN access_schedule s ON s.id = ar.schedule_id\n           LEFT JOIN app_user u ON u.id = ar.user_id\n           LEFT JOIN user_group ug ON ug.id = ar.user_group_id\n           LEFT JOIN target_account a ON a.id = ar.account_id\n           LEFT JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN account_group ag ON ag.id = ar.account_group_id\n           ORDER BY ar.created_at DESC, ar.id",
   "describe": {
     "columns": [
       {
@@ -89,6 +89,17 @@
       },
       {
         "ordinal": 9,
+        "name": "on_request",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "on_request"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
         "name": "max_file_mib",
         "type_info": "Int4",
         "origin": {
@@ -99,13 +110,13 @@
         }
       },
       {
-        "ordinal": 10,
+        "ordinal": 11,
         "name": "revoked!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 11,
+        "ordinal": 12,
         "name": "emergency_secs",
         "type_info": "Int4",
         "origin": {
@@ -116,7 +127,7 @@
         }
       },
       {
-        "ordinal": 12,
+        "ordinal": 13,
         "name": "of_emergency!",
         "type_info": "Bool",
         "origin": "Expression"
@@ -135,11 +146,12 @@
       true,
       true,
       false,
+      false,
       true,
       null,
       true,
       null
     ]
   },
-  "hash": "1e2b40134881b118df06ceba8c07ddb9e81f3c019dc38bad678540f7aac1e6fe"
+  "hash": "a5a45b1fa6990b80ab99854abb5f817b5bbbe61c5c87c433b93d44599fb59d41"
 }

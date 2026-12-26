@@ -155,7 +155,7 @@ Un droit donné reste : la personne change d'équipe, le projet finit, la règle
 
 **Ouverture.** Par un administrateur (portail, `ostena core review open`) ou aux dates de `[[core.rights_review.campaign]]`. Portée : tout, un groupe de comptes, ou un groupe d'utilisateurs ; une seule campagne à la fois par portée. La liste est la réponse à « qui avait accès » au début de la seconde d'ouverture (section 4), écrite dans la transaction qui ouvre. Un déclencheur refuse ensuite d'y ajouter ou d'en retirer une ligne : ce qui est accordé pendant la campagne attend la suivante.
 
-**Relecteurs.** Le rôle `policy`, qui accorde déjà les droits, et dans la campagne les personnes nommées s'il y en a. Une contrainte de la base interdit de décider de son propre droit ; l'ouverture est refusée si un droit n'aurait aucun relecteur possible (`RVW-E005`). Une décision est écrite une fois, avec son auteur et son enregistrement d'audit. Un lot de décisions passe en entier ou pas du tout.
+**Relecteurs.** Le rôle `policy`, qui accorde déjà les droits, et dans la campagne les personnes nommées s'il y en a. Une contrainte de la base interdit de décider de son propre droit ; l'ouverture est refusée si un droit n'aurait aucun relecteur possible (`RVW-E005`). Depuis l'[ADR-0052](0052-administration-des-personnes-et-des-droits.md), un administrateur prévenu peut ouvrir quand même s'il existe un seul relecteur : la campagne porte `self_review`, et la contrainte ne vaut plus pour elle. Une décision est écrite une fois, avec son auteur et son enregistrement d'audit. Un lot de décisions passe en entier ou pas du tout.
 
 **À l'échéance**, un droit non confirmé est suspendu. C'est le but de la revue, et le cas où une erreur coupe tout le monde. Les protections :
 

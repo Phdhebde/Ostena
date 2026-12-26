@@ -709,7 +709,8 @@ pub async fn snapshot_at(conn: &mut PgConnection, at: u64) -> Result<Snapshot, C
                   r.account_group_id::text AS "account_group?", r.protocols AS "protocols!",
                   r.effect AS "effect!", r.functions AS "functions!", r.max_session_secs,
                   r.valid_from AS "valid_from!", r.valid_until,
-                  r.schedule_id::text AS "schedule?", r.max_file_mib,
+                  r.schedule_id::text AS "schedule?", r.on_request AS "on_request!",
+                  r.max_file_mib,
                   e.source_rule_id::text AS "emergency_source?"
            FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
            WHERE r.created_at <= to_timestamp($1::bigint)

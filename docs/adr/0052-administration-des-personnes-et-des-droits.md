@@ -2,7 +2,7 @@
 
 - **Statut** : Accepté (écrans et règle « conseiller sans bloquer » validés par le mainteneur le 2026-12-26).
   - Lot 1 : personnes, rôles, invitations, groupes de personnes, migration 59.
-  - Lot 2 : droits (liste, création, modification, vérification), droit sur demande, droit sans fin, revue de ses propres droits.
+  - Lot 2 : droits (liste, création, modification, vérification), droit sur demande, droit sans fin, revue de ses propres droits, migration 60.
 - **Date** : 2026-12-26
 - **Complète** : ADR-0020 (portail), ADR-0022 (PDP et rôles), ADR-0033 (conservation et effacement), ADR-0040 (revue des droits)
 - **Amende** : ADR-0022 (cumul des rôles), ADR-0040, section 10 (relecteur de son propre droit)
@@ -60,9 +60,10 @@ Un groupe se crée dans le portail avec un nom libre (« Équipe systèmes ») ;
 ### 5. Droits
 
 - Le portail écrit des **règles** (ADR-0022), jamais des droits de l'ADR-0014, et liste les deux. Une règle ne change pas : la modifier crée la nouvelle et révoque l'ancienne dans la même transaction.
-- **Sur demande** : une règle peut exiger l'accord d'une personne à chaque fois (`on_request`). Le PDP la lit comme une fenêtre toujours fermée : elle n'ouvre rien, le catalogue la propose en « Demander », et l'approbation existante fait le reste. Aucun nouvel ordre de décision.
+- **Sur demande** : une règle peut exiger l'accord d'une personne à chaque fois (`on_request`). Le PDP la lit comme une fenêtre toujours fermée : elle n'ouvre rien, le catalogue la propose en « Demander », et l'approbation existante fait le reste. Aucun nouvel ordre de décision. « Sur demande » et une fenêtre horaire s'excluent ; un accès d'urgence admis par la règle reste possible (ADR-0039).
 - **Sans fin** : une autorisation finit dans les 366 jours, ou bien à l'instant réservé 253402300799 (31 décembre 9999), affiché « Sans fin ». Une valeur réservée plutôt que `NULL` : toutes les requêtes qui comparent une fin restent vraies, revues et droits dormants compris.
-- **Vérifier un accès** interroge le même PDP que l'ouverture d'une session et explique la réponse.
+- **Vérifier un accès** interroge le même PDP que l'ouverture d'une session et explique la réponse. Rien n'est écrit : ce n'est ni un accès ni un refus.
+- **Relire ses propres droits** : une campagne ouverte malgré `RVW-E005` le dit (`self_review`), et seul son relecteur unique décide alors des siens. La contrainte de la base reste pour toutes les autres campagnes. Sans aucun relecteur, l'ouverture est toujours refusée : il n'y a personne pour répondre.
 
 ### 6. Qui fait quoi
 
@@ -78,4 +79,5 @@ Un groupe se crée dans le portail avec un nom libre (« Équipe systèmes ») ;
 
 - Les commandes gardent leur comportement strict par défaut ; `ostena core user role-grant --despite-advice` donne l'accord explicite.
 - L'enregistrement d'un droit sans fin ou d'un cumul accepté se retrouve par le champ `advice` : un évaluateur peut lister tout ce qui s'écarte des conseils.
+- Revenir avant la migration 60 ne laisse passer aucun droit de plus : une règle sur demande est révoquée, et un droit sans fin finit au plus tard 366 jours après son début.
 - Un droit sans fin ne disparaît que par une révocation, une revue (ADR-0040) ou la détection des droits dormants, d'où le conseil.

@@ -936,6 +936,105 @@ export const people = {
     change("POST", `${USER_GROUPS}/${encodeURIComponent(group)}/members/remove`, { user }),
 };
 
+export type AccessVerdict = "allowed" | "on_request" | "outside_window" | "denied" | "suspended" | "none";
+
+/** One right of the list (ADR-0052, section 5). Dates in Unix seconds. */
+export interface RightItem {
+  id: string;
+  subject: { kind: "user" | "group"; id: string; name: string; display_name: string };
+  target: { kind: "account" | "group"; id: string; name: string; display_name?: string; account?: string };
+  protocols: Protocol[];
+  effect: "allow" | "deny" | "deny_functions";
+  functions: string[];
+  /** Its hours, by name; absent: at any time. */
+  schedule?: string;
+  /** Someone agrees each time. */
+  on_request: boolean;
+  /** Absent: no end. */
+  valid_until?: number;
+  max_session_secs?: number;
+  last_used_at?: number;
+}
+
+export interface NamedChoice {
+  id: string;
+  name: string;
+  display_name: string;
+}
+
+export interface AccountChoice {
+  id: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocols: Protocol[];
+  /** An approval each time is advised (ADV-E002). */
+  privileged: boolean;
+}
+
+/** What a right may be made of. */
+export interface RightChoices {
+  people: NamedChoice[];
+  groups: NamedChoice[];
+  accounts: AccountChoice[];
+  account_groups: { id: string; name: string; privileged: boolean }[];
+  schedules: string[];
+  truncated: boolean;
+}
+
+/** A right to give, or to put in the place of `replaces`. */
+export interface NewRight {
+  user?: string;
+  user_group?: string;
+  account?: string;
+  account_group?: string;
+  protocols: Protocol[];
+  effect: "allow" | "deny";
+  functions?: string[];
+  schedule?: string;
+  on_request?: boolean;
+  valid_until?: number;
+  max_session_secs?: number;
+  replaces?: string;
+}
+
+export interface CheckedAccess {
+  account: string;
+  protocol: Protocol;
+  verdict: AccessVerdict;
+  /** The right that decides. */
+  right?: RightItem;
+}
+
+export interface AccessAnswer {
+  active: boolean;
+  gateway: boolean;
+  accesses: CheckedAccess[];
+}
+
+/** Hours of access (ADR-0031): its ranges as `mon-fri/08:00-18:00`. */
+export interface ScheduleItem {
+  name: string;
+  time_zone: string;
+  target_zone: boolean;
+  slots: string[];
+}
+
+const RIGHTS = "/api/v1/admin/rights";
+const SCHEDULES = "/api/v1/admin/schedules";
+
+/** The rights (role policy): each change is audited by the core. */
+export const rights = {
+  list: () => read<{ rights: RightItem[]; truncated: boolean }>(RIGHTS),
+  choices: () => read<RightChoices>(`${RIGHTS}/choices`),
+  give: (right: NewRight) => create<{ id: string }>(RIGHTS, right),
+  takeBack: (id: string) => change("POST", `${RIGHTS}/${encodeURIComponent(id)}/revoke`, {}),
+  check: (user: string, resource: string, at?: number) =>
+    create<AccessAnswer>(`${RIGHTS}/check`, { user, resource, ...(at === undefined ? {} : { at }) }),
+  schedules: async () => (await read<{ schedules: ScheduleItem[] }>(SCHEDULES)).schedules,
+  addSchedule: (schedule: ScheduleItem) => change("POST", SCHEDULES, schedule),
+};
+
 /** What the holder of a link reads: who it is for, and the secret of the
  *  application to pair. */
 export interface InvitationView {
@@ -1094,6 +1193,8 @@ export interface ReviewItem {
   confirmed: number;
   withdrawn: number;
   expired: number;
+  /** The only reviewer also reviews their own rights. */
+  self_review?: boolean;
 }
 
 /** A right and its holder, as the core names them. */
@@ -1154,6 +1255,8 @@ export interface NewReview {
   account_group?: string;
   user_group?: string;
   reviewers?: string[];
+  /** The only reviewer also reviews their own rights (RVW-E005). */
+  despite_advice?: boolean;
 }
 
 /** Bounds of the core. */

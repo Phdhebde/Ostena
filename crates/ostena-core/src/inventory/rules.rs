@@ -7,20 +7,19 @@
 
 use std::num::NonZeroU16;
 
-use ostena_audit::{EventKind, field};
+use ostena_audit::{Event, EventKind, field};
 use ostena_common::config::EMERGENCY_SECS;
-use ostena_policy::Protocol;
+use ostena_policy::{NO_END, Protocol};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
 use super::{
-    Admin, MAX_RIGHT_SECS, SESSION_SECS, admin_event, commit_granting, invalid, is_name, new_id,
-    unique,
+    Admin, MAX_RIGHT_SECS, SESSION_SECS, commit_granting, invalid, is_name, new_id, unique,
 };
 use crate::audit::{self, Tx};
 use crate::error::CoreError;
 use crate::functions::Functions;
-use crate::store::{i64_of, notify_audit, unix_now, uuid};
+use crate::store::{Notice, i64_of, notify_audit, notify_notice, unix_now, uuid};
 
 /// Who a rule applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,11 +95,13 @@ pub struct NewRule<'a> {
     /// What it does.
     pub effect: RuleEffect,
     /// End, Unix seconds: mandatory for an allowing rule (366 days at
-    /// most), optional for a refusal.
+    /// most, or [`NO_END`]), optional for a refusal.
     pub valid_until: Option<u64>,
     /// The window of an allowing rule, by name (ADR-0031); a refusal has
     /// none.
     pub schedule: Option<&'a str>,
+    /// Someone agrees each time (ADR-0052); then no window.
+    pub on_request: bool,
 }
 
 /// A rule, as listed.
@@ -130,6 +131,8 @@ pub struct RuleRow {
     pub valid_until: Option<u64>,
     /// Its window, by name (ADR-0031).
     pub schedule: Option<String>,
+    /// Someone agrees each time (ADR-0052).
+    pub on_request: bool,
     /// Revoked.
     pub revoked: bool,
 }
@@ -151,7 +154,15 @@ fn check_rule(rule: &NewRule<'_>, now: u64) -> Result<(), CoreError> {
     if rule.schedule.is_some() && !matches!(rule.effect, RuleEffect::Allow { .. }) {
         return Err(invalid("seule une règle d'autorisation a une fenêtre"));
     }
+    if rule.on_request
+        && (rule.schedule.is_some() || !matches!(rule.effect, RuleEffect::Allow { .. }))
+    {
+        return Err(invalid(
+            "« sur demande » : une règle d'autorisation, sans fenêtre (la demande choisit l'heure)",
+        ));
+    }
     match (rule.effect, rule.valid_until) {
+        (RuleEffect::Allow { .. }, Some(NO_END)) => {}
         (RuleEffect::Allow { .. }, None) => {
             return Err(invalid("fin d'une règle d'autorisation obligatoire"));
         }
@@ -446,23 +457,83 @@ fn bounds(effect: RuleEffect) -> (Option<i32>, Option<NonZeroU16>) {
 ///
 /// [`CoreError::Invalid`] for bounds, [`CoreError::NotFound`] for an
 /// unknown user, group, resource or account, [`CoreError::AuditWrite`].
-#[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
 pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, CoreError> {
+    put_rule(pool, Admin::Database, rule, &[], None).await
+}
+
+/// [`create_rule`] by `by`, who was told `advice` before (their codes go
+/// into the record, ADR-0052), in the place of `replaced`, a rule or a
+/// right of ADR-0014, revoked in the same transaction.
+///
+/// # Errors
+///
+/// As [`create_rule`]; [`CoreError::NotFound`] when `replaced` is unknown
+/// or revoked already.
+pub(crate) async fn put_rule(
+    pool: &PgPool,
+    by: Admin,
+    rule: &NewRule<'_>,
+    advice: &[&str],
+    replaced: Option<Uuid>,
+) -> Result<Uuid, CoreError> {
     let now = unix_now();
     check_rule(rule, now)?;
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
-    let mut event = admin_event(EventKind::AccessRuleCreated, actor.clone())
+    let actor = by.actor(&mut tx).await?;
+    let revoked = match replaced {
+        Some(old) => match revoke(&mut tx, by, &actor, old).await? {
+            Some(event) => Some(event),
+            None => return Err(CoreError::NotFound(format!("droit en vigueur {old}"))),
+        },
+        None => None,
+    };
+    let mut event = insert_rule(&mut tx, by, &actor, id, rule, now).await?;
+    if !advice.is_empty() {
+        event = event.text(field::ADVICE, advice.join(","));
+    }
+    notify_audit(&mut tx).await?;
+    if matches!(rule.effect, RuleEffect::Allow { .. }) {
+        // Granting: without the record, nothing changes.
+        audit::append_many(&mut tx, revoked.into_iter().chain([event]).collect()).await?;
+        tx.commit()
+            .await
+            .map_err(|e| CoreError::AuditWrite(e.to_string()))?;
+    } else {
+        // A refusal only narrows: protective.
+        for event in revoked.into_iter().chain([event]) {
+            audit::append_protective(&mut tx, event).await;
+        }
+        tx.commit().await?;
+    }
+    tracing::info!(event = "access_rule.created", rule = %id, effect = rule.effect.name());
+    if let Some(old) = replaced {
+        tracing::warn!(event = "access_rule.revoked", rule = %old, replaced_by = %id);
+    }
+    Ok(id)
+}
+
+/// Writes `rule` as `id`; returns its record.
+#[allow(clippy::too_many_lines, reason = "one row and its record, in order")]
+async fn insert_rule(
+    tx: &mut Tx<'_>,
+    by: Admin,
+    actor: &str,
+    id: Uuid,
+    rule: &NewRule<'_>,
+    now: u64,
+) -> Result<Event, CoreError> {
+    let mut event = by
+        .event(EventKind::AccessRuleCreated, actor.to_owned())
         .uuid(field::RULE_ID, id.to_bytes());
     let (user, user_group_id) = match rule.subject {
         RuleSubject::User(name) => {
-            let user = active_user(&mut tx, name).await?;
+            let user = active_user(tx, name).await?;
             event = event.uuid(field::USER_ID, user.to_bytes());
             (Some(user.to_string()), None)
         }
         RuleSubject::Group(name) => {
-            let group = user_group(&mut tx, name).await?;
+            let group = user_group(tx, name).await?;
             event = event
                 .uuid(field::USER_GROUP_ID, group.to_bytes())
                 .text(field::USER_GROUP, name);
@@ -474,12 +545,12 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
             resource,
             account: name,
         } => {
-            let target = account(&mut tx, resource, name).await?;
+            let target = account(tx, resource, name).await?;
             event = event.uuid(field::ACCOUNT_ID, target.to_bytes());
             (Some(target.to_string()), None)
         }
         RuleTarget::Group(name) => {
-            let group = account_group(&mut tx, name).await?;
+            let group = account_group(tx, name).await?;
             event = event
                 .uuid(field::ACCOUNT_GROUP_ID, group.to_bytes())
                 .text(field::ACCOUNT_GROUP, name);
@@ -488,7 +559,7 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
     };
     let schedule = match rule.schedule {
         Some(name) => {
-            let id = super::schedules::schedule_id(&mut tx, name).await?;
+            let id = super::schedules::schedule_id(tx, name).await?;
             event = event
                 .uuid(field::SCHEDULE_ID, id.to_bytes())
                 .text(field::SCHEDULE, name);
@@ -506,9 +577,10 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
         "INSERT INTO access_rule (id, user_id, user_group_id, account_id, account_group_id,
                                   protocols, effect, functions, max_session_secs, valid_from,
                                   valid_until, created_by, schedule_id, max_file_mib,
-                                  emergency_secs)
+                                  emergency_secs, on_request)
          VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4::text::uuid,
-                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid, $14, $15)",
+                 $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid, $14, $15,
+                 $16)",
         id.to_string(),
         user,
         user_group_id,
@@ -524,8 +596,9 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
         schedule,
         max_file_mib.map(|m| i32::from(m.get())),
         emergency_secs.and_then(|s| i32::try_from(s).ok()),
+        rule.on_request,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await?;
     event = event
         .text(field::PROTOCOLS, protocols_text(&rule.protocols))
@@ -542,16 +615,48 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
     if let Some(until) = rule.valid_until {
         event = event.u64(field::VALID_UNTIL, until);
     }
-    if matches!(rule.effect, RuleEffect::Allow { .. }) {
-        commit_granting(tx, event).await?;
-    } else {
-        // A refusal only narrows: protective.
-        notify_audit(&mut tx).await?;
-        audit::append_protective(&mut tx, event).await;
-        tx.commit().await?;
+    if rule.on_request {
+        event = event.bool(field::ON_REQUEST, true);
     }
-    tracing::info!(event = "access_rule.created", rule = %id, effect = rule.effect.name());
-    Ok(id)
+    Ok(event)
+}
+
+/// Revokes the rule or the right `id` as `actor`; returns its record, or
+/// `None` when it is unknown or revoked already.
+async fn revoke(
+    tx: &mut Tx<'_>,
+    by: Admin,
+    actor: &str,
+    id: Uuid,
+) -> Result<Option<Event>, CoreError> {
+    let rules = sqlx::query!(
+        "UPDATE access_rule SET revoked_at = now(), revoked_by = $2
+         WHERE id = $1::text::uuid AND revoked_at IS NULL",
+        id.to_string(),
+        actor,
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if rules == 1 {
+        let event = by.event(EventKind::AccessRuleRevoked, actor.to_owned());
+        return Ok(Some(event.uuid(field::RULE_ID, id.to_bytes())));
+    }
+    let rights = sqlx::query!(
+        "UPDATE access_right SET revoked_at = now(), revoked_by = $2
+         WHERE id = $1::text::uuid AND revoked_at IS NULL",
+        id.to_string(),
+        actor,
+    )
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    if rights == 1 {
+        notify_notice(tx, &Notice::Policy).await?;
+        let event = by.event(EventKind::RightRevoked, actor.to_owned());
+        return Ok(Some(event.uuid(field::RIGHT_ID, id.to_bytes())));
+    }
+    Ok(None)
 }
 
 /// Revokes the rule `rule`: no new grant under it. Sessions already open
@@ -561,39 +666,37 @@ pub async fn create_rule(pool: &PgPool, rule: &NewRule<'_>) -> Result<Uuid, Core
 ///
 /// [`CoreError::NotFound`] for an unknown rule, [`CoreError::Database`].
 pub async fn revoke_rule(pool: &PgPool, rule: Uuid) -> Result<(), CoreError> {
+    revoke_by(pool, Admin::Database, rule).await
+}
+
+/// Revokes the rule or the right `id` as `by`; nothing if it already is.
+///
+/// # Errors
+///
+/// As [`revoke_rule`].
+pub(crate) async fn revoke_by(pool: &PgPool, by: Admin, id: Uuid) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
-    let revoked = sqlx::query!(
-        "UPDATE access_rule SET revoked_at = now(), revoked_by = $2
-         WHERE id = $1::text::uuid AND revoked_at IS NULL",
-        rule.to_string(),
-        actor,
-    )
-    .execute(&mut *tx)
-    .await?
-    .rows_affected();
-    if revoked == 0 {
+    let actor = by.actor(&mut tx).await?;
+    let Some(event) = revoke(&mut tx, by, &actor, id).await? else {
         let known = sqlx::query_scalar!(
-            r#"SELECT true AS "known!" FROM access_rule WHERE id = $1::text::uuid"#,
-            rule.to_string(),
+            r#"SELECT (EXISTS (SELECT 1 FROM access_rule WHERE id = $1::text::uuid)
+                       OR EXISTS (SELECT 1 FROM access_right WHERE id = $1::text::uuid)) AS "known!""#,
+            id.to_string(),
         )
-        .fetch_optional(&mut *tx)
+        .fetch_one(&mut *tx)
         .await?;
         tx.rollback().await?;
-        return match known {
-            Some(_) => Ok(()),
-            None => Err(CoreError::NotFound(format!("règle {rule}"))),
+        return if known {
+            Ok(())
+        } else {
+            Err(CoreError::NotFound(format!("règle {id}")))
         };
-    }
+    };
     notify_audit(&mut tx).await?;
     // Protective, last statement before the commit.
-    audit::append_protective(
-        &mut tx,
-        admin_event(EventKind::AccessRuleRevoked, actor).uuid(field::RULE_ID, rule.to_bytes()),
-    )
-    .await;
+    audit::append_protective(&mut tx, event).await;
     tx.commit().await?;
-    tracing::warn!(event = "access_rule.revoked", rule = %rule);
+    tracing::warn!(event = "access_rule.revoked", rule = %id);
     Ok(())
 }
 
@@ -608,7 +711,8 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                   coalesce('user:' || u.name, 'group:' || ug.name) AS "subject!",
                   coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS "target!",
                   ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,
-                  s.name AS "schedule?", ar.max_file_mib, ar.revoked_at IS NOT NULL AS "revoked!",
+                  s.name AS "schedule?", ar.on_request, ar.max_file_mib,
+                  ar.revoked_at IS NOT NULL AS "revoked!",
                   ar.emergency_secs, ar.emergency_id IS NOT NULL AS "of_emergency!"
            FROM access_rule ar
            LEFT JOIN access_schedule s ON s.id = ar.schedule_id
@@ -636,6 +740,7 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                 of_emergency: r.of_emergency,
                 valid_until: r.valid_until.and_then(|u| u64::try_from(u).ok()),
                 schedule: r.schedule,
+                on_request: r.on_request,
                 revoked: r.revoked,
             })
         })
@@ -655,6 +760,7 @@ mod tests {
             effect,
             valid_until,
             schedule: None,
+            on_request: false,
         }
     }
 
@@ -672,6 +778,18 @@ mod tests {
         assert!(check_rule(&rule(allow, None), now).is_err());
         assert!(check_rule(&rule(allow, Some(now + MAX_RIGHT_SECS + 1)), now).is_err());
         assert!(check_rule(&rule(allow, Some(now)), now).is_err());
+        // Or has the reserved end.
+        assert!(check_rule(&rule(allow, Some(NO_END)), now).is_ok());
+        assert!(check_rule(&rule(allow, Some(NO_END - 1)), now).is_err());
+        // On request: allows, without window.
+        let mut asked = rule(allow, Some(now + 86_400));
+        asked.on_request = true;
+        assert!(check_rule(&asked, now).is_ok());
+        asked.schedule = Some("nuit");
+        assert!(check_rule(&asked, now).is_err());
+        let mut refusal = rule(RuleEffect::Deny, None);
+        refusal.on_request = true;
+        assert!(check_rule(&refusal, now).is_err());
         let long = RuleEffect::Allow {
             functions: Functions::NONE,
             max_session_secs: 43_201,

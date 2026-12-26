@@ -316,6 +316,8 @@ pub(crate) struct AccessRuleRow {
     pub(crate) valid_from: i64,
     pub(crate) valid_until: Option<i64>,
     pub(crate) schedule: Option<String>,
+    /// Someone agrees each time (ADR-0052).
+    pub(crate) on_request: bool,
     pub(crate) max_file_mib: Option<i32>,
     /// The rule an emergency access was opened under (ADR-0039).
     pub(crate) emergency_source: Option<String>,
@@ -364,6 +366,7 @@ impl AccessRuleRow {
             Some(until) => u64::try_from(until).unwrap_or(0),
         };
         let schedule = match &self.schedule {
+            _ if self.on_request => Some(ScheduleId::ON_REQUEST),
             Some(s) => Some(ScheduleId(id128(uuid(s)?))),
             None => None,
         };
@@ -406,7 +409,7 @@ async fn access_rules(
                   r.user_group_id::text AS "user_group?", r.account_id::text AS "account?",
                   r.account_group_id::text AS "account_group?", r.protocols, r.effect,
                   r.functions, r.max_session_secs, r.valid_from, r.valid_until,
-                  r.schedule_id::text AS "schedule?", r.max_file_mib,
+                  r.schedule_id::text AS "schedule?", r.on_request, r.max_file_mib,
                   e.source_rule_id::text AS "emergency_source?"
            FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
            WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)"#,
@@ -470,6 +473,16 @@ impl Policies {
     /// nothing (ADR-0022).
     pub fn catalog(&self, user: Uuid, now: u64) -> Option<(u64, Vec<ostena_policy::CatalogEntry>)> {
         self.pdp.catalog(UserId(id128(user)), now)
+    }
+
+    /// Every decision about `user` at `at` that names a rule, with the
+    /// policy in place; none without one. Not audited: asking opens
+    /// nothing.
+    pub(crate) fn decisions_of(&self, user: Uuid, at: u64) -> Vec<ostena_policy::NamedDecision> {
+        self.pdp
+            .current()
+            .map(|p| p.decisions_of_user(UserId(id128(user)), at))
+            .unwrap_or_default()
     }
 
     /// Follows the installations and invalidations of the policy: the

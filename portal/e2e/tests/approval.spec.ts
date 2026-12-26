@@ -82,7 +82,7 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   ).toBeFocused();
   await expect(approver.getByText(target)).toBeVisible();
   await expect(approver.getByText("Intervention planifiée sur le service e2e")).toBeVisible();
-  await expect(approver.getByText("Hors de ses heures habituelles.")).toBeVisible();
+  await expect(approver.getByText("Un droit y mène, mais il demande un accord en ce moment.")).toBeVisible();
   await axe(approver);
   await setTheme(approver, "Sombre");
   await link.click();
