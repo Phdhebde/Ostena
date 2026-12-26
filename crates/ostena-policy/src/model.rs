@@ -35,6 +35,12 @@ id! {
     ScheduleId,
 }
 
+impl ScheduleId {
+    /// The window that is never open, of the rules on request (ADR-0052):
+    /// someone agrees each time. No window has this identifier.
+    pub const ON_REQUEST: Self = Self(u128::MAX);
+}
+
 /// The access protocol. The values are those of the grant (ADR-0004).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub enum Protocol {
@@ -376,12 +382,14 @@ pub struct Rule {
     /// Start of validity, Unix seconds.
     pub valid_from: u64,
     /// End of validity (excluded), Unix seconds. An allowing rule always
-    /// ends ([`crate::MAX_ALLOW_SECS`] at most); a refusal may last forever
+    /// ends ([`crate::MAX_ALLOW_SECS`] at most), or has the reserved end
+    /// [`crate::NO_END`]; a refusal may last forever
     /// (`u64::MAX`).
     pub valid_until: u64,
     /// Recurring window of an allowing rule (ADR-0031): outside it, the
     /// rule does not apply. `None`: at any time of its validity. A refusal
-    /// has none.
+    /// has none. [`ScheduleId::ON_REQUEST`]: never open, the user asks for an
+    /// approval each time (ADR-0052).
     pub schedule: Option<ScheduleId>,
 }
 

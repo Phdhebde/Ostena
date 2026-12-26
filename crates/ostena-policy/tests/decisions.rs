@@ -9,9 +9,9 @@
 use std::sync::Arc;
 
 use ostena_policy::{
-    AccountGroupId, AccountId, Code, CompiledPolicy, Decision, Effect, Function, Functions, Pdp,
-    PolicyError, Protocol, Protocols, Request, Rule, RuleId, Snapshot, Subject, Target,
-    UserGroupId, UserId,
+    AccountGroupId, AccountId, Code, CompiledPolicy, Decision, Effect, Function, Functions, NO_END,
+    Pdp, PolicyError, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Snapshot,
+    Subject, Target, UserGroupId, UserId,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -391,6 +391,82 @@ fn invalid_policies_are_refused_whole() {
     );
     r.valid_until = r.valid_from + 366 * DAY;
     assert!(CompiledPolicy::compile(&snapshot(vec![ok, r])).is_ok());
+}
+
+/// A rule on request opens nothing by itself: it answers as a closed
+/// window, so that the user can ask, and any other rule that allows wins.
+#[test]
+fn a_rule_on_request_never_opens() {
+    let mut ask = allow(
+        1,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Functions::NONE,
+    );
+    ask.schedule = Some(ScheduleId::ON_REQUEST);
+    ask.valid_until = NO_END;
+    let policy = CompiledPolicy::compile(&snapshot(vec![ask])).unwrap();
+    for now in [NOW, NOW + 3_000 * DAY] {
+        let mut request = request(ALICE, ROOT_WEB1);
+        request.now = now;
+        let Decision::Deny(denied) = policy.decide(&request) else {
+            panic!("allowed")
+        };
+        assert_eq!(
+            (denied.code, denied.rule),
+            (Code::OutsideWindow, Some(RuleId(1)))
+        );
+        let catalog = policy.catalog(ALICE, now);
+        assert_eq!(catalog.len(), 1);
+        assert!(catalog[0].window_closed);
+        assert_eq!(catalog[0].valid_until, NO_END);
+    }
+    // The rule an approval creates.
+    let approved = allow(
+        2,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Functions::NONE,
+    );
+    assert!(decide(vec![ask, approved], &request(ALICE, ROOT_WEB1)).is_allowed());
+    // No window may take the reserved identifier, and be open.
+    let mut s = snapshot(vec![ask]);
+    s.schedules = vec![Schedule {
+        id: ScheduleId::ON_REQUEST,
+        time_zone: "UTC".into(),
+        target_zone: false,
+        slots: vec![],
+    }];
+    assert_eq!(
+        CompiledPolicy::compile(&s).unwrap_err(),
+        PolicyError::DuplicateSchedule(ScheduleId::ON_REQUEST)
+    );
+}
+
+/// Without end: only the reserved instant, nothing just before it.
+#[test]
+fn an_allowance_without_end_has_the_reserved_end() {
+    let mut rule = allow(
+        1,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Functions::NONE,
+    );
+    rule.valid_until = NO_END;
+    let mut later = request(ALICE, ROOT_WEB1);
+    later.now = NOW + 20 * 366 * DAY;
+    let Decision::Allow(allowed) = decide(vec![rule], &later) else {
+        panic!("refused")
+    };
+    assert_eq!(
+        (allowed.max_session_secs, allowed.valid_until),
+        (3_600, NO_END)
+    );
+    rule.valid_until = NO_END - 1;
+    assert_eq!(
+        CompiledPolicy::compile(&snapshot(vec![rule])).unwrap_err(),
+        PolicyError::AllowTooLong(RuleId(1))
+    );
 }
 
 #[test]
