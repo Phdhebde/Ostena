@@ -6,6 +6,7 @@ pub mod checkout;
 pub mod device;
 pub mod emergency;
 pub mod federation;
+pub mod gateways;
 pub mod history;
 pub mod login;
 pub mod people;

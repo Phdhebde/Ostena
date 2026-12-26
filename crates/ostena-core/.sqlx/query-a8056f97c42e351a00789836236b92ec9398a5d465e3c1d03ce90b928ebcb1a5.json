@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent SET last_version = nullif($2, ''), last_address = $3,\n                last_seen_at = greatest(last_seen_at, $4)\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a8056f97c42e351a00789836236b92ec9398a5d465e3c1d03ce90b928ebcb1a5"
+}

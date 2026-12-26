@@ -15,13 +15,14 @@
 //! key, grant and session requests.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostena_audit::{ActorKind, Event, EventKind, HeadSigningKey, Outcome, field};
+use ostena_common::api::gateways::GatewaySetup;
 use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::hybrid::{key_file, signature as hybrid};
@@ -1264,6 +1265,7 @@ async fn start_login(
                 .with_checkouts(checkouts)
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
+                .with_gateway_setup(gateway_setup(config, keys))
                 .with_transcripts(shared.transcripts.clone())
                 .with_search(config.search.enabled)
                 .with_observations(shared.observations.clone())
@@ -1369,6 +1371,19 @@ impl CoreMetrics {
         };
         let counted = crate::metrics::count(shared.store.pool(), unix_now()).await;
         crate::metrics::write(text, counted.as_ref(), shared.tunnels.open());
+    }
+}
+
+/// What a new gateway needs to join this core (ADR-0053).
+fn gateway_setup(config: &CoreConfig, keys: &Keys) -> GatewaySetup {
+    let root = keys.root.certificate();
+    GatewaySetup {
+        version: env!("CARGO_PKG_VERSION").into(),
+        root_certificate: ostena_crypto::pki::pem_certificate(root),
+        root_fingerprint: hex(&tls::fingerprint(root)),
+        names: ostena_crypto::pki::dns_names(keys.server.certificate()),
+        core_port: config.tunnel_listen.port(),
+        enrollment_port: config.enrollment_listen().port(),
     }
 }
 
@@ -1801,6 +1816,8 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
                 truncate(&accepted.hello.agent_version),
             ),
         );
+        let version = accepted.hello.agent_version;
+        note_connected(&shared, entry.agent, version, accepted.address);
         tokio::spawn(streams(tunnel.clone(), entry.agent, shared.clone()));
         tokio::spawn(control(
             tunnel,
@@ -2678,6 +2695,25 @@ async fn control(
             _ => {}
         }
     }
+    note_seen(&shared, &[agent]).await;
+}
+
+/// Notes the version of `agent` and where it connects from, for the portal.
+fn note_connected(shared: &Arc<Shared>, agent: Uuid, version: String, address: IpAddr) {
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let noted = crate::gateways::connected(shared.store.pool(), agent, &version, address).await;
+        if let Err(e) = noted {
+            tracing::warn!(event = "agent.link_unrecorded", agent = %agent, code = e.code(), "{e}");
+        }
+    });
+}
+
+/// Notes when `agents` were last connected, for the portal.
+async fn note_seen(shared: &Shared, agents: &[Uuid]) {
+    if let Err(e) = crate::gateways::seen(shared.store.pool(), agents).await {
+        tracing::warn!(event = "agent.link_unrecorded", code = e.code(), "{e}");
+    }
 }
 
 /// Whether a request `kind` of `agent` is within `limiter`; the refusals
@@ -2917,6 +2953,8 @@ async fn reload_periodically(shared: Arc<Shared>) {
     let mut wait = RELOAD_INTERVAL;
     loop {
         tokio::time::sleep(wait).await;
+        let agents: Vec<Uuid> = connected(&shared).into_iter().map(|(a, _, _)| a).collect();
+        note_seen(&shared, &agents).await;
         wait = if reload(&shared).await {
             RELOAD_INTERVAL
         } else {

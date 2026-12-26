@@ -356,7 +356,7 @@ fn the_schema_goes_back_and_forth() {
         assert_eq!(
             schema::revert(&f.owner, 44).await.unwrap(),
             [
-                60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45
+                61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45
             ]
         );
         // As a former version disables, then erases.

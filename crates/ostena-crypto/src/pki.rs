@@ -776,6 +776,14 @@ pub fn certificate_validity(der: &[u8]) -> Option<(u64, u64)> {
     Some((not_before, not_after))
 }
 
+/// The DNS names a client may give to reach the server of `certificate`;
+/// none if it cannot be read.
+pub fn dns_names(certificate: &CertificateDer<'_>) -> Vec<String> {
+    webpki::EndEntityCert::try_from(certificate)
+        .map(|c| c.valid_dns_names().map(str::to_owned).collect())
+        .unwrap_or_default()
+}
+
 /// The subject common name and the P-256 public key of a certificate.
 struct Subject {
     common_name: String,

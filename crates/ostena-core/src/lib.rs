@@ -29,6 +29,7 @@ mod error;
 pub mod federation;
 pub mod forwarding;
 pub mod functions;
+pub mod gateways;
 pub mod grant_keys;
 pub mod history;
 pub mod identity;

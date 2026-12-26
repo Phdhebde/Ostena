@@ -152,6 +152,7 @@ const HARMLESS: &[(EventKind, &str)] = &[
     (EventKind::GatewayGroupUpdated, field::NAME),
     (EventKind::ResourceCreated, field::NAME),
     (EventKind::ResourceDisplayNameSet, field::DISPLAY_NAME),
+    (EventKind::AgentRenamed, field::DISPLAY_NAME),
     (EventKind::CorePairKeysExported, field::NAME),
     (EventKind::CorePairSolo, field::NAME),
     (EventKind::CorePairRestored, field::NAME),

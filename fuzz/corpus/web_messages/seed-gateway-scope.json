@@ -1,0 +1,1 @@
+{"from_version":3,"allow":[{"label":"Serveurs","networks":["10.1.0.0/24"],"ports":["22","8000-8100"]}],"deny":[{"networks":["10.1.0.9"]}]}

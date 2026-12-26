@@ -47,6 +47,7 @@ use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest
 
 use super::WebError;
 use super::gateway::{GatewayStream, Relayed};
+use super::gateways::{GatewaysAnswer, GatewaysRequest};
 use super::people::{PeopleAnswer, PeopleRequest};
 use super::rights::{RightsAnswer, RightsRequest};
 use super::sso::{self, Callback, SamlPost};
@@ -583,6 +584,17 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
         request: RightsRequest,
     ) -> impl Future<Output = Result<RightsAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads or changes the gateways as the holder of the role `admin` of
+    /// `session` (ADR-0053). A store without inventory refuses (`503`).
+    fn gateways(
+        &self,
+        session: &SessionRecord,
+        request: GatewaysRequest,
+    ) -> impl Future<Output = Result<GatewaysAnswer, WebError>> + Send {
         let _ = (session, request);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }

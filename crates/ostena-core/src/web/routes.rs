@@ -104,6 +104,27 @@ pub enum RightsRoute {
     Check,
 }
 
+/// The administration of the gateways (`/api/v1/admin/gateways`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewaysRoute {
+    /// The groups, their machines and how they are linked now.
+    List,
+    /// What the command of a new machine is made of.
+    Setup,
+    /// Creates a group.
+    Create,
+    /// Its name and its SSH names.
+    Names,
+    /// What it may reach.
+    Scope,
+    /// A token for one new machine.
+    Token,
+    /// The name to read of a machine.
+    NameMachine,
+    /// Revokes a machine.
+    RevokeMachine,
+}
+
 /// What a route does; the dispatch is a `match` on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handler {
@@ -190,6 +211,8 @@ pub enum Handler {
     People(PeopleRoute),
     /// The rights, for the role `policy` (ADR-0052).
     Rights(RightsRoute),
+    /// The gateways, for the role `admin` (ADR-0053).
+    Gateways(GatewaysRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
     LiveSessions,
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -941,6 +964,68 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/admin/rights/{id}/revoke",
         Access::Role(Role::Policy),
         Handler::Rights(RightsRoute::TakeBack),
+    ),
+    // The gateways (ADR-0053): the role `admin`. Revoking only takes away;
+    // the name of a machine is only read.
+    route(
+        Verb::Get,
+        "/api/v1/admin/gateways",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::List),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/gateways/setup",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::Setup),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Create),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways/{id}/names",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Names),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways/{id}/scope",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Scope),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways/{id}/tokens",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Token),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/gateway-machines/{id}/name",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::NameMachine),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/gateway-machines/{id}/revoke",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::RevokeMachine),
     ),
     // Access requests (ADR-0031, § 8): any user asks and withdraws; the
     // role `policy` decides, never on its own request (checked by the

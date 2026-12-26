@@ -27,6 +27,9 @@ use hyper::StatusCode;
 use ostena_audit::{Record, Value};
 use ostena_common::api::approval::{AccessRequestList, RequestState};
 use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
+use ostena_common::api::gateways::{
+    EnrollmentSecret, GatewayLink, GatewayList, GatewaySetup, LinkTransport,
+};
 use ostena_common::api::people::{
     InvitationLink, InvitationView, PersonDetail, PersonList, PersonState, UserGroupDetail,
 };
@@ -88,6 +91,14 @@ impl Agents for FakeAgents {
 
     fn group_tunnels(&self, _: Uuid) -> Vec<(Uuid, Arc<ostena_tunnel::CoreTunnel>)> {
         Vec::new()
+    }
+
+    fn link(&self, agent: Uuid) -> Option<GatewayLink> {
+        (agent == AGENT && self.0.load(Ordering::Relaxed)).then_some(GatewayLink {
+            transport: LinkTransport::Quic,
+            rtt_ms: 2,
+            channels: 1,
+        })
     }
 }
 
@@ -257,6 +268,14 @@ async fn fixture(test: &str) -> Option<Fixture> {
             ))
             .with_access(access)
             .with_transcripts(Some(transcripts.clone()))
+            .with_gateway_setup(GatewaySetup {
+                version: "1.0.0".into(),
+                root_certificate: "-----BEGIN CERTIFICATE-----".into(),
+                root_fingerprint: "ab".repeat(32),
+                names: vec!["core.test".into()],
+                core_port: 8443,
+                enrollment_port: 8444,
+            })
             .with_search(true),
     );
     let listener = WebListener::bind(
@@ -2695,6 +2714,178 @@ fn rights_are_administered_from_the_portal() {
             .await
             .unwrap();
         assert_eq!(give(body).await.code(), "WEB-E007");
+        f.end().await;
+    });
+}
+
+/// The administration of the gateways in the portal (ADR-0053).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey, in order")]
+fn gateways_are_administered_from_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_gateways").await else {
+            return;
+        };
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let post = async |path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(&root), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        let gateways = "/api/v1/admin/gateways";
+        assert_eq!(get(&alice, gateways).await.code(), "WEB-E004");
+        let list = async || {
+            let reply = get(&root, gateways).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<GatewayList>(&reply.body)
+                .unwrap()
+                .groups
+        };
+        let setup = get(&root, &format!("{gateways}/setup")).await;
+        let setup = serde_json::from_slice::<GatewaySetup>(&setup.body).unwrap();
+        assert_eq!((setup.core_port, setup.names.len()), (8443, 1));
+
+        // The group of the test: its machine is linked, then was.
+        ostena_core::gateways::connected(&f.pool, AGENT, "0.9\n", "192.0.2.7".parse().unwrap())
+            .await
+            .unwrap();
+        let lab = list().await.remove(0);
+        let machine = &lab.machines[0];
+        assert_eq!(
+            (lab.name.as_str(), lab.destinations, lab.scope_version),
+            ("lab", 1, None)
+        );
+        assert_eq!(
+            (machine.version.as_deref(), machine.address.as_deref()),
+            (Some("0.9"), Some("192.0.2.7"))
+        );
+        assert!(machine.link.as_ref().is_some_and(|l| l.rtt_ms == 2));
+        f.agents.0.store(false, Ordering::Relaxed);
+        let machine = list().await.remove(0).machines.remove(0);
+        assert!(machine.link.is_none() && machine.last_seen_at.is_some());
+
+        // Its networks: each field at fault is named, a wide network is
+        // done and written, and what was read must still be there.
+        let scope = format!("{gateways}/{}/scope", lab.id);
+        for (body, field) in [
+            (
+                r#"{"allow":[{"networks":["10.0.0.1/8"],"ports":["22"]}],"deny":[]}"#,
+                "allow",
+            ),
+            (
+                r#"{"allow":[{"networks":["10.0.0.0/8"],"ports":["ssh"]}],"deny":[]}"#,
+                "ports",
+            ),
+            (r#"{"allow":[],"deny":[{"networks":["srv"]}]}"#, "deny"),
+            (
+                r#"{"from_version":999,"allow":[],"deny":[]}"#,
+                "from_version",
+            ),
+        ] {
+            let reply = post(&scope, body).await;
+            assert_eq!(reply.code(), "CORE-E012", "{body}");
+            let error: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(error["field"], field, "{body}");
+        }
+        let narrow = r#"{"allow":[{"label":"Serveurs","networks":["10.20.0.0/24"],"ports":["22","8000-8100"]}],"deny":[{"networks":["10.20.0.9"]}]}"#;
+        assert_eq!(post(&scope, narrow).await.status, StatusCode::NO_CONTENT);
+        let record = last_record(&f.pool, "gateway_group.updated").await;
+        assert!(record.actor.starts_with("user:") && record.field("advice").is_none());
+        let lab = list().await.remove(0);
+        assert_eq!(lab.allow[0].ports, ["22", "8000-8100"]);
+        assert_eq!(lab.deny[0].networks, ["10.20.0.9"]);
+        // What only the commands set stays.
+        sqlx::query(
+            "UPDATE gateway_group
+             SET policy = jsonb_set(policy::jsonb, '{infrastructure}',
+                                    '[{\"role\":\"core\",\"networks\":[\"10.9.0.1\"]}]')::text",
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let wide = format!(
+            r#"{{"from_version":{},"allow":[{{"networks":["10.0.0.0/8"],"ports":["22"]}}],"deny":[]}}"#,
+            lab.scope_version.unwrap()
+        );
+        assert_eq!(post(&scope, &wide).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(post(&scope, &wide).await.status, StatusCode::CONFLICT);
+        let record = last_record(&f.pool, "gateway_group.updated").await;
+        assert_eq!(
+            record.field("advice"),
+            Some(&Value::Text("ADV-E004".into()))
+        );
+        let kept: bool = sqlx::query_scalar("SELECT policy LIKE '%10.9.0.1%' FROM gateway_group")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert!(kept);
+
+        // A new group, its names, the token of a machine: shown once, only
+        // its digest stored.
+        let new = r#"{"name":"lyon","ssh_names":["gw.lyon.example"],"allow":[{"networks":["10.30.0.0/24"],"ports":["3389"]}]}"#;
+        let reply = post(gateways, new).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let lyon = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(post(gateways, new).await.status, StatusCode::CONFLICT);
+        let names = format!("{gateways}/{lyon}/names");
+        assert_eq!(
+            post(&names, r#"{"name":"lab","ssh_names":[]}"#)
+                .await
+                .status,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            post(&names, r#"{"name":"lyon-2","ssh_names":[]}"#)
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(list().await[1].name, "lyon-2");
+        let tokens = format!("{gateways}/{lyon}/tokens");
+        let reply = post(&tokens, r#"{"minutes":15}"#).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let secret = serde_json::from_slice::<EnrollmentSecret>(&reply.body).unwrap();
+        assert!(secret.token.starts_with("ostena-enroll-v1."));
+        assert!(secret.expires_at > now() + 800);
+        let issued = last_record(&f.pool, "enroll.token_issued").await;
+        assert!(issued.actor.starts_with("user:"));
+        let nowhere = format!("{gateways}/{}/tokens", Uuid::from_bytes([9; 16]));
+        assert_eq!(
+            post(&nowhere, r#"{"minutes":15}"#).await.status,
+            StatusCode::NOT_FOUND
+        );
+
+        // The machine: a name, then no more link.
+        let machine = format!("/api/v1/admin/gateway-machines/{AGENT}");
+        assert_eq!(
+            post(&format!("{machine}/name"), r#"{"display_name":"Paris 1"}"#)
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            list().await[0].machines[0].display_name.as_deref(),
+            Some("Paris 1")
+        );
+        assert_eq!(
+            post(&format!("{machine}/revoke"), "").await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(list().await[0].machines, []);
+        let revoked = last_record(&f.pool, "agent.revoked").await;
+        assert!(revoked.actor.starts_with("user:"));
+        assert_eq!(
+            post(&format!("{machine}/name"), "{}").await.status,
+            StatusCode::NOT_FOUND
+        );
         f.end().await;
     });
 }
