@@ -3866,6 +3866,350 @@
         }
       }
     },
+    "/api/v1/admin/gateways": {
+      "get": {
+        "operationId": "adminListGateways",
+        "summary": "Les groupes de passerelles et leurs machines.",
+        "description": "Chaque groupe avec ce qu'il peut joindre et ses machines, sans celles qui sont révoquées ; `link` dit comment une machine est reliée maintenant.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les groupes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewayList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminCreateGatewayGroup",
+        "summary": "Crée un groupe de passerelles.",
+        "description": "Avec ses réseaux permis, ou sans : il ne joint alors rien. Un réseau très large est déconseillé, pas refusé : l'audit garde le conseil dans `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewGatewayGroup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/GatewayConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateways/setup": {
+      "get": {
+        "operationId": "adminGatewaySetup",
+        "summary": "De quoi une nouvelle machine rejoint Ostena.",
+        "description": "Le certificat de la racine et son empreinte, les noms du certificat du core et ses ports. Rien de secret.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les éléments de la commande.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GatewaySetup"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateways/{id}/names": {
+      "post": {
+        "operationId": "adminNameGatewayGroup",
+        "summary": "Change le nom d'un groupe et ses noms SSH.",
+        "description": "Les noms SSH sont ceux que l'on donne à son client pour l'accès direct ; les clés d'hôte des machines sont certifiées à nouveau. Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayGroupChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Changé."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/GatewayConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateways/{id}/scope": {
+      "post": {
+        "operationId": "adminSetGatewayScope",
+        "summary": "Remplace ce qu'un groupe peut joindre.",
+        "description": "Envoyé aussitôt aux machines reliées. `from_version` est la version lue : si elle a changé entre-temps, rien n'est écrit (409). Un réseau très large est écrit avec `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GatewayScope"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Remplacé."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/GatewayConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateways/{id}/tokens": {
+      "post": {
+        "operationId": "adminIssueGatewayToken",
+        "summary": "Un jeton pour une nouvelle machine.",
+        "description": "Il ne sert qu'une fois et n'est montré qu'ici : la base n'en garde que l'empreinte. Événement `enroll.token_issued`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TokenRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Le jeton.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EnrollmentSecret"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateway-machines/{id}/name": {
+      "post": {
+        "operationId": "adminNameGatewayMachine",
+        "summary": "Donne un nom à une machine.",
+        "description": "Sans nom, retire celui qu'elle avait. Événement `agent.renamed`.",
+        "x-ostena-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MachineName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateway-machines/{id}/revoke": {
+      "post": {
+        "operationId": "adminRevokeGatewayMachine",
+        "summary": "Révoque une machine.",
+        "description": "Son lien et ses sessions se ferment, son certificat n'est plus accepté. Pour qu'elle revienne, il faut l'enrôler à nouveau. Événement protecteur `agent.revoked`.",
+        "x-ostena-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Révoquée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          }
+        }
+      }
+    },
     "/api/v1/admin/rights": {
       "get": {
         "operationId": "adminListRights",
@@ -5492,6 +5836,26 @@
       },
       "RightUnknown": {
         "description": "Personne, groupe, destination ou droit inconnu, ou plus en vigueur (CORE-E009).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "GatewayUnknown": {
+        "description": "Groupe ou machine inconnu, ou machine révoquée (CORE-E009).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "GatewayConflict": {
+        "description": "Nom déjà pris (`field` : `name`), ou réseaux changés entre-temps (`field` : `from_version`) (CORE-E012).",
         "content": {
           "application/json": {
             "schema": {
@@ -12500,6 +12864,705 @@
               }
             ]
           }
+        ]
+      },
+      "AllowedNetworks": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des réseaux qu'un groupe peut joindre, et sur quels ports.",
+        "required": [
+          "networks",
+          "ports"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Nom de la ligne, pour les personnes.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Réseaux CIDR ou adresses.",
+            "minItems": 1,
+            "maxItems": 128
+          },
+          "ports": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ports (`22`) ou plages (`8000-8100`).",
+            "minItems": 1,
+            "maxItems": 128
+          }
+        },
+        "examples": [
+          {
+            "label": "Serveurs",
+            "networks": [
+              "10.20.0.0/24"
+            ],
+            "ports": [
+              "22",
+              "8000-8100"
+            ]
+          },
+          {
+            "networks": [
+              "10.20.1.5"
+            ],
+            "ports": [
+              "3389"
+            ]
+          }
+        ],
+        "x-ostena-optional": [
+          "label"
+        ]
+      },
+      "RefusedNetworks": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des réseaux qu'un groupe ne joint jamais, même s'ils sont dans un réseau permis.",
+        "required": [
+          "networks"
+        ],
+        "properties": {
+          "label": {
+            "type": "string",
+            "description": "Nom de la ligne, pour les personnes.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "networks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Réseaux CIDR ou adresses.",
+            "minItems": 1,
+            "maxItems": 128
+          }
+        },
+        "examples": [
+          {
+            "label": "Imprimantes",
+            "networks": [
+              "10.20.0.9"
+            ]
+          },
+          {
+            "networks": [
+              "10.20.0.128/25"
+            ]
+          }
+        ],
+        "x-ostena-optional": [
+          "label"
+        ]
+      },
+      "GatewayLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Le lien d'une machine reliée.",
+        "required": [
+          "transport",
+          "rtt_ms",
+          "channels"
+        ],
+        "properties": {
+          "transport": {
+            "type": "string",
+            "enum": [
+              "quic",
+              "tcp"
+            ],
+            "description": "QUIC, ou le repli TLS sur TCP."
+          },
+          "rtt_ms": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Aller-retour, millisecondes, arrondi au-dessus."
+          },
+          "channels": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Flux de sessions ouverts."
+          }
+        },
+        "examples": [
+          {
+            "transport": "quic",
+            "rtt_ms": 2,
+            "channels": 3
+          }
+        ]
+      },
+      "GatewayMachine": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une machine d'un groupe.",
+        "required": [
+          "id",
+          "enrolled_at"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Nom à lire, si on lui en a donné un."
+          },
+          "enrolled_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Son arrivée, secondes Unix."
+          },
+          "version": {
+            "type": "string",
+            "description": "Version qu'elle a annoncée en dernier."
+          },
+          "address": {
+            "type": "string",
+            "description": "Adresse d'où elle s'est reliée en dernier."
+          },
+          "last_seen_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernière fois qu'elle était reliée, secondes Unix ; absente : jamais."
+          },
+          "link": {
+            "$ref": "#/components/schemas/GatewayLink"
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "display_name": "Paris 1",
+            "enrolled_at": 1798000000,
+            "version": "1.0.0",
+            "address": "192.0.2.7",
+            "last_seen_at": 1798300000,
+            "link": {
+              "transport": "quic",
+              "rtt_ms": 2,
+              "channels": 3
+            }
+          },
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "enrolled_at": 1798000000
+          }
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "version",
+          "address",
+          "last_seen_at",
+          "link"
+        ]
+      },
+      "GatewayGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe de passerelles.",
+        "required": [
+          "id",
+          "name",
+          "ssh_names",
+          "allow",
+          "deny",
+          "destinations",
+          "machines"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Son nom."
+          },
+          "ssh_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Noms donnés aux clients SSH.",
+            "maxItems": 16
+          },
+          "scope_version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Version de ses réseaux ; absente : aucun, il ne joint rien."
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowedNetworks"
+            },
+            "description": "Ce qu'il peut joindre.",
+            "maxItems": 128
+          },
+          "deny": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedNetworks"
+            },
+            "description": "Ce qu'il ne joint jamais.",
+            "maxItems": 128
+          },
+          "destinations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Destinations qu'il sert."
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GatewayMachine"
+            },
+            "description": "Ses machines, sans les révoquées, la plus ancienne d'abord."
+          }
+        },
+        "examples": [
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "paris",
+            "ssh_names": [
+              "gw.paris.example"
+            ],
+            "scope_version": 12,
+            "allow": [
+              {
+                "label": "Serveurs",
+                "networks": [
+                  "10.20.0.0/24"
+                ],
+                "ports": [
+                  "22",
+                  "8000-8100"
+                ]
+              }
+            ],
+            "deny": [
+              {
+                "label": "Imprimantes",
+                "networks": [
+                  "10.20.0.9"
+                ]
+              }
+            ],
+            "destinations": 14,
+            "machines": [
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "display_name": "Paris 1",
+                "enrolled_at": 1798000000,
+                "version": "1.0.0",
+                "address": "192.0.2.7",
+                "last_seen_at": 1798300000,
+                "link": {
+                  "transport": "quic",
+                  "rtt_ms": 2,
+                  "channels": 3
+                }
+              }
+            ]
+          },
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "lyon",
+            "ssh_names": [],
+            "allow": [],
+            "deny": [],
+            "destinations": 0,
+            "machines": []
+          }
+        ],
+        "x-ostena-optional": [
+          "scope_version"
+        ]
+      },
+      "GatewayList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les groupes de passerelles.",
+        "required": [
+          "version",
+          "groups"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Version du core, que les machines devraient avoir aussi."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/GatewayGroup"
+            },
+            "description": "Par nom."
+          }
+        },
+        "examples": [
+          {
+            "version": "1.0.0",
+            "groups": [
+              {
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "paris",
+                "ssh_names": [
+                  "gw.paris.example"
+                ],
+                "scope_version": 12,
+                "allow": [
+                  {
+                    "label": "Serveurs",
+                    "networks": [
+                      "10.20.0.0/24"
+                    ],
+                    "ports": [
+                      "22",
+                      "8000-8100"
+                    ]
+                  }
+                ],
+                "deny": [
+                  {
+                    "label": "Imprimantes",
+                    "networks": [
+                      "10.20.0.9"
+                    ]
+                  }
+                ],
+                "destinations": 14,
+                "machines": [
+                  {
+                    "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                    "display_name": "Paris 1",
+                    "enrolled_at": 1798000000,
+                    "version": "1.0.0",
+                    "address": "192.0.2.7",
+                    "last_seen_at": 1798300000,
+                    "link": {
+                      "transport": "quic",
+                      "rtt_ms": 2,
+                      "channels": 3
+                    }
+                  }
+                ]
+              },
+              {
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "lyon",
+                "ssh_names": [],
+                "allow": [],
+                "deny": [],
+                "destinations": 0,
+                "machines": []
+              }
+            ]
+          }
+        ]
+      },
+      "GatewaySetup": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "De quoi une nouvelle machine rejoint Ostena. Rien de secret.",
+        "required": [
+          "version",
+          "root_certificate",
+          "root_fingerprint",
+          "names",
+          "core_port",
+          "enrollment_port"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Version du core."
+          },
+          "root_certificate": {
+            "type": "string",
+            "description": "Certificat de la racine, PEM."
+          },
+          "root_fingerprint": {
+            "type": "string",
+            "description": "Son SHA-256.",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Noms DNS du certificat du core : une machine n'accepte que l'un d'eux."
+          },
+          "core_port": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Port du lien.",
+            "maximum": 65535
+          },
+          "enrollment_port": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Port de l'enrôlement.",
+            "maximum": 65535
+          }
+        },
+        "examples": [
+          {
+            "version": "1.0.0",
+            "root_certificate": "-----BEGIN CERTIFICATE-----\n…\n-----END CERTIFICATE-----\n",
+            "root_fingerprint": "abababababababababababababababababababababababababababababababab",
+            "names": [
+              "ostena.example"
+            ],
+            "core_port": 8443,
+            "enrollment_port": 8444
+          }
+        ]
+      },
+      "EnrollmentSecret": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un jeton pour une machine, montré une fois.",
+        "required": [
+          "token",
+          "expires_at"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Le jeton : un secret."
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa fin, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "token": "ostena-enroll-v1.exemple.exemple",
+            "expires_at": 1798300900
+          }
+        ]
+      },
+      "NewGatewayGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe à créer.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Nom du groupe.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "ssh_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Noms donnés aux clients SSH.",
+            "maxItems": 16
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowedNetworks"
+            },
+            "description": "Ce qu'il peut joindre.",
+            "maxItems": 128
+          }
+        },
+        "examples": [
+          {
+            "name": "paris",
+            "ssh_names": [
+              "gw.paris.example"
+            ],
+            "allow": [
+              {
+                "label": "Serveurs",
+                "networks": [
+                  "10.20.0.0/24"
+                ],
+                "ports": [
+                  "22",
+                  "8000-8100"
+                ]
+              }
+            ]
+          },
+          {
+            "name": "lyon"
+          }
+        ],
+        "x-ostena-optional": [
+          "ssh_names",
+          "allow"
+        ]
+      },
+      "GatewayGroupChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Le nom et les noms SSH d'un groupe.",
+        "required": [
+          "name",
+          "ssh_names"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Nom du groupe.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "ssh_names": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Noms donnés aux clients SSH.",
+            "maxItems": 16
+          }
+        },
+        "examples": [
+          {
+            "name": "paris",
+            "ssh_names": [
+              "gw.paris.example"
+            ]
+          }
+        ]
+      },
+      "GatewayScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qu'un groupe peut joindre, en entier.",
+        "required": [
+          "allow",
+          "deny"
+        ],
+        "properties": {
+          "from_version": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Version lue avant ce changement ; absente : il n'y en avait pas."
+          },
+          "allow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AllowedNetworks"
+            },
+            "description": "Ce qu'il peut joindre.",
+            "maxItems": 128
+          },
+          "deny": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/RefusedNetworks"
+            },
+            "description": "Ce qu'il ne joint jamais.",
+            "maxItems": 128
+          }
+        },
+        "examples": [
+          {
+            "from_version": 12,
+            "allow": [
+              {
+                "label": "Serveurs",
+                "networks": [
+                  "10.20.0.0/24"
+                ],
+                "ports": [
+                  "22",
+                  "8000-8100"
+                ]
+              }
+            ],
+            "deny": [
+              {
+                "label": "Imprimantes",
+                "networks": [
+                  "10.20.0.9"
+                ]
+              }
+            ]
+          },
+          {
+            "allow": [
+              {
+                "label": "Serveurs",
+                "networks": [
+                  "10.20.0.0/24"
+                ],
+                "ports": [
+                  "22",
+                  "8000-8100"
+                ]
+              }
+            ],
+            "deny": []
+          }
+        ],
+        "x-ostena-optional": [
+          "from_version"
+        ]
+      },
+      "TokenRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un jeton à faire.",
+        "required": [
+          "minutes"
+        ],
+        "properties": {
+          "minutes": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 60,
+            "description": "Durée du jeton."
+          }
+        },
+        "examples": [
+          {
+            "minutes": 15
+          }
+        ]
+      },
+      "MachineName": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Le nom à lire d'une machine ; absent : aucun.",
+        "required": [],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "description": "Nom affiché.",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "examples": [
+          {
+            "display_name": "Paris 1"
+          },
+          {}
+        ],
+        "x-ostena-optional": [
+          "display_name"
         ]
       }
     }

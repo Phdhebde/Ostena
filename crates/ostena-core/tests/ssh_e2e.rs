@@ -427,6 +427,24 @@ fn ssh_access_and_login_revocation_end_to_end() {
             v.policy.is_some() && v.keyset.is_some() && v.ssh_trust.is_some()
         })
         .await;
+        // What the portal tells of it (ADR-0053).
+        let mut seen = None;
+        for _ in 0..50 {
+            seen = sqlx::query_as::<_, (String, String, i64)>(
+                "SELECT last_version, last_address, last_seen_at FROM agent
+                 WHERE last_seen_at IS NOT NULL",
+            )
+            .fetch_optional(&pool)
+            .await
+            .unwrap();
+            if seen.is_some() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        let (_, address, at) = seen.unwrap();
+        assert_eq!(address, "127.0.0.1");
+        assert!(now().abs_diff(u64::try_from(at).unwrap()) < 60);
         let ssh = keys.ssh.as_ref().unwrap();
         let trust = gateway.state().ssh_trust().unwrap();
         assert_eq!(trust.user_cas, [ssh.user_ca_public()]);

@@ -164,7 +164,7 @@ pub fn is_account(value: &str) -> bool {
         && !value.ends_with(char::is_whitespace)
 }
 
-fn check_host_names(names: &[String]) -> Result<(), CoreError> {
+pub(crate) fn check_host_names(names: &[String]) -> Result<(), CoreError> {
     if names.len() > MAX_HOST_NAMES {
         return Err(invalid(format!(
             "au plus {MAX_HOST_NAMES} noms d'hôte SSH par groupe"

@@ -9,6 +9,7 @@
 mod approval;
 mod checkout;
 mod emergency;
+mod gateways;
 mod people;
 mod review;
 mod rights;
@@ -32,6 +33,7 @@ use ostena_common::api::checkout::{
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
+use ostena_common::api::gateways::{GatewayLink, GatewaySetup, LinkTransport};
 use ostena_common::api::people::{InvitationAcceptance, InvitationToken, InvitationView};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::review::{
@@ -53,7 +55,7 @@ use ostena_policy::roles::Separation;
 use ostena_tunnel::browser::{Opening as AgentOpening, RESUMABLE_SINCE};
 use ostena_tunnel::control::HYBRID_GRANTS_SINCE;
 use ostena_tunnel::control::ISOLATED_SINCE;
-use ostena_tunnel::{CoreTunnel, Uuid};
+use ostena_tunnel::{CoreTunnel, Transport, Uuid};
 
 use super::WebError;
 use super::gateway::{self, Continuity, GatewayStream, Opening as StreamOpening, Relayed, Relays};
@@ -76,6 +78,7 @@ use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use crate::transcripts::Transcripts;
+use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
 
 /// The agents connected to the core, as the web listener sees them; the
@@ -90,6 +93,19 @@ pub trait Agents: Send + Sync + 'static {
     /// Every connected agent of `group` and its tunnel: the grants of the
     /// direct door are pushed to all of them (ADR-0028).
     fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)>;
+
+    /// How `agent` is linked now, if it is (ADR-0053).
+    fn link(&self, agent: Uuid) -> Option<GatewayLink> {
+        let tunnel = self.tunnel(agent)?;
+        Some(GatewayLink {
+            transport: match tunnel.transport() {
+                Transport::Quic => LinkTransport::Quic,
+                Transport::Tcp => LinkTransport::Tcp,
+            },
+            rtt_ms: u32::try_from(tunnel.rtt().as_micros().div_ceil(1000)).unwrap_or(u32::MAX),
+            channels: u32::try_from(tunnel.open_channels()).unwrap_or(u32::MAX),
+        })
+    }
 }
 
 /// The agent chosen for a session of `group`, and whether it verifies the
@@ -195,6 +211,8 @@ pub struct PgWebBackend {
     separation: Separation,
     /// Whether the writes wait for the other node of the pair (ADR-0041).
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
+    /// What a new gateway needs to join (ADR-0053).
+    gateway_setup: Option<GatewaySetup>,
 }
 
 impl PgWebBackend {
@@ -222,6 +240,7 @@ impl PgWebBackend {
             federation: None,
             separation: Separation::Strict,
             stalled: None,
+            gateway_setup: None,
         }
     }
 
@@ -230,6 +249,13 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
         self.stalled = Some(stalled);
+        self
+    }
+
+    /// The same store, which tells how a new gateway joins this core.
+    #[must_use]
+    pub fn with_gateway_setup(mut self, setup: GatewaySetup) -> Self {
+        self.gateway_setup = Some(setup);
         self
     }
 
@@ -1493,6 +1519,14 @@ impl WebBackend for PgWebBackend {
         request: RightsRequest,
     ) -> Result<RightsAnswer, WebError> {
         self.rights_of(session, request).await
+    }
+
+    async fn gateways(
+        &self,
+        session: &SessionRecord,
+        request: GatewaysRequest,
+    ) -> Result<GatewaysAnswer, WebError> {
+        self.gateways_of(session, request).await
     }
 
     async fn invitation(&self, token: InvitationToken) -> Result<InvitationView, WebError> {

@@ -86,6 +86,9 @@ event_kinds! {
     AgentCertificateRenewed => "agent.certificate_renewed",
     /// An agent was revoked.
     AgentRevoked => "agent.revoked",
+    /// The name to read of an agent was set or cleared (ADR-0053):
+    /// granting, an administrator chooses which one to revoke by it.
+    AgentRenamed => "agent.renamed",
     /// The tunnels of a revoked agent were closed.
     AgentRevocationApplied => "agent.revocation_applied",
     /// A certificate renewal was refused.
@@ -1672,7 +1675,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 236);
+        assert_eq!(names.len(), 237);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

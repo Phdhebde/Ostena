@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", gateway_group::text AS \"group!\", display_name,\n                  extract(epoch FROM enrolled_at)::bigint AS \"enrolled_at!\",\n                  last_version, last_address, last_seen_at\n           FROM agent WHERE revoked_at IS NULL ORDER BY enrolled_at, id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "group!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "enrolled_at!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "last_version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "last_version"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "last_address",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "last_address"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "last_seen_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "last_seen_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null,
+      true,
+      null,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "a07b4950e6456a37503795dd640d8feb6570b65504069cb2266bf4ad273d7e78"
+}

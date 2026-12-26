@@ -465,21 +465,6 @@ fn validity_on_disk(certificate: &Path) -> Option<(u64, u64)> {
     certificate_validity(der.certificate())
 }
 
-async fn resolve(address: &str) -> Result<(String, std::net::SocketAddr), TunnelError> {
-    let host = address
-        .rsplit_once(':')
-        .map_or(address, |(h, _)| h)
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_owned();
-    let resolved = tokio::net::lookup_host(address)
-        .await
-        .map_err(|e| TunnelError::ConnectionLost(format!("{address} : {e}")))?
-        .next()
-        .ok_or_else(|| TunnelError::ConnectionLost(format!("{address} : aucune adresse")))?;
-    Ok((host, resolved))
-}
-
 /// Checks every `every` whether the renewal is overdue (90 % of the validity
 /// without a successful renewal): sets the status and calls `report` each
 /// time it is. Runs whether the core is reachable or not.
@@ -700,24 +685,33 @@ async fn open(
     Ok((address, Arc::new(tunnel), certificate))
 }
 
-/// Connects to one address: the certificate must bear its name, and the
-/// core must not be of a lower term than one already seen.
+/// Connects to one address, by the first of its IP addresses that answers:
+/// the certificate must bear its name, and the core must not be of a lower
+/// term than one already seen.
 async fn dial(
     params: &LinkParams,
     address: &str,
     tls: Arc<tls::ClientConfig>,
 ) -> Result<AgentTunnel, TunnelError> {
-    let (server_name, core) = resolve(address).await?;
-    let config = AgentConfig {
-        core,
-        server_name,
-        tls,
-        transport: Transport::Quic,
-        limits: params.limits,
-        hello: params.hello.clone(),
-        known_term: params.known_term.get(),
-    };
-    let (tunnel, ack) = connect_with(&config, params.transport).await?;
+    let (server_name, resolved) = attempts::resolve(address).await?;
+    let (_, (tunnel, ack)) = attempts::first_up(
+        resolved.len(),
+        0,
+        |_| false,
+        |i| {
+            let config = AgentConfig {
+                core: resolved[i],
+                server_name: server_name.clone(),
+                tls: tls.clone(),
+                transport: Transport::Quic,
+                limits: params.limits,
+                hello: params.hello.clone(),
+                known_term: params.known_term.get(),
+            };
+            async move { connect_with(&config, params.transport).await }
+        },
+    )
+    .await?;
     if let Err(e) = params.known_term.accept(ack.term) {
         tunnel.close(e.clone());
         return Err(e);

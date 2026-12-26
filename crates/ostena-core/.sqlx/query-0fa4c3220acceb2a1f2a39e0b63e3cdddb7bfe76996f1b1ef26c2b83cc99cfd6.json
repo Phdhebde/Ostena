@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent SET last_seen_at = greatest(last_seen_at, $2)\n         WHERE id = ANY ($1::text[]::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0fa4c3220acceb2a1f2a39e0b63e3cdddb7bfe76996f1b1ef26c2b83cc99cfd6"
+}

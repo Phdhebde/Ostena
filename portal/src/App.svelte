@@ -71,6 +71,7 @@
     "teams",
     "rights",
     "admin",
+    "gateways",
     "groups",
     "campaigns",
     "suspended",
@@ -109,6 +110,7 @@
       case "people":
       case "teams":
       case "admin":
+      case "gateways":
       case "groups":
       case "campaigns":
       case "suspended":
@@ -169,9 +171,9 @@
     ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
     ...(has("admin") ? (["admin"] as const) : has("policy") ? (["rights"] as const) : []),
   ]);
-  const inAdmin = (v: View) => v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
+  const inAdmin = (v: View) => v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "gateways" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
   /** The pages of the administration this person may open. */
-  const band = $derived((["people", "rights", "admin", "groups", "campaigns", "suspended", "vault"] as const).filter(allowed));
+  const band = $derived((["people", "rights", "admin", "gateways", "groups", "campaigns", "suspended", "vault"] as const).filter(allowed));
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(
     shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,

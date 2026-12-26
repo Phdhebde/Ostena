@@ -14,6 +14,8 @@
     COREADDRESS        core address, host:port
     GATEWAYGROUP       gateway group (UUID)
     ENROLLMENTADDRESS  enrolment address, if not port 8444 of the core host
+    SERVE              what the agent serves: ssh, rdp, vnc, web, separated by commas
+    REACH              networks it may reach at most, separated by commas
     ROOTCAFILE         root certificate (PEM) to install
     ROOTFINGERPRINT    its SHA-256, from the ceremony record (required with ROOTCAFILE)
     ENROLLTOKENFILE    enrolment token file (single use, one per machine)
@@ -48,6 +50,8 @@
     <Property Id="COREADDRESS" Secure="yes" />
     <Property Id="GATEWAYGROUP" Secure="yes" />
     <Property Id="ENROLLMENTADDRESS" Secure="yes" />
+    <Property Id="SERVE" Secure="yes" />
+    <Property Id="REACH" Secure="yes" />
     <Property Id="ROOTCAFILE" Secure="yes" />
     <Property Id="ROOTFINGERPRINT" Secure="yes" />
     <Property Id="ENROLLTOKENFILE" Secure="yes" />
@@ -88,7 +92,7 @@
          itself never appears on a command line, only its file. -->
     <CustomAction Id="OstenaSetup"
                   FileKey="OstenaExe"
-                  ExeCommand="agent setup --quiet --config &quot;[CommonAppDataFolder]Ostena\ostena.toml&quot; --executable &quot;[#OstenaExe]&quot; --log &quot;[CommonAppDataFolder]Ostena\setup.log&quot; --core-address &quot;[COREADDRESS]&quot; --gateway-group &quot;[GATEWAYGROUP]&quot; --enrollment-address &quot;[ENROLLMENTADDRESS]&quot; --root-ca &quot;[ROOTCAFILE]&quot; --root-fingerprint &quot;[ROOTFINGERPRINT]&quot; --token-file &quot;[ENROLLTOKENFILE]&quot;"
+                  ExeCommand="agent setup --quiet --config &quot;[CommonAppDataFolder]Ostena\ostena.toml&quot; --executable &quot;[#OstenaExe]&quot; --log &quot;[CommonAppDataFolder]Ostena\setup.log&quot; --core-address &quot;[COREADDRESS]&quot; --gateway-group &quot;[GATEWAYGROUP]&quot; --enrollment-address &quot;[ENROLLMENTADDRESS]&quot; --serve &quot;[SERVE]&quot; --reach &quot;[REACH]&quot; --root-ca &quot;[ROOTCAFILE]&quot; --root-fingerprint &quot;[ROOTFINGERPRINT]&quot; --token-file &quot;[ENROLLTOKENFILE]&quot;"
                   Execute="deferred"
                   Impersonate="no"
                   Return="check" />

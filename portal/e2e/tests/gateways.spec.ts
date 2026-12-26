@@ -1,0 +1,132 @@
+// The gateways end to end (ADR-0053): one created, a wide network advised
+// against and saved, a machine that joins with the files and the addresses
+// of the assistant, named, then removed. Axe on every page, in both themes.
+import { execFileSync, spawn } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, test, type Page } from "@playwright/test";
+import { axe, clean, home, login, userFor, watch } from "./common";
+
+/** The binary, to run a gateway (tests/portal/e2e.sh). */
+const bin = process.env.OSTENA_E2E_BIN ?? "";
+
+test.beforeEach(async ({ context, page }) => {
+  await watch(context, page);
+});
+
+/** The page is right in both themes. */
+async function bothThemes(page: Page) {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await axe(page);
+  await page.emulateMedia({ colorScheme: "light" });
+  await axe(page);
+}
+
+test("passerelles : créer, installer une machine, la nommer, la retirer", async ({ page }, info) => {
+  test.skip(bin === "", "aucun binaire pour la passerelle");
+  test.setTimeout(120_000);
+  const name = `site-${info.project.name}`;
+  const heading = (title: string, level = 1) => page.getByRole("heading", { name: title, level, exact: true });
+  const dir = mkdtempSync(join(tmpdir(), "ostena-gw-"));
+  await page.goto("/");
+  await login(page, userFor(info, 46));
+  await expect(home(page)).toBeVisible();
+  await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Passerelles" }).click();
+  await expect(heading("Passerelles")).toBeFocused();
+  await bothThemes(page);
+
+  // Its name as people say it, its network.
+  await page.getByRole("link", { name: "Nouvelle passerelle" }).click();
+  await expect(heading("Nouvelle passerelle")).toBeFocused();
+  await page.getByLabel("Nom de la passerelle").fill(`Site ${info.project.name}`);
+  await page.getByLabel("Réseaux ou adresses").fill("serveur");
+  await page.getByRole("button", { name: "Continuer" }).click();
+  await expect(page.getByRole("alert")).toContainText("Écrivez une adresse");
+  await expect(page.getByLabel("Réseaux ou adresses")).toBeFocused();
+  await bothThemes(page);
+  await page.getByLabel("Réseaux ou adresses").fill("10.0.0.0/8");
+  await expect(page.getByText("Réseau très large : 10.0.0.0/8.")).toBeVisible();
+  await bothThemes(page);
+  await page.getByRole("button", { name: "Continuer" }).click();
+
+  // The assistant: Windows, then Linux.
+  await expect(heading("Ajouter une machine")).toBeFocused();
+  await expect(page.locator("#commande")).toContainText("sudo ostena agent setup");
+  await page.getByRole("radio", { name: "Windows" }).check();
+  await expect(page.locator("#commande")).toContainText('SERVE="rdp,ssh,vnc,web"');
+  await bothThemes(page);
+  await page.getByRole("radio", { name: "Linux" }).check();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await axe(page);
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const command = ((await page.locator("#commande").textContent()) ?? "").replaceAll("\\\n", " ");
+  const option = (wanted: string) => new RegExp(`${wanted} (\\S+)`).exec(command)?.[1] ?? "";
+  for (const file of ["root.pem", "jeton.txt"]) {
+    const saving = page.waitForEvent("download");
+    await page.getByRole("button", { name: `Enregistrer ${file}` }).click();
+    await (await saving).saveAs(join(dir, file));
+  }
+  await expect(page.getByText("Il ne sert qu'une fois.")).toBeVisible();
+  const token = readFileSync(join(dir, "jeton.txt"), "utf8").trim();
+  expect(await page.content()).not.toContain(token);
+
+  // The machine: what `agent setup` would write, without its service.
+  const config = join(dir, "ostena.toml");
+  writeFileSync(
+    config,
+    `mode = "development"
+[agent]
+gateway_group = "${option("--gateway-group")}"
+core_address = "${option("--core-address")}"
+enrollment_address = "${option("--enrollment-address")}"
+tls_certificate = "${dir}/agent.crt"
+tls_private_key = "${dir}/agent.key"
+tls_core_ca = "${dir}/root.pem"
+replay_journal = "${dir}/replay.journal"
+control_endpoint = "${dir}/run/agent.sock"
+[agent.vnc]
+`,
+  );
+  execFileSync(bin, ["agent", "enroll", "--config", config, "--token-file", join(dir, "jeton.txt")], { stdio: "pipe" });
+  const machine = spawn(bin, ["agent", "run", "--config", config], { stdio: "ignore" });
+  try {
+    await expect(heading("La machine est reliée", 2)).toBeVisible({ timeout: 30_000 });
+    await bothThemes(page);
+    await page.getByLabel("Nom de la machine").fill("Baie 4");
+    await page.getByRole("button", { name: "Terminer" }).click();
+    await expect(heading(name)).toBeFocused();
+    const row = page.getByRole("listitem").filter({ hasText: "Baie 4" });
+    await expect(row).toContainText("Reliée");
+    await expect(row).toContainText("127.0.0.1");
+    await bothThemes(page);
+
+    // Its networks, corrected.
+    await page.getByLabel("Réseaux ou adresses").fill("10.1.0.0/24");
+    await page.getByRole("button", { name: "Ajouter une interdiction" }).click();
+    await page.getByLabel("Réseaux ou adresses").nth(1).fill("10.1.0.9");
+    await page.getByRole("button", { name: "Enregistrer les réseaux" }).click();
+    await expect(page.locator("#gateways-result")).toHaveText(/^Réseaux enregistrés/);
+    await bothThemes(page);
+    await page.setViewportSize({ width: 390, height: 844 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.getByRole("link", { name: "Passerelles" }).first().click();
+    await expect(page.getByRole("link", { name: new RegExp(name) })).toContainText("1 machine reliée");
+    await page.getByRole("link", { name: new RegExp(name) }).click();
+
+    // Removed: it can no longer connect.
+    await page.getByRole("button", { name: "Retirer Baie 4" }).click();
+    await expect(page.getByRole("dialog")).toContainText("C'est la seule machine");
+    await axe(page);
+    await page.getByRole("dialog").getByRole("button", { name: "Retirer" }).click();
+    await expect(page.locator("#gateways-result")).toHaveText("Machine retirée.");
+    await expect(page.getByText("Aucune machine : cette passerelle n'ouvre encore rien.")).toBeVisible();
+  } finally {
+    machine.kill();
+    rmSync(dir, { recursive: true, force: true });
+  }
+  await clean(page, [/400/]);
+});

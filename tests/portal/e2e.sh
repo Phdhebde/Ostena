@@ -303,7 +303,7 @@ for project in chromium firefox; do
   # 38 and 39: session that needs a supervisor, and who watches it; 40 and 41:
   # web application in the isolated browser, and its supervisor; 42 and
   # 43: applications that trust Ostena; 44: guides read in the portal;
-  # 45: administrator of the people; 46 and 47: who gives the rights, and
+  # 45: administrator of the people; 46 and 47: who gives the rights (and adds the gateways), and
   # the person who gets one
   # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts, people.spec.ts, rights.spec.ts,
   # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
@@ -650,7 +650,7 @@ status=0
   # database of the core.
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
-    OSTENA_E2E_PSQL="$psql_args" \
+    OSTENA_E2E_PSQL="$psql_args" OSTENA_E2E_BIN="$bin" \
     "${ssh_env[@]}" "${rdp_env[@]}" "${vnc_env[@]}" "${web_env[@]}" "${bench_env[@]}" \
     npx --no-install playwright test "$@"
 ) || status=$?

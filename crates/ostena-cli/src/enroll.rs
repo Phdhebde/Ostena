@@ -22,7 +22,7 @@ use ostena_crypto::p256::SigningKey;
 use ostena_crypto::pki::pem_private_key;
 use ostena_crypto::tls::TrustAnchor;
 use ostena_platform::private_file::{self, Reader};
-use ostena_tunnel::attempts::first_up;
+use ostena_tunnel::attempts::{first_up, resolve};
 use ostena_tunnel::enroll::{EnrollParams, EnrollmentToken, enroll};
 use ostena_tunnel::{TunnelError, Uuid};
 
@@ -70,22 +70,6 @@ fn read_token(source: &Path) -> Result<EnrollmentToken, String> {
         bytes = fs::read(source).map_err(|e| format!("{} : {e}", source.display()))?;
     }
     EnrollmentToken::parse(&SecretBytes::from(bytes)).map_err(|e| e.to_string())
-}
-
-/// `host:port` → (host for the certificate name, resolved address).
-async fn resolve(address: &str) -> Result<(String, std::net::SocketAddr), TunnelError> {
-    let host = address
-        .rsplit_once(':')
-        .map_or(address, |(h, _)| h)
-        .trim_start_matches('[')
-        .trim_end_matches(']')
-        .to_owned();
-    let resolved = tokio::net::lookup_host(address)
-        .await
-        .map_err(|e| TunnelError::Io(format!("{address} : {e}")))?
-        .next()
-        .ok_or_else(|| TunnelError::Io(format!("{address} : aucune adresse")))?;
-    Ok((host, resolved))
 }
 
 /// Whether a core answered: only a path that failed, or a server that is not
@@ -176,16 +160,20 @@ fn run(agent: &AgentConfig, token: &Path, timeout: Duration) -> Result<String, S
             let (address, root, token, key) = (&addresses[i], &root, &token, &key);
             async move {
                 let (server_name, resolved) = resolve(address).await?;
-                enroll(&EnrollParams {
-                    address: resolved,
-                    server_name,
-                    root,
-                    token,
-                    gateway_group: group,
-                    key,
-                    timeout,
+                first_up(resolved.len(), 0, answered, |i| {
+                    let params = EnrollParams {
+                        address: resolved[i],
+                        server_name: server_name.clone(),
+                        root,
+                        token,
+                        gateway_group: group,
+                        key,
+                        timeout,
+                    };
+                    async move { enroll(&params).await }
                 })
                 .await
+                .map(|(_, enrolled)| enrolled)
             }
         })
         .await

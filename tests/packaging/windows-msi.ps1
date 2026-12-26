@@ -116,7 +116,7 @@ if ($IdentityDir) {
 $fingerprint = Get-PemFingerprint $RootCa
 Write-Host "root fingerprint: $fingerprint"
 $arguments = @('/i', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$MsiLog`"",
-    "COREADDRESS=$CoreAddress", "GATEWAYGROUP=$Group",
+    "COREADDRESS=$CoreAddress", "GATEWAYGROUP=$Group", 'SERVE=rdp,vnc', 'REACH=10.0.0.0/8',
     "ROOTCAFILE=`"$RootCa`"", "ROOTFINGERPRINT=$fingerprint")
 if ($TokenFile) { $arguments += "ENROLLTOKENFILE=`"$TokenFile`"" }
 $code = Invoke-Msiexec $arguments
@@ -137,6 +137,9 @@ if ($TrustCertificate.Count -gt 0) {
 }
 $config = Get-Content -Raw (Join-Path $Data 'ostena.toml')
 if ($config -notmatch 'mode = "production"') { Fail "configuration not in production mode: $config" }
+foreach ($section in 'rdp', 'vnc') {
+    if ($config -notmatch "\[agent\.$section\]") { Fail "SERVE did not write [agent.$section]: $config" }
+}
 if ($config -match '\[agent\.ssh\]') { Fail 'the configuration written by setup has an SSH server' }
 $qc = sc.exe qc $Service | Out-String
 Write-Host $qc

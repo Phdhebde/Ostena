@@ -17,11 +17,9 @@ x-core-image: &core-image ${OSTENA_CORE_IMAGE:-ghcr.io/phdhebde/ostena-core:main
 
 x-lab: &lab
   image: ostena/test-lab:local
-  build:
-    context: packaging/docker/test
-    args:
-      OSTENA_CORE_IMAGE: *core-image
-      BASE_IMAGE: ${OSTENA_TEST_BASE_IMAGE:-docker.io/library/ubuntu:24.04}
+  # Built once, by setup: built by every service, the same image is exported
+  # several times at once, and Docker may refuse it.
+  pull_policy: never
   environment: &settings
     OSTENA_HOST: ${OSTENA_HOST:-localhost}
     OSTENA_WEB_PORT: ${OSTENA_WEB_PORT:-8446}
@@ -33,6 +31,12 @@ services:
   # Root, keys, certificates and configuration.
   setup:
     <<: *lab
+    pull_policy: build
+    build:
+      context: packaging/docker/test
+      args:
+        OSTENA_CORE_IMAGE: *core-image
+        BASE_IMAGE: ${OSTENA_TEST_BASE_IMAGE:-docker.io/library/ubuntu:24.04}
     command: ["setup"]
     network_mode: none
     volumes:

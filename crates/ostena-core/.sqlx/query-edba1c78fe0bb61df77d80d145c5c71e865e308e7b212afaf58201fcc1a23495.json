@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.id::text AS \"id!\", g.name, g.ssh_host_names, g.policy, g.policy_version,\n                  (SELECT count(*) FROM resource r\n                    WHERE r.gateway_group = g.id AND r.disabled_at IS NULL) AS \"destinations!\"\n           FROM gateway_group g ORDER BY g.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gateway_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "ssh_host_names",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "gateway_group",
+            "name": "ssh_host_names"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "policy",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "gateway_group",
+            "name": "policy"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "policy_version",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "gateway_group",
+            "name": "policy_version"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "destinations!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "edba1c78fe0bb61df77d80d145c5c71e865e308e7b212afaf58201fcc1a23495"
+}

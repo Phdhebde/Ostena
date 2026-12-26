@@ -29,6 +29,7 @@
 pub mod apps;
 mod federation;
 pub mod gateway;
+pub mod gateways;
 pub mod people;
 pub mod pg;
 pub mod portal;
@@ -1473,6 +1474,7 @@ async fn run<B: WebBackend>(
         Handler::AcceptInvitation => people::accept(&c, body).await,
         Handler::People(route) => people::respond(route, &c, body).await,
         Handler::Rights(route) => rights::respond(route, &c, body).await,
+        Handler::Gateways(route) => gateways::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {
