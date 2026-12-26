@@ -114,6 +114,14 @@ fn settings() -> CoreLoginConfig {
     .unwrap()
 }
 
+/// The place of the last record of the chain.
+async fn last_seq(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT max(seq) FROM audit_record")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+
 async fn audit_count(pool: &PgPool, event: &str) -> i64 {
     sqlx::query_scalar("SELECT count(*) FROM audit_record WHERE event = $1")
         .bind(event)
@@ -3073,7 +3081,7 @@ fn destinations_are_administered_from_the_portal() {
 #[allow(clippy::too_many_lines, reason = "one journey, in order")]
 fn the_journal_is_read_from_the_portal() {
     use ostena_common::api::destinations::{AccountCustody, DestinationList};
-    use ostena_common::api::journal::{JournalAnswer, JournalTopic, MAX_ENTRIES};
+    use ostena_common::api::journal::{JournalAnswer, JournalFacet, JournalTopic, MAX_ENTRIES};
     block_on(async {
         let Some(f) = fixture("web_pg_journal").await else {
             return;
@@ -3154,14 +3162,47 @@ fn the_journal_is_read_from_the_portal() {
         assert_eq!(said("account_id"), "backup@srv-lab01");
         assert_eq!(said("account"), "backup");
         assert_eq!(said("custody"), "vault");
-        // The logins are a topic of their own.
+        assert_eq!(newest.target.as_deref(), Some("srv-lab01"));
+        // Filtered, and counted: root and paul signed in.
+        let logins = r#"{"on":"topic","value":"logins"}"#;
+        let logins = read(&format!(r#"{{"filters":[{logins}],"summary":true}}"#)).await;
         assert!(
-            changes
-                .entries
-                .iter()
-                .all(|e| e.topic != JournalTopic::Logins)
+            (logins.entries.iter()).all(|e| e.topic == JournalTopic::Logins && e.source.is_some())
         );
-        let logins = read(r#"{"topic":"logins","query":"PAUL"}"#).await;
+        let counted = logins.summary.unwrap();
+        assert!(counted.complete);
+        assert_eq!(counted.total as usize, logins.entries.len());
+        let actors = counted.facets.iter().find(|f| f.on == JournalFacet::Actor);
+        let actors = &actors.unwrap().values;
+        assert!(actors.iter().any(|v| v.label.as_deref() == Some("root")));
+        let paul_id = (actors.iter())
+            .find(|v| v.label.as_deref() == Some("paul"))
+            .map(|v| v.value.clone())
+            .unwrap();
+        // Without paul: the others only, and paul still there to choose.
+        let others = read(&format!(
+            r#"{{"filters":[{{"on":"actor","value":"{paul_id}","not":true}}],"summary":true}}"#
+        ))
+        .await;
+        assert!((others.entries.iter()).all(|e| e.actor.name.as_deref() != Some("paul")));
+        let counted = others.summary.unwrap();
+        let actors = counted.facets.iter().find(|f| f.on == JournalFacet::Actor);
+        assert!((actors.unwrap().values.iter()).any(|v| v.value == paul_id));
+        // Following: nothing yet, and no trace of it.
+        let reads = audit_count(&f.pool, "audit.journal_read").await;
+        let tip = last_seq(&f.pool).await;
+        let follow = format!(r#"{{"after":{tip}}}"#);
+        assert_eq!(read(&follow).await.entries, []);
+        assert_eq!(audit_count(&f.pool, "audit.journal_read").await, reads);
+        inventory::create_account_group(&f.pool, "followed")
+            .await
+            .unwrap();
+        let fresh = read(&follow).await;
+        assert_eq!(fresh.entries.len(), 1);
+        assert!(fresh.tip > u64::try_from(tip).unwrap());
+        assert_eq!(audit_count(&f.pool, "audit.journal_read").await, reads + 1);
+
+        let logins = read(r#"{"filters":[{"on":"topic","value":"logins"}],"query":"PAUL"}"#).await;
         assert_ne!(logins.entries, []);
         assert!(logins.entries.iter().all(|e| e.event.starts_with("login")));
 
@@ -3181,12 +3222,13 @@ fn the_journal_is_read_from_the_portal() {
         }
         let found = read(r#"{"query":"shown name"}"#).await;
         assert!(found.entries.iter().any(|e| e.seq == newest.seq));
-        let logins = read(r#"{"topic":"logins","query":"shown name"}"#).await;
+        let logins =
+            read(r#"{"filters":[{"on":"topic","value":"logins"}],"query":"shown name"}"#).await;
         assert_ne!(logins.entries, []);
         let ago = now() - 3600;
         assert_eq!(read(&format!(r#"{{"until":{ago}}}"#)).await.entries, []);
         let since = read(&format!(r#"{{"from":{ago}}}"#)).await;
-        assert_eq!(since.entries[0].seq, newest.seq);
+        assert!(since.entries.iter().any(|e| e.seq == newest.seq));
 
         // Every page once, in order, to the end.
         for n in 0..MAX_ENTRIES + 5 {
@@ -3208,7 +3250,7 @@ fn the_journal_is_read_from_the_portal() {
         // Whoever reads is in the journal too, with what they looked for,
         // which names people: by reference in the chain.
         f.flushed().await;
-        let reads = read(r#"{"topic":"reads","query":"nothing says"}"#).await;
+        let reads = read(r#"{"background":true,"query":"nothing says"}"#).await;
         let mine = reads.entries.last().unwrap();
         assert_eq!(mine.event, "audit.journal_read");
         assert_eq!(mine.actor.name.as_deref(), Some("paul"));
