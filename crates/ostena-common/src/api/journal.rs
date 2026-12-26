@@ -10,9 +10,15 @@ use serde::{Deserialize, Serialize};
 use super::web::{MAX_BODY, WireError};
 
 /// Most entries of an answer.
-pub const MAX_ENTRIES: usize = 50;
+pub const MAX_ENTRIES: usize = 100;
 /// Longest text looked for, in characters.
 pub const MAX_JOURNAL_QUERY: usize = 128;
+/// Most filters of a request.
+pub const MAX_FILTERS: usize = 16;
+/// Longest value of a filter, in characters.
+pub const MAX_FILTER_VALUE: usize = 256;
+/// Most values of a facet in an answer.
+pub const MAX_FACET_VALUES: usize = 12;
 
 /// What an event is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -52,17 +58,6 @@ impl JournalTopic {
         Self::Reads,
     ];
 
-    /// The topics of a change of the administration: what is shown when no
-    /// topic is asked for.
-    pub const CHANGES: [Self; 6] = [
-        Self::People,
-        Self::Rights,
-        Self::Destinations,
-        Self::Gateways,
-        Self::Vault,
-        Self::System,
-    ];
-
     /// The name on the wire.
     #[must_use]
     pub const fn as_str(self) -> &'static str {
@@ -80,15 +75,76 @@ impl JournalTopic {
     }
 }
 
+/// What the journal is filtered and counted by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum JournalFacet {
+    /// What the event is about ([`JournalTopic`]).
+    Topic,
+    /// The event, `login.refused`.
+    Event,
+    /// How it ended ([`JournalOutcome`]).
+    Outcome,
+    /// Who did it: their identifier, or their name without one.
+    Actor,
+    /// The destination it names.
+    Target,
+    /// The address it came from, without its port.
+    Source,
+}
+
+impl JournalFacet {
+    /// Every facet.
+    pub const ALL: [Self; 6] = [
+        Self::Topic,
+        Self::Event,
+        Self::Outcome,
+        Self::Actor,
+        Self::Target,
+        Self::Source,
+    ];
+
+    /// The name on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Topic => "topic",
+            Self::Event => "event",
+            Self::Outcome => "outcome",
+            Self::Actor => "actor",
+            Self::Target => "target",
+            Self::Source => "source",
+        }
+    }
+}
+
+/// One filter. Those kept on the same facet add up, facets narrow each
+/// other, and what is excluded always is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalFilter {
+    /// On what.
+    pub on: JournalFacet,
+    /// The exact value, as an entry or a facet gives it.
+    pub value: String,
+    /// Excludes the value instead of keeping it.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub not: bool,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // The signature of serde.
+const fn is_false(b: &bool) -> bool {
+    !*b
+}
+
 /// `POST /api/v1/audit/journal`: a `POST`, so that what is looked for stays
 /// out of the addresses and of the logs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JournalRequest {
-    /// Only this topic; absent, every change of the administration
-    /// ([`JournalTopic::CHANGES`]).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub topic: Option<JournalTopic>,
+    /// Only what passes these filters.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub filters: Vec<JournalFilter>,
     /// Only what names this text, case ignored: a person, a destination, a
     /// group, a reason, a code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +158,17 @@ pub struct JournalRequest {
     /// Only the records before this one: [`JournalAnswer::next`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
+    /// Only the records after this one: [`JournalAnswer::tip`], to follow
+    /// what happens. The readings of the journal are never among them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<u64>,
+    /// Also what the core and the gateways do by themselves again and again,
+    /// and the readings of the journal.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub background: bool,
+    /// Counts too ([`JournalAnswer::summary`]).
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub summary: bool,
 }
 
 impl JournalRequest {
@@ -126,8 +193,24 @@ impl JournalRequest {
             }
             r.query = (!query.is_empty()).then(|| query.to_owned());
         }
+        let bad = |f: &JournalFilter| {
+            f.value.is_empty()
+                || f.value.chars().count() > MAX_FILTER_VALUE
+                || f.value.chars().any(char::is_control)
+        };
+        if r.filters.len() > MAX_FILTERS || r.filters.iter().any(bad) {
+            return Err(WireError::Field(
+                "filters",
+                "16 filtres au plus, de 1 à 256 caractères sans caractère de contrôle",
+            ));
+        }
         // PostgreSQL holds these as signed integers.
-        for (name, value) in [("from", r.from), ("until", r.until), ("before", r.before)] {
+        for (name, value) in [
+            ("from", r.from),
+            ("until", r.until),
+            ("before", r.before),
+            ("after", r.after),
+        ] {
             if value.is_some_and(|v| i64::try_from(v).is_err()) {
                 return Err(WireError::Field(name, "hors limites"));
             }
@@ -137,7 +220,7 @@ impl JournalRequest {
 }
 
 /// How an operation ended.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum JournalOutcome {
     /// Done.
@@ -146,6 +229,18 @@ pub enum JournalOutcome {
     Refused,
     /// Not done: an error.
     Failure,
+}
+
+impl JournalOutcome {
+    /// The name on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Refused => "refused",
+            Self::Failure => "failure",
+        }
+    }
 }
 
 /// What kind of actor did it.
@@ -209,8 +304,75 @@ pub struct JournalEntry {
     pub outcome: JournalOutcome,
     /// Who did it.
     pub actor: JournalActor,
+    /// The destination it names, if it names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    /// The address it came from, without its port.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// The rest.
     pub fields: Vec<JournalField>,
+}
+
+/// The entries of a while, for the chart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalBucket {
+    /// Its start, Unix seconds.
+    pub at: u64,
+    /// Entries that succeeded.
+    pub success: u32,
+    /// Entries refused.
+    pub refused: u32,
+    /// Entries that failed.
+    pub failure: u32,
+}
+
+/// A value of a facet.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalCount {
+    /// What to filter by.
+    pub value: String,
+    /// Its name, when `value` is an identifier that has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    /// Entries.
+    pub count: u32,
+}
+
+/// A facet, counted under the filters of the others.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalCounts {
+    /// The facet.
+    pub on: JournalFacet,
+    /// The most frequent values first, at most [`MAX_FACET_VALUES`].
+    pub values: Vec<JournalCount>,
+    /// How many other values there are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub others: Option<u32>,
+}
+
+/// The counts of what a request describes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalSummary {
+    /// Entries.
+    pub total: u32,
+    /// Whether the whole period was counted; if not, only from
+    /// [`JournalAnswer::reached`] on.
+    pub complete: bool,
+    /// Start of the first bucket, Unix seconds.
+    pub start: u64,
+    /// End of the period counted.
+    pub end: u64,
+    /// Length of a bucket, in seconds.
+    pub width: u64,
+    /// The buckets that hold something, in order.
+    pub buckets: Vec<JournalBucket>,
+    /// One per facet.
+    pub facets: Vec<JournalCounts>,
 }
 
 /// Core → browser: the records, the last first.
@@ -226,6 +388,12 @@ pub struct JournalAnswer {
     /// How far back this answer looked, Unix seconds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reached: Option<u64>,
+    /// The last record of the chain when this answer was made, to follow
+    /// from there ([`JournalRequest::after`]).
+    pub tip: u64,
+    /// The counts, when asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<JournalSummary>,
 }
 
 /// Exercises the parser of the browser with arbitrary bytes (fuzz target
@@ -259,11 +427,17 @@ mod tests {
 
     #[test]
     fn a_request_is_checked() {
-        let parsed = JournalRequest::parse(br#"{"topic":"rights","query":" alice ","before":12}"#);
+        let parsed = JournalRequest::parse(
+            br#"{"filters":[{"on":"topic","value":"rights"}],"query":" alice ","before":12}"#,
+        );
         assert_eq!(
             parsed.unwrap(),
             JournalRequest {
-                topic: Some(JournalTopic::Rights),
+                filters: vec![JournalFilter {
+                    on: JournalFacet::Topic,
+                    value: "rights".into(),
+                    not: false,
+                }],
                 query: Some("alice".into()),
                 before: Some(12),
                 ..JournalRequest::default()
@@ -273,8 +447,14 @@ mod tests {
         let blank = JournalRequest::parse(br#"{"query":"  "}"#).unwrap();
         assert_eq!(blank, JournalRequest::default());
         let long = format!(r#"{{"query":"{}"}}"#, "é".repeat(MAX_JOURNAL_QUERY + 1));
+        let many = r#"{"on":"event","value":"a"},"#.repeat(MAX_FILTERS + 1);
+        let many = format!(r#"{{"filters":[{}]}}"#, many.trim_end_matches(','));
         for refused in [
-            r#"{"topic":"everything"}"#,
+            r#"{"topic":"rights"}"#,
+            r#"{"filters":[{"on":"everything","value":"a"}]}"#,
+            r#"{"filters":[{"on":"actor","value":""}]}"#,
+            r#"{"filters":[{"on":"actor","value":"a\n"}]}"#,
+            &many,
             r#"{"query":"a\u0000"}"#,
             r#"{"before":18446744073709551615}"#,
             r#"{"page":2}"#,
@@ -288,10 +468,14 @@ mod tests {
     }
 
     #[test]
-    fn a_topic_has_the_name_of_the_wire() {
+    fn names_are_those_of_the_wire() {
         for topic in JournalTopic::ALL {
             let name = serde_json::to_string(&topic).unwrap();
             assert_eq!(name, format!("\"{}\"", topic.as_str()));
+        }
+        for facet in JournalFacet::ALL {
+            let name = serde_json::to_string(&facet).unwrap();
+            assert_eq!(name, format!("\"{}\"", facet.as_str()));
         }
     }
 }

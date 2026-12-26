@@ -5,13 +5,15 @@
 //! It proves nothing: the chain and its exports do (`ostena-verify`). A
 //! record is shown as it is stored, whether or not its hash was checked.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::net::SocketAddr;
 
 use ostena_audit::names::{actor_reference, field_reference};
 use ostena_audit::{ActorKind, EventKind, Outcome, Record, Value};
 use ostena_common::api::journal::{
-    JournalActor, JournalActorKind, JournalAnswer, JournalEntry, JournalField, JournalOutcome,
-    JournalRequest, JournalTopic, MAX_ENTRIES,
+    JournalActor, JournalActorKind, JournalAnswer, JournalBucket, JournalCount, JournalCounts,
+    JournalEntry, JournalFacet, JournalField, JournalFilter, JournalOutcome, JournalRequest,
+    JournalSummary, JournalTopic, MAX_ENTRIES, MAX_FACET_VALUES,
 };
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -23,9 +25,16 @@ use crate::error::CoreError;
 use crate::inventory::hex_of;
 
 /// Records read at once.
-const BATCH: usize = 200;
-/// Batches read for one answer: beyond, the reader goes on from there.
-const MAX_BATCHES: usize = 20;
+const BATCH: usize = 500;
+/// Batches read for one answer: beyond, the reader goes on from there, and
+/// the counts say how far back they go.
+const MAX_BATCHES: usize = 40;
+/// Lengths of a bucket of the chart, in seconds.
+const WIDTHS: [u64; 13] = [
+    10, 60, 300, 900, 1_800, 3_600, 10_800, 21_600, 43_200, 86_400, 604_800, 2_592_000, 31_536_000,
+];
+/// Most buckets of the chart.
+const MAX_BUCKETS: u64 = 72;
 
 /// What the events named `event` are about.
 #[must_use]
@@ -69,9 +78,10 @@ pub fn topic_of(event: &str) -> JournalTopic {
     }
 }
 
-/// What the core and the gateways do by themselves, again and again: shown
-/// under its topic, not among the changes.
-const ROUTINE: &[EventKind] = &[
+/// What the core and the gateways do by themselves, again and again, and the
+/// readings of this journal: shown when asked for.
+const BACKGROUND: &[EventKind] = &[
+    EventKind::AuditJournalRead,
     EventKind::AuditHeadTimestamped,
     EventKind::AuditForwarded,
     EventKind::AgentCertificateRenewed,
@@ -85,16 +95,49 @@ const ROUTINE: &[EventKind] = &[
     EventKind::TunnelAgentConnected,
 ];
 
-/// The names of the events that `topic` asks for.
-fn events_of(topic: Option<JournalTopic>) -> Vec<String> {
+/// The filters of a request, by facet.
+struct Filters<'a>(&'a [JournalFilter]);
+
+impl Filters<'_> {
+    /// Whether the filters on `on` let `value` through.
+    fn admit(&self, on: JournalFacet, value: Option<&str>) -> bool {
+        let mut mine = self.0.iter().filter(|f| f.on == on).peekable();
+        let mut kept = mine.clone().all(|f| f.not);
+        if mine.peek().is_none() {
+            return true;
+        }
+        for filter in mine {
+            if value == Some(filter.value.as_str()) {
+                if filter.not {
+                    return false;
+                }
+                kept = true;
+            }
+        }
+        kept
+    }
+
+    /// Whether `value` is asked for by name.
+    fn wants(&self, on: JournalFacet, value: &str) -> bool {
+        (self.0.iter()).any(|f| f.on == on && !f.not && f.value == value)
+    }
+}
+
+/// The names of the events that `asked` describes.
+fn events_of(asked: &JournalRequest) -> Vec<String> {
+    let filters = Filters(&asked.filters);
     EventKind::ALL
         .iter()
         .filter(|kind| {
-            let its = topic_of(kind.name());
-            match topic {
-                Some(topic) => its == topic,
-                None => JournalTopic::CHANGES.contains(&its) && !ROUTINE.contains(kind),
-            }
+            let name = kind.name();
+            let follows = asked.after.is_none() || **kind != EventKind::AuditJournalRead;
+            let shown = asked.background
+                || !BACKGROUND.contains(kind)
+                || filters.wants(JournalFacet::Event, name);
+            follows
+                && shown
+                && filters.admit(JournalFacet::Topic, Some(topic_of(name).as_str()))
+                && filters.admit(JournalFacet::Event, Some(name))
         })
         .map(|kind| kind.name().to_owned())
         .collect()
@@ -262,7 +305,7 @@ fn entry(record: &Record, texts: &Texts, names: &Names) -> JournalEntry {
         None if actor_reference(&opened.actor).is_some() => None,
         None => Some(opened.actor.clone()).filter(|a| !a.is_empty()),
     };
-    let fields = opened
+    let fields: Vec<JournalField> = opened
         .fields
         .iter()
         .map(|f| {
@@ -317,7 +360,147 @@ fn entry(record: &Record, texts: &Texts, names: &Names) -> JournalEntry {
             name,
             id,
         },
+        target: target_of(&fields),
+        source: source_of(&fields),
         fields,
+    }
+}
+
+/// The destination that `fields` name: a resource, or that of an account.
+fn target_of(fields: &[JournalField]) -> Option<String> {
+    let said = |name: &str| {
+        let field = fields.iter().find(|f| f.name == name)?;
+        let value = field.value.as_deref()?;
+        // An identifier that nothing names any more.
+        (!value.is_empty() && Uuid::parse(value).is_none()).then_some(value)
+    };
+    said("resource_id")
+        .or_else(|| said("resource"))
+        // `CORP\adm@srv`, and `alice, CORP\adm@srv` for a right.
+        .or_else(|| {
+            ["account_id", "right_id", "rule_id"]
+                .into_iter()
+                .find_map(|name| Some(said(name)?.rsplit_once('@')?.1))
+        })
+        .or_else(|| said("host"))
+        .map(str::to_owned)
+}
+
+/// The address that `fields` come from.
+fn source_of(fields: &[JournalField]) -> Option<String> {
+    let said = |name: &str| fields.iter().find(|f| f.name == name)?.value.as_deref();
+    let address = said("client_addr").or_else(|| said("peer_addr"))?;
+    Some(match address.parse::<SocketAddr>() {
+        Ok(address) => address.ip().to_canonical().to_string(),
+        Err(_) => address.to_owned(),
+    })
+}
+
+/// What `entry` says for `on`.
+fn value_of(entry: &JournalEntry, on: JournalFacet) -> Option<&str> {
+    match on {
+        JournalFacet::Topic => Some(entry.topic.as_str()),
+        JournalFacet::Event => Some(&entry.event),
+        JournalFacet::Outcome => Some(entry.outcome.as_str()),
+        JournalFacet::Actor => entry.actor.id.as_deref().or(entry.actor.name.as_deref()),
+        JournalFacet::Target => entry.target.as_deref(),
+        JournalFacet::Source => entry.source.as_deref(),
+    }
+}
+
+/// The counts, while the records are read.
+#[derive(Default)]
+struct Tally {
+    times: Vec<(u64, JournalOutcome)>,
+    /// By place in [`JournalFacet::ALL`]: value, then its name and count.
+    facets: [HashMap<String, (Option<String>, u32)>; JournalFacet::ALL.len()],
+}
+
+impl Tally {
+    /// Counts `entry`, whose text matches: everywhere if it passes every
+    /// filter, for one facet if only the filters of that one stop it, so that
+    /// its other values can still be chosen.
+    fn count(&mut self, entry: &JournalEntry, stopped: &[JournalFacet]) {
+        if stopped.is_empty() {
+            self.times.push((entry.at, entry.outcome));
+        }
+        for (on, values) in JournalFacet::ALL.into_iter().zip(&mut self.facets) {
+            if stopped.iter().any(|s| *s != on) {
+                continue;
+            }
+            let Some(value) = value_of(entry, on) else {
+                continue;
+            };
+            if let Some((_, count)) = values.get_mut(value) {
+                *count += 1;
+            } else {
+                let label = (on == JournalFacet::Actor && entry.actor.id.is_some())
+                    .then(|| entry.actor.name.clone())
+                    .flatten();
+                values.insert(value.to_owned(), (label, 1));
+            }
+        }
+    }
+
+    /// The counts of what was read from `start` (the first entry if absent)
+    /// to `end`.
+    fn finish(self, start: Option<u64>, end: u64, complete: bool) -> JournalSummary {
+        let first = self.times.iter().map(|t| t.0).min().unwrap_or(end);
+        let begin = start.unwrap_or(first).min(first);
+        let span = end.saturating_sub(begin).max(1);
+        let width = WIDTHS
+            .into_iter()
+            .find(|w| span.div_ceil(*w) < MAX_BUCKETS)
+            .unwrap_or(span);
+        // A period keeps its start, a midnight for whoever asks; without
+        // one, the buckets start on round times.
+        let origin = start.map_or(begin - begin % width, |s| s.min(first));
+        let mut buckets: BTreeMap<u64, JournalBucket> = BTreeMap::new();
+        let total = u32::try_from(self.times.len()).unwrap_or(u32::MAX);
+        for (at, outcome) in self.times {
+            let at = origin + (at - origin) / width * width;
+            let bucket = buckets.entry(at).or_insert(JournalBucket {
+                at,
+                success: 0,
+                refused: 0,
+                failure: 0,
+            });
+            match outcome {
+                JournalOutcome::Success => bucket.success += 1,
+                JournalOutcome::Refused => bucket.refused += 1,
+                JournalOutcome::Failure => bucket.failure += 1,
+            }
+        }
+        let facets = JournalFacet::ALL
+            .into_iter()
+            .zip(self.facets)
+            .map(|(on, values)| {
+                let mut values: Vec<_> = values
+                    .into_iter()
+                    .map(|(value, (label, count))| JournalCount {
+                        value,
+                        label,
+                        count,
+                    })
+                    .collect();
+                values.sort_unstable_by(|a, b| {
+                    (b.count.cmp(&a.count)).then_with(|| a.value.cmp(&b.value))
+                });
+                let others = values.len().saturating_sub(MAX_FACET_VALUES);
+                values.truncate(MAX_FACET_VALUES);
+                let others = u32::try_from(others).ok().filter(|n| *n > 0);
+                JournalCounts { on, values, others }
+            })
+            .collect();
+        JournalSummary {
+            total,
+            complete,
+            start: origin,
+            end,
+            width,
+            buckets: buckets.into_values().collect(),
+            facets,
+        }
     }
 }
 
@@ -340,23 +523,34 @@ fn holds(entry: &JournalEntry, names: &Names, text: &str) -> bool {
         })
 }
 
-/// The records that `asked` describes, the last first.
+/// The records that `asked` describes, the last first, and their counts as
+/// of `now` (Unix seconds).
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`], [`CoreError::AuditChain`] for a record that
 /// cannot be read.
-pub async fn read(pool: &PgPool, asked: &JournalRequest) -> Result<JournalAnswer, CoreError> {
+pub async fn read(
+    pool: &PgPool,
+    asked: &JournalRequest,
+    now: u64,
+) -> Result<JournalAnswer, CoreError> {
+    let signed = |n: u64| i64::try_from(n).unwrap_or(i64::MAX);
     let mut conn = pool.acquire().await?;
-    let events = events_of(asked.topic);
+    let tip = sqlx::query_scalar!(r#"SELECT coalesce(max(seq), 0) AS "tip!" FROM audit_record"#)
+        .fetch_one(&mut *conn)
+        .await?;
+    let events = events_of(asked);
+    let filters = Filters(&asked.filters);
     let text = asked.query.as_deref().map(str::to_lowercase);
-    let since = match asked.from {
+    let mut since = match asked.from {
         Some(at) => first_since(&mut conn, at).await?,
         None => 1,
     };
-    let mut before = asked
-        .before
-        .map_or(i64::MAX, |b| i64::try_from(b).unwrap_or(i64::MAX));
+    if let Some(after) = asked.after {
+        since = since.max(signed(after).saturating_add(1));
+    }
+    let mut before = asked.before.map_or(i64::MAX, signed).min(tip + 1);
     if let Some(at) = asked.until {
         before = before.min(first_since(&mut conn, at).await?);
     }
@@ -364,36 +558,55 @@ pub async fn read(pool: &PgPool, asked: &JournalRequest) -> Result<JournalAnswer
         entries: Vec::new(),
         next: None,
         reached: None,
+        tip: u64::try_from(tip).unwrap_or(0),
+        summary: None,
     };
-    for _ in 0..MAX_BATCHES {
+    let mut tally = asked.summary.then(Tally::default);
+    let mut complete = false;
+    'read: for _ in 0..MAX_BATCHES {
         let records = batch(&mut conn, &events, since, before).await?;
         let texts = Texts::of(&mut conn, &records).await?;
         let names = names(&mut conn, &records).await?;
-        for (i, record) in records.iter().enumerate() {
+        for record in &records {
+            let full = answer.entries.len() == MAX_ENTRIES;
+            if full && tally.is_none() {
+                break 'read;
+            }
             let entry = entry(record, &texts, &names);
             answer.reached = Some(entry.at);
-            answer.next = Some(record.seq);
-            if text
-                .as_deref()
-                .is_none_or(|text| holds(&entry, &names, text))
-            {
-                answer.entries.push(entry);
+            if !full {
+                answer.next = Some(record.seq);
             }
-            if answer.entries.len() == MAX_ENTRIES {
-                if i + 1 == records.len() && records.len() < BATCH {
-                    answer.next = None;
-                }
-                return Ok(answer);
+            if (text.as_deref()).is_some_and(|text| !holds(&entry, &names, text)) {
+                continue;
+            }
+            let stopped: Vec<_> = JournalFacet::ALL
+                .into_iter()
+                .filter(|on| !filters.admit(*on, value_of(&entry, *on)))
+                .collect();
+            if let Some(tally) = &mut tally {
+                tally.count(&entry, &stopped);
+            }
+            if stopped.is_empty() && !full {
+                answer.entries.push(entry);
             }
         }
         if records.len() < BATCH {
-            answer.next = None;
-            return Ok(answer);
+            complete = true;
+            break;
         }
-        before = records
-            .last()
-            .map_or(since, |r| i64::try_from(r.seq).unwrap_or(since));
+        before = records.last().map_or(since, |r| signed(r.seq));
     }
+    // The end was reached, and the page holds everything.
+    if complete && answer.entries.len() < MAX_ENTRIES {
+        answer.next = None;
+    }
+    let reached = answer.reached;
+    answer.summary = tally.map(|tally| {
+        let start = if complete { asked.from } else { reached };
+        let end = asked.until.map_or(now, |until| until.min(now));
+        tally.finish(start, end, complete)
+    });
     Ok(answer)
 }
 
@@ -418,14 +631,151 @@ mod tests {
         ] {
             assert_eq!(topic_of(event), topic, "{event}");
         }
-        // Each topic has events, and the changes hide the routine only.
+        // Each topic has events; the background is shown when asked for.
+        let of = |filters: Vec<JournalFilter>, background| {
+            events_of(&JournalRequest {
+                filters,
+                background,
+                ..JournalRequest::default()
+            })
+        };
         for topic in JournalTopic::ALL {
-            assert!(!events_of(Some(topic)).is_empty(), "{topic:?}");
+            let events = of(vec![filter(JournalFacet::Topic, topic.as_str())], false);
+            assert_ne!(events, Vec::<String>::new(), "{topic:?}");
+            assert!(events.iter().all(|e| topic_of(e) == topic));
         }
-        let changes = events_of(None);
-        assert!(changes.contains(&"right.granted".to_owned()));
-        assert!(!changes.contains(&"audit.head_timestamped".to_owned()));
-        assert!(!changes.contains(&"access.session_opened".to_owned()));
+        let head = "audit.head_timestamped".to_owned();
+        assert!(!of(Vec::new(), false).contains(&head));
+        assert!(of(Vec::new(), true).contains(&head));
+        assert_eq!(of(vec![filter(JournalFacet::Event, &head)], false), [head]);
+    }
+
+    fn filter(on: JournalFacet, value: &str) -> JournalFilter {
+        JournalFilter {
+            on,
+            value: value.to_owned(),
+            not: false,
+        }
+    }
+
+    #[test]
+    fn filters_add_up_on_a_facet_and_exclude() {
+        use JournalFacet::{Actor, Source};
+        let mut asked = vec![filter(Actor, "alice"), filter(Actor, "bob")];
+        assert!(Filters(&asked).admit(Actor, Some("bob")));
+        assert!(!Filters(&asked).admit(Actor, Some("carol")));
+        assert!(!Filters(&asked).admit(Actor, None));
+        assert!(Filters(&asked).admit(Source, None));
+        for one in &mut asked {
+            one.not = true;
+        }
+        assert!(!Filters(&asked).admit(Actor, Some("bob")));
+        assert!(Filters(&asked).admit(Actor, Some("carol")));
+        assert!(Filters(&asked).admit(Actor, None));
+    }
+
+    fn field(name: &str, value: &str) -> JournalField {
+        JournalField {
+            name: name.to_owned(),
+            value: Some(value.to_owned()),
+            id: None,
+        }
+    }
+
+    #[test]
+    fn an_entry_says_where_it_goes_and_comes_from() {
+        for (name, value, target) in [
+            ("resource", "srv-lab01", Some("srv-lab01")),
+            ("account_id", "CORP\\adm@corp@win-01", Some("win-01")),
+            ("right_id", "alice, root@srv-lab01", Some("srv-lab01")),
+            ("rule_id", "ops, every server", None),
+            ("host", "10.0.0.7", Some("10.0.0.7")),
+            ("resource_id", "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c", None),
+        ] {
+            assert_eq!(target_of(&[field(name, value)]).as_deref(), target);
+        }
+        for (address, source) in [
+            ("192.0.2.7:51000", "192.0.2.7"),
+            ("[::ffff:192.0.2.7]:51000", "192.0.2.7"),
+            ("[2001:db8::1]:51000", "2001:db8::1"),
+            ("192.0.2.7", "192.0.2.7"),
+        ] {
+            let fields = [field("client_addr", address)];
+            assert_eq!(source_of(&fields).as_deref(), Some(source));
+        }
+        assert_eq!(source_of(&[]), None);
+    }
+
+    fn login(at: u64, outcome: JournalOutcome, source: &str) -> JournalEntry {
+        JournalEntry {
+            seq: at,
+            at,
+            event: "login.refused".into(),
+            topic: JournalTopic::Logins,
+            outcome,
+            actor: JournalActor {
+                kind: JournalActorKind::User,
+                name: Some("alice".into()),
+                id: Some("1".into()),
+            },
+            target: None,
+            source: Some(source.to_owned()),
+            fields: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_counts_leave_the_other_values_of_a_facet() {
+        use JournalOutcome::{Refused, Success};
+        let mut tally = Tally::default();
+        tally.count(&login(7_260, Refused, "192.0.2.1"), &[]);
+        tally.count(&login(7_300, Success, "192.0.2.1"), &[]);
+        tally.count(&login(7_900, Refused, "192.0.2.2"), &[JournalFacet::Source]);
+        let summary = tally.finish(Some(7_200), 10_800, true);
+        assert_eq!((summary.total, summary.width), (2, 60));
+        let bars: Vec<_> = (summary.buckets.iter())
+            .map(|b| (b.at, b.success, b.refused))
+            .collect();
+        assert_eq!(bars, [(7_260, 1, 1)]);
+        let values = |on: JournalFacet| {
+            let counts = summary.facets.iter().find(|f| f.on == on).unwrap();
+            counts
+                .values
+                .iter()
+                .map(|v| (v.label.as_deref().unwrap_or(&v.value), v.count))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(values(JournalFacet::Actor), [("alice", 2)]);
+        assert_eq!(
+            values(JournalFacet::Source),
+            [("192.0.2.1", 2), ("192.0.2.2", 1)]
+        );
+        assert_eq!(values(JournalFacet::Target), []);
+    }
+
+    proptest::proptest! {
+        /// Whatever the times, few buckets, in order, that hold everything.
+        #[test]
+        fn the_chart_is_bounded(
+            times in proptest::collection::vec(0u64..4_000_000_000, 0..50),
+            start in proptest::option::of(0u64..4_000_000_000),
+        ) {
+            let mut tally = Tally::default();
+            for at in &times {
+                tally.count(&login(*at, JournalOutcome::Success, "a"), &[]);
+            }
+            let end = 4_000_000_000;
+            let summary = tally.finish(start, end, true);
+            let span = end - summary.start;
+            proptest::prop_assert!(span.div_ceil(summary.width) <= MAX_BUCKETS);
+            proptest::prop_assert!(summary.buckets.windows(2).all(|w| w[0].at < w[1].at));
+            let held: usize = summary.buckets.iter().map(|b| b.success as usize).sum();
+            proptest::prop_assert_eq!(held, times.len());
+            let aligned = |b: &JournalBucket| {
+                b.at >= summary.start && (b.at - summary.start).is_multiple_of(summary.width)
+            };
+            proptest::prop_assert!(summary.buckets.iter().all(aligned));
+        }
     }
 
     /// Only the families named above, and those of the core itself, exist:

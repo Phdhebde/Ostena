@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté (étape 5 du plan d'administration, validé par le mainteneur le 2026-12-26). Aucune migration.
 - **Date** : 2026-12-26
+- **Révision** : 2026-12-26, le journal se cherche comme dans un SIEM, à la demande du mainteneur (sections 1 et 2)
 - **Complète** : ADR-0012 (chaîne d'audit), ADR-0022 (rôles séparés), ADR-0036 (pseudonymes), ADR-0038 (coffre), ADR-0052 (conseiller sans bloquer), ADR-0053 (passerelles), ADR-0054 (destinations)
 
 ## Contexte
@@ -12,18 +13,25 @@ Tout ce qui se fait dans Ostena est écrit dans la chaîne d'audit, mais elle ne
 
 ### 1. Le journal se lit, il ne prouve pas
 
-La page « Journal » (rôle `audit`) montre les enregistrements de la chaîne, les derniers d'abord : une phrase par événement, qui l'a fait, sur quoi, et le détail à la demande. Elle filtre par thème, par période et par texte.
+La page « Journal » (rôle `audit`) montre les enregistrements de la chaîne, les derniers d'abord, une ligne chacun : l'heure, une phrase, qui l'a fait, sur quelle destination, depuis quelle adresse, et le détail à la demande.
+
+- Elle se cherche comme un SIEM : une période (24 heures par défaut), un texte, et des filtres sur six facettes (résultat, thème, événement, auteur, destination, adresse), gardés ou exclus. Deux valeurs d'une même facette s'ajoutent, deux facettes se cumulent. Des recherches prêtes posent les filtres courants : refus et échecs, événements sensibles, connexions, changements.
+- Une frise montre l'activité de la période et ce qui a été refusé ou a échoué ; un glissement y choisit un moment. Les valeurs de chaque facette sont comptées, 12 au plus, les plus fréquentes d'abord.
+- « Suivre en direct » demande toutes les 10 secondes ce qui est arrivé depuis, tant que la page est visible.
+- L'export CSV est fait par le navigateur, des seules lignes affichées, donc déjà consignées. Une cellule qu'un tableur prendrait pour une formule est rendue en texte.
 
 - Les noms sont ceux d'aujourd'hui, à la place des identifiants. Une personne ou une destination se cherche aussi par son nom affiché. Un nom effacé (ADR-0033) reste effacé.
-- Par défaut, la page montre les **changements** : ni les connexions, ni les sessions, ni ce que le core et les passerelles font seuls à intervalle régulier. Chacun a son thème.
+- Par défaut, tout est montré, sauf l'**activité automatique** : ce que le core et les passerelles font seuls à intervalle régulier, et les lectures du journal. Une case l'ajoute.
 - La page ne vérifie ni les empreintes ni les signatures, et l'écrit. La preuve reste l'export et `ostena-verify`.
 - Un événement qu'une version plus récente ajouterait s'affiche sous son nom technique. Un test exige une phrase, en français et en anglais, pour chaque événement du core.
 
 ### 2. Lire le journal laisse une trace
 
-`POST /api/v1/audit/journal` écrit `audit.journal_read` avant de répondre : le thème, le texte cherché, le nombre d'entrées et leurs positions. Sans cet enregistrement, rien n'est montré. Le texte cherché peut nommer une personne : il est écrit par référence, comme un nom (ADR-0036). C'est un `POST`, pour que ce texte n'aille dans aucune adresse ni aucun journal de proxy.
+`POST /api/v1/audit/journal` écrit `audit.journal_read` avant de répondre : les thèmes, le texte cherché et les autres filtres, le nombre d'entrées et leurs positions. Sans cet enregistrement, rien n'est montré. Le texte et les filtres peuvent nommer une personne : ils sont écrits par référence, comme un nom (ADR-0036). C'est un `POST`, pour que ce texte n'aille dans aucune adresse ni aucun journal de proxy.
 
-Une réponse compte 50 entrées au plus et lit 4 000 enregistrements au plus, en 15 secondes au plus : au-delà, elle dit jusqu'où elle a lu, et la personne continue. Un texte rare sur une longue chaîne se cherche donc en plusieurs fois.
+Seule exception : le suivi en direct qui ne trouve rien de nouveau ne montre rien, et n'écrit rien. Sinon, une page laissée ouverte remplirait la chaîne de ses propres lectures. L'exception ne vaut ni pour des comptages, ni au-delà des 1 000 derniers enregistrements : apprendre qu'un nom n'est nulle part dans le passé est une lecture.
+
+Une réponse compte 100 entrées au plus et lit 20 000 enregistrements au plus, en 15 secondes au plus ; le core en prépare deux à la fois. Au-delà, elle dit jusqu'où elle a lu et compté, la page l'affiche, et la personne continue ou réduit la période. Un texte rare sur une longue chaîne se cherche donc en plusieurs fois.
 
 ### 3. Qui garde le mot de passe
 
@@ -46,12 +54,12 @@ Administrer ne donne pas le journal : il faut le rôle `audit`. La vue d'ensembl
 ## Alternatives écartées
 
 - **Vérifier la chaîne pendant la lecture** : ce serait lent, et une page servie par le core ne prouverait rien contre un core compromis.
-- **Un index de recherche** : une copie des noms à protéger et à effacer, pour une page lue quelques fois par semaine.
+- **Un index de recherche** : une copie des noms à protéger et à effacer, pour des recherches qui tiennent en une lecture de la période.
 - **Saisir le mot de passe dans le portail** : écarté par l'ADR-0038.
 - **Une route de synthèse pour la vue d'ensemble** : elle mêlerait les droits de quatre rôles en une seule réponse.
 
 ## Conséquences
 
 - On répond à « qui a changé quoi » sans ligne de commande.
-- Chercher dans une très longue chaîne prend plusieurs lectures. L'export reste l'outil des enquêtes.
+- Chercher dans une très longue chaîne prend plusieurs lectures, et les comptages ne portent alors que sur la partie lue. L'export reste l'outil des enquêtes, et la transmission au SIEM du client celui des alertes : cette page n'en envoie aucune.
 - Les exigences d'accord et de supervision restent en ligne de commande (ADR-0039, ADR-0045).

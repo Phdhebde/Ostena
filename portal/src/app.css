@@ -1258,53 +1258,558 @@ li.line > .line-go {
   width: 100%;
 }
 
-.journal-filters {
+/* ---- The journal, to search as a SIEM (ADR-0055) ---- */
+
+.shell main.view-journal {
+  max-width: 110rem;
+  padding-inline: clamp(1rem, 2.5vw, 2.5rem);
+}
+
+.siem {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.siem p,
+.siem h1 {
+  margin: 0;
+}
+
+.siem-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.siem button.compact {
+  min-height: 2.5rem;
+  padding: 0.375rem 1.125rem;
+  font-size: 0.9375rem;
+}
+
+.siem button.siem-live {
+  border-color: var(--good);
+  background: var(--good-bg);
+  color: var(--good);
+}
+
+.siem h1 {
+  font-size: 2.25rem;
+}
+
+.siem form.siem-bar {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 0.75rem;
+  max-width: none;
+}
+
+.siem-bar input,
+.siem-bar select {
+  width: auto;
+  min-height: 2.75rem;
+  margin: 0;
+}
+
+.siem-query {
+  position: relative;
+  flex: 1 1 18rem;
+}
+
+.siem-query input {
   width: 100%;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
-  gap: 1.25rem;
+  max-width: none;
+  padding-left: 2.75rem;
 }
 
-.journal-day {
-  margin-top: 1rem;
-  font-size: 1rem;
+.siem-query .icon {
+  position: absolute;
+  top: 0.75rem;
+  left: 0.875rem;
+  width: 1.25rem;
+  height: 1.25rem;
+  color: var(--muted);
 }
 
-.journal-entries {
+.siem-presets,
+.siem-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.journal-entries > li {
-  border-top: 1px solid var(--line);
+.siem-presets button,
+.siem-filters button {
+  min-height: 2rem;
+  padding: 0.125rem 0.875rem;
+  border-color: var(--line);
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 500;
 }
 
-.journal-entries summary {
+.siem-presets button:hover,
+.siem-filters button:hover {
+  border-color: var(--accent);
+}
+
+.siem-presets button[aria-pressed="true"] {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.siem-filters button {
+  background: var(--soft);
+  gap: 0.375rem;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+
+.siem-filters button.siem-out {
+  border-style: dashed;
+  border-color: var(--border);
+  background: transparent;
+}
+
+.siem-filters button.siem-clear {
+  border-color: transparent;
+  background: transparent;
+  text-decoration: underline;
+}
+
+.siem-filters .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.siem-background {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0 0 0 auto;
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.siem-background input {
+  flex: none;
+  width: 1.125rem;
+  min-height: 0;
+  height: 1.125rem;
+  margin: 0;
+  padding: 0;
+}
+
+.siem-total {
+  font-size: 1.125rem;
+}
+
+.siem-success {
+  fill: var(--brick);
+  background: var(--brick);
+}
+
+.siem-refused {
+  fill: var(--wait);
+  background: var(--wait);
+}
+
+.siem-failure {
+  fill: var(--error);
+  background: var(--error);
+}
+
+.siem-over {
+  fill: var(--soft);
+}
+
+.siem-chart {
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--line);
+  border-radius: 1rem;
+  background: var(--surface);
+}
+
+.siem-chart svg {
+  display: block;
+  width: 100%;
+  height: 6rem;
+  border-bottom: 1px solid var(--line);
+  cursor: crosshair;
+  touch-action: pan-y;
+}
+
+.siem-marks,
+.siem-told {
   display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
+  justify-content: space-between;
   gap: 0.25rem 1rem;
-  padding: 0.75rem 0;
-  cursor: pointer;
-}
-
-.journal-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
-  gap: 0.75rem 1.5rem;
-  margin: 0;
-  padding: 0.25rem 0 1.25rem;
-}
-
-.journal-fields dt {
   color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.siem-marks {
+  flex-wrap: nowrap;
+  padding: 0.25rem 0 0.5rem;
+}
+
+.siem-legend,
+.siem-legend > span {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.siem-legend {
+  gap: 1rem;
+}
+
+.siem-dot {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 2px;
+}
+
+.siem-body {
+  display: grid;
+  grid-template-columns: 15.5rem minmax(0, 1fr);
+  align-items: start;
+  gap: 1.5rem;
+}
+
+.siem-body > .siem-open-facets {
+  display: none;
+}
+
+.siem-facets {
+  display: grid;
+  gap: 1.25rem;
+}
+
+.siem-facets h2 {
+  margin: 0 0 0.375rem;
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.siem-facets ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.siem-facets li {
+  display: flex;
+  align-items: center;
+}
+
+.siem-facets button {
+  min-height: 1.75rem;
+  border-radius: 0.5rem;
+  background: transparent;
+  color: var(--text);
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.siem-facets button:hover {
+  background: var(--soft);
+}
+
+.siem-facets .siem-value {
+  display: grid;
+  flex: 1;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 0.125rem 0.5rem;
+  min-width: 0;
+  padding: 0.25rem 0.5rem;
+  text-align: left;
+}
+
+.siem-value > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.siem-value svg {
+  grid-column: 1 / -1;
+  width: 100%;
+  height: 3px;
+}
+
+.siem-value .siem-bar {
+  fill: var(--brick);
+}
+
+.siem-count {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.siem-value[aria-pressed="true"] {
+  background: var(--soft);
+  font-weight: 600;
+}
+
+.siem-facets .siem-not {
+  flex: none;
+  width: 1.75rem;
+  padding: 0;
+  color: var(--muted);
+}
+
+.siem-not .icon {
+  width: 0.875rem;
+  height: 0.875rem;
+}
+
+.siem-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1rem;
+}
+
+.siem-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
   font-size: 0.875rem;
 }
 
-.journal-fields dd {
+.siem-table th,
+.siem-table td {
+  padding: 0.375rem 0.625rem;
+  border-bottom: 1px solid var(--line);
+  text-align: left;
+  vertical-align: baseline;
+}
+
+.siem-table thead th {
+  color: var(--muted);
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+
+.siem-table .siem-time {
+  width: 5.75rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.siem-table .siem-actor {
+  width: 17%;
+}
+
+.siem-table .siem-target {
+  width: 17%;
+}
+
+.siem-table .siem-source {
+  width: 8.5rem;
+}
+
+.siem-table .siem-day th {
+  padding-top: 1.125rem;
+  background: transparent;
+  font-weight: 600;
+}
+
+.siem-row {
+  position: relative;
+}
+
+.siem-row td {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.siem-row:hover,
+.siem-opened {
+  background: var(--soft);
+}
+
+.siem-row td:first-child {
+  border-left: 3px solid transparent;
+}
+
+.siem-row.is-refused td:first-child {
+  border-left-color: var(--wait);
+}
+
+.siem-row.is-failure td:first-child {
+  border-left-color: var(--error);
+}
+
+.siem-fresh {
+  background: var(--good-bg);
+}
+
+.siem .siem-open,
+.siem .siem-cell {
+  display: inline;
+  min-height: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0.25rem;
+  background: transparent;
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 400;
+  text-align: left;
+}
+
+.siem .siem-open {
+  font-weight: 600;
+}
+
+/* The whole row opens it; what filters stays above. */
+.siem-open::after {
+  position: absolute;
+  inset: 0;
+  content: "";
+}
+
+.siem .siem-cell {
+  position: relative;
+  z-index: 1;
+  overflow-wrap: anywhere;
+}
+
+.siem-row .siem-cell {
+  overflow: hidden;
+  max-width: 100%;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.siem .siem-cell:hover {
+  color: var(--accent);
+  text-decoration: underline;
+}
+
+.siem-rest,
+.siem-under {
+  color: var(--muted);
+}
+
+.siem-rest {
+  margin-left: 0.5rem;
+}
+
+.siem-row .siem-under {
+  display: none;
+}
+
+.siem-tag {
+  margin-left: 0.5rem;
+  padding: 0.0625rem 0.5rem;
+  border-radius: 99px;
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.siem-tag.is-refused {
+  background: var(--wait-bg);
+  color: var(--wait);
+}
+
+.siem-tag.is-failure {
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.siem-table .siem-detail > td {
+  padding: 1rem 1rem 1.25rem;
+  background: var(--surface);
+}
+
+.siem-detail dl {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr));
+  gap: 0.75rem 1.5rem;
+  margin: 0 0 1rem;
+}
+
+.siem-detail dt {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+
+.siem-detail dd {
   margin: 0;
   overflow-wrap: anywhere;
+}
+
+@media (max-width: 68rem) {
+  .siem-body {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 1rem;
+  }
+
+  .siem-body > .siem-open-facets {
+    display: inline-flex;
+    justify-self: start;
+  }
+
+  .siem-facets {
+    display: none;
+  }
+
+  .siem-facets.siem-shown {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr));
+  }
+}
+
+@media (max-width: 47.9375rem) {
+  .siem-table .siem-actor,
+  .siem-table .siem-target,
+  .siem-table .siem-source,
+  .siem-marks span:nth-child(2),
+  .siem-marks span:nth-child(3) {
+    display: none;
+  }
+
+  /* The columns hidden still count in the fixed layout. */
+  .siem-table {
+    table-layout: auto;
+  }
+
+  .siem-table .siem-time {
+    width: 1%;
+  }
+
+  .siem-table .siem-what {
+    width: 99%;
+  }
+
+  .siem-row td.siem-what {
+    white-space: normal;
+  }
+
+  .siem-row .siem-rest,
+  .siem-row .siem-under {
+    display: block;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .siem-background {
+    margin-left: 0;
+  }
 }
 
 .overview > section:not(.card) {
