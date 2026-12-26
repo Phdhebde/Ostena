@@ -1,1 +1,1 @@
-{"topic":"rights","query":"alice","from":1798000000,"until":1798300000,"before":412}
+{"filters":[{"on":"topic","value":"rights"},{"on":"actor","value":"root","not":true}],"query":"alice","from":1798000000,"until":1798300000,"before":412,"background":true,"summary":true}

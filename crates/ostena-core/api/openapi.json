@@ -2092,7 +2092,7 @@
       "post": {
         "operationId": "readJournal",
         "summary": "Lit le journal : ce qui a été fait, par qui, sur quoi.",
-        "description": "Sans thème, tous les changements de l'administration, sauf ceux que le core et les passerelles font seuls et sans cesse. Le dernier d'abord, 50 au plus ; `next` donne la suite. Une réponse peut être vide avec un `next` : le texte cherché est plus loin, `reached` dit jusqu'où elle a regardé. Les identifiants portent le nom d'aujourd'hui ; un nom effacé est absent (ADR-0036). Rien n'est rendu sans l'événement `audit.journal_read` (ADR-0055). Ce journal se lit, il ne prouve rien : la preuve est l'export signé, vérifié par `ostena-verify`.",
+        "description": "Le dernier enregistrement d'abord, 100 au plus ; `next` donne la suite. Les filtres d'une même facette s'ajoutent, ceux de facettes différentes se cumulent, et `not` exclut. Avec `summary`, la réponse compte aussi : la frise et les valeurs de chaque facette, sur 20 000 enregistrements au plus (`complete`). Avec `after`, seulement ce qui est arrivé depuis. Une réponse peut être vide avec un `next` : ce qu'on cherche est plus loin, `reached` dit jusqu'où elle a regardé. Sans `background`, ce que le core et les passerelles font seuls et sans cesse, et les lectures du journal, sont laissés de côté. Les identifiants portent le nom d'aujourd'hui ; un nom effacé est absent (ADR-0036). Rien n'est rendu sans l'événement `audit.journal_read` (ADR-0055) ; une réponse vide à `after` ne l'écrit pas. Ce journal se lit, il ne prouve rien : la preuve est l'export signé, vérifié par `ostena-verify`.",
         "x-ostena-role": "audit",
         "requestBody": {
           "required": true,
@@ -14712,14 +14712,72 @@
           "rights"
         ]
       },
+      "JournalFacet": {
+        "type": "string",
+        "enum": [
+          "topic",
+          "event",
+          "outcome",
+          "actor",
+          "target",
+          "source"
+        ],
+        "description": "Ce par quoi le journal se filtre et se compte : thème, événement, issue, auteur, destination, adresse d'origine.",
+        "examples": [
+          "actor"
+        ]
+      },
+      "JournalFilter": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un filtre.",
+        "required": [
+          "on",
+          "value"
+        ],
+        "properties": {
+          "on": {
+            "$ref": "#/components/schemas/JournalFacet"
+          },
+          "value": {
+            "type": "string",
+            "description": "La valeur exacte, telle qu'une entrée ou une facette la donne.",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "not": {
+            "type": "boolean",
+            "description": "Exclut la valeur au lieu de la garder."
+          }
+        },
+        "examples": [
+          {
+            "on": "topic",
+            "value": "rights"
+          },
+          {
+            "on": "actor",
+            "value": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "not": true
+          }
+        ],
+        "x-ostena-optional": [
+          "not"
+        ]
+      },
       "JournalRequest": {
         "type": "object",
         "additionalProperties": false,
         "description": "Ce qu'on cherche dans le journal.",
         "required": [],
         "properties": {
-          "topic": {
-            "$ref": "#/components/schemas/JournalTopic"
+          "filters": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JournalFilter"
+            },
+            "description": "Seulement ce qui passe ces filtres.",
+            "maxItems": 16
           },
           "query": {
             "type": "string",
@@ -14740,24 +14798,55 @@
             "type": "integer",
             "minimum": 0,
             "description": "Seulement les enregistrements avant celui-ci : le `next` de la réponse précédente."
+          },
+          "after": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Seulement les enregistrements après celui-ci : le `tip` d'une réponse, pour suivre ce qui arrive."
+          },
+          "background": {
+            "type": "boolean",
+            "description": "Aussi ce que le core et les passerelles font seuls et sans cesse, et les lectures du journal."
+          },
+          "summary": {
+            "type": "boolean",
+            "description": "Compte aussi."
           }
         },
         "examples": [
           {
-            "topic": "rights",
+            "filters": [
+              {
+                "on": "topic",
+                "value": "rights"
+              },
+              {
+                "on": "actor",
+                "value": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "not": true
+              }
+            ],
             "query": "alice",
             "from": 1798000000,
             "until": 1798300000,
-            "before": 412
+            "before": 412,
+            "background": true,
+            "summary": true
+          },
+          {
+            "after": 412
           },
           {}
         ],
         "x-ostena-optional": [
-          "topic",
+          "filters",
           "query",
           "from",
           "until",
-          "before"
+          "before",
+          "after",
+          "background",
+          "summary"
         ]
       },
       "JournalActor": {
@@ -14889,6 +14978,14 @@
           "actor": {
             "$ref": "#/components/schemas/JournalActor"
           },
+          "target": {
+            "type": "string",
+            "description": "La destination qu'il nomme."
+          },
+          "source": {
+            "type": "string",
+            "description": "L'adresse d'où il vient, sans son port."
+          },
           "fields": {
             "type": "array",
             "items": {
@@ -14909,6 +15006,8 @@
               "name": "root",
               "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
             },
+            "target": "srv-lab01",
+            "source": "192.0.2.7",
             "fields": [
               {
                 "name": "user_id",
@@ -14924,6 +15023,234 @@
               }
             ]
           }
+        ],
+        "x-ostena-optional": [
+          "target",
+          "source"
+        ]
+      },
+      "JournalBucket": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les entrées d'un moment, pour la frise.",
+        "required": [
+          "at",
+          "success",
+          "refused",
+          "failure"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Son début, secondes Unix."
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entrées réussies."
+          },
+          "refused": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entrées refusées."
+          },
+          "failure": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entrées en échec."
+          }
+        },
+        "examples": [
+          {
+            "at": 1798200000,
+            "success": 3,
+            "refused": 1,
+            "failure": 0
+          }
+        ]
+      },
+      "JournalCount": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une valeur d'une facette.",
+        "required": [
+          "value",
+          "count"
+        ],
+        "properties": {
+          "value": {
+            "type": "string",
+            "description": "Ce par quoi filtrer."
+          },
+          "label": {
+            "type": "string",
+            "description": "Son nom, quand `value` est un identifiant qui en a un."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entrées."
+          }
+        },
+        "examples": [
+          {
+            "value": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "label": "root",
+            "count": 4
+          },
+          {
+            "value": "192.0.2.7",
+            "count": 4
+          }
+        ],
+        "x-ostena-optional": [
+          "label"
+        ]
+      },
+      "JournalCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une facette, comptée sous les filtres des autres. Le thème et l'événement le sont sous tous les filtres.",
+        "required": [
+          "on",
+          "values"
+        ],
+        "properties": {
+          "on": {
+            "$ref": "#/components/schemas/JournalFacet"
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JournalCount"
+            },
+            "description": "Les valeurs les plus fréquentes d'abord.",
+            "maxItems": 12
+          },
+          "others": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien d'autres valeurs."
+          }
+        },
+        "examples": [
+          {
+            "on": "actor",
+            "values": [
+              {
+                "value": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "label": "root",
+                "count": 4
+              }
+            ],
+            "others": 2
+          },
+          {
+            "on": "source",
+            "values": [
+              {
+                "value": "192.0.2.7",
+                "count": 4
+              }
+            ]
+          }
+        ],
+        "x-ostena-optional": [
+          "others"
+        ]
+      },
+      "JournalSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce que comptent les entrées demandées.",
+        "required": [
+          "total",
+          "complete",
+          "start",
+          "end",
+          "width",
+          "buckets",
+          "facets"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entrées."
+          },
+          "complete": {
+            "type": "boolean",
+            "description": "Si toute la période est comptée ; sinon, seulement à partir de `reached`."
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Début du premier moment, secondes Unix."
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin de la période comptée."
+          },
+          "width": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Durée d'un moment, en secondes."
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JournalBucket"
+            },
+            "description": "Les moments qui ont des entrées, dans l'ordre."
+          },
+          "facets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JournalCounts"
+            },
+            "description": "Une par facette."
+          }
+        },
+        "examples": [
+          {
+            "total": 4,
+            "complete": true,
+            "start": 1798200000,
+            "end": 1798286400,
+            "width": 1800,
+            "buckets": [
+              {
+                "at": 1798200000,
+                "success": 3,
+                "refused": 1,
+                "failure": 0
+              }
+            ],
+            "facets": [
+              {
+                "on": "actor",
+                "values": [
+                  {
+                    "value": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                    "label": "root",
+                    "count": 4
+                  }
+                ],
+                "others": 2
+              },
+              {
+                "on": "source",
+                "values": [
+                  {
+                    "value": "192.0.2.7",
+                    "count": 4
+                  }
+                ]
+              }
+            ]
+          }
         ]
       },
       "JournalAnswer": {
@@ -14931,7 +15258,8 @@
         "additionalProperties": false,
         "description": "Le journal, le dernier enregistrement d'abord.",
         "required": [
-          "entries"
+          "entries",
+          "tip"
         ],
         "properties": {
           "entries": {
@@ -14940,7 +15268,7 @@
               "$ref": "#/components/schemas/JournalEntry"
             },
             "description": "Les enregistrements.",
-            "maxItems": 50
+            "maxItems": 100
           },
           "next": {
             "type": "integer",
@@ -14951,6 +15279,14 @@
             "type": "integer",
             "minimum": 0,
             "description": "Jusqu'où cette réponse a regardé, secondes Unix."
+          },
+          "tip": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Le dernier enregistrement de la chaîne : le `after` d'une demande de la suite."
+          },
+          "summary": {
+            "$ref": "#/components/schemas/JournalSummary"
           }
         },
         "examples": [
@@ -14967,6 +15303,8 @@
                   "name": "root",
                   "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
                 },
+                "target": "srv-lab01",
+                "source": "192.0.2.7",
                 "fields": [
                   {
                     "name": "user_id",
@@ -14984,15 +15322,55 @@
               }
             ],
             "next": 412,
-            "reached": 1798200000
+            "reached": 1798200000,
+            "tip": 420,
+            "summary": {
+              "total": 4,
+              "complete": true,
+              "start": 1798200000,
+              "end": 1798286400,
+              "width": 1800,
+              "buckets": [
+                {
+                  "at": 1798200000,
+                  "success": 3,
+                  "refused": 1,
+                  "failure": 0
+                }
+              ],
+              "facets": [
+                {
+                  "on": "actor",
+                  "values": [
+                    {
+                      "value": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                      "label": "root",
+                      "count": 4
+                    }
+                  ],
+                  "others": 2
+                },
+                {
+                  "on": "source",
+                  "values": [
+                    {
+                      "value": "192.0.2.7",
+                      "count": 4
+                    }
+                  ]
+                }
+              ]
+            }
           },
           {
-            "entries": []
+            "entries": [],
+            "tip": 420
           }
         ],
         "x-ostena-optional": [
           "next",
-          "reached"
+          "reached",
+          "summary"
         ]
       }
     }
