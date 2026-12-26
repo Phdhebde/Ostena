@@ -227,15 +227,17 @@ fn params(host: &str, port: u16, pin: &str) -> WebTargetParams {
 }
 
 async fn open(core: &TestCore, host: &str, port: u16, pin: &str) -> (Uuid, Portal) {
+    open_with(core, (host, port, pin), Rights::WEB_WRITE).await
+}
+
+async fn open_with(
+    core: &TestCore,
+    (host, port, pin): (&str, u16, &str),
+    rights: Rights,
+) -> (Uuid, Portal) {
     let group = Uuid::parse(GROUP).unwrap();
     let grant = core
-        .issue_web_grant(
-            group,
-            host,
-            port,
-            &params(host, port, pin),
-            Rights::WEB_WRITE,
-        )
+        .issue_web_grant(group, host, port, &params(host, port, pin), rights)
         .unwrap();
     let (answer, channel) = core.open_browser(&grant).await.unwrap();
     let Answer::Opened { session } = answer else {
@@ -328,6 +330,43 @@ async fn the_agent_opens_an_application_and_records_it() {
     assert_eq!(end, Some(EndReason::Closed));
     assert!(journal.contains("/say/typed-a"), "{journal}");
     assert!(journal.contains("\"code\":\"WPX-E002\""), "{journal}");
+}
+
+/// Under a required supervisor (ADR-0045, section 7), the application opens
+/// and shows, and nothing the person types reaches it until one watches.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_required_supervisor_holds_the_inputs_only() {
+    let Some(service) = service("supervised").await else {
+        return;
+    };
+    let Some(mut namespace) = Namespace::new("10.220", 's') else {
+        let uid = std::os::unix::fs::MetadataExt::uid(&std::fs::metadata("/proc/self").unwrap());
+        assert!(uid != 0 || std::env::var_os("OSTENA_TEST_SANDBOX").is_none());
+        eprintln!("test skipped: no network namespace (root and `ip netns` needed)");
+        return;
+    };
+    let (core, agent) = site("supervised", Some(&service)).await;
+    let asked = Asked::default();
+    let (port, pin) = play(&mut namespace, asked.clone()).await;
+    let host = format!("{}.2", namespace.net);
+    let rights = Rights::WEB_WRITE.with(Rights::SUPERVISED);
+    let (session, mut portal) = open_with(&core, (&host, port, &pin), rights).await;
+    portal.until(&asked, "ready").await;
+    agent.event("agent.session_supervised").await;
+    // Typed under nobody's eyes.
+    portal.key(0x62).await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    core.push(&CoreMessage::SessionObserved {
+        session_id: session.to_string(),
+        observers: 1,
+    })
+    .await;
+    portal.reach("a supervisor", |p| p.observers == 1).await;
+    portal.key(0x61).await;
+    portal.until(&asked, "typed-a").await;
+    let asked = asked.all();
+    assert!(!asked.iter().any(|a| a.contains("typed-b")), "{asked:?}");
 }
 
 /// An agent without this service says so to the person.
