@@ -133,7 +133,8 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await expect(stranger.getByRole("alert")).toBeVisible();
   await other.close();
   await expect(page.getByRole("status").filter({ hasText: /nouve/ })).toBeAttached({ timeout: 20_000 });
-  await expect(row("Connexion à Ostena refusée").first()).toBeVisible();
+  // What came first may be of another test: this one is at the next turn.
+  await expect(row("Connexion à Ostena refusée").first()).toBeVisible({ timeout: 20_000 });
   await page.getByRole("button", { name: "En direct", exact: true }).click();
 
   // Dates the wrong way round, then a period without anything.
