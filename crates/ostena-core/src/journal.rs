@@ -175,11 +175,18 @@ fn person_of(record: &Record) -> Option<Uuid> {
     }
 }
 
+/// What an identifier designates today.
+struct Named {
+    /// As the journal shows it.
+    name: String,
+    /// The name that people read elsewhere in the portal, to search by.
+    display: Option<String>,
+}
+
+type Names = HashMap<String, Named>;
+
 /// What the identifiers of `records` designate today.
-async fn names(
-    conn: &mut PgConnection,
-    records: &[Record],
-) -> Result<HashMap<String, String>, CoreError> {
+async fn names(conn: &mut PgConnection, records: &[Record]) -> Result<Names, CoreError> {
     let mut ids: Vec<String> = records
         .iter()
         .flat_map(|r| {
@@ -199,32 +206,40 @@ async fn names(
     ids.dedup();
     let rows = sqlx::query!(
         r#"WITH asked AS (SELECT id::uuid AS id FROM unnest($1::text[]) AS a (id)),
-                accounts AS (SELECT a.id, a.name || '@' || r.name AS name
+                accounts AS (SELECT a.id, a.name || '@' || r.name AS name, r.display_name AS display
                              FROM target_account a JOIN resource r ON r.id = a.resource_id)
-           SELECT id::text AS "id!", name AS "name!" FROM (
-               SELECT id, name FROM app_user
-               UNION ALL SELECT id, name FROM accounts
-               UNION ALL SELECT id, name FROM resource
-               UNION ALL SELECT id, name FROM gateway_group
-               UNION ALL SELECT id, display_name FROM agent WHERE display_name IS NOT NULL
-               UNION ALL SELECT id, name FROM user_group
-               UNION ALL SELECT id, name FROM account_group
-               UNION ALL SELECT id, name FROM access_schedule
-               UNION ALL SELECT g.id, u.name || ', ' || a.name FROM access_right g
+           SELECT id::text AS "id!", name AS "name!", display FROM (
+               SELECT id, name, display_name AS display FROM app_user
+               UNION ALL SELECT id, name, display FROM accounts
+               UNION ALL SELECT id, name, display_name FROM resource
+               UNION ALL SELECT id, name, NULL FROM gateway_group
+               UNION ALL SELECT id, display_name, NULL FROM agent WHERE display_name IS NOT NULL
+               UNION ALL SELECT id, name, NULL FROM user_group
+               UNION ALL SELECT id, name, NULL FROM account_group
+               UNION ALL SELECT id, name, NULL FROM access_schedule
+               UNION ALL SELECT g.id, u.name || ', ' || a.name, concat_ws(', ', u.display_name, a.display)
+                         FROM access_right g
                          JOIN app_user u ON u.id = g.user_id JOIN accounts a ON a.id = g.account_id
-               UNION ALL SELECT g.id, coalesce(u.name, ug.name) || ', ' || coalesce(a.name, ag.name)
+               UNION ALL SELECT g.id, coalesce(u.name, ug.name) || ', ' || coalesce(a.name, ag.name),
+                                concat_ws(', ', u.display_name, a.display)
                          FROM access_rule g
                          LEFT JOIN app_user u ON u.id = g.user_id
                          LEFT JOIN user_group ug ON ug.id = g.user_group_id
                          LEFT JOIN accounts a ON a.id = g.account_id
                          LEFT JOIN account_group ag ON ag.id = g.account_group_id
-           ) AS known (id, name)
+           ) AS known (id, name, display)
            WHERE id IN (SELECT id FROM asked) AND name IS NOT NULL"#,
         &ids,
     )
     .fetch_all(conn)
     .await?;
-    Ok(rows.into_iter().map(|r| (r.id, r.name)).collect())
+    Ok(rows
+        .into_iter()
+        .map(|r| {
+            let (name, display) = (r.name, r.display);
+            (r.id, Named { name, display })
+        })
+        .collect())
 }
 
 /// The identifiers of `text`, if it holds nothing else.
@@ -238,11 +253,11 @@ fn people_in(text: &str) -> Vec<String> {
 }
 
 /// `record`, whose references `texts` opens and identifiers `names` names.
-fn entry(record: &Record, texts: &Texts, names: &HashMap<String, String>) -> JournalEntry {
+fn entry(record: &Record, texts: &Texts, names: &Names) -> JournalEntry {
     let opened = texts.resolve(record);
     let id = person_of(record).map(|id| id.to_string());
     let name = match &id {
-        Some(id) => names.get(id).cloned(),
+        Some(id) => names.get(id).map(|n| n.name.clone()),
         // Still a reference: nothing opens it any more.
         None if actor_reference(&opened.actor).is_some() => None,
         None => Some(opened.actor.clone()).filter(|a| !a.is_empty()),
@@ -257,7 +272,7 @@ fn entry(record: &Record, texts: &Texts, names: &HashMap<String, String>) -> Jou
                     ids if ids.is_empty() => plain(text.clone()),
                     ids => plain(
                         ids.iter()
-                            .map(|id| names.get(id).unwrap_or(id).as_str())
+                            .map(|id| names.get(id).map_or(id.as_str(), |n| &n.name))
                             .collect::<Vec<_>>()
                             .join(", "),
                     ),
@@ -267,7 +282,7 @@ fn entry(record: &Record, texts: &Texts, names: &HashMap<String, String>) -> Jou
                 Value::Uuid(id) => {
                     let id = Uuid::from_bytes(*id).to_string();
                     match names.get(&id) {
-                        Some(name) => (Some(name.clone()), Some(id)),
+                        Some(known) => (Some(known.name.clone()), Some(id)),
                         None => plain(id),
                     }
                 }
@@ -306,14 +321,23 @@ fn entry(record: &Record, texts: &Texts, names: &HashMap<String, String>) -> Jou
     }
 }
 
-/// Whether something of `entry` holds `text`, already in lower case.
-fn holds(entry: &JournalEntry, text: &str) -> bool {
+/// Whether something of `entry` holds `text`, already in lower case: what it
+/// shows, or the display name of whom and what it names.
+fn holds(entry: &JournalEntry, names: &Names, text: &str) -> bool {
     let has = |s: &str| s.to_lowercase().contains(text);
+    let shown_as =
+        |id: &str| (names.get(id)).is_some_and(|n| n.display.as_deref().is_some_and(has));
     has(&entry.event)
         || entry.actor.name.as_deref().is_some_and(has)
-        || entry.actor.id.as_deref().is_some_and(has)
-        || (entry.fields.iter())
-            .any(|f| f.value.as_deref().is_some_and(has) || f.id.as_deref().is_some_and(has))
+        || entry
+            .actor
+            .id
+            .as_deref()
+            .is_some_and(|id| has(id) || shown_as(id))
+        || (entry.fields.iter()).any(|f| {
+            f.value.as_deref().is_some_and(has)
+                || f.id.as_deref().is_some_and(|id| has(id) || shown_as(id))
+        })
 }
 
 /// The records that `asked` describes, the last first.
@@ -349,7 +373,10 @@ pub async fn read(pool: &PgPool, asked: &JournalRequest) -> Result<JournalAnswer
             let entry = entry(record, &texts, &names);
             answer.reached = Some(entry.at);
             answer.next = Some(record.seq);
-            if text.as_deref().is_none_or(|text| holds(&entry, text)) {
+            if text
+                .as_deref()
+                .is_none_or(|text| holds(&entry, &names, text))
+            {
                 answer.entries.push(entry);
             }
             if answer.entries.len() == MAX_ENTRIES {
@@ -447,7 +474,7 @@ mod tests {
             .map(|f| (f.name.as_str(), f.value.as_deref()))
             .collect();
         assert_eq!(values, [("fingerprint", Some("0707")), ("name", None)]);
-        assert!(!holds(&entry, "alice"));
+        assert!(!holds(&entry, &HashMap::new(), "alice"));
     }
 
     #[test]

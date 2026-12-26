@@ -3170,6 +3170,19 @@ fn the_journal_is_read_from_the_portal() {
         assert!(found.entries.iter().any(|e| e.seq == newest.seq));
         assert!(found.next.is_none());
         assert_eq!(read(r#"{"query":"nothing says this"}"#).await.entries, []);
+        // By the name that people read on their home page, too.
+        for (table, name) in [("resource", "srv-lab01"), ("app_user", "paul")] {
+            let shown = format!("UPDATE {table} SET display_name = 'Shown Name' WHERE name = $1");
+            sqlx::query(sqlx::AssertSqlSafe(shown))
+                .bind(name)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        let found = read(r#"{"query":"shown name"}"#).await;
+        assert!(found.entries.iter().any(|e| e.seq == newest.seq));
+        let logins = read(r#"{"topic":"logins","query":"shown name"}"#).await;
+        assert_ne!(logins.entries, []);
         let ago = now() - 3600;
         assert_eq!(read(&format!(r#"{{"until":{ago}}}"#)).await.entries, []);
         let since = read(&format!(r#"{{"from":{ago}}}"#)).await;
