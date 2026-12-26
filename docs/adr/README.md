@@ -55,3 +55,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0049](0049-acces-aux-parcs-windows-existants.md) | Accès aux parcs Windows existants (LAPS, RD Gateway en amont, Entra ID) | Proposé |
 | [0050](0050-appliance.md) | Appliance | Proposé |
 | [0051](0051-metriques.md) | Métriques | Proposé |
+| [0052](0052-administration-des-personnes-et-des-droits.md) | Administration des personnes et des droits dans le portail | Accepté |

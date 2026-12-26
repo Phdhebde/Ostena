@@ -66,6 +66,7 @@ pub enum Class {
 /// not be (and `every_field_has_a_class` asks for the decision).
 const PLAIN: &[&str] = &[
     // Words of the product: codes, modes, roles, formats, versions.
+    field::ADVICE,
     field::AGENT_VERSION,
     field::AUTH_METHOD,
     field::CHANNEL,

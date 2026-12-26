@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.id::text AS \"id!\", g.name,\n                  COALESCE(g.display_name, g.name) AS \"display_name!\",\n                  g.created_by IS NOT NULL AS \"local!\",\n                  (SELECT count(*) FROM user_group_member m JOIN app_user u ON u.id = m.user_id\n                   WHERE m.group_id = g.id AND u.state = 'active') AS \"members!\",\n                  (SELECT count(*) FROM access_rule r\n                   WHERE r.user_group_id = g.id AND r.effect = 'allow'\n                     AND r.revoked_at IS NULL AND r.valid_until > $1) AS \"accesses!\"\n           FROM user_group g WHERE $2::text IS NULL OR g.id = $2::text::uuid\n           ORDER BY lower(COALESCE(g.display_name, g.name)), g.name LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "local!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "members!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "accesses!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "ad27fba7a7cc9001e9273dcbfb49ad9b2e6566f118c1ab990abac701da8b89cb"
+}

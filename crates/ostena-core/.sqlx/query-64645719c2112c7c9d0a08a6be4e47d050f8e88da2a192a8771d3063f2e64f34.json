@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_group_member (group_id, user_id, source)\n         VALUES ($1::text::uuid, $2::text::uuid, 'local') ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "64645719c2112c7c9d0a08a6be4e47d050f8e88da2a192a8771d3063f2e64f34"
+}

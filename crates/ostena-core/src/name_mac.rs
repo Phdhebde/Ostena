@@ -20,6 +20,9 @@ const NAME_DOMAIN: &[u8] = b"ostena/login-name/v1\0";
 /// Domain of the tag of the reason of an erasure (ADR-0033, section 7).
 const ERASURE_DOMAIN: &[u8] = b"ostena/erasure-reason/v1\0";
 
+/// Domain of the tag of the reason of a disabling (ADR-0052, section 3).
+const DISABLING_DOMAIN: &[u8] = b"ostena/disabling-reason/v1\0";
+
 /// Domain of the key identifier: the one of the command key, the same key
 /// gives the same `kid` in `access.ssh_exec` and in `login.refused`.
 pub(crate) const KEY_ID_DOMAIN: &[u8] = b"ostena/ssh-exec/key-id/v1\0";
@@ -64,6 +67,12 @@ impl NameMac {
     /// `HMAC(key, "ostena/erasure-reason/v1\0" ‖ user ‖ reason)`.
     pub fn erasure_reason_tag(&self, user: &[u8; 16], reason: &str) -> [u8; TAG_LEN] {
         self.key.tag(&[ERASURE_DOMAIN, user, reason.as_bytes()])
+    }
+
+    /// The tag of the reason `reason` of the disabling of the account
+    /// `user`: `HMAC(key, "ostena/disabling-reason/v1\0" ‖ user ‖ reason)`.
+    pub fn disabling_reason_tag(&self, user: &[u8; 16], reason: &str) -> [u8; TAG_LEN] {
+        self.key.tag(&[DISABLING_DOMAIN, user, reason.as_bytes()])
     }
 
     /// The identifier of the key.

@@ -106,7 +106,7 @@
 {#if admin || audit}
   <div class="doors">
     {#if admin}
-      <a class="door" href="#admin">
+      <a class="door" href="#people">
         <span><strong>{t("title.admin")}</strong><span>{t("account.admin")}</span></span><Icon name="out" />
       </a>
     {/if}

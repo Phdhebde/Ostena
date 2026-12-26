@@ -1,0 +1,105 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id::text AS \"id!\", u.name, u.display_name, u.source,\n                  u.state = 'active' AS \"active!\",\n                  ARRAY(SELECT r.role FROM user_role r WHERE r.user_id = u.id\n                        ORDER BY r.role) AS \"roles!\",\n                  ARRAY(SELECT COALESCE(g.display_name, g.name)\n                        FROM user_group_member m JOIN user_group g ON g.id = m.group_id\n                        WHERE m.user_id = u.id ORDER BY 1 LIMIT 500) AS \"groups!\",\n                  u.source <> 'local' OR EXISTS (\n                      SELECT 1 FROM user_credential c\n                      WHERE c.user_id = u.id AND c.password_hash IS NOT NULL\n                        AND ((c.totp_secret IS NOT NULL AND NOT c.totp_pending)\n                             OR EXISTS (SELECT 1 FROM webauthn_credential w\n                                        WHERE w.user_id = u.id AND w.disabled_at IS NULL))\n                  ) AS \"ready!\",\n                  (SELECT i.expires_at FROM user_invitation i\n                   WHERE i.user_id = u.id AND i.expires_at > $3) AS invited_until,\n                  (SELECT max(l.started_at) FROM login_session l\n                   WHERE l.user_id = u.id) AS last_login_at\n           FROM app_user u\n           WHERE u.erased_at IS NULL\n             AND ($4::text IS NULL OR u.id = $4::text::uuid)\n             AND ($1::text IS NULL\n                  OR position(lower($1) IN lower(u.name)) > 0\n                  OR position(lower($1) IN lower(u.display_name)) > 0\n                  OR EXISTS (SELECT 1 FROM user_group_member m\n                             JOIN user_group g ON g.id = m.group_id\n                             WHERE m.user_id = u.id\n                               AND position(lower($1)\n                                            IN lower(COALESCE(g.display_name, g.name))) > 0))\n             AND CASE $2::text\n                 WHEN 'roles' THEN EXISTS (SELECT 1 FROM user_role r WHERE r.user_id = u.id)\n                 WHEN 'invited' THEN EXISTS (SELECT 1 FROM user_invitation i\n                                             WHERE i.user_id = u.id AND i.expires_at > $3)\n                 WHEN 'disabled' THEN u.state = 'disabled'\n                 ELSE true END\n           ORDER BY lower(u.display_name), u.name\n           LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "source",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "source"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "active!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "roles!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "groups!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "ready!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "invited_until",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 9,
+        "name": "last_login_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "08f738de957486cdc4c33bd10f4a25ab2fde8fcbc1187dcc2becdf3d81650f5c"
+}

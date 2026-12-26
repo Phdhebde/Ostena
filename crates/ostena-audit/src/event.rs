@@ -137,6 +137,13 @@ event_kinds! {
     UserCreated => "user.created",
     /// A user was disabled (their login sessions revoked).
     UserDisabled => "user.disabled",
+    /// An administrator enabled a disabled user again (ADR-0052). Granting.
+    UserEnabled => "user.enabled",
+    /// A link to choose a password and pair an authenticator application was
+    /// created for a user (ADR-0052). Granting.
+    UserInvited => "user.invited",
+    /// The link was used: the person has new factors. Granting.
+    UserInvitationUsed => "user.invitation_used",
     /// The factors of a disabled user were deleted (ADR-0033, section 7):
     /// which ones (`factors`), never the name. Protective in the
     /// transaction of the disabling, granting in the hourly pass.
@@ -750,6 +757,9 @@ pub mod field {
     pub const CODE: &str = "code";
     /// Human-readable reason.
     pub const REASON: &str = "reason";
+    /// The code of the advice the person went against, told before
+    /// (ADR-0052).
+    pub const ADVICE: &str = "advice";
     /// Number of lost events.
     pub const LOST_COUNT: &str = "lost_count";
     /// First sequence number of a range.
@@ -1334,6 +1344,7 @@ pub mod field {
         BYTES_FROM_TARGET,
         NOTIFIED_AGENTS,
         REVOKED_SESSIONS,
+        ADVICE,
         HMAC,
         LOCKED_UNTIL,
         SHA256,
@@ -1659,7 +1670,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 233);
+        assert_eq!(names.len(), 236);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

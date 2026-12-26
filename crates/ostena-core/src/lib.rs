@@ -39,6 +39,7 @@ pub mod name_mac;
 pub mod node;
 pub mod observation;
 pub mod pair;
+pub mod people;
 pub mod policy;
 pub mod pushes;
 pub mod rate;

@@ -25,10 +25,12 @@
     /** The list of the audit role: every user, with a reason to replay
      *  the session of another; `me` is the user name of the portal. */
     audit?: boolean;
+    /** Whose sessions to list first, for the audit role. */
+    about?: string;
     me?: string;
     onFailure: (e: unknown) => string | null;
   }
-  let { audit = false, me = "", onFailure }: Props = $props();
+  let { audit = false, about = "", me = "", onFailure }: Props = $props();
 
   /** Bounds of a reason, as the core checks them (WEB-E006 otherwise). */
   const MIN_REASON = 10;
@@ -42,7 +44,8 @@
   /** The session of another user whose reason is being asked. */
   let asking = $state<AccessSession | null>(null);
   let draft = $state("");
-  let filter = $state("");
+  // svelte-ignore state_referenced_locally (where the filter starts)
+  let filter = $state(about);
   let reasonDialog = $state<HTMLDialogElement | null>(null);
   let returnTo: string | null = null;
 

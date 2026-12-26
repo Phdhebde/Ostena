@@ -799,6 +799,160 @@ export const admin = {
     change("DELETE", "/api/v1/admin/account-group-members", m),
 };
 
+/** An administration role. */
+export type AdminRole = "admin" | "policy" | "audit" | "supervisor";
+
+export type PeopleFilter = "all" | "roles" | "invited" | "disabled";
+
+/** One person of the list (ADR-0052). Dates in Unix seconds. */
+export interface PersonItem {
+  id: string;
+  name: string;
+  display_name: string;
+  /** Their identity source; absent for an account created in Ostena. */
+  source?: string;
+  state: "active" | "disabled";
+  roles: AdminRole[];
+  groups: string[];
+  destinations: number;
+  ready: boolean;
+  invited_until?: number;
+  last_login_at?: number;
+}
+
+export interface PersonGroup {
+  id: string;
+  display_name: string;
+  /** The source that put the person there; absent if Ostena did. */
+  source?: string;
+}
+
+/** A destination a person may open, or ask for. */
+export interface PersonAccess {
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocols: Protocol[];
+  valid_until: number;
+  on_request: boolean;
+}
+
+export interface PersonDetail {
+  person: PersonItem;
+  groups: PersonGroup[];
+  accesses: PersonAccess[];
+  sign_in: { password_set_at?: number; totp: boolean; security_keys: number; locked_until?: number };
+  open_logins: number;
+  last_admin: boolean;
+  own: boolean;
+  disabled_at?: number;
+  disabled_reason?: string;
+}
+
+export interface NewPerson {
+  name: string;
+  display_name: string;
+  groups: string[];
+  roles: AdminRole[];
+}
+
+/** A link to hand to a person, given once. */
+export interface InvitationLink {
+  id: string;
+  link: string;
+  expires_at: number;
+}
+
+export interface UserGroupItem {
+  id: string;
+  name: string;
+  display_name: string;
+  /** Created here; otherwise its members come from a source. */
+  local: boolean;
+  members: number;
+  accesses: number;
+}
+
+export interface UserGroupMember {
+  id: string;
+  name: string;
+  display_name: string;
+  state: "active" | "disabled";
+  source?: string;
+}
+
+export interface UserGroupDetail {
+  group: UserGroupItem;
+  members: UserGroupMember[];
+  truncated: boolean;
+}
+
+async function create<T>(path: string, body: unknown): Promise<T> {
+  const response = await call("POST", path, body);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as T;
+}
+
+const USERS = "/api/v1/admin/users";
+const USER_GROUPS = "/api/v1/admin/user-groups";
+/** The person was told, and goes on. */
+const gone = (despite: boolean) => (despite ? { despite_advice: true } : {});
+
+/** The people, their roles and their groups (role admin, ADR-0052): each
+ *  change is audited by the core. */
+export const people = {
+  list: (search: string, state: PeopleFilter) => {
+    const query = new URLSearchParams();
+    if (search !== "") {
+      query.set("q", search);
+    }
+    if (state !== "all") {
+      query.set("state", state);
+    }
+    // The core reads %20, not the + of a form.
+    const text = query.toString().replaceAll("+", "%20");
+    return read<{ people: PersonItem[]; truncated: boolean }>(text === "" ? USERS : `${USERS}?${text}`);
+  },
+  page: (id: string) => read<PersonDetail>(`${USERS}/${encodeURIComponent(id)}`),
+  invite: (person: NewPerson, despite: boolean) => create<InvitationLink>(USERS, { ...person, ...gone(despite) }),
+  renew: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/invitation`, {}),
+  disable: (id: string, reason: string, despite: boolean) =>
+    change("POST", `${USERS}/${encodeURIComponent(id)}/disable`, {
+      ...(reason === "" ? {} : { reason }),
+      ...gone(despite),
+    }),
+  /** Back, with a link to choose new factors. */
+  enable: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/enable`, {}),
+  setRole: (id: string, role: AdminRole, granted: boolean, despite: boolean) =>
+    change("POST", `${USERS}/${encodeURIComponent(id)}/roles`, { role, granted, ...gone(despite) }),
+  groups: () => read<{ groups: UserGroupItem[]; truncated: boolean }>(USER_GROUPS),
+  group: (id: string) => read<UserGroupDetail>(`${USER_GROUPS}/${encodeURIComponent(id)}`),
+  addGroup: (display_name: string) => create<{ id: string }>(USER_GROUPS, { display_name }),
+  addMember: (group: string, user: string) =>
+    change("POST", `${USER_GROUPS}/${encodeURIComponent(group)}/members`, { user }),
+  removeMember: (group: string, user: string) =>
+    change("POST", `${USER_GROUPS}/${encodeURIComponent(group)}/members/remove`, { user }),
+};
+
+/** What the holder of a link reads: who it is for, and the secret of the
+ *  application to pair. */
+export interface InvitationView {
+  name: string;
+  display_name: string;
+  expires_at: number;
+  min_password: number;
+  totp_secret: string;
+  totp_uri: string;
+}
+
+export const invitation = (token: string) => create<InvitationView>("/api/v1/invitation", { token });
+
+/** Chooses the factors, and opens the session. */
+export const acceptInvitation = (token: string, password: string, totp: string) =>
+  create<SessionInfo>("/api/v1/invitation/accept", { token, password, totp });
+
 /** Bounds of an access request (ADR-0031, § 8): the core refuses beyond. */
 export const REASON_MIN = 10;
 export const REASON_MAX = 500;

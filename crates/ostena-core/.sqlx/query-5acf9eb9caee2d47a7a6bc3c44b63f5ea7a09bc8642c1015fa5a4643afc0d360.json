@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE app_user\n         SET name = id::text, display_name = $2, source = 'local', external_id = NULL,\n             directory_dn = NULL, directory_disabled = false, synced_at = NULL,\n             source_gone_at = NULL, disabled_reason = NULL, created_at = to_timestamp($3::bigint),\n             disabled_at = to_timestamp($3::bigint), erased_at = $3\n         WHERE id = ANY($1::text[]::uuid[])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5acf9eb9caee2d47a7a6bc3c44b63f5ea7a09bc8642c1015fa5a4643afc0d360"
+}

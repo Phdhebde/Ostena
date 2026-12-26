@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_group (id, name, display_name, created_by)\n         VALUES ($1::text::uuid, $2, $3, $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7655bb56b9ed1e5a5c148c26b060b5a8deaf01c25215920eace3fa294f92cf7c"
+}

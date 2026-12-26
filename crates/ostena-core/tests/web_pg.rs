@@ -27,6 +27,9 @@ use hyper::StatusCode;
 use ostena_audit::{Record, Value};
 use ostena_common::api::approval::{AccessRequestList, RequestState};
 use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
+use ostena_common::api::people::{
+    InvitationLink, InvitationView, PersonDetail, PersonList, PersonState, UserGroupDetail,
+};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView};
 use ostena_common::api::review::{ReviewList, ReviewedRights, SuspendedRights};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
@@ -2232,6 +2235,262 @@ fn rights_are_reviewed_through_the_portal() {
         assert_eq!(get(&paul, &rights).await.code(), "RVW-E001");
         let restored = last_record(&f.pool, "right.restored").await;
         assert!(restored.actor.starts_with("user:"), "{}", restored.actor);
+        f.end().await;
+    });
+}
+
+/// The TOTP secret of an invitation, as an application reads it.
+fn secret_of(view: &InvitationView) -> TotpSecret {
+    // SECRET-EXPOSURE: the test plays the authenticator application.
+    #[expect(clippy::disallowed_methods)]
+    let text = view.totp_secret.expose_secret();
+    let mut bits = 0_u32;
+    let mut held = 0;
+    let mut bytes = Vec::new();
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            _ => c - b'2' + 26,
+        };
+        bits = (bits << 5) | u32::from(value);
+        held += 5;
+        if held >= 8 {
+            held -= 8;
+            bytes.push(u8::try_from((bits >> held) & 0xff).unwrap());
+        }
+    }
+    TotpSecret::from_bytes(TotpAlgorithm::Sha1, SecretBytes::from(bytes)).unwrap()
+}
+
+fn code_of(secret: &TotpSecret) -> String {
+    // SECRET-EXPOSURE: test builds the request body.
+    #[expect(clippy::disallowed_methods)]
+    let code = secret.code(step_at(now())).expose_secret().to_owned();
+    code
+}
+
+/// The token of the link of a reply, and the person.
+fn link_of(reply: &web_stub::Reply) -> (String, String) {
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+    let link: InvitationLink = serde_json::from_slice(&reply.body).unwrap();
+    // SECRET-EXPOSURE: test follows the link.
+    #[expect(clippy::disallowed_methods)]
+    let text = link.link.expose_secret();
+    let token = text
+        .strip_prefix(&format!("{ORIGIN}/#invitation/"))
+        .unwrap();
+    assert!(link.expires_at > now() + 2 * 86_400);
+    (link.id, token.to_owned())
+}
+
+/// ADR-0052: a person is invited, chooses their factors by the link, once,
+/// is disabled and enabled again; what is advised against is told, then
+/// done and recorded.
+#[test]
+fn people_are_administered_from_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_people").await else {
+            return;
+        };
+        let post = async |cookie: Option<&str>, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, cookie, body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (root, info) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let users = "/api/v1/admin/users";
+        let groups = "/api/v1/admin/user-groups";
+        assert_eq!(get(&alice, users).await.code(), "WEB-E004");
+        assert_eq!(post(Some(&alice), users, "{}").await.code(), "WEB-E004");
+
+        // The list counts the destinations, and searches.
+        let list = async |query: &str| {
+            let reply = get(&root, &format!("{users}{query}")).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<PersonList>(&reply.body)
+                .unwrap()
+                .people
+        };
+        let everyone = list("").await;
+        let names: Vec<_> = everyone.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["alice", "paul", "root"]);
+        assert_eq!(everyone[0].destinations, 1);
+        assert_eq!(everyone[1].destinations, 0);
+        assert!(everyone[0].ready && everyone[0].last_login_at.is_some());
+        assert_eq!(list("?state=roles").await[0].roles, [Role::Admin]);
+        assert_eq!(list("?q=PAU").await.len(), 1);
+
+        // A group, then a person in it, with two roles advised against.
+        let reply = post(Some(&root), groups, r#"{"display_name":"Équipe systèmes"}"#).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let group = Created::parse(&reply.body).unwrap().id;
+        let again = post(Some(&root), groups, r#"{"display_name":"équipe SYSTÈMES"}"#).await;
+        assert_eq!(again.code(), "CORE-E012");
+        let new = |advice: &str| {
+            format!(
+                r#"{{"name":"lea.martin","display_name":"Léa Martin","groups":["{group}"],
+                    "roles":["admin","audit"]{advice}}}"#
+            )
+        };
+        let reply = post(Some(&root), users, &new("")).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (StatusCode::CONFLICT, "POL-E006")
+        );
+        assert_eq!(list("?q=lea").await.len(), 0, "nothing is left behind");
+        let reply = post(Some(&root), users, &new(r#","despite_advice":true"#)).await;
+        let (lea, first) = link_of(&reply);
+        let duplicate = post(Some(&root), users, &new(r#","despite_advice":true"#)).await;
+        assert_eq!(duplicate.code(), "CORE-E012");
+        let granted = last_record(&f.pool, "user.role_granted").await;
+        assert_eq!(
+            granted.field("advice"),
+            Some(&Value::Text("POL-E006".into()))
+        );
+        // Accepted for this account: the core starts in production.
+        ostena_core::policy::enforce_role_separation(
+            &f.pool,
+            Separation::Strict,
+            ostena_common::config::Mode::Production,
+        )
+        .await
+        .unwrap();
+        let person = &list("?state=invited").await[0];
+        assert_eq!(person.groups, ["Équipe systèmes"]);
+        assert!(!person.ready && person.invited_until.is_some());
+
+        // A new link replaces the first one; only its digest is stored.
+        let page = format!("{users}/{lea}");
+        let (_, token) = link_of(&post(Some(&root), &format!("{page}/invitation"), "").await);
+        let open = "/api/v1/invitation";
+        let body = |t: &str| format!(r#"{{"token":"{t}"}}"#);
+        for old in [first.as_str(), &"A".repeat(43)] {
+            assert_eq!(post(None, open, &body(old)).await.code(), "PPL-E001");
+        }
+        let reply = post(None, open, &body(&token)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let view: InvitationView = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(view.name, "lea.martin");
+        let secret = secret_of(&view);
+
+        // What is wrong is named, and the link still works.
+        let accept = "/api/v1/invitation/accept";
+        let chosen = |password: &str, code: &str| {
+            format!(r#"{{"token":"{token}","password":"{password}","totp":"{code}"}}"#)
+        };
+        let short = post(None, accept, &chosen("trop court", "123456")).await;
+        assert_eq!(short.code(), "PPL-E003");
+        let good = code_of(&secret);
+        let wrong = if good == "000000" { "000001" } else { "000000" };
+        let reply = post(None, accept, &chosen(PASSWORD, wrong)).await;
+        assert_eq!(reply.code(), "PPL-E002");
+        assert_eq!(audit_count(&f.pool, "user.invitation_used").await, 0);
+
+        // Accepted: logged in at once, and the link is spent.
+        let reply = post(None, accept, &chosen(PASSWORD, &code_of(&secret))).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let own = reply.cookie().unwrap();
+        let session = SessionInfo::parse(&reply.body).unwrap();
+        assert_eq!(session.username, "lea.martin");
+        assert_eq!(post(None, open, &body(&token)).await.code(), "PPL-E001");
+        let person = &list("?q=lea").await[0];
+        assert!(person.ready && person.invited_until.is_none());
+        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM user_invitation")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+
+        // A new link leaves the factors alone until it is used.
+        link_of(&post(Some(&root), &format!("{page}/invitation"), "").await);
+        assert_eq!(f.get(&own, "127.0.0.1").await.status, StatusCode::OK);
+
+        // Disabled with a reason: out at once, the audit has no text.
+        let reply = post(
+            Some(&root),
+            &format!("{page}/disable"),
+            r#"{"reason":"Fin de mission"}"#,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(
+            f.get(&own, "127.0.0.1").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        let detail = async || {
+            let reply = get(&root, &page).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<PersonDetail>(&reply.body).unwrap()
+        };
+        let disabled = detail().await;
+        assert_eq!(disabled.person.state, PersonState::Disabled);
+        assert_eq!(disabled.disabled_reason.as_deref(), Some("Fin de mission"));
+        assert_eq!(disabled.person.roles, [Role::Admin, Role::Audit]);
+        let record = last_record(&f.pool, "user.disabled").await;
+        assert_eq!(record.field("reason"), None);
+        assert_eq!(record.field("length"), Some(&Value::U64(14)));
+        let renewed = post(Some(&root), &format!("{page}/invitation"), "").await;
+        assert_eq!(renewed.code(), "PPL-E006");
+
+        // Enabled again: the same roles and groups, and a new link.
+        link_of(&post(Some(&root), &format!("{page}/enable"), "").await);
+        let back = detail().await;
+        assert_eq!(back.person.state, PersonState::Active);
+        assert_eq!(back.disabled_reason, None);
+        assert_eq!(back.groups[0].display_name, "Équipe systèmes");
+        assert_eq!(back.sign_in.password_set_at, None);
+        assert_eq!(audit_count(&f.pool, "user.enabled").await, 1);
+
+        // Out of the group; then roots leaves alone: advised against, done.
+        let members = format!("{groups}/{group}/members");
+        let member = format!(r#"{{"user":"{lea}"}}"#);
+        let reply = post(Some(&root), &format!("{members}/remove"), &member).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        let reply = get(&root, &format!("{groups}/{group}")).await;
+        let left = serde_json::from_slice::<UserGroupDetail>(&reply.body).unwrap();
+        assert!(left.members.is_empty() && left.group.local);
+        assert_eq!(
+            post(Some(&root), &members, &member).await.status,
+            StatusCode::NO_CONTENT
+        );
+        sqlx::query("UPDATE user_group SET created_by = NULL")
+            .execute(&f.pool)
+            .await
+            .unwrap_err();
+        let off =
+            |role: &str, advice: &str| format!(r#"{{"role":"{role}","granted":false{advice}}}"#);
+        let roles = format!("{page}/roles");
+        let reply = post(Some(&root), &roles, &off("admin", "")).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        let own_page = format!("{users}/{}", info.user);
+        let reply = get(&root, &own_page).await;
+        let me = serde_json::from_slice::<PersonDetail>(&reply.body).unwrap();
+        assert!(me.own && me.last_admin);
+        let roles = format!("{own_page}/roles");
+        assert_eq!(
+            post(Some(&root), &roles, &off("admin", "")).await.code(),
+            "ADV-E001"
+        );
+        let despite = off("admin", r#","despite_advice":true"#);
+        assert_eq!(
+            post(Some(&root), &roles, &despite).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(get(&root, users).await.code(), "WEB-E004");
+        let record = last_record(&f.pool, "user.role_revoked").await;
+        assert_eq!(
+            record.field("advice"),
+            Some(&Value::Text("ADV-E001".into()))
+        );
         f.end().await;
     });
 }

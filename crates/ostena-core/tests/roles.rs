@@ -193,7 +193,10 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("user_credential", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("user_group", &["INSERT", "SELECT"]),
     ("user_group_member", &["DELETE", "INSERT", "SELECT"]),
+    // A link serves once, or is replaced (ADR-0052).
+    ("user_invitation", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("user_role", &["DELETE", "INSERT", "SELECT"]),
+    ("user_role.accepted", &["UPDATE"]),
     // Portal sessions that go on over another core (ADR-0041, section 9):
     // digests only.
     ("web_app_cookie", &["INSERT", "SELECT", "UPDATE"]),

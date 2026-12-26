@@ -1203,10 +1203,8 @@ async fn start_login(
             &web.origin,
             web.webauthn_rs256,
         ));
-    }
-    // `ostena login --device` is confirmed in the portal, on its device
-    // view: without a portal, `AUTH-E006`.
-    if let Some(web) = &config.web {
+        // `ostena login --device` is confirmed in the portal, on its device
+        // view: without a portal, `AUTH-E006`.
         authenticator = authenticator.with_device_flow(format!("{}/#device", web.origin));
     }
     let authenticator = Arc::new(authenticator);
@@ -1260,6 +1258,7 @@ async fn start_login(
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_stalled(shared.stalled.clone())
+                .with_separation(crate::policy::separation(&config.admin))
                 .with_approvals(approvals)
                 .with_emergencies(emergencies)
                 .with_checkouts(checkouts)

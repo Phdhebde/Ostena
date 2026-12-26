@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) = 1 AND bool_and(u.id = $1::text::uuid) AS \"last!\"\n           FROM user_role r JOIN app_user u ON u.id = r.user_id\n           WHERE r.role = 'admin' AND u.state = 'active'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "last!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dd9355dc822d07153000dbbc4055b32bd27e4c8ad4307649fb6be57816ecb3da"
+}

@@ -200,7 +200,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| vault_round_trip(name, bytes))
                 .or_else(|| supervision_round_trip(name, bytes))
                 .or_else(|| search_round_trip(name, bytes))
-                .or_else(|| federation_round_trip(name, bytes));
+                .or_else(|| federation_round_trip(name, bytes))
+                .or_else(|| people_round_trip(name, bytes));
         }
     })
 }
@@ -253,6 +254,51 @@ fn federation_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "FederationRedirect" => strict::<FederationRedirect>(bytes),
         "PendingFederation" => strict::<PendingFederation>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the administration of the people (ADR-0052).
+fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::people::{
+        Disabling, InvitationAcceptance, InvitationLink, InvitationToken, InvitationView,
+        MemberChange, NewPerson, NewUserGroup, PersonAccess, PersonDetail, PersonGroup, PersonItem,
+        PersonList, PersonState, RoleChange, SignIn, UserGroupDetail, UserGroupItem, UserGroupList,
+        UserGroupMember,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    macro_rules! parsed {
+        ($t:ty) => {
+            // `match`: the types that hold a secret have no `Debug`.
+            match <$t>::parse(bytes) {
+                Ok(message) => serde_json::to_value(message).unwrap(),
+                Err(e) => panic!("{name}: {e}"),
+            }
+        };
+    }
+    Some(match name {
+        "PersonState" => strict::<PersonState>(bytes),
+        "PersonItem" => strict::<PersonItem>(bytes),
+        "PersonList" => strict::<PersonList>(bytes),
+        "PersonGroup" => strict::<PersonGroup>(bytes),
+        "PersonAccess" => strict::<PersonAccess>(bytes),
+        "SignIn" => strict::<SignIn>(bytes),
+        "PersonDetail" => strict::<PersonDetail>(bytes),
+        "NewPerson" => parsed!(NewPerson),
+        "InvitationLink" => strict::<InvitationLink>(bytes),
+        "RoleChange" => parsed!(RoleChange),
+        "Disabling" => parsed!(Disabling),
+        "UserGroupItem" => strict::<UserGroupItem>(bytes),
+        "UserGroupList" => strict::<UserGroupList>(bytes),
+        "UserGroupMember" => strict::<UserGroupMember>(bytes),
+        "UserGroupDetail" => strict::<UserGroupDetail>(bytes),
+        "NewUserGroup" => parsed!(NewUserGroup),
+        "MemberChange" => parsed!(MemberChange),
+        "InvitationToken" => parsed!(InvitationToken),
+        "InvitationView" => strict::<InvitationView>(bytes),
+        "InvitationAcceptance" => parsed!(InvitationAcceptance),
         _ => return None,
     })
 }

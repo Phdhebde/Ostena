@@ -8,6 +8,7 @@
   - 2026-12-23 : fonctions des bureaux (migration `0033_desktop_functions`), voir « Fonctions des bureaux ».
   - 2026-12-23 : décisions sur un instant passé, par le même PDP (ADR-0040) : `decisions_of_user`, `decisions_on_account`. Sur `access_right`, le service ne modifie plus que la révocation (migration 35).
   - 2026-12-24 : une règle suspendue pour une personne ne vaut plus pour elle (ADR-0040, section 10, migration 39). Le rôle `policy` revoit les droits, le rôle `admin` ouvre les campagnes et rétablit.
+  - 2026-12-26 : le cumul de rôles est déconseillé et non plus interdit ; un accord nominatif, audité, le permet compte par compte (`user_role.accepted`, migration 59, [ADR-0052](0052-administration-des-personnes-et-des-droits.md)).
 - **Date** : 2026-11-26
 
 ## Contexte
@@ -183,8 +184,8 @@ Trois rôles (la PR 10c étend la contrainte de `user_role` ; aujourd'hui seul `
 
 **`audit` est incompatible avec `admin` et avec `policy`.** La demande vise le cumul « politique et audit » ; on l'étend à `admin`, parce qu'ajouter un utilisateur à un groupe, ou un compte à un groupe de comptes, **accorde** un accès aussi sûrement qu'une règle : sans cela, la séparation se contourne en changeant de rôle. `admin` et `policy` restent cumulables : ils élargissent tous deux les accès, les séparer ne protège pas l'audit. `supervisor` suit la même règle qu'`audit` : incompatible avec `admin` et `policy`, compatible avec `audit` (ADR-0045).
 
-- À l'attribution d'un rôle, le cumul est refusé (`POL-E006`, au même titre que `CORE-E012`).
-- Au démarrage, les rôles déjà donnés sont vérifiés : un cumul **arrête le core en production** (`POL-E006`), et n'est qu'averti en développement.
+- À l'attribution d'un rôle, le cumul est refusé (`POL-E006`, au même titre que `CORE-E012`), sauf accord explicite pour ce compte (ADR-0052).
+- Au démarrage, les rôles déjà donnés sont vérifiés : un cumul que personne n'a accepté **arrête le core en production** (`POL-E006`), et n'est qu'averti en développement.
 - **Option explicite** (décision du mainteneur du 2026-11-27), pour les petites équipes qui ne peuvent pas séparer : `[core.admin] allow_role_cumulation = true`, avec `role_cumulation_justification`, **obligatoire en production** (20 caractères au moins, espaces de début et de fin non comptés ; sinon la configuration est refusée en production par `CFG-P023`, et l'option est journalisée comme affaiblissement en développement). Sans l'option, le cumul est refusé en production. Avec elle :
   - elle est journalisée **à chaque démarrage**, avec sa justification : `CFG-P023` en avertissement et dans l'audit (`config.waiver`), comme les autres affaiblissements tolérés (ADR-0003). Chaque compte qui cumule est aussi journalisé au démarrage (`admin.role_cumulation`) ;
   - elle est journalisée **à chaque usage** : chaque attribution d'un rôle cumulé (`user.role_granted`) et chaque action d'administration faite par un compte qui cumule (`admin.role_cumulation_used`, au mieux ; PR 10c, avec les rôles).
