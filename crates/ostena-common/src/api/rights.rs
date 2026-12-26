@@ -1,0 +1,545 @@
+//! Messages of the administration of the rights (`/api/v1/admin/rights`;
+//! ADR-0052, section 5): who may go where, a right to give or to change,
+//! and the question "may this person go there?".
+//!
+//! Strict JSON, as [`super::web`]. The contract is
+//! `crates/ostena-core/api/openapi.json`, whose examples are checked
+//! against these types. The parsers are fuzzed (`web_messages`).
+
+use serde::{Deserialize, Serialize};
+
+use super::login::{is_resource, is_uuid};
+use super::portal::{Protocol, is_group};
+use super::web::{MAX_BODY, WireError};
+
+/// Most rights in the list.
+pub const MAX_LISTED_RIGHTS: usize = 1_000;
+/// Most entries of each list of choices.
+pub const MAX_CHOICES: usize = 2_000;
+/// Largest answer of these routes.
+pub const MAX_RIGHTS_BODY: usize = 4 * 1024 * 1024;
+/// Most functions in a right.
+pub const MAX_FUNCTIONS: usize = 10;
+/// Sessions of a right, in seconds: the shortest and the longest maximum.
+pub const SESSION_BOUNDS: (u32, u32) = (60, 43_200);
+
+/// The functions of a right, as they are stored and sent.
+pub const FUNCTIONS: [&str; MAX_FUNCTIONS] = [
+    "transfer",
+    "port-forwarding",
+    "agent-forwarding",
+    "x11-forwarding",
+    "upload",
+    "download",
+    "write",
+    "clipboard-to-target",
+    "clipboard-from-target",
+    "drive-redirection",
+];
+
+fn parse_bounded<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
+    if body.len() > MAX_BODY {
+        return Err(WireError::TooLarge);
+    }
+    serde_json::from_slice(body).map_err(|e| WireError::Json(e.to_string()))
+}
+
+fn distinct<T: PartialEq>(items: &[T]) -> bool {
+    items
+        .iter()
+        .enumerate()
+        .all(|(i, x)| !items[..i].contains(x))
+}
+
+/// What a right does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RightEffect {
+    /// Allows.
+    Allow,
+    /// Refuses, whatever the rights that allow.
+    Deny,
+    /// Takes the functions away from the rights that allow.
+    DenyFunctions,
+}
+
+/// One entity, or a group of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RightSubjectKind {
+    /// A person.
+    User,
+    /// A group of people.
+    Group,
+}
+
+/// Who a right is given to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightSubject {
+    /// A person or a group.
+    pub kind: RightSubjectKind,
+    /// UUID.
+    pub id: String,
+    /// Login name, or name of the group.
+    pub name: String,
+    /// Name to read.
+    pub display_name: String,
+}
+
+/// One account, or a group of accounts.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RightTargetKind {
+    /// An account of a destination.
+    Account,
+    /// A group of accounts.
+    Group,
+}
+
+/// Where a right leads.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightTarget {
+    /// One account or a group of accounts.
+    pub kind: RightTargetKind,
+    /// UUID of the account or of the group.
+    pub id: String,
+    /// Name of the destination, or of the group.
+    pub name: String,
+    /// Name to read of the destination, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// The account on the destination; absent for a group.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+}
+
+/// One right.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightItem {
+    /// UUID.
+    pub id: String,
+    /// Who.
+    pub subject: RightSubject,
+    /// Where.
+    pub target: RightTarget,
+    /// With which protocols.
+    pub protocols: Vec<Protocol>,
+    /// What it does.
+    pub effect: RightEffect,
+    /// Functions granted or taken away.
+    pub functions: Vec<String>,
+    /// Its access window, by name; absent: at any time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    /// Someone agrees each time.
+    pub on_request: bool,
+    /// Its end, Unix seconds; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<u64>,
+    /// Longest session, seconds; absent for a refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session_secs: Option<u32>,
+    /// The start of the last day it was used, Unix seconds; absent: never,
+    /// as far as is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<u64>,
+}
+
+/// `GET /api/v1/admin/rights`: those neither revoked nor over, without the
+/// passing ones that an approval or an emergency gave.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightList {
+    /// At most [`MAX_LISTED_RIGHTS`], by subject then destination.
+    pub rights: Vec<RightItem>,
+    /// There are more.
+    pub truncated: bool,
+}
+
+/// A person or a group to choose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NamedChoice {
+    /// UUID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// Name to read.
+    pub display_name: String,
+}
+
+/// An account to choose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountChoice {
+    /// UUID.
+    pub id: String,
+    /// The destination.
+    pub resource: String,
+    /// Name to read of the destination, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// The account on it.
+    pub account: String,
+    /// The protocols the destination answers.
+    pub protocols: Vec<Protocol>,
+    /// Very privileged: an approval each time is advised (`ADV-E002`).
+    pub privileged: bool,
+}
+
+/// A group of accounts to choose.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGroupChoice {
+    /// UUID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// It holds a very privileged account (`ADV-E002`).
+    pub privileged: bool,
+}
+
+/// `GET /api/v1/admin/rights/choices`: what a right may be made of.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightChoices {
+    /// The active people.
+    pub people: Vec<NamedChoice>,
+    /// The groups of people.
+    pub groups: Vec<NamedChoice>,
+    /// The accounts of the destinations.
+    pub accounts: Vec<AccountChoice>,
+    /// The groups of accounts.
+    pub account_groups: Vec<AccountGroupChoice>,
+    /// The access windows, by name.
+    pub schedules: Vec<String>,
+    /// One of the lists stops at [`MAX_CHOICES`].
+    pub truncated: bool,
+}
+
+// The reference is the signature serde asks for.
+#[expect(clippy::trivially_copy_pass_by_ref)]
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+/// `POST /api/v1/admin/rights`: a right to give, or to put in the place of
+/// another one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewRight {
+    /// The person (UUID); or `user_group`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
+    /// The group of people (UUID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_group: Option<String>,
+    /// The account (UUID); or `account_group`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// The group of accounts (UUID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_group: Option<String>,
+    /// The protocols, each once.
+    pub protocols: Vec<Protocol>,
+    /// `allow` or `deny`.
+    pub effect: RightEffect,
+    /// The functions granted, among [`FUNCTIONS`], each once.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub functions: Vec<String>,
+    /// The access window, by name. Not with `on_request`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    /// Someone agrees each time.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub on_request: bool,
+    /// The end, Unix seconds, at most 366 days ahead; absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valid_until: Option<u64>,
+    /// Longest session, seconds. Absent: that of the right replaced, or
+    /// eight hours.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_session_secs: Option<u32>,
+    /// The right this one takes the place of (UUID).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replaces: Option<String>,
+}
+
+/// One of two identifiers, a UUID.
+fn check_either(
+    field: &'static str,
+    one: Option<&String>,
+    other: Option<&String>,
+) -> Result<(), WireError> {
+    match (one, other) {
+        (Some(id), None) | (None, Some(id)) if is_uuid(id) => Ok(()),
+        _ => Err(WireError::Field(
+            field,
+            "un seul UUID canonique, de l'élément ou de son groupe",
+        )),
+    }
+}
+
+impl NewRight {
+    fn check(&self) -> Result<(), WireError> {
+        check_either("user", self.user.as_ref(), self.user_group.as_ref())?;
+        check_either(
+            "account",
+            self.account.as_ref(),
+            self.account_group.as_ref(),
+        )?;
+        if self.protocols.is_empty() || !distinct(&self.protocols) {
+            return Err(WireError::Field(
+                "protocols",
+                "au moins un, chacun une fois",
+            ));
+        }
+        if !distinct(&self.functions)
+            || !self
+                .functions
+                .iter()
+                .all(|f| FUNCTIONS.contains(&f.as_str()))
+        {
+            return Err(WireError::Field(
+                "functions",
+                "fonction inconnue ou répétée",
+            ));
+        }
+        if self.schedule.as_deref().is_some_and(|s| !is_group(s)) {
+            return Err(WireError::Field("schedule", "nom d'une fenêtre d'accès"));
+        }
+        if self.on_request && self.schedule.is_some() {
+            return Err(WireError::Field(
+                "schedule",
+                "un accès sur demande n'a pas d'heures : la demande les choisit",
+            ));
+        }
+        if self
+            .max_session_secs
+            .is_some_and(|s| !(SESSION_BOUNDS.0..=SESSION_BOUNDS.1).contains(&s))
+        {
+            return Err(WireError::Field("max_session_secs", "60 à 43 200 secondes"));
+        }
+        match self.effect {
+            RightEffect::Allow => {}
+            RightEffect::Deny => {
+                if !self.functions.is_empty()
+                    || self.schedule.is_some()
+                    || self.on_request
+                    || self.max_session_secs.is_some()
+                {
+                    return Err(WireError::Field(
+                        "effect",
+                        "une interdiction n'a ni fonction, ni heures, ni durée",
+                    ));
+                }
+            }
+            RightEffect::DenyFunctions => {
+                return Err(WireError::Field("effect", "allow ou deny attendu"));
+            }
+        }
+        if self.replaces.as_deref().is_some_and(|id| !is_uuid(id)) {
+            return Err(WireError::Field("replaces", "UUID canonique"));
+        }
+        Ok(())
+    }
+
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_bounded(body)?;
+        r.check()?;
+        Ok(r)
+    }
+}
+
+/// `POST /api/v1/admin/rights/check`: may this person go there?
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessQuestion {
+    /// The person (UUID).
+    pub user: String,
+    /// The destination, by name.
+    pub resource: String,
+    /// When, Unix seconds; absent: now.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<u64>,
+}
+
+impl AccessQuestion {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let q: Self = parse_bounded(body)?;
+        if !is_uuid(&q.user) {
+            return Err(WireError::Field("user", "UUID canonique"));
+        }
+        if !is_resource(&q.resource) {
+            return Err(WireError::Field("resource", "nom d'une destination"));
+        }
+        Ok(q)
+    }
+}
+
+/// The answer of the decision point about one access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AccessVerdict {
+    /// It opens.
+    Allowed,
+    /// It opens once someone agrees.
+    OnRequest,
+    /// Not at this time; someone may agree to it.
+    OutsideWindow,
+    /// A right forbids it.
+    Denied,
+    /// The right was suspended for this person by a review or for want of
+    /// use.
+    Suspended,
+    /// No right leads there.
+    None,
+}
+
+/// One way into the destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckedAccess {
+    /// The account.
+    pub account: String,
+    /// The protocol.
+    pub protocol: Protocol,
+    /// The answer.
+    pub verdict: AccessVerdict,
+    /// The right that decides, if one does and it is still in force.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<RightItem>,
+}
+
+/// The answer to an [`AccessQuestion`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccessAnswer {
+    /// The person may log in.
+    pub active: bool,
+    /// A gateway that reaches the destination is connected now.
+    pub gateway: bool,
+    /// Each account and protocol of the destination.
+    pub accesses: Vec<CheckedAccess>,
+}
+
+/// Exercises the parsers of the browser with arbitrary bytes (fuzz target
+/// `web_messages`): what is accepted encodes back to the same value.
+///
+/// # Panics
+///
+/// If a message accepted is not read back.
+pub fn fuzz(data: &[u8]) {
+    if let Ok(m) = NewRight::parse(data) {
+        let again = serde_json::to_vec(&m).ok();
+        assert_eq!(again.and_then(|b| NewRight::parse(&b).ok()), Some(m));
+    }
+    if let Ok(m) = AccessQuestion::parse(data) {
+        let again = serde_json::to_vec(&m).ok();
+        assert_eq!(again.and_then(|b| AccessQuestion::parse(&b).ok()), Some(m));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use proptest::prelude::*;
+
+    use super::*;
+
+    const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    proptest! {
+        #[test]
+        fn arbitrary_bytes_never_panic(data in proptest::collection::vec(any::<u8>(), 0..256)) {
+            fuzz(&data);
+        }
+    }
+
+    #[test]
+    fn a_right_is_checked_field_by_field() {
+        let whole = format!(
+            r#"{{"user":"{ID}","account_group":"{ID}","protocols":["ssh","rdp"],"effect":"allow","functions":["transfer"],"schedule":"jours-ouvres","valid_until":1900000000,"max_session_secs":3600,"replaces":"{ID}"}}"#
+        );
+        assert!(NewRight::parse(whole.as_bytes()).is_ok());
+        let allow = |rest: &str| {
+            NewRight::parse(
+                format!(
+                    r#"{{"user":"{ID}","account":"{ID}","protocols":["ssh"],"effect":"allow"{rest}}}"#
+                )
+                .as_bytes(),
+            )
+        };
+        assert!(allow("").is_ok_and(|r| r.valid_until.is_none() && !r.on_request));
+        assert!(allow(r#","on_request":true"#).is_ok());
+        for (rest, field) in [
+            (r#","on_request":true,"schedule":"nuit""#, "schedule"),
+            (r#","schedule":"La nuit""#, "schedule"),
+            (r#","functions":["shell"]"#, "functions"),
+            (r#","functions":["write","write"]"#, "functions"),
+            (r#","max_session_secs":59"#, "max_session_secs"),
+            (r#","replaces":"x""#, "replaces"),
+        ] {
+            assert!(
+                matches!(allow(rest), Err(WireError::Field(f, _)) if f == field),
+                "{rest}"
+            );
+        }
+        for (body, field) in [
+            (
+                r#""account":"ID","protocols":["ssh"],"effect":"allow""#,
+                "user",
+            ),
+            (
+                r#""user":"ID","user_group":"ID","account":"ID","protocols":["ssh"],"effect":"allow""#,
+                "user",
+            ),
+            (
+                r#""user":"ID","protocols":["ssh"],"effect":"allow""#,
+                "account",
+            ),
+            (
+                r#""user":"ID","account":"ID","protocols":[],"effect":"deny""#,
+                "protocols",
+            ),
+            (
+                r#""user":"ID","account":"ID","protocols":["ssh","ssh"],"effect":"deny""#,
+                "protocols",
+            ),
+            (
+                r#""user":"ID","account":"ID","protocols":["ssh"],"effect":"deny","on_request":true"#,
+                "effect",
+            ),
+            (
+                r#""user":"ID","account":"ID","protocols":["ssh"],"effect":"deny_functions""#,
+                "effect",
+            ),
+        ] {
+            let body = format!("{{{}}}", body.replace("ID", ID));
+            assert!(
+                matches!(NewRight::parse(body.as_bytes()), Err(WireError::Field(f, _)) if f == field),
+                "{body}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_question_names_a_person_and_a_destination() {
+        let ask = |s: String| AccessQuestion::parse(s.as_bytes());
+        assert!(ask(format!(r#"{{"user":"{ID}","resource":"db-1.paris"}}"#)).is_ok());
+        assert!(ask(format!(r#"{{"user":"{ID}","resource":"DB 1"}}"#)).is_err());
+        assert!(ask(r#"{"user":"lea","resource":"db-1"}"#.to_owned()).is_err());
+    }
+}

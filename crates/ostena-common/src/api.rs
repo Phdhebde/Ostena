@@ -11,6 +11,7 @@ pub mod login;
 pub mod people;
 pub mod portal;
 pub mod review;
+pub mod rights;
 pub mod scim;
 pub mod search;
 pub mod supervision;

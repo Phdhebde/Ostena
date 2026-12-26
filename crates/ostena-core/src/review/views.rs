@@ -46,7 +46,7 @@ async fn list(
     let rows = sqlx::query!(
         r#"SELECT c.id::text AS "id!", c.schedule, ag.name AS "account_group?",
                   ug.name AS "user_group?", c.state, c.opened_at, c.deadline_at, c.postponed,
-                  c.closed_at,
+                  c.closed_at, c.self_review,
                   ARRAY(SELECT u.name FROM review_reviewer w JOIN app_user u ON u.id = w.user_id
                          WHERE w.campaign_id = c.id ORDER BY u.name) AS "reviewers!",
                   n.rights AS "rights!", n.undecided AS "undecided!", n.confirmed AS "confirmed!",
@@ -57,7 +57,8 @@ async fn list(
            CROSS JOIN LATERAL (
                SELECT count(*) AS rights,
                       count(*) FILTER (WHERE i.decision IS NULL
-                                         AND i.user_id IS DISTINCT FROM $1::text::uuid) AS undecided,
+                                         AND (c.self_review OR i.user_id IS DISTINCT FROM
+                                              $1::text::uuid)) AS undecided,
                       count(*) FILTER (WHERE i.decision = 'confirmed') AS confirmed,
                       count(*) FILTER (WHERE i.decision = 'withdrawn') AS withdrawn,
                       count(*) FILTER (WHERE i.decision = 'expired') AS expired
@@ -87,6 +88,7 @@ async fn list(
                 opened_at: count(r.opened_at),
                 deadline_at: count(r.deadline_at),
                 postponed: r.postponed,
+                self_review: r.self_review,
                 closed_at: r.closed_at.map(count),
                 reviewers: r.reviewers,
                 rights: count(r.rights),
@@ -159,7 +161,8 @@ async fn describe(
 }
 
 /// One page of the rights of the campaign `id` that `reviewer` may still
-/// decide on, after `after`; their own left out.
+/// decide on, after `after`; their own left out, unless the campaign has
+/// no other reviewer.
 ///
 /// # Errors
 ///
@@ -174,7 +177,7 @@ pub async fn reviewed_rights(
 ) -> Result<ReviewedRights, ReviewError> {
     let mut conn = pool.acquire().await.map_err(CoreError::from)?;
     let theirs = sqlx::query_scalar!(
-        r#"SELECT 1 AS "one!" FROM review_campaign c
+        r#"SELECT c.self_review FROM review_campaign c
            WHERE c.id = $1::text::uuid AND c.state = 'open' AND c.deadline_at > $3
              AND (NOT c.named_reviewers
                   OR EXISTS (SELECT 1 FROM review_reviewer w
@@ -185,9 +188,9 @@ pub async fn reviewed_rights(
     )
     .fetch_optional(&mut *conn)
     .await?;
-    if theirs.is_none() {
+    let Some(self_review) = theirs else {
         return refused(ReviewCode::UnknownCampaign);
-    }
+    };
     // Before every UUID that is not nil.
     let after = after.unwrap_or(Held {
         user: Uuid::from_bytes([0; 16]),
@@ -197,7 +200,7 @@ pub async fn reviewed_rights(
     let rights = sqlx::query!(
         r#"SELECT user_id::text AS "user!", source::text AS "source!" FROM review_item
            WHERE campaign_id = $1::text::uuid AND decision IS NULL
-             AND user_id <> $2::text::uuid
+             AND ($6 OR user_id <> $2::text::uuid)
              AND (user_id, source) > ($3::text::uuid, $4::text::uuid)
            ORDER BY user_id, source LIMIT $5"#,
         id.to_string(),
@@ -205,6 +208,7 @@ pub async fn reviewed_rights(
         after.user.to_string(),
         after.source.to_string(),
         page,
+        self_review,
     )
     .fetch_all(&mut *conn)
     .await?

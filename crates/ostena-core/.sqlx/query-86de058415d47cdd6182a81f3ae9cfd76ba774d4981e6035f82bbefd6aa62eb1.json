@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols AS \"protocols!\",\n                  r.effect AS \"effect!\", r.functions AS \"functions!\", r.max_session_secs,\n                  r.valid_from AS \"valid_from!\", r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.created_at <= to_timestamp($1::bigint)\n             AND (r.revoked_at IS NULL OR r.revoked_at > to_timestamp($1::bigint))\n             AND (r.valid_until IS NULL OR r.valid_until > $1)",
+  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols AS \"protocols!\",\n                  r.effect AS \"effect!\", r.functions AS \"functions!\", r.max_session_secs,\n                  r.valid_from AS \"valid_from!\", r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.on_request AS \"on_request!\",\n                  r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.created_at <= to_timestamp($1::bigint)\n             AND (r.revoked_at IS NULL OR r.revoked_at > to_timestamp($1::bigint))\n             AND (r.valid_until IS NULL OR r.valid_until > $1)",
   "describe": {
     "columns": [
       {
@@ -107,6 +107,17 @@
       },
       {
         "ordinal": 12,
+        "name": "on_request!",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "access_rule",
+            "name": "on_request"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
         "name": "max_file_mib",
         "type_info": "Int4",
         "origin": {
@@ -117,7 +128,7 @@
         }
       },
       {
-        "ordinal": 13,
+        "ordinal": 14,
         "name": "emergency_source?",
         "type_info": "Text",
         "origin": "Expression"
@@ -142,8 +153,9 @@
       true,
       null,
       true,
+      true,
       null
     ]
   },
-  "hash": "e6ebfcfad14c2cfbcb3e8207cb13da19dd63d1eadfc511538459a719d6ca0f1e"
+  "hash": "86de058415d47cdd6182a81f3ae9cfd76ba774d4981e6035f82bbefd6aa62eb1"
 }

@@ -11,6 +11,7 @@ mod checkout;
 mod emergency;
 mod people;
 mod review;
+mod rights;
 mod saml;
 mod search;
 mod sso;
@@ -75,6 +76,7 @@ use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use crate::transcripts::Transcripts;
+use crate::web::rights::{RightsAnswer, RightsRequest};
 
 /// The agents connected to the core, as the web listener sees them; the
 /// running core implements it on its tunnels.
@@ -1483,6 +1485,14 @@ impl WebBackend for PgWebBackend {
         request: PeopleRequest,
     ) -> Result<PeopleAnswer, WebError> {
         self.people_of(session, request).await
+    }
+
+    async fn rights(
+        &self,
+        session: &SessionRecord,
+        request: RightsRequest,
+    ) -> Result<RightsAnswer, WebError> {
+        self.rights_of(session, request).await
     }
 
     async fn invitation(&self, token: InvitationToken) -> Result<InvitationView, WebError> {

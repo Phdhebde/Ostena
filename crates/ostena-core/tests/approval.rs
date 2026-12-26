@@ -121,6 +121,7 @@ async fn fixture(test: &str, ttl_secs: u64) -> Option<Fixture> {
         effect,
         valid_until: Some(now() + 86_400),
         schedule,
+        on_request: false,
     };
     let allow = RuleEffect::Allow {
         functions: Functions::NONE,
@@ -394,6 +395,7 @@ fn an_approval_never_lifts_a_refusal() {
                 effect: RuleEffect::Deny,
                 valid_until: None,
                 schedule: None,
+                on_request: false,
             },
         )
         .await
@@ -525,6 +527,7 @@ fn an_approval_keeps_the_limit_on_files_of_the_closed_rule() {
                 },
                 valid_until: Some(t + 86_400),
                 schedule: Some("later"),
+                on_request: false,
             },
         )
         .await

@@ -1928,6 +1928,7 @@ fn an_isolated_application_is_shown_by_the_page() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             };
             inventory::create_rule(&bench.pool, &rule).await.unwrap();
         }

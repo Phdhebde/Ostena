@@ -1332,6 +1332,7 @@ fn a_departure_cuts_the_open_sessions_in_less_than_a_minute() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             },
         )
         .await

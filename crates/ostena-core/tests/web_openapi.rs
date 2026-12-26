@@ -201,7 +201,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| supervision_round_trip(name, bytes))
                 .or_else(|| search_round_trip(name, bytes))
                 .or_else(|| federation_round_trip(name, bytes))
-                .or_else(|| people_round_trip(name, bytes));
+                .or_else(|| people_round_trip(name, bytes))
+                .or_else(|| rights_round_trip(name, bytes));
         }
     })
 }
@@ -299,6 +300,35 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "InvitationToken" => parsed!(InvitationToken),
         "InvitationView" => strict::<InvitationView>(bytes),
         "InvitationAcceptance" => parsed!(InvitationAcceptance),
+        _ => return None,
+    })
+}
+
+/// The messages of the administration of the rights (ADR-0052).
+fn rights_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::rights::{
+        AccessAnswer, AccessQuestion, AccessVerdict, AccountChoice, AccountGroupChoice,
+        CheckedAccess, NamedChoice, NewRight, RightChoices, RightEffect, RightItem, RightList,
+        RightSubject, RightTarget,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "RightEffect" => strict::<RightEffect>(bytes),
+        "RightSubject" => strict::<RightSubject>(bytes),
+        "RightTarget" => strict::<RightTarget>(bytes),
+        "RightItem" => strict::<RightItem>(bytes),
+        "RightList" => strict::<RightList>(bytes),
+        "NamedChoice" => strict::<NamedChoice>(bytes),
+        "AccountChoice" => strict::<AccountChoice>(bytes),
+        "AccountGroupChoice" => strict::<AccountGroupChoice>(bytes),
+        "RightChoices" => strict::<RightChoices>(bytes),
+        "NewRight" => serde_json::to_value(NewRight::parse(bytes).unwrap()).unwrap(),
+        "AccessQuestion" => serde_json::to_value(AccessQuestion::parse(bytes).unwrap()).unwrap(),
+        "AccessVerdict" => strict::<AccessVerdict>(bytes),
+        "CheckedAccess" => strict::<CheckedAccess>(bytes),
+        "AccessAnswer" => strict::<AccessAnswer>(bytes),
         _ => return None,
     })
 }

@@ -1005,6 +1005,7 @@ pub fn fuzz(data: &[u8]) {
     crate::ticket::fuzz_answer(data);
     super::review::fuzz(data);
     super::people::fuzz(data);
+    super::rights::fuzz(data);
 }
 
 #[cfg(test)]

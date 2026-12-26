@@ -1,0 +1,159 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH held AS (\n               SELECT r.id, r.user_id, r.user_group_id, r.account_id, r.account_group_id,\n                      r.protocols, r.effect, r.functions, r.schedule_id, r.on_request,\n                      r.valid_until, r.max_session_secs\n                 FROM access_rule r\n                WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)\n                  AND r.request_id IS NULL AND r.emergency_id IS NULL\n               UNION ALL\n               SELECT d.id, d.user_id, NULL, d.account_id, NULL, ARRAY[d.protocol], 'allow',\n                      d.functions, NULL, false, d.valid_until, d.max_session_secs\n                 FROM access_right d\n                WHERE d.revoked_at IS NULL AND d.valid_until > $1)\n           SELECT h.id::text AS \"id!\",\n                  u.id IS NOT NULL AS \"person!\",\n                  COALESCE(u.id, ug.id)::text AS \"subject_id!\",\n                  COALESCE(u.name, ug.name) AS \"subject!\",\n                  COALESCE(u.display_name, ug.display_name, ug.name) AS \"subject_name!\",\n                  a.id IS NOT NULL AS \"one!\",\n                  COALESCE(a.id, ag.id)::text AS \"target_id!\",\n                  COALESCE(t.name, ag.name) AS \"target!\",\n                  t.display_name AS \"target_name?\", a.name AS \"account?\",\n                  h.protocols AS \"protocols!\", h.effect AS \"effect!\",\n                  h.functions AS \"functions!\", s.name AS \"schedule?\",\n                  h.on_request AS \"on_request!\", h.valid_until, h.max_session_secs,\n                  (SELECT max(v.last_used_day) FROM right_activity v\n                    WHERE v.source = h.id) AS last_used_day\n             FROM held h\n             LEFT JOIN app_user u ON u.id = h.user_id\n             LEFT JOIN user_group ug ON ug.id = h.user_group_id\n             LEFT JOIN target_account a ON a.id = h.account_id\n             LEFT JOIN resource t ON t.id = a.resource_id\n             LEFT JOIN account_group ag ON ag.id = h.account_group_id\n             LEFT JOIN access_schedule s ON s.id = h.schedule_id\n            WHERE u.erased_at IS NULL AND ($2::text[] IS NULL OR h.id = ANY($2::text[]::uuid[]))\n            ORDER BY lower(COALESCE(u.display_name, ug.display_name, ug.name)),\n                     lower(COALESCE(t.display_name, t.name, ag.name)), a.name, h.id\n            LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "person!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "subject_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "subject!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "subject_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "one!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "target_id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "target!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 8,
+        "name": "target_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "account?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "protocols!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 11,
+        "name": "effect!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 12,
+        "name": "functions!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 13,
+        "name": "schedule?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "access_schedule",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "on_request!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
+        "name": "valid_until",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 16,
+        "name": "max_session_secs",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 17,
+        "name": "last_used_day",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      true,
+      false,
+      null,
+      null,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "d6e380e9bffd9cbbea0c1c96924e2721df6d0a572d1aa7ede4cde59c5977eb93"
+}

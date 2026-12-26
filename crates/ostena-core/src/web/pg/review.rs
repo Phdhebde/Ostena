@@ -106,15 +106,13 @@ impl PgWebBackend {
             (None, Some(g)) => Scope::UserGroup(g),
             (None, None) => Scope::Everything,
         };
-        let opened = review::open(
-            self.auth.pool(),
-            Opener::Admin(Admin::Portal(session.user)),
-            scope,
-            new.duration_days,
-            &new.reviewers,
-            unix_now(),
-        )
-        .await
+        let (pool, admin) = (self.auth.pool(), Admin::Portal(session.user));
+        let (days, reviewers, now) = (new.duration_days, &new.reviewers, unix_now());
+        let opened = if new.despite_advice {
+            review::open_despite_advice(pool, admin, scope, days, reviewers, now).await
+        } else {
+            review::open(pool, Opener::Admin(admin), scope, days, reviewers, now).await
+        }
         .map_err(|e| review_refused(&e))?;
         Ok(Created {
             id: opened.id.to_string(),

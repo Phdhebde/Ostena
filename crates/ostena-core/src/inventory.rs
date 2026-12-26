@@ -54,6 +54,7 @@ pub use rules::{
     list_account_groups, list_rules, remove_account_group_member, remove_account_group_member_by,
     revoke_rule,
 };
+pub(crate) use rules::{put_rule, revoke_by};
 pub use schedules::{
     NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
     set_resource_time_zone,
@@ -1760,7 +1761,10 @@ pub struct RightRow {
 
 /// A limit on the files transferred only goes with a function that
 /// transfers files: elsewhere it would promise a control nobody applies.
-fn check_file_limit(functions: Functions, limit: Option<NonZeroU16>) -> Result<(), CoreError> {
+pub(crate) fn check_file_limit(
+    functions: Functions,
+    limit: Option<NonZeroU16>,
+) -> Result<(), CoreError> {
     let transfers = functions.rights().bits()
         & ostena_grant::Rights::FILE_UPLOAD
             .with(ostena_grant::Rights::FILE_DOWNLOAD)

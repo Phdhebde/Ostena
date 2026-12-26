@@ -89,6 +89,21 @@ pub enum PeopleRoute {
     RemoveMember,
 }
 
+/// The administration of the rights (`/api/v1/admin/rights`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightsRoute {
+    /// Who may go where.
+    List,
+    /// What a right may be made of.
+    Choices,
+    /// Gives a right, or puts it in the place of another one.
+    Give,
+    /// Takes a right back.
+    TakeBack,
+    /// What the decision point answers about a person and a destination.
+    Check,
+}
+
 /// What a route does; the dispatch is a `match` on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handler {
@@ -173,6 +188,8 @@ pub enum Handler {
     AcceptInvitation,
     /// The people and their groups, for the role `admin` (ADR-0052).
     People(PeopleRoute),
+    /// The rights, for the role `policy` (ADR-0052).
+    Rights(RightsRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
     LiveSessions,
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -889,6 +906,41 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/admin/user-groups/{id}/members/remove",
         Access::Role(Role::Admin),
         Handler::People(PeopleRoute::RemoveMember),
+    ),
+    // The rights (ADR-0052, section 5): the role `policy`. Taking one back
+    // only takes away; a question changes nothing.
+    route(
+        Verb::Get,
+        "/api/v1/admin/rights",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::List),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/rights/choices",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::Choices),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/rights",
+            Access::Role(Role::Policy),
+            Handler::Rights(RightsRoute::Give),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/rights/check",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::Check),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/rights/{id}/revoke",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::TakeBack),
     ),
     // Access requests (ADR-0031, § 8): any user asks and withdraws; the
     // role `policy` decides, never on its own request (checked by the

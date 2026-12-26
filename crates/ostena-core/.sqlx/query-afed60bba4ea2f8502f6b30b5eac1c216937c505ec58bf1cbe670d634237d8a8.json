@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO review_campaign (id, schedule, account_group_id, user_group_id, opened_at,\n                                      opened_by, deadline_at, named_reviewers, notice,\n                                      self_review)\n         VALUES ($1::text::uuid, $2, $3::text::uuid, $4::text::uuid, $5, $6, $7, $8, $9, $10)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Bool",
+        "Int2",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "afed60bba4ea2f8502f6b30b5eac1c216937c505ec58bf1cbe670d634237d8a8"
+}

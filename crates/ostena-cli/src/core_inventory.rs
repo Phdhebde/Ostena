@@ -595,6 +595,8 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) max_file_mib: Option<NonZeroU16>,
     pub(crate) schedule: Option<&'a str>,
     pub(crate) emergency_mins: Option<u32>,
+    pub(crate) no_end: bool,
+    pub(crate) on_request: bool,
 }
 
 /// The rule asked by `args`, checked as far as the command line can.
@@ -638,6 +640,8 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         }
     };
     let valid_until = match args.days {
+        // The reserved end of what has none (ADR-0052, section 5).
+        None if args.no_end => Some(ostena_policy::NO_END),
         Some(days) if (1..=366).contains(&days) => Some(now + days * DAY),
         Some(_) => return Err("--days : 1 à 366 jours".into()),
         None => None,
@@ -649,6 +653,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         effect,
         valid_until,
         schedule: args.schedule,
+        on_request: args.on_request,
     })
 }
 
@@ -679,12 +684,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)	sur demande",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -693,7 +698,11 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                     r.functions.label(),
                     r.max_session_secs
                         .map_or_else(|| "-".into(), |s| s.to_string()),
-                    r.valid_until.map_or_else(|| "-".into(), |u| u.to_string()),
+                    match r.valid_until {
+                        None => "-".to_owned(),
+                        Some(ostena_policy::NO_END) => "sans fin".to_owned(),
+                        Some(until) => until.to_string(),
+                    },
                     r.schedule.as_deref().unwrap_or("-"),
                     if r.revoked { "oui" } else { "non" },
                     file_limit(r.max_file_mib),
@@ -701,7 +710,8 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                         (Some(secs), _) => secs.to_string(),
                         (None, true) => "ouverte en urgence".to_owned(),
                         (None, false) => "-".to_owned(),
-                    }
+                    },
+                    if r.on_request { "oui" } else { "non" }
                 );
             }
             out

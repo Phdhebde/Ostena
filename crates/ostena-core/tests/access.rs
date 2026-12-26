@@ -660,6 +660,7 @@ fn only_the_isolated_browser_has_a_clipboard() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             };
             inventory::create_rule(&f.pool, &rule).await.unwrap();
             let request = access::WebRequest {
@@ -1511,6 +1512,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             },
         )
         .await
@@ -1552,6 +1554,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::DenyFunctions(Functions::parse(&["transfer"]).unwrap()),
                 valid_until: None,
                 schedule: None,
+                on_request: false,
             },
         )
         .await
@@ -1577,6 +1580,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::Deny,
                 valid_until: None,
                 schedule: None,
+                on_request: false,
             },
         )
         .await
@@ -1636,6 +1640,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
             },
             valid_until: None,
             schedule: None,
+            on_request: false,
         };
         assert!(inventory::create_rule(&f.pool, &endless).await.is_err());
         endless.valid_until = Some(now() + 60);
@@ -1727,6 +1732,7 @@ fn access_windows_bound_and_refuse() {
             },
             valid_until: Some(now() + 86_400),
             schedule: Some(schedule),
+            on_request: false,
         };
 
         // Closed: refused; the reason, for the audit record, names the rule
@@ -1948,6 +1954,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             },
         )
         .await
@@ -2260,6 +2267,7 @@ fn a_password_of_laps_is_for_a_local_account_over_rdp() {
             },
             valid_until: Some(now() + 86_400),
             schedule: None,
+            on_request: false,
         };
         inventory::create_rule(&f.pool, &rule).await.unwrap();
 
@@ -2413,6 +2421,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             },
         )
         .await
@@ -2820,6 +2829,7 @@ fn a_machine_of_entra_id_opens_in_the_portal_only() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             },
         )
         .await
@@ -2958,6 +2968,7 @@ fn an_account_waits_for_the_target_to_end_the_session_of_someone_else() {
                         },
                         valid_until: Some(now() + 86_400),
                         schedule: None,
+                        on_request: false,
                     },
                 )
                 .await
@@ -3299,6 +3310,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                     },
                     valid_until: Some(now() + 86_400),
                     schedule: None,
+                    on_request: false,
                 },
             )
             .await
@@ -3838,6 +3850,7 @@ fn the_functions_of_a_desktop_are_those_its_door_serves() {
                         effect,
                         valid_until,
                         schedule: None,
+                        on_request: false,
                     },
                 )
                 .await
@@ -4034,6 +4047,7 @@ fn the_agent_is_told_of_a_web_account_at_the_vault() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                on_request: false,
             };
             inventory::create_rule(&f.pool, &rule).await.unwrap();
             if vault {
