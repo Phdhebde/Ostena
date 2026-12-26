@@ -64,7 +64,7 @@ Données sensibles (art. 9) : aucune n'est collectée en tant que telle ; elles 
 | Sources d'identités | identifiant présenté à la connexion (annuaire LDAPS, fournisseur OIDC/SAML, serveur RADIUS) | authentification |
 | Autorités | sur réquisition | `[[le cas échéant]]` |
 
-Les rôles `audit` d'une part, `admin` et `policy` d'autre part, sont incompatibles sur un même compte, sauf dérogation justifiée et journalisée (`core.admin.allow_role_cumulation`, `CFG-P023`).
+Les rôles `audit` d'une part, `admin` et `policy` d'autre part, ne se cumulent pas sur un même compte, sauf accord explicite, écrit dans l'audit ([ADR-0052](../adr/0052-administration-des-personnes-et-des-droits.md)), ou dérogation générale justifiée (`core.admin.allow_role_cumulation`, `CFG-P023`).
 
 ## Transferts hors de l'Union européenne
 

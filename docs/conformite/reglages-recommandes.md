@@ -105,7 +105,7 @@ Pour le RDP natif, préférez la RD Gateway (`[core.rdp_files] mode = "gateway"`
 
 ## 8. Rôles et habilitations
 
-- Laissez `core.admin.allow_role_cumulation = false` : le rôle `audit` reste séparé des rôles qui accordent des accès (`admin`, `policy`). Une dérogation exige en production une justification (`role_cumulation_justification`, `CFG-P023`) et est journalisée à chaque usage (`admin.role_cumulation_used`).
+- Laissez `core.admin.allow_role_cumulation = false` : le rôle `audit` reste séparé des rôles qui accordent des accès (`admin`, `policy`). Un accord donné pour un seul compte (portail, ou `role-grant --despite-advice`) est écrit dans l'audit et rappelé à chaque démarrage : préférez-le à l'option, qui vaut pour tous. L'option exige en production une justification (`role_cumulation_justification`, `CFG-P023`) et est journalisée à chaque usage (`admin.role_cumulation_used`).
 - Limitez le nombre de comptes du rôle `audit` ; donnez-le par `ostena core user role-grant <compte> audit` et retirez-le au départ.
 - Identifiants inconnus des refus de connexion : seuls la longueur et une empreinte sont gardées ; un auditeur peut vérifier un nom donné par `ostena audit hmac` (tracé par `audit.name_hmac_computed`).
 
