@@ -63,6 +63,13 @@ export function t(key: Key, params: Record<string, string | number> = {}): strin
   );
 }
 
+/** The text of a number of things: `key.one` or `key.other`, as the
+ *  language counts. */
+export function counted(key: string, count: number): string {
+  const one = new Intl.PluralRules(state.lang).select(count) === "one";
+  return t(`${key}.${one ? "one" : "other"}` as Key, { count });
+}
+
 /** The message of a refusal code, for the field at fault if there is one of
  *  its own; the code is always shown next to it. */
 export function refusalMessage(code: string, field: string | null = null): string {

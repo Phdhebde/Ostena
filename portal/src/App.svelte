@@ -31,7 +31,11 @@
   import Gate from "./Gate.svelte";
   import HomeView from "./HomeView.svelte";
   import Icon from "./Icon.svelte";
+  import InviteView from "./InviteView.svelte";
   import { noticeGate } from "./native-notice";
+  import { invitationOf } from "./people";
+  import PeopleView from "./PeopleView.svelte";
+  import PersonView from "./PersonView.svelte";
   import PasswordsView from "./PasswordsView.svelte";
   import Passage from "./Passage.svelte";
   import RequestForm from "./RequestForm.svelte";
@@ -45,7 +49,9 @@
   import SearchView from "./SearchView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import SupervisionView from "./SupervisionView.svelte";
+  import TeamsView from "./TeamsView.svelte";
   import VaultView from "./VaultView.svelte";
+  import WelcomeView from "./WelcomeView.svelte";
   import { openOnes } from "./checkouts";
   import { toReview } from "./emergencies";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
@@ -69,6 +75,8 @@
     "account",
     "device",
     "federation",
+    "people",
+    "teams",
     "admin",
     "groups",
     "campaigns",
@@ -95,12 +103,18 @@
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
   let view = $state<View>(viewOfHash());
+  /** What follows the view in the address: a person, a group. */
+  let page = $state(pageOfHash());
+  /** The link of an invitation (ADR-0052), before any session. */
+  let invited = $state<string | null>(invitationOf(window.location.hash));
 
   // The views of a role only: the core refuses them anyway (WEB-E004,
   // APR-E011).
   const has = (role: string) => session?.roles.includes(role) ?? false;
   function allowed(v: View): boolean {
     switch (v) {
+      case "people":
+      case "teams":
       case "admin":
       case "groups":
       case "campaigns":
@@ -142,7 +156,7 @@
     ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
     ...(has("admin") ? (["admin"] as const) : []),
   ]);
-  const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
+  const inAdmin = (v: View) => v === "people" || v === "teams" || v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(
     shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,
@@ -210,6 +224,15 @@
     // What follows a bar belongs to the view (a page of the help).
     const wanted = window.location.hash.replace(/^#/, "").replace(/\/.*$/, "");
     return ALIASES[wanted] ?? VIEWS.find((v) => v === wanted && v !== "federation") ?? "home";
+  }
+
+  function pageOfHash(): string {
+    const wanted = /^#[a-z]+\/([^/]*)$/.exec(window.location.hash)?.[1] ?? "";
+    try {
+      return decodeURIComponent(wanted);
+    } catch {
+      return "";
+    }
   }
 
   // A hint that a session may be open (never the session itself, which is
@@ -408,11 +431,13 @@
       draft = null;
     }
     view = next;
+    page = pageOfHash();
     await tick();
     window.scrollTo(0, 0);
     document.getElementById(`titre-${shown}`)?.focus();
   }
   function hashChanged() {
+    invited = invitationOf(window.location.hash);
     if (open && front === null) {
       void navigate(viewOfHash());
     }
@@ -493,6 +518,9 @@
   });
 
   async function opened(next: SessionInfo) {
+    if (session !== null && session.user !== next.user) {
+      forget();
+    }
     session = next;
     error = null;
     hint(true);
@@ -683,6 +711,17 @@
 
 {#if !ready}
   <p class="visually-hidden" role="status">{t("app.loading")}</p>
+{:else if invited !== null}
+  {#key invited}
+    <WelcomeView
+      token={invited}
+      current={session}
+      onSession={(s) => {
+        invited = null;
+        void opened(s);
+      }}
+    />
+  {/key}
 {:else if session === null || session.second_factor_pending}
   <Gate
     pending={session}
@@ -698,6 +737,7 @@
       <header class="admin-band">
         <Ring /><span class="admin-title">{t("title.admin")}</span>
         <nav aria-label={t("title.admin")}>
+          <a href="#people" aria-current={shown === "people" || shown === "teams" ? "page" : undefined}>{t("title.people")}</a>
           <a href="#admin" aria-current={shown === "admin" ? "page" : undefined}>{t("admin.resources")}</a>
           <a href="#groups" aria-current={shown === "groups" ? "page" : undefined}>{t("admin.groups")}</a>
           <a href="#campaigns" aria-current={shown === "campaigns" ? "page" : undefined}>{t("title.campaigns")}</a>
@@ -711,7 +751,7 @@
         <a class="brand" href="#home" aria-label={t("app.home")}><Ring /><span class="name">ostena</span></a>
         <nav class="main-nav" aria-label={t("app.nav")}>
           {#each nav as v (v)}
-            <a href={`#${v}`} aria-current={section === v ? "page" : undefined}>
+            <a href={v === "admin" ? "#people" : `#${v}`} aria-current={section === v ? "page" : undefined}>
               {t(`title.${v}` as Key)}{#if v === "approvals" && waiting > 0}
                 <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
               {:else if v === "reviews" && reviewing > 0}
@@ -809,7 +849,19 @@
       {:else if shown === "live"}
         <SupervisionView onFailure={failed} />
       {:else if shown === "audit"}
-        <SessionsView audit me={session.username} onFailure={failed} />
+        {#key page}<SessionsView audit about={page} me={session.username} onFailure={failed} />{/key}
+      {:else if shown === "people"}
+        {#key page}
+          {#if page === ""}
+            <PeopleView onFailure={failed} />
+          {:else if page === "new"}
+            <InviteView {session} onFailure={failed} />
+          {:else}
+            <PersonView id={page} {session} onFailure={failed} />
+          {/if}
+        {/key}
+      {:else if shown === "teams"}
+        {#key page}<TeamsView id={page} {session} onFailure={failed} />{/key}
       {:else if shown === "help"}
         <HelpView onFailure={failed} />
       {:else if shown === "device"}
