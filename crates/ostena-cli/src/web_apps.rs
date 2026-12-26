@@ -755,9 +755,6 @@ impl WebApps {
     /// Runs the web session `session` as long as its lifeline `channel`.
     pub(crate) async fn run(&self, session: Session, channel: Channel) -> Ended {
         if let Some(params) = isolated(&session) {
-            if crate::web_ssh::must_be_watched(&session) {
-                return ended(crate::web_ssh::PORTAL_ONLY);
-            }
             #[cfg(target_os = "linux")]
             return self.run_isolated(session, params, channel).await;
             #[cfg(not(target_os = "linux"))]

@@ -355,10 +355,19 @@ fn the_schema_goes_back_and_forth() {
         f.user(BOB, "Bob Martin").await;
         assert_eq!(
             schema::revert(&f.owner, 44).await.unwrap(),
-            [58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45]
+            [
+                62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47, 46, 45
+            ]
         );
-        // As a former version erases.
-        inventory::disable_user(&f.pool, LOGIN).await.unwrap();
+        // As a former version disables, then erases.
+        sqlx::query(
+            "UPDATE app_user SET state = 'disabled', disabled_at = now()
+             WHERE id = $1::text::uuid",
+        )
+        .bind(alice.to_string())
+        .execute(&f.owner)
+        .await
+        .unwrap();
         sqlx::query(
             "UPDATE app_user
              SET name = id::text, display_name = 'compte effacé', source = 'local',

@@ -13,7 +13,7 @@ use hyper::body::{Body, Bytes, Frame, Incoming, SizeHint};
 use hyper::client::conn::http1::{self, SendRequest};
 use hyper_util::rt::TokioIo;
 use ostena_crypto::tls::webapp::{
-    WebCheck, WebTls, WebTrust, is_spki_pin_mismatch, webapp_client_config,
+    PresentedKey, WebCheck, WebTls, WebTrust, is_spki_pin_mismatch, webapp_client_config,
 };
 use ostena_crypto::tls::{ClientConfig, ServerName};
 use ostena_scope::{Host, PinnedTarget, Resolver, Scope};
@@ -56,6 +56,32 @@ impl<R: Resolver + Send + Sync + 'static> Pinning for Scope<R> {
             reason: e.to_string(),
             scope_code: Some(e.code().as_str()),
         })
+    }
+}
+
+/// The key that the application at `addrs` presents, for an administrator to
+/// compare (ADR-0054), whether `trust` admits it or not: TLS, and no
+/// request.
+///
+/// # Errors
+///
+/// [`Code::Connect`]: nothing answers. [`Code::Certificate`]: no TLS as
+/// Ostena takes it.
+pub async fn presented_key(
+    addrs: &[SocketAddr],
+    name: &str,
+    trust: &WebTrust,
+    versions: WebTls,
+) -> Result<PresentedKey, Denial> {
+    let refused = |e: &dyn std::fmt::Display| Denial::new(Code::Certificate, e.to_string());
+    let (tls, check) = webapp_client_config(trust, versions).map_err(|e| refused(&e))?;
+    let name = ServerName::try_from(name.to_owned()).map_err(|_| refused(&"nom TLS invalide"))?;
+    let tcp = crate::egress::reach(addrs).await?;
+    let shaken = TlsConnector::from(tls).connect(name, tcp).await;
+    match (check.presented(), shaken) {
+        (Some(key), _) => Ok(key),
+        (None, Err(e)) => Err(refused(&format!("TLS : {e}"))),
+        (None, Ok(_)) => Err(refused(&"aucune clé présentée")),
     }
 }
 

@@ -71,6 +71,13 @@ pub fn directories(config: &CoreConfig) -> Vec<String> {
 ///
 /// [`CoreError::Database`].
 pub(crate) async fn erase_factors(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<String>, CoreError> {
+    // The link to choose new ones goes too (ADR-0052).
+    sqlx::query!(
+        "DELETE FROM user_invitation WHERE user_id = $1::text::uuid",
+        id.to_string(),
+    )
+    .execute(&mut **tx)
+    .await?;
     let held = sqlx::query!(
         r#"SELECT password_hash IS NOT NULL AS "password!", totp_secret IS NOT NULL AS "totp!"
            FROM user_credential WHERE user_id = $1::text::uuid FOR UPDATE"#,
@@ -187,7 +194,7 @@ pub(crate) async fn erase(tx: &mut Tx<'_>, ids: &[String], now: u64) -> Result<(
         "UPDATE app_user
          SET name = id::text, display_name = $2, source = 'local', external_id = NULL,
              directory_dn = NULL, directory_disabled = false, synced_at = NULL,
-             source_gone_at = NULL, created_at = to_timestamp($3::bigint),
+             source_gone_at = NULL, disabled_reason = NULL, created_at = to_timestamp($3::bigint),
              disabled_at = to_timestamp($3::bigint), erased_at = $3
          WHERE id = ANY($1::text[]::uuid[])",
         ids,
@@ -212,6 +219,7 @@ async fn strip(tx: &mut Tx<'_>, ids: &[String]) -> Result<(), CoreError> {
     }
     run!(
         "DELETE FROM webauthn_credential WHERE user_id = ANY($1::text[]::uuid[])",
+        "DELETE FROM user_invitation WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_credential WHERE user_id = ANY($1::text[]::uuid[])",
         "DELETE FROM user_role WHERE user_id = ANY($1::text[]::uuid[])",
         // The name at the identity provider (ADR-0040, section 9).

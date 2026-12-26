@@ -15,13 +15,14 @@
 //! key, grant and session requests.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use ostena_audit::{ActorKind, Event, EventKind, HeadSigningKey, Outcome, field};
+use ostena_common::api::gateways::GatewaySetup;
 use ostena_common::config::{CoreConfig, KeySource, Output};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::hybrid::{key_file, signature as hybrid};
@@ -44,6 +45,7 @@ use crate::audit::{self, Cadence, HeadSigner, Recorder, SystemClock};
 use crate::authn::PgAuthenticator;
 use crate::cache::AgentCache;
 use crate::credential::TotpKey;
+use crate::destinations::Probes;
 use crate::error::CoreError;
 use crate::federation::FedCode;
 use crate::forwarding::{Forwarder, Pseudonyms};
@@ -779,6 +781,8 @@ struct Shared {
     tunnels: Arc<Tunnels>,
     /// The gateway sessions of the portal (ADR-0020).
     relays: Arc<Relays>,
+    /// The tests of destinations asked to the agents (ADR-0054).
+    probes: Arc<Probes>,
     certificate_lifetime: u64,
     limits: Limits,
     recorder: Arc<Recorder>,
@@ -1203,10 +1207,8 @@ async fn start_login(
             &web.origin,
             web.webauthn_rs256,
         ));
-    }
-    // `ostena login --device` is confirmed in the portal, on its device
-    // view: without a portal, `AUTH-E006`.
-    if let Some(web) = &config.web {
+        // `ostena login --device` is confirmed in the portal, on its device
+        // view: without a portal, `AUTH-E006`.
         authenticator = authenticator.with_device_flow(format!("{}/#device", web.origin));
     }
     let authenticator = Arc::new(authenticator);
@@ -1260,11 +1262,13 @@ async fn start_login(
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_stalled(shared.stalled.clone())
+                .with_separation(crate::policy::separation(&config.admin))
                 .with_approvals(approvals)
                 .with_emergencies(emergencies)
                 .with_checkouts(checkouts)
                 .with_suspend_after_days(config.rights_review.suspend_after_days)
                 .with_access(web_access(shared))
+                .with_gateway_setup(gateway_setup(config, keys))
                 .with_transcripts(shared.transcripts.clone())
                 .with_search(config.search.enabled)
                 .with_observations(shared.observations.clone())
@@ -1373,6 +1377,19 @@ impl CoreMetrics {
     }
 }
 
+/// What a new gateway needs to join this core (ADR-0053).
+fn gateway_setup(config: &CoreConfig, keys: &Keys) -> GatewaySetup {
+    let root = keys.root.certificate();
+    GatewaySetup {
+        version: env!("CARGO_PKG_VERSION").into(),
+        root_certificate: ostena_crypto::pki::pem_certificate(root),
+        root_fingerprint: hex(&tls::fingerprint(root)),
+        names: ostena_crypto::pki::dns_names(keys.server.certificate()),
+        core_port: config.tunnel_listen.port(),
+        enrollment_port: config.enrollment_listen().port(),
+    }
+}
+
 /// What the access decisions of the portal need: the grant key, the
 /// access decision point and the connected agents.
 fn web_access(shared: &Shared) -> WebAccess {
@@ -1384,6 +1401,7 @@ fn web_access(shared: &Shared) -> WebAccess {
             cache: shared.cache.clone(),
         }),
         relays: shared.relays.clone(),
+        probes: shared.probes.clone(),
         rdp_files: shared.rdp_files.clone(),
     }
 }
@@ -1454,6 +1472,7 @@ impl RunningCore {
             enrollment,
             tunnels: Arc::default(),
             relays: Arc::default(),
+            probes: Arc::default(),
             certificate_lifetime,
             limits,
             recorder: recorder.clone(),
@@ -1802,6 +1821,8 @@ async fn accept(listener: Arc<CoreListener>, shared: Arc<Shared>) {
                 truncate(&accepted.hello.agent_version),
             ),
         );
+        let version = accepted.hello.agent_version;
+        note_connected(&shared, entry.agent, version, accepted.address);
         tokio::spawn(streams(tunnel.clone(), entry.agent, shared.clone()));
         tokio::spawn(control(
             tunnel,
@@ -2673,11 +2694,33 @@ async fn control(
             message @ AgentMessage::SessionClosed { .. } => {
                 close_session(&tunnel, agent, message, &shared).await;
             }
+            AgentMessage::ProbeReport { request_id, report } => {
+                shared.probes.answered(agent, request_id, report);
+            }
             message @ AgentMessage::ReportsLost { .. } => {
                 reports_lost(&tunnel, agent, &message, &shared).await;
             }
             _ => {}
         }
+    }
+    note_seen(&shared, &[agent]).await;
+}
+
+/// Notes the version of `agent` and where it connects from, for the portal.
+fn note_connected(shared: &Arc<Shared>, agent: Uuid, version: String, address: IpAddr) {
+    let shared = shared.clone();
+    tokio::spawn(async move {
+        let noted = crate::gateways::connected(shared.store.pool(), agent, &version, address).await;
+        if let Err(e) = noted {
+            tracing::warn!(event = "agent.link_unrecorded", agent = %agent, code = e.code(), "{e}");
+        }
+    });
+}
+
+/// Notes when `agents` were last connected, for the portal.
+async fn note_seen(shared: &Shared, agents: &[Uuid]) {
+    if let Err(e) = crate::gateways::seen(shared.store.pool(), agents).await {
+        tracing::warn!(event = "agent.link_unrecorded", code = e.code(), "{e}");
     }
 }
 
@@ -2918,6 +2961,8 @@ async fn reload_periodically(shared: Arc<Shared>) {
     let mut wait = RELOAD_INTERVAL;
     loop {
         tokio::time::sleep(wait).await;
+        let agents: Vec<Uuid> = connected(&shared).into_iter().map(|(a, _, _)| a).collect();
+        note_seen(&shared, &agents).await;
         wait = if reload(&shared).await {
             RELOAD_INTERVAL
         } else {

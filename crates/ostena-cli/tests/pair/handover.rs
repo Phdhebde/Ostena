@@ -760,6 +760,7 @@ async fn targets(pool: &Pool, host: &str, ports: [u16; 3], dir: &Path, pin: &str
             },
             valid_until: Some(ostena_grant::unix_now() + 86_400),
             schedule: None,
+            on_request: false,
         };
         inventory::create_rule(pool, &rule).await.unwrap();
     }

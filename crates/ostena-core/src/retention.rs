@@ -598,6 +598,10 @@ impl Retention {
     /// any reference.
     async fn purge_accounts(&self, purged: &mut Purged) -> Result<(), CoreError> {
         let now = self.now();
+        // The links too old to work, with the TOTP secrets they carry.
+        let mut tx = self.begin().await?;
+        crate::people::invitations::purge(&mut tx, now).await?;
+        self.seal(tx, vec![]).await?;
         loop {
             let mut tx = self.begin().await?;
             let erased = erasure::erase_due_factors(&mut tx, now).await?;

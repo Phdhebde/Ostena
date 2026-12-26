@@ -25,6 +25,7 @@ use sqlx::PgPool;
 use crate::audit::{self, Appended, Recorder};
 use crate::cache::{AgentCache, CertEntry};
 use crate::error::CoreError;
+use crate::inventory::Admin;
 
 /// Notification channel of the registry.
 pub const CHANNEL: &str = "ostena_registry";
@@ -312,7 +313,7 @@ impl AgentRegistry for PgStore {
 impl TokenStore for PgStore {
     fn insert(&self, id: [u8; 16], record: TokenRecord) -> StoreFuture<'_, ()> {
         Box::pin(async move {
-            let appended = insert_token(&self.pool, id, &record)
+            let appended = insert_token(&self.pool, Admin::Database, id, &record)
                 .await
                 .map_err(audit_error)?;
             self.recorder.critical(&[appended]);
@@ -411,14 +412,15 @@ impl TokenStore for PgStore {
 }
 
 /// Stores a token and its granting `enroll.token_issued` record, in one
-/// transaction; the actor is the database user (`system_user`).
+/// transaction, made by `by`.
 async fn insert_token(
     pool: &PgPool,
+    by: Admin,
     id: [u8; 16],
     record: &TokenRecord,
 ) -> Result<Appended, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     sqlx::query!(
         "INSERT INTO enrollment_token (id, digest, gateway_group, expires_at)
          VALUES ($1, $2, $3::text::uuid, $4)",
@@ -430,15 +432,11 @@ async fn insert_token(
     .execute(&mut *tx)
     .await?;
     notify(&mut tx, &Notice::Token).await?;
-    let event = Event::new(
-        EventKind::EnrollTokenIssued,
-        Outcome::Success,
-        ActorKind::Admin,
-        actor,
-    )
-    .bytes(field::ENROLLMENT_ID, id)
-    .uuid(field::GROUP_ID, record.group.to_bytes())
-    .u64(field::EXPIRES_AT, record.expires_at);
+    let event = by
+        .event(EventKind::EnrollTokenIssued, actor)
+        .bytes(field::ENROLLMENT_ID, id)
+        .uuid(field::GROUP_ID, record.group.to_bytes())
+        .u64(field::EXPIRES_AT, record.expires_at);
     let appended = audit::append(&mut tx, event).await?;
     tx.commit()
         .await
@@ -523,9 +521,23 @@ pub async fn issue_token(
     group: Uuid,
     ttl: Duration,
 ) -> Result<EnrollmentToken, CoreError> {
+    issue_token_by(pool, Admin::Database, group, ttl).await
+}
+
+/// [`issue_token`], asked for by `by`.
+///
+/// # Errors
+///
+/// As [`issue_token`].
+pub async fn issue_token_by(
+    pool: &PgPool,
+    by: Admin,
+    group: Uuid,
+    ttl: Duration,
+) -> Result<EnrollmentToken, CoreError> {
     let (token, record) = EnrollmentService::new_token(group, ttl, unix_now())
         .map_err(|e| CoreError::Startup(e.to_string()))?;
-    insert_token(pool, token.id(), &record).await?;
+    insert_token(pool, by, token.id(), &record).await?;
     tracing::info!(event = "enroll.token_issued", group = %group, ttl_secs = ttl.as_secs());
     Ok(token)
 }
@@ -566,8 +578,17 @@ pub async fn list_agents(pool: &PgPool) -> Result<Vec<AgentRow>, CoreError> {
 /// [`CoreError::NotFound`] for an unknown agent, [`CoreError::Database`]
 /// otherwise.
 pub async fn revoke_agent(pool: &PgPool, agent: Uuid) -> Result<(), CoreError> {
+    revoke_agent_by(pool, Admin::Database, agent).await
+}
+
+/// [`revoke_agent`], asked for by `by`.
+///
+/// # Errors
+///
+/// As [`revoke_agent`].
+pub async fn revoke_agent_by(pool: &PgPool, by: Admin, agent: Uuid) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let found = sqlx::query!(
         "UPDATE agent SET revoked_at = coalesce(revoked_at, now()) WHERE id = $1::text::uuid",
         agent.to_string(),
@@ -590,13 +611,8 @@ pub async fn revoke_agent(pool: &PgPool, agent: Uuid) -> Result<(), CoreError> {
     // even if its record cannot be written.
     audit::append_protective(
         &mut tx,
-        Event::new(
-            EventKind::AgentRevoked,
-            Outcome::Success,
-            ActorKind::Admin,
-            actor,
-        )
-        .uuid(field::AGENT_ID, agent.to_bytes()),
+        by.event(EventKind::AgentRevoked, actor)
+            .uuid(field::AGENT_ID, agent.to_bytes()),
     )
     .await;
     tx.commit().await?;

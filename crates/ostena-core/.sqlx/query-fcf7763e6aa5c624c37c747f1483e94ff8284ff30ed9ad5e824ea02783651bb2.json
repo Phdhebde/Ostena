@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.name, m.source = 'local' AS \"local?\"\n           FROM user_group g\n           LEFT JOIN user_group_member m ON m.group_id = g.id AND m.user_id = $2::text::uuid\n           WHERE g.id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "local?",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "fcf7763e6aa5c624c37c747f1483e94ff8284ff30ed9ad5e824ea02783651bb2"
+}

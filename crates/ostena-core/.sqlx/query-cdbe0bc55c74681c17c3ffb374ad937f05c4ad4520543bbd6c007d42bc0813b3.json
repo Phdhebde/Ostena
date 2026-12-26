@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT a.name AS \"name!\" FROM target_account a\n         LEFT JOIN account_group_member m ON m.account_id = a.id\n         WHERE a.id = $1::text::uuid OR m.group_id = $2::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "cdbe0bc55c74681c17c3ffb374ad937f05c4ad4520543bbd6c007d42bc0813b3"
+}

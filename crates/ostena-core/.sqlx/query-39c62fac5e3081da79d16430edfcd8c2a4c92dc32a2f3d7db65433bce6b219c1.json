@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent SET display_name = $2 WHERE id = $1::text::uuid AND revoked_at IS NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "39c62fac5e3081da79d16430edfcd8c2a4c92dc32a2f3d7db65433bce6b219c1"
+}

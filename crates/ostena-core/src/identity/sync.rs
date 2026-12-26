@@ -775,7 +775,7 @@ pub(crate) async fn reenable(
 ) -> Result<Appended, CoreError> {
     sqlx::query!(
         "UPDATE app_user SET state = 'active', disabled_at = NULL, directory_disabled = false,
-                source_gone_at = NULL
+                source_gone_at = NULL, disabled_reason = NULL
          WHERE id = $1::text::uuid",
         id.to_string(),
     )

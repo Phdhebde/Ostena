@@ -8,8 +8,13 @@
 
 mod approval;
 mod checkout;
+mod destinations;
 mod emergency;
+mod gateways;
+mod journal;
+mod people;
 mod review;
+mod rights;
 mod saml;
 mod search;
 mod sso;
@@ -30,6 +35,9 @@ use ostena_common::api::checkout::{
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
+use ostena_common::api::gateways::{GatewayLink, GatewaySetup, LinkTransport};
+use ostena_common::api::journal::{JournalAnswer, JournalRequest};
+use ostena_common::api::people::{InvitationAcceptance, InvitationToken, InvitationView};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
@@ -46,13 +54,15 @@ use ostena_common::api::webauthn::{
     WebAuthnRegistration,
 };
 use ostena_common::secret::SecretBytes;
+use ostena_policy::roles::Separation;
 use ostena_tunnel::browser::{Opening as AgentOpening, RESUMABLE_SINCE};
 use ostena_tunnel::control::HYBRID_GRANTS_SINCE;
 use ostena_tunnel::control::ISOLATED_SINCE;
-use ostena_tunnel::{CoreTunnel, Uuid};
+use ostena_tunnel::{CoreTunnel, Transport, Uuid};
 
 use super::WebError;
 use super::gateway::{self, Continuity, GatewayStream, Opening as StreamOpening, Relayed, Relays};
+use super::people::{PeopleAnswer, PeopleRequest};
 use super::resume::{self, Refused};
 use super::session::{
     IDLE_REASON, InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend,
@@ -62,6 +72,7 @@ use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
 use crate::audit::{self, CORE_ACTOR};
 use crate::authn::{FirstFactor, Opening, PgAuthenticator};
+use crate::destinations::Probes;
 use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::oidc::OidcProviders;
@@ -71,6 +82,9 @@ use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use crate::transcripts::Transcripts;
+use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
+use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
+use crate::web::rights::{RightsAnswer, RightsRequest};
 
 /// The agents connected to the core, as the web listener sees them; the
 /// running core implements it on its tunnels.
@@ -84,6 +98,19 @@ pub trait Agents: Send + Sync + 'static {
     /// Every connected agent of `group` and its tunnel: the grants of the
     /// direct door are pushed to all of them (ADR-0028).
     fn group_tunnels(&self, group: Uuid) -> Vec<(Uuid, Arc<CoreTunnel>)>;
+
+    /// How `agent` is linked now, if it is (ADR-0053).
+    fn link(&self, agent: Uuid) -> Option<GatewayLink> {
+        let tunnel = self.tunnel(agent)?;
+        Some(GatewayLink {
+            transport: match tunnel.transport() {
+                Transport::Quic => LinkTransport::Quic,
+                Transport::Tcp => LinkTransport::Tcp,
+            },
+            rtt_ms: u32::try_from(tunnel.rtt().as_micros().div_ceil(1000)).unwrap_or(u32::MAX),
+            channels: u32::try_from(tunnel.open_channels()).unwrap_or(u32::MAX),
+        })
+    }
 }
 
 /// The agent chosen for a session of `group`, and whether it verifies the
@@ -108,6 +135,8 @@ pub struct WebAccess {
     pub agents: Arc<dyn Agents>,
     /// The gateway sessions, cut by the revocation of their login session.
     pub relays: Arc<Relays>,
+    /// The tests of destinations asked to the agents (ADR-0054).
+    pub probes: Arc<Probes>,
     /// The signed `.rdp` files, with `[core.rdp_files]` (ADR-0028).
     pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
 }
@@ -117,6 +146,13 @@ impl std::fmt::Debug for WebAccess {
         f.debug_struct("WebAccess").finish_non_exhaustive()
     }
 }
+
+/// Tests of destinations of one user: 20 at once, then one every three
+/// seconds.
+pub const DESTINATION_TESTS: rate::Rate = rate::Rate {
+    burst: 20,
+    refill: std::time::Duration::from_secs(3),
+};
 
 /// Access requests of one browser session: 10 at once, then one every
 /// six seconds.
@@ -154,6 +190,8 @@ pub struct PgWebBackend {
     access: Option<WebAccess>,
     requests: rate::Limiter,
     devices: rate::Limiter,
+    /// Tests of destinations, by user (ADR-0054).
+    tests: rate::Limiter,
     /// The OIDC providers of the portal (ADR-0021).
     oidc: Arc<OidcProviders>,
     /// The SAML providers of the portal (ADR-0021).
@@ -184,8 +222,13 @@ pub struct PgWebBackend {
     observations: Arc<Observations>,
     /// The identity provider of the applications (ADR-0047).
     federation: Option<Arc<crate::federation::Federation>>,
+    /// Whether incompatible administration roles need to be accepted
+    /// (ADR-0052).
+    separation: Separation,
     /// Whether the writes wait for the other node of the pair (ADR-0041).
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
+    /// What a new gateway needs to join (ADR-0053).
+    gateway_setup: Option<GatewaySetup>,
 }
 
 impl PgWebBackend {
@@ -197,6 +240,7 @@ impl PgWebBackend {
             access: None,
             requests: rate::Limiter::new(ACCESS_REQUESTS),
             devices: rate::Limiter::new(DEVICE_REQUESTS),
+            tests: rate::Limiter::new(DESTINATION_TESTS),
             oidc: Arc::default(),
             saml: Arc::default(),
             transcripts: None,
@@ -211,7 +255,9 @@ impl PgWebBackend {
             searches: None,
             observations: Arc::default(),
             federation: None,
+            separation: Separation::Strict,
             stalled: None,
+            gateway_setup: None,
         }
     }
 
@@ -220,6 +266,21 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
         self.stalled = Some(stalled);
+        self
+    }
+
+    /// The same store, which tells how a new gateway joins this core.
+    #[must_use]
+    pub fn with_gateway_setup(mut self, setup: GatewaySetup) -> Self {
+        self.gateway_setup = Some(setup);
+        self
+    }
+
+    /// The same store, where incompatible administration roles are accepted
+    /// one by one (`Strict`) or for everyone (`core.admin`).
+    #[must_use]
+    pub fn with_separation(mut self, separation: Separation) -> Self {
+        self.separation = separation;
         self
     }
 
@@ -316,6 +377,11 @@ fn gateway_refused(code: &'static str) -> WebError {
         "GTW-E006" => (
             StatusCode::FORBIDDEN,
             "protocole non servi dans le navigateur",
+        ),
+        access::AGENT_REFUSED => (StatusCode::FORBIDDEN, access::label(code)),
+        c if c.starts_with("SCP-") => (
+            StatusCode::FORBIDDEN,
+            "cible hors du périmètre de la passerelle",
         ),
         c if c.starts_with("GTW-") => (StatusCode::FORBIDDEN, "grant refusé"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "service indisponible"),
@@ -518,14 +584,21 @@ fn not_kept(session: Uuid, result: Result<(), CoreError>) {
     }
 }
 
-/// The agent refused the grant.
+/// The refusals of an agent that the portal explains: a protocol it does
+/// not serve, and the network scope of its group (ADR-0005). The address
+/// and the rule stay in the journal of the agent.
+const EXPLAINED: [&str; 14] = [
+    "GTW-E006", "SCP-E001", "SCP-E002", "SCP-E003", "SCP-E004", "SCP-E005", "SCP-E006", "SCP-E007",
+    "SCP-E008", "SCP-E009", "SCP-E010", "SCP-E011", "SCP-E014", "SCP-E016",
+];
+
+/// The agent refused to open the session.
 fn refused_by_agent(agent: Uuid, code: &str) -> Refusal {
     Refusal {
-        code: if code == "GTW-E006" {
-            "GTW-E006"
-        } else {
-            access::GATEWAY_GRANT
-        },
+        code: EXPLAINED
+            .into_iter()
+            .find(|known| *known == code)
+            .unwrap_or(access::AGENT_REFUSED),
         reason: format!("refus de l'agent {agent} : {code}"),
         pdp_version: None,
     }
@@ -1349,7 +1422,7 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
         filter: Option<String>,
     ) -> Result<Catalog, WebError> {
-        self.catalog_of(session, filter).await
+        self.catalog_of(session.user, filter).await
     }
 
     async fn access_sessions(
@@ -1447,6 +1520,65 @@ impl WebBackend for PgWebBackend {
         change: InventoryChange,
     ) -> Result<Option<Created>, WebError> {
         self.change(session, change).await
+    }
+
+    async fn people(
+        &self,
+        session: &SessionRecord,
+        request: PeopleRequest,
+    ) -> Result<PeopleAnswer, WebError> {
+        self.people_of(session, request).await
+    }
+
+    async fn rights(
+        &self,
+        session: &SessionRecord,
+        request: RightsRequest,
+    ) -> Result<RightsAnswer, WebError> {
+        self.rights_of(session, request).await
+    }
+
+    async fn journal(
+        &self,
+        session: &SessionRecord,
+        request: JournalRequest,
+        peer: SocketAddr,
+    ) -> Result<JournalAnswer, WebError> {
+        self.journal_of(session, &request, peer).await
+    }
+
+    async fn destinations(
+        &self,
+        session: &SessionRecord,
+        request: DestinationsRequest,
+    ) -> Result<DestinationsAnswer, WebError> {
+        self.destinations_of(session, request).await
+    }
+
+    async fn gateways(
+        &self,
+        session: &SessionRecord,
+        request: GatewaysRequest,
+    ) -> Result<GatewaysAnswer, WebError> {
+        self.gateways_of(session, request).await
+    }
+
+    async fn invitation(&self, token: InvitationToken) -> Result<InvitationView, WebError> {
+        self.invitation_of(&token).await
+    }
+
+    async fn accept_invitation(
+        &self,
+        acceptance: InvitationAcceptance,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        peer: SocketAddr,
+    ) -> Result<SessionRecord, WebError> {
+        let request = self.invitation_accepted(acceptance, peer).await?;
+        Ok(self
+            .open(request, cookie_sha256, source, session_secs, peer)
+            .await?)
     }
 
     async fn access_requests(

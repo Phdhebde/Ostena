@@ -10,6 +10,7 @@
 - **Révision** : 2026-12-07, message `notice` : mention d'information envoyée en bannière par le serveur SSH de l'agent (jalon M3, R1), et depuis le 2026-12-22 en message de consentement par sa RD Gateway (ADR-0028)
 - **Révision** : 2026-12-24, mandat du core (jalon M4, PR 12b, [ADR-0041](0041-haute-disponibilite.md)) : champ facultatif `term` de `hello` et `hello_ack`, `TUN-E031`
 - **Révision** : 2026-12-24, plusieurs adresses de core, mandat gardé par l'agent, version des messages (jalon M4, PR 12c, ADR-0041) : `core.term`, champ `messages`, `TUN-E032`
+- **Révision** : 2026-12-26, toutes les adresses IP du nom du core sont essayées ; messages `target_probe` et `probe_report` ([ADR-0054](0054-administration-des-destinations.md))
 
 ## Contexte
 
@@ -115,6 +116,7 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
   - keep-alive QUIC toutes les 5 s, délai d'inactivité de 15 s (`TUN-E013`) ;
   - **heartbeat applicatif** sur le flux de contrôle : Ping toutes les 10 s au plus (l'intervalle est annoncé par le core dans `HelloAck`), et pair déclaré muet sans Pong pendant 30 s (`TUN-E012`). Il détecte un core dont QUIC répond mais dont l'application est bloquée.
 - **Reconnexion** (`ostena_tunnel::link::AgentLink`, démarré avec l'agent, quel que soit le transport) :
+  - si le nom du core a plusieurs adresses IP (IPv4 et IPv6, quatre au plus) : la première, puis les autres en parallèle après 1 s ou dès son échec, à l'enrôlement comme pour le lien (révision du 2026-12-26 : seule la première était essayée, et un core qui n'écoute qu'en IPv4 restait injoignable) ;
   - avec plusieurs adresses (`agent.core_addresses`, ADR-0041) : la dernière qui a répondu, puis les autres en parallèle après 1 s ou dès son échec ; le backoff est alors borné à 10 s et la poignée de main à 4 s ;
   - backoff exponentiel de 1 s à 60 s, avec une **gigue complète** : un délai tiré au hasard entre zéro et la borne, pour que des agents coupés ensemble ne reviennent pas ensemble ;
   - la séquence repart de zéro après une connexion restée stable 60 s ;
@@ -138,6 +140,8 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
 **Mandat** (`term`, ADR-0041) : l'agent envoie le plus haut qu'il connaisse (0 s'il n'en connaît aucun), le core répond par le sien. L'agent le garde dans `core.term`, à côté de `keyset.version` et écrit de la même façon, avant de se servir de la connexion ; il refuse un core qui en annonce un inférieur, ou plus aucun. Illisible, ce fichier refuse le démarrage (`TUN-E015`). Seule reprise : `ostena agent core-term reset`. Un agent plus ancien n'envoie pas le champ : le core l'omet alors de `hello_ack`, qu'un champ inconnu ferait refuser. Un core plus ancien refuserait le `hello` d'un agent plus récent : le core se met à jour en premier, comme toujours. Un agent qui connaît un mandat supérieur est refusé (`TUN-E031`) : ce core n'est plus l'actif.
 
 **Version des messages** (`messages`, ADR-0041) : chacun annonce la version des messages qu'il comprend, l'agent dans `hello`, le core dans `hello_ack` (omis si l'agent ne l'a pas envoyé). Un pair qui n'annonce rien vaut 0, soit tous les messages d'avant le 2026-12-24. Un message plus récent que le pair n'est pas envoyé (`TUN-E032`). Les champs inconnus de `hello` et `hello_ack` sont ignorés, pour que ces deux messages puissent encore évoluer ; partout ailleurs, un champ inconnu reste une violation. **Ajouter un message ou un champ** : relever `MESSAGES_VERSION` et le dire dans `Message::since` ; un test qui fige les champs le rappelle.
+
+`target_probe` et `probe_report` (version 10, ADR-0054) : le core demande à l'agent d'essayer une cible (`request_id`, protocole, hôte, port, identité attendue, compte SSH facultatif), l'agent répond par l'étape où il s'est arrêté, ce que la cible a présenté et sa clé publique SSH. Quatre essais à la fois par agent ; au-delà, il répond `busy`. Aucune session n'est ouverte.
 
 `session_closed` porte `report_id` et `closed_at` ; `reports_lost` (nombre de bilans écartés, premier et dernier instant, `unreadable`) et `report_ack` servent la file chiffrée des bilans de l'agent (ADR-0012, PR 11d).
 

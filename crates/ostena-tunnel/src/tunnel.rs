@@ -4,7 +4,7 @@
 //! and open prioritised session channels.
 
 use std::marker::PhantomData;
-use std::net::{Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -534,6 +534,12 @@ async fn dial_tcp(config: &AgentConfig) -> Result<Conn, TunnelError> {
         let tcp = TcpStream::connect(config.core)
             .await
             .map_err(|e| TunnelError::ConnectionLost(format!("{} : {e}", config.core)))?;
+        // On one machine, a core that is away may leave the agent connected
+        // to itself (simultaneous open): it would hold the port of the core.
+        if tcp.local_addr().is_ok_and(|own| own == config.core) {
+            let nobody = format!("{} : personne n'écoute", config.core);
+            return Err(TunnelError::ConnectionLost(nobody));
+        }
         tcp.set_nodelay(true)
             .map_err(|e| TunnelError::Io(e.to_string()))?;
         let stream = TlsConnector::from(config.tls.clone())
@@ -767,6 +773,8 @@ pub struct Accepted {
     pub messages: Option<u16>,
     /// SHA-256 of the agent certificate: its identity in the registry.
     pub fingerprint: [u8; 32],
+    /// Where it connects from, as the core sees it.
+    pub address: IpAddr,
 }
 
 /// Where the accept tasks queue their results.
@@ -927,7 +935,8 @@ async fn handshake_quic(
     })
     .await?;
     check_alpn(&conn)?;
-    accept_hello(Conn::Quic(conn), limits).await
+    let address = conn.remote_address().ip();
+    accept_hello(Conn::Quic(conn), address, limits).await
 }
 
 fn bind_tcp(
@@ -948,7 +957,7 @@ fn bind_tcp(
             let Ok(permit) = permits.clone().acquire_owned().await else {
                 return;
             };
-            let (tcp, _) = match listener.accept().await {
+            let (tcp, from) = match listener.accept().await {
                 Ok(v) => v,
                 Err(e) => {
                     tracing::warn!(event = "tunnel.accept_failed", "écoute TCP : {e}");
@@ -959,7 +968,7 @@ fn bind_tcp(
             let acceptor = acceptor.clone();
             let tx = tx.clone();
             tokio::spawn(async move {
-                let result = accept_tcp(tcp, acceptor, limits).await;
+                let result = accept_tcp(tcp, from.ip(), acceptor, limits).await;
                 drop(permit);
                 let _ = tx.send(result).await;
             });
@@ -989,6 +998,7 @@ async fn linger(mut tcp: TcpStream) {
 
 async fn accept_tcp(
     tcp: TcpStream,
+    address: IpAddr,
     acceptor: TlsAcceptor,
     limits: Limits,
 ) -> Result<Accepted, TunnelError> {
@@ -1015,12 +1025,16 @@ async fn accept_tcp(
         Ok(Conn::Tcp { conn, peer })
     })
     .await?;
-    accept_hello(conn, limits).await
+    accept_hello(conn, address, limits).await
 }
 
 /// The common end of the handshake on the core: the agent certificate, then
 /// the control stream and its hello.
-async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelError> {
+async fn accept_hello(
+    conn: Conn,
+    address: IpAddr,
+    limits: Limits,
+) -> Result<Accepted, TunnelError> {
     let certificate = conn
         .peer_certificate()
         .ok_or(TunnelError::NoClientCertificate)?;
@@ -1075,6 +1089,7 @@ async fn accept_hello(conn: Conn, limits: Limits) -> Result<Accepted, TunnelErro
         term,
         messages,
         fingerprint,
+        address: address.to_canonical(),
     })
 }
 

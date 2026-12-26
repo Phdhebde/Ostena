@@ -1,8 +1,7 @@
-// The administration of the inventory end to end (ADR-0020, PR 16b): an
+// The groups of accounts end to end (ADR-0020, PR 16b): an
 // administrator creates a group of accounts, is asked the two factors again
 // once the authentication is older than five minutes (WEB-E007), then adds
 // and removes a member. Zero request elsewhere, zero CSP violation, axe.
-import { generateKeyPairSync } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
 import { axe, clean, database, home, login, sql, userFor, watch } from "./common";
 import { totp } from "./totp.mjs";
@@ -34,13 +33,16 @@ test("administration : groupe de comptes, authentification récente, membres", a
   await login(page, user);
   await expect(home(page)).toBeVisible();
 
-  await page.getByRole("link", { name: /^Compte de / }).click();
-  await page.getByRole("link", { name: /^Administration/ }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  await expect(page.getByRole("heading", { name: "Vue d'ensemble", level: 1 })).toBeFocused();
+  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await expect(page.getByRole("heading", { name: "Utilisateurs", level: 1 })).toBeFocused();
+  await page.getByRole("link", { name: "Destinations", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Destinations", level: 1 })).toBeFocused();
   await axe(page);
-  await page.getByRole("link", { name: "Groupes de comptes" }).click();
+  await page.getByRole("link", { name: "Voir les groupes de comptes" }).click();
   await expect(page.getByRole("heading", { name: "Groupes de comptes", level: 1 })).toBeFocused();
-  await expect(page.getByRole("link", { name: "Groupes de comptes" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("navigation").getByRole("link", { name: "Destinations" })).toHaveAttribute("aria-current", "page");
   await axe(page);
 
   // Just signed in: the creation applies at once.
@@ -87,57 +89,15 @@ test("administration : groupe de comptes, authentification récente, membres", a
   // A name already taken: the code of the inventory, translated.
   await page.locator("#group-name").fill(group);
   await page.getByRole("button", { name: "Créer" }).click();
+  await expect(page.getByRole("alert")).toContainText("Ce nom est déjà pris");
   await expect(page.getByRole("alert")).toContainText("(CORE-E012)");
+  await expect(page.locator("#group-name")).toBeFocused();
+  await expect(page.locator("#group-name")).toHaveAttribute("aria-invalid", "true");
+  await page.locator("#group-name").fill("Équipe Web");
+  await page.getByRole("button", { name: "Créer" }).click();
+  await expect(page.getByRole("alert")).toContainText("minuscules sans accent");
+  await axe(page);
   // The refused calls (401 for WEB-E007, 409) are reported by the browser
   // in the console.
-  await clean(page, [/401/, /409/]);
-});
-
-/** A new SSH host key (ecdsa-sha2-nistp256), as `ssh_host_ecdsa_key.pub`. */
-function hostKey(): string {
-  const jwk = generateKeyPairSync("ec", { namedCurve: "P-256" }).publicKey.export({ format: "jwk" });
-  const point = [jwk.x ?? "", jwk.y ?? ""].map((c) => Buffer.from(c, "base64url"));
-  const fields = [
-    Buffer.from("ecdsa-sha2-nistp256"),
-    Buffer.from("nistp256"),
-    Buffer.concat([Buffer.from([4]), ...point]),
-  ];
-  const blob = fields.flatMap((f) => {
-    const length = Buffer.alloc(4);
-    length.writeUInt32BE(f.length);
-    return [length, f];
-  });
-  return `ecdsa-sha2-nistp256 ${Buffer.concat(blob).toString("base64")}`;
-}
-
-test("administration : une destination, son nom affiché, puis un autre", async ({ page }, info) => {
-  test.skip(resource === "", "pas de groupe de passerelles");
-  const name = `nom-${info.project.name}`;
-  await page.goto("/#admin");
-  await login(page, userFor(info, 20));
-  await expect(page.getByRole("heading", { name: "Destinations", level: 1 })).toBeVisible();
-  await page.getByRole("button", { name: "Ajouter" }).click();
-  await expect(page.getByRole("heading", { name: "Nouvelle destination" })).toBeFocused();
-  await axe(page);
-  await page.getByLabel("Nom affiché").fill(`Serveur de la compta ${info.project.name}`);
-  await page.getByLabel("Machine", { exact: true }).fill(name);
-  await page.getByLabel("Adresse").fill("10.79.3.4");
-  await page.getByLabel("Groupe de passerelles").selectOption("e2e-off");
-  await page.getByLabel("Clé d'hôte SSH").fill(hostKey());
-  await page.locator("form.panel").getByRole("button", { name: "Ajouter" }).click();
-  await expect(page.locator("#admin-result")).toHaveText("Destination ajoutée.");
-  const line = page.getByRole("button", { name: new RegExp(name) });
-  await expect(line).toContainText(`Serveur de la compta ${info.project.name}`);
-
-  // Another name, then none: the name of the machine.
-  const field = page.getByLabel("Nom affiché");
-  await field.fill("Compta, nouvelle machine");
-  await page.getByRole("button", { name: "Changer le nom affiché" }).click();
-  await expect(line).toContainText("Compta, nouvelle machine");
-  await axe(page);
-  await field.fill("");
-  await page.getByRole("button", { name: "Changer le nom affiché" }).click();
-  await expect(line).not.toContainText("Compta, nouvelle machine");
-  await expect(page.getByRole("heading", { name, level: 2 })).toBeVisible();
-  await clean(page);
+  await clean(page, [/400/, /401/, /409/]);
 });

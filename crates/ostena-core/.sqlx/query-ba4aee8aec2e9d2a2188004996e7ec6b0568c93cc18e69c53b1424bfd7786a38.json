@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE target_account SET disabled_at = CASE WHEN $3 THEN NULL ELSE now() END\n           WHERE resource_id = $1::text::uuid AND name = $2 RETURNING id::text AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "ba4aee8aec2e9d2a2188004996e7ec6b0568c93cc18e69c53b1424bfd7786a38"
+}

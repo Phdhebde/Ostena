@@ -316,6 +316,8 @@ pub(crate) struct AccessRuleRow {
     pub(crate) valid_from: i64,
     pub(crate) valid_until: Option<i64>,
     pub(crate) schedule: Option<String>,
+    /// Someone agrees each time (ADR-0052).
+    pub(crate) on_request: bool,
     pub(crate) max_file_mib: Option<i32>,
     /// The rule an emergency access was opened under (ADR-0039).
     pub(crate) emergency_source: Option<String>,
@@ -364,6 +366,7 @@ impl AccessRuleRow {
             Some(until) => u64::try_from(until).unwrap_or(0),
         };
         let schedule = match &self.schedule {
+            _ if self.on_request => Some(ScheduleId::ON_REQUEST),
             Some(s) => Some(ScheduleId(id128(uuid(s)?))),
             None => None,
         };
@@ -406,7 +409,7 @@ async fn access_rules(
                   r.user_group_id::text AS "user_group?", r.account_id::text AS "account?",
                   r.account_group_id::text AS "account_group?", r.protocols, r.effect,
                   r.functions, r.max_session_secs, r.valid_from, r.valid_until,
-                  r.schedule_id::text AS "schedule?", r.max_file_mib,
+                  r.schedule_id::text AS "schedule?", r.on_request, r.max_file_mib,
                   e.source_rule_id::text AS "emergency_source?"
            FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
            WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)"#,
@@ -470,6 +473,16 @@ impl Policies {
     /// nothing (ADR-0022).
     pub fn catalog(&self, user: Uuid, now: u64) -> Option<(u64, Vec<ostena_policy::CatalogEntry>)> {
         self.pdp.catalog(UserId(id128(user)), now)
+    }
+
+    /// Every decision about `user` at `at` that names a rule, with the
+    /// policy in place; none without one. Not audited: asking opens
+    /// nothing.
+    pub(crate) fn decisions_of(&self, user: Uuid, at: u64) -> Vec<ostena_policy::NamedDecision> {
+        self.pdp
+            .current()
+            .map(|p| p.decisions_of_user(UserId(id128(user)), at))
+            .unwrap_or_default()
     }
 
     /// Follows the installations and invalidations of the policy: the
@@ -603,33 +616,41 @@ pub async fn check_role_grant(
 
 /// The accounts that hold incompatible administration roles, by their UUID
 /// (the system journal names nobody, ADR-0036), with the first conflicting
-/// pair: checked at every start.
+/// pair, and whether an administrator accepted every such pair
+/// (`user_role.accepted`, ADR-0052): checked at every start.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
 pub async fn role_cumulations(
     pool: &PgPool,
-) -> Result<Vec<(String, roles::Cumulation)>, CoreError> {
-    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT user_id::text, array_agg(role ORDER BY role) FROM user_role
-         GROUP BY user_id ORDER BY user_id",
+) -> Result<Vec<(String, roles::Cumulation, bool)>, CoreError> {
+    let rows: Vec<(String, Vec<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT user_id::text, array_agg(role ORDER BY role),
+                COALESCE(array_agg(role ORDER BY role) FILTER (WHERE NOT accepted), '{}')
+         FROM user_role GROUP BY user_id ORDER BY user_id",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(user, names)| {
-            let held: Vec<AdminRole> = names.iter().filter_map(|n| AdminRole::parse(n)).collect();
-            roles::cumulation(&held).map(|c| (user, c))
+        .filter_map(|(user, names, plain)| {
+            let of = |names: &[String]| -> Vec<AdminRole> {
+                names.iter().filter_map(|n| AdminRole::parse(n)).collect()
+            };
+            // A pair is accepted if one of its roles was given despite the
+            // advice: no conflict is left among the others.
+            let accepted = roles::cumulation(&of(&plain)).is_none();
+            roles::cumulation(&of(&names)).map(|c| (user, c, accepted))
         })
         .collect())
 }
 
 /// The start check of the separate administration roles: an account that
 /// holds incompatible roles stops the core in production unless the
-/// cumulation is allowed by `core.admin.allow_role_cumulation`; otherwise
-/// each one is logged (`admin.role_cumulation`).
+/// cumulation is allowed by `core.admin.allow_role_cumulation`, or was
+/// accepted for this account (ADR-0052); each one is logged
+/// (`admin.role_cumulation`).
 ///
 /// # Errors
 ///
@@ -640,18 +661,20 @@ pub async fn enforce_role_separation(
     mode: ostena_common::config::Mode,
 ) -> Result<(), CoreError> {
     let found = role_cumulations(pool).await?;
-    for (user, cumulation) in &found {
+    for (user, cumulation, accepted) in &found {
         tracing::warn!(
             event = "admin.role_cumulation",
             user = %user,
             held = cumulation.held.name(),
             other = cumulation.asked.name(),
             allowed = separation == Separation::CumulationAllowed,
+            accepted,
             "{cumulation}"
         );
     }
-    match found.first() {
-        Some((user, cumulation))
+    let mut refused = found.iter().filter(|(_, _, accepted)| !accepted);
+    match refused.next() {
+        Some((user, cumulation, _))
             if separation == Separation::Strict
                 && mode == ostena_common::config::Mode::Production =>
         {
@@ -659,8 +682,8 @@ pub async fn enforce_role_separation(
                 code: cumulation.code().as_str(),
                 message: format!(
                     "{cumulation} (utilisateur {user}, {} compte(s) en tout) ; retirez un rôle \
-                     ou voir core.admin.allow_role_cumulation (ADR-0022)",
-                    found.len()
+                     ou acceptez le cumul (ostena core user role-grant --despite-advice, ADR-0052)",
+                    1 + refused.count()
                 ),
             })
         }

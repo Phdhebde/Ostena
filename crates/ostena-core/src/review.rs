@@ -51,7 +51,9 @@ pub mod dormant;
 pub mod periods;
 mod views;
 
-pub use campaigns::{Opened, Opener, Scope, cancel, confirm, extend, open, withdraw};
+pub use campaigns::{
+    Opened, Opener, Scope, cancel, confirm, extend, open, open_despite_advice, withdraw,
+};
 pub use dormant::{Restored, restore, restore_campaign};
 pub use views::{Line, all, lines, of_reviewer, reviewed_rights, suspended_rights};
 

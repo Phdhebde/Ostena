@@ -34,3 +34,7 @@ Thumbs.db
 /portal/e2e/playwright-report/
 /portal/dist/
 /portal/src/wasm/
+
+# Files given by the test environment (compose.yaml)
+/ostena-test/
+/.env

@@ -214,6 +214,11 @@ test("only a session the agent holds is resumed", () => {
   before.last().accept();
   before.last().end(1008, "GTW-E003");
   assert.deepEqual(before.log, ["end 0 GTW-E003"]);
+  // The agent refuses the target: accepted, then closed with its code.
+  const refused = start();
+  refused.last().accept();
+  refused.last().end(4004, "SCP-E009");
+  assert.deepEqual(refused.log, ["end 0 SCP-E009"]);
 });
 
 test("an end is an end", () => {

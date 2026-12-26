@@ -59,6 +59,95 @@ pub enum Access {
     Role(Role),
 }
 
+/// The administration of the people (`/api/v1/admin/users`,
+/// `/api/v1/admin/user-groups`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeopleRoute {
+    /// The people.
+    List,
+    /// A person.
+    Page,
+    /// Invites a person: a new account and its link.
+    Invite,
+    /// A new link for a person.
+    Renew,
+    /// Disables a person.
+    Disable,
+    /// Enables a person again.
+    Enable,
+    /// Gives or takes back an administration role.
+    Role,
+    /// The groups.
+    Groups,
+    /// A group and its members.
+    Group,
+    /// Creates a group.
+    NewGroup,
+    /// Puts a person into a group.
+    AddMember,
+    /// Takes a person out of a group.
+    RemoveMember,
+}
+
+/// The administration of the rights (`/api/v1/admin/rights`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RightsRoute {
+    /// Who may go where.
+    List,
+    /// What a right may be made of.
+    Choices,
+    /// Gives a right, or puts it in the place of another one.
+    Give,
+    /// Takes a right back.
+    TakeBack,
+    /// What the decision point answers about a person and a destination.
+    Check,
+}
+
+/// The administration of the destinations (`/api/v1/admin/destinations`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestinationsRoute {
+    /// The destinations, the disabled ones included.
+    List,
+    /// Creates one, with its accounts.
+    Create,
+    /// Has the gateways of a group try a target.
+    Test,
+    /// Replaces what one is.
+    Change,
+    /// Nobody opens it any more.
+    Disable,
+    /// It serves again.
+    Enable,
+    /// Deletes one that never served.
+    Delete,
+    /// Disables or enables one of its accounts.
+    AccountState,
+    /// Who keeps the password of one of its accounts (ADR-0055).
+    Custody,
+}
+
+/// The administration of the gateways (`/api/v1/admin/gateways`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GatewaysRoute {
+    /// The groups, their machines and how they are linked now.
+    List,
+    /// What the command of a new machine is made of.
+    Setup,
+    /// Creates a group.
+    Create,
+    /// Its name and its SSH names.
+    Names,
+    /// What it may reach.
+    Scope,
+    /// A token for one new machine.
+    Token,
+    /// The name to read of a machine.
+    NameMachine,
+    /// Revokes a machine.
+    RevokeMachine,
+}
+
 /// What a route does; the dispatch is a `match` on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handler {
@@ -134,8 +223,23 @@ pub enum Handler {
     Recording,
     /// The sessions of every user, for the audit role (plan M3, R8).
     AuditSessions,
+    /// `POST /api/v1/audit/journal` (ADR-0055): the audit chain, to read.
+    Journal,
     /// `POST /api/v1/search` (ADR-0046).
     Search,
+    /// `POST /api/v1/invitation` (ADR-0052): what the holder of a link has
+    /// to choose.
+    Invitation,
+    /// `POST /api/v1/invitation/accept`: the factors chosen, then a login.
+    AcceptInvitation,
+    /// The people and their groups, for the role `admin` (ADR-0052).
+    People(PeopleRoute),
+    /// The rights, for the role `policy` (ADR-0052).
+    Rights(RightsRoute),
+    /// The destinations, for the role `admin` (ADR-0054).
+    Destinations(DestinationsRoute),
+    /// The gateways, for the role `admin` (ADR-0053).
+    Gateways(GatewaysRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
     LiveSessions,
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -636,6 +740,14 @@ pub static ROUTES: &[Route] = &[
         Access::Role(Role::Audit),
         Handler::AuditSessions,
     ),
+    // What was done on this core (ADR-0055): a `POST`, so that what is
+    // looked for stays out of the addresses.
+    route(
+        Verb::Post,
+        "/api/v1/audit/journal",
+        Access::Role(Role::Audit),
+        Handler::Journal,
+    ),
     // In the recordings of the user, or of everyone for the audit role with
     // a reason: the backend decides (ADR-0046).
     route(
@@ -744,6 +856,285 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/admin/account-group-members",
         Access::Role(Role::Admin),
         Handler::AdminRemoveMember,
+    ),
+    // The link of an invitation (ADR-0052): its token is the proof, and the
+    // attempts count with those of the logins.
+    route(
+        Verb::Post,
+        "/api/v1/invitation",
+        Access::Public,
+        Handler::Invitation,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/invitation/accept",
+        Access::Public,
+        Handler::AcceptInvitation,
+    ),
+    // The people (ADR-0052). Taking someone out of a group only takes away.
+    route(
+        Verb::Get,
+        "/api/v1/admin/users",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::List),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Invite),
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/users/{id}",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::Page),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/invitation",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Renew),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/disable",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Disable),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/enable",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Enable),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/roles",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Role),
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/user-groups",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::Groups),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/user-groups",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::NewGroup),
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/user-groups/{id}",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::Group),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/user-groups/{id}/members",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::AddMember),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/user-groups/{id}/members/remove",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::RemoveMember),
+    ),
+    // The rights (ADR-0052, section 5): the role `policy`. Taking one back
+    // only takes away; a question changes nothing.
+    route(
+        Verb::Get,
+        "/api/v1/admin/rights",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::List),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/rights/choices",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::Choices),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/rights",
+            Access::Role(Role::Policy),
+            Handler::Rights(RightsRoute::Give),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/rights/check",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::Check),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/rights/{id}/revoke",
+        Access::Role(Role::Policy),
+        Handler::Rights(RightsRoute::TakeBack),
+    ),
+    // The destinations (ADR-0054): what grants or changes where people go
+    // asks for a fresh authentication; what only takes away does not.
+    route(
+        Verb::Get,
+        "/api/v1/admin/destinations",
+        Access::Role(Role::Admin),
+        Handler::Destinations(DestinationsRoute::List),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Create),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/destinations/test",
+        Access::Role(Role::Admin),
+        Handler::Destinations(DestinationsRoute::Test),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Change),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/destinations/{id}/disable",
+        Access::Role(Role::Admin),
+        Handler::Destinations(DestinationsRoute::Disable),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/enable",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Enable),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/delete",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Delete),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/accounts/state",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::AccountState),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/accounts/custody",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Custody),
+        )
+    },
+    // The gateways (ADR-0053): the role `admin`. Revoking only takes away;
+    // the name of a machine is only read.
+    route(
+        Verb::Get,
+        "/api/v1/admin/gateways",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::List),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/gateways/setup",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::Setup),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Create),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways/{id}/names",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Names),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways/{id}/scope",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Scope),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateways/{id}/tokens",
+            Access::Role(Role::Admin),
+            Handler::Gateways(GatewaysRoute::Token),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/gateway-machines/{id}/name",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::NameMachine),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/gateway-machines/{id}/revoke",
+        Access::Role(Role::Admin),
+        Handler::Gateways(GatewaysRoute::RevokeMachine),
     ),
     // Access requests (ADR-0031, § 8): any user asks and withdraws; the
     // role `policy` decides, never on its own request (checked by the

@@ -119,7 +119,7 @@ jobs_of() {
         crates/ostena-cli/* | crates/ostena-platform/*) echo "linux core-db windows-tests" ;;
         crates/*) echo "linux core-db" ;;
         fuzz/*) echo "linux fuzz-smoke" ;;
-        packaging/docker/*) echo "$PUBLISH" ;;
+        packaging/docker/* | compose.yaml | tests/docker/*) echo "$PUBLISH" ;;
         packaging/* | tests/packaging/* | tests/agent/*) echo "$PACKAGES" ;;
         tests/rdp/*) echo "rdp-windows" ;;
         tests/kerberos/*) echo "linux" ;;

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM rdp_farm_member WHERE resource_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "733dfeb04c2165396d2b643bc78d3597c8b2a8a8baa8d2ef419cbac41396a956"
+}

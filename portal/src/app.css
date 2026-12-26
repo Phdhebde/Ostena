@@ -1249,6 +1249,95 @@ li.line > .line-go {
   }
 }
 
+.confirm.wide-confirm {
+  width: min(38rem, calc(100vw - 2rem));
+  max-width: none;
+}
+
+.wide-confirm .segmented {
+  width: 100%;
+}
+
+.journal-filters {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 1.25rem;
+}
+
+.journal-day {
+  margin-top: 1rem;
+  font-size: 1rem;
+}
+
+.journal-entries {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.journal-entries > li {
+  border-top: 1px solid var(--line);
+}
+
+.journal-entries summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.25rem 1rem;
+  padding: 0.75rem 0;
+  cursor: pointer;
+}
+
+.journal-fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: 0.75rem 1.5rem;
+  margin: 0;
+  padding: 0.25rem 0 1.25rem;
+}
+
+.journal-fields dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.journal-fields dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.overview > section:not(.card) {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  margin-top: 1rem;
+}
+
+.tallies {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr));
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.tallies a {
+  display: flex;
+  flex-direction: column;
+  padding: 1.25rem;
+  border-radius: 1.25rem;
+  background: var(--sand);
+  color: var(--text);
+  text-decoration: none;
+}
+
+.tallies strong {
+  font-size: 1.75rem;
+  letter-spacing: -0.02em;
+}
+
 .excerpt {
   display: flex;
   flex-direction: column;
@@ -1448,7 +1537,7 @@ th {
   max-width: none;
 }
 
-.more {
+fieldset.more {
   display: grid;
   gap: 0.25rem;
   width: 100%;
@@ -1458,7 +1547,7 @@ th {
   border: 0;
 }
 
-.more legend {
+fieldset.more legend {
   margin-bottom: 0.5rem;
   padding: 0;
   color: var(--muted);
@@ -2025,7 +2114,7 @@ kbd {
 .admin-band nav {
   display: flex;
   gap: 0.25rem;
-  margin-left: 1rem;
+  margin-left: 0.5rem;
 }
 
 .admin-band a {
@@ -2033,11 +2122,12 @@ kbd {
   align-items: center;
   gap: 0.375rem;
   min-height: 2.75rem;
-  padding: 0.5rem 1rem;
+  padding: 0.5rem clamp(0.625rem, 0.9vw, 1rem);
   border-radius: 99px;
   color: var(--pill-muted);
   font-weight: 500;
   text-decoration: none;
+  white-space: nowrap;
 }
 
 .admin-band a:hover {
@@ -2056,6 +2146,7 @@ kbd {
 .shell main.view-admin,
 .shell main.view-groups,
 .shell main.view-campaigns,
+.shell main.view-gateways,
 .shell main.view-suspended {
   max-width: 85rem;
   padding-inline: clamp(1.25rem, 3vw, 2.5rem);
@@ -2142,6 +2233,518 @@ kbd {
 
 .inline-form button {
   margin-top: 1.875rem;
+}
+
+/* ---- The people (ADR-0052) ---- */
+
+.shell main.view-people,
+.shell main.view-teams,
+.shell main.view-rights {
+  max-width: 85rem;
+  padding-inline: clamp(1.25rem, 3vw, 2.5rem);
+}
+
+.view-people .heading,
+.view-rights .heading {
+  align-items: flex-end;
+}
+
+.view-people .segmented span,
+.view-rights .segmented span {
+  white-space: nowrap;
+}
+
+.welcome .field,
+.welcome .field input {
+  width: 100%;
+  max-width: none;
+}
+
+.face {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.face.off {
+  background: var(--sand);
+  color: var(--muted);
+}
+
+.face.small {
+  width: 2.25rem;
+  height: 2.25rem;
+  font-size: 0.8125rem;
+}
+
+.face.big {
+  width: 4.5rem;
+  height: 4.5rem;
+  font-size: 1.5rem;
+}
+
+.who {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem 1.25rem;
+  min-width: 0;
+}
+
+.who h1 {
+  overflow-wrap: anywhere;
+}
+
+.people-list .line-text {
+  flex: 1 1 11rem;
+}
+
+a.line {
+  color: inherit;
+  text-decoration: none;
+}
+
+.line[aria-current="true"] {
+  background: var(--soft);
+}
+
+.person-page {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.roles {
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.roles legend {
+  padding: 0;
+  font-weight: 500;
+}
+
+.roles label {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  min-height: 3.25rem;
+  padding: 0.625rem 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.roles input {
+  flex: none;
+  width: 1.5rem;
+  min-height: 1.5rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.advice {
+  display: flex;
+  gap: 0.875rem;
+  padding: 1.25rem;
+  border-radius: 1.25rem;
+  background: var(--wait-bg);
+}
+
+.advice > .icon {
+  flex: none;
+  color: var(--wait);
+}
+
+.advice > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  min-width: 0;
+}
+
+.narrow {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.5rem;
+  width: 100%;
+  max-width: 40rem;
+  margin: 0 auto;
+}
+
+.narrow > form,
+.narrow > .copy-box {
+  width: 100%;
+}
+
+.link-ready > .ring {
+  width: 6rem;
+  height: 6rem;
+}
+
+/* The gateways (ADR-0053). */
+
+.network-line {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr 1fr auto;
+  gap: 1rem;
+  align-items: end;
+}
+
+.network-line.deny {
+  grid-template-columns: 1fr 2.5fr auto;
+}
+
+.narrow .network-line {
+  grid-template-columns: 1fr auto;
+}
+
+.narrow .network-line .field:not(:nth-of-type(3)) {
+  grid-column: 1 / -1;
+}
+
+@media (max-width: 45rem) {
+  .network-line,
+  .network-line.deny {
+    grid-template-columns: 1fr;
+  }
+
+  .network-line > .round {
+    justify-self: end;
+  }
+}
+
+/* The destinations (ADR-0054). */
+
+.across {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 2rem;
+}
+
+.across label {
+  border-top: 0;
+}
+
+.protocol {
+  width: 100%;
+  max-width: 44rem;
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  padding: 1.25rem;
+  border: 1px solid var(--line);
+  border-radius: 1.25rem;
+}
+
+.protocol details[open] > * + * {
+  margin-top: 1rem;
+}
+
+.destinations-list .served {
+  flex: 0 1 12rem;
+}
+
+.card > form.inline {
+  flex: none;
+  justify-content: flex-start;
+}
+
+.card > form.inline .field {
+  flex: 0 1 24rem;
+}
+
+.trial {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  padding-top: 1.25rem;
+  border-top: 1px solid var(--line);
+}
+
+.breaks,
+.fingerprint {
+  overflow-wrap: anywhere;
+}
+
+.trying {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+}
+
+.button.file {
+  position: relative;
+  overflow: hidden;
+}
+
+.file input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.file:focus-within {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2.5rem;
+  width: 100%;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: step;
+}
+
+.steps > li {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  min-width: 0;
+  counter-increment: step;
+}
+
+.steps > li > h2::before {
+  content: counter(step) ". ";
+  color: var(--accent);
+}
+
+.copy-box.command {
+  flex-direction: column;
+  align-items: flex-end;
+  padding: 1rem;
+}
+
+.command pre {
+  width: 100%;
+  margin: 0;
+  font-family: var(--mono);
+  font-size: 0.875rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+form.inline {
+  display: flex;
+  flex: 1;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 1rem;
+}
+
+form.inline .field {
+  flex: 1 1 14rem;
+}
+
+.welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+  max-width: 38rem;
+  margin: 0 auto;
+  padding: 3rem 1.5rem;
+}
+
+.welcome h2 {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.75rem;
+}
+
+.step {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 2.25rem;
+  height: 2.25rem;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--accent);
+  font-size: 1rem;
+}
+
+.pairing {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1.5rem;
+}
+
+.pairing > .stack {
+  flex: 1 1 14rem;
+  gap: 0.75rem;
+  overflow-wrap: anywhere;
+}
+
+/* Dark on light whatever the theme: some readers want nothing else. */
+.qr {
+  flex: none;
+  width: 13rem;
+  height: 13rem;
+  border-radius: 1rem;
+  background: #ffffff;
+  fill: #1a1214;
+}
+
+/* ---- The rights, in sentences (ADR-0052) ---- */
+
+.rights-search {
+  flex: 1 1 22rem;
+}
+
+.rights-list .line {
+  padding: 1rem 0.5rem;
+}
+
+.rights-list .line-text {
+  flex: 1 1 11rem;
+}
+
+.rights-list .to {
+  color: var(--accent);
+  transform: rotate(180deg);
+}
+
+.give,
+.give > form {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1.75rem;
+  width: 100%;
+}
+
+.give {
+  max-width: 58rem;
+  margin: 0 auto;
+}
+
+.give .sentence {
+  font-size: clamp(1.5rem, 3vw, 2.125rem);
+  line-height: 1.6;
+}
+
+.give .card,
+.give .advice,
+.give .hours {
+  width: 100%;
+}
+
+.during,
+.hours {
+  gap: 0;
+  min-width: 0;
+  margin: 0;
+}
+
+.during legend,
+.hours legend {
+  float: left;
+  padding: 0 0 0.75rem;
+  font-size: 1.1875rem;
+  font-weight: 600;
+}
+
+.during legend + *,
+.hours legend + * {
+  clear: both;
+}
+
+.during .review-right {
+  padding: 0.875rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.during details strong {
+  display: inline-block;
+}
+
+.during details strong::first-letter {
+  text-transform: uppercase;
+}
+
+.during details > .field {
+  margin-top: 0.875rem;
+}
+
+.give > form + .card {
+  margin-top: 0.5rem;
+}
+
+.during details {
+  padding-top: 0.875rem;
+  border-top: 1px solid var(--line);
+}
+
+.during summary {
+  min-height: 2.75rem;
+  color: var(--accent);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.hours {
+  padding: 0;
+  border: 0;
+}
+
+.days {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1.25rem;
+  margin-bottom: 1rem;
+}
+
+.days label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.days input {
+  width: 1.25rem;
+  min-height: 1.25rem;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.pair-times {
+  display: flex;
+  gap: 1rem;
+}
+
+.rows > .step-good > .icon {
+  color: var(--good);
+}
+
+.rows > .step-wait > .icon {
+  color: var(--wait);
+}
+
+.rows > .step-bad > .icon {
+  color: var(--error);
 }
 
 /* ---- Reviewing the rights ---- */
@@ -2456,10 +3059,16 @@ progress::-moz-progress-bar {
     animation-name: lift;
   }
 
+  .segmented > div {
+    flex-wrap: wrap;
+    border-radius: 1.5rem;
+  }
+
   .admin-band nav {
     order: 1;
     width: 100%;
     margin-left: 0;
+    overflow-x: auto;
   }
 
   .gate footer {

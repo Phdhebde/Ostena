@@ -191,6 +191,7 @@ async fn allow(pool: &PgPool, subject: RuleSubject<'_>, target: RuleTarget<'_>) 
             },
             valid_until: Some(now() + 300 * DAY),
             schedule: None,
+            on_request: false,
         },
     )
     .await
@@ -718,6 +719,21 @@ fn a_campaign_needs_someone_to_answer_it() {
             code(open(Scope::AccountGroup("empty"), &[]).await),
             ReviewCode::NothingToReview
         );
+        // Nobody at all: no advice to pass over.
+        assert_eq!(
+            code(
+                review::open_despite_advice(
+                    &f.pool,
+                    Admin::Database,
+                    Scope::Everything,
+                    7,
+                    &["bob".to_owned()],
+                    f.start
+                )
+                .await
+            ),
+            ReviewCode::BadReviewer
+        );
         // Named: the other holders of the role do not decide.
         let opened = open(Scope::Everything, &["polly"]).await.unwrap();
         let percy = f.people["percy"];
@@ -747,6 +763,71 @@ fn a_campaign_needs_someone_to_answer_it() {
             ReviewCode::NotReviewer
         );
         assert_eq!(f.records("recertification.opened").await, 1);
+        f.end().await;
+    });
+}
+
+/// Percy opens although nobody else reviews their rights: told, written in
+/// the audit, and done (ADR-0052).
+#[test]
+fn the_only_reviewer_goes_on_despite_the_advice() {
+    block_on(async {
+        let Some(f) = fixture("the_only_reviewer_goes_on_despite_the_advice").await else {
+            return;
+        };
+        let opened = review::open_despite_advice(
+            &f.pool,
+            Admin::Database,
+            Scope::Everything,
+            7,
+            &["percy".to_owned()],
+            f.start,
+        )
+        .await
+        .unwrap();
+        let percy = f.people["percy"];
+        let own = f.held("percy", f.ops);
+        let theirs = review::of_reviewer(&f.pool, percy, f.start).await.unwrap();
+        assert!(theirs[0].self_review);
+        assert_eq!(theirs[0].undecided, theirs[0].rights);
+        let page = review::reviewed_rights(&f.pool, percy, opened.id, None, f.start)
+            .await
+            .unwrap();
+        assert!(page.rights.iter().any(|r| r.user == "percy"));
+        review::confirm(
+            &f.pool,
+            percy,
+            opened.id,
+            &[own, f.held("bob", f.ops)],
+            f.start,
+        )
+        .await
+        .unwrap();
+        // The advice is in the record of the opening, and of their own
+        // right only.
+        let bodies: Vec<Vec<u8>> = sqlx::query_scalar("SELECT body FROM audit_record ORDER BY seq")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+        let advised: Vec<String> = bodies
+            .iter()
+            .filter_map(|b| ostena_audit::Record::decode(b).ok())
+            .filter(|r| r.field("advice").is_some())
+            .map(|r| r.event)
+            .collect();
+        assert_eq!(advised, ["recertification.opened", "right.confirmed"]);
+
+        // Without the advice, the database itself still refuses.
+        review::cancel(&f.pool, Admin::Database, opened.id, f.start)
+            .await
+            .unwrap();
+        let opened = review::open(&f.pool, DATABASE, Scope::Everything, 7, &[], f.start)
+            .await
+            .unwrap();
+        assert_eq!(
+            code(review::confirm(&f.pool, percy, opened.id, &[own], f.start).await),
+            ReviewCode::OwnRight
+        );
         f.end().await;
     });
 }
@@ -1481,7 +1562,7 @@ fn the_database_guards_the_lists_and_the_decisions() {
                     "UPDATE review_item SET decision = 'confirmed', decided_at = 1,
                             decided_by = '{alice}' WHERE user_id = '{alice}'"
                 ),
-                "23514",
+                "42501",
             ),
             // A campaign: forward only.
             (

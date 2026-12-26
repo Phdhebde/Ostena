@@ -18,7 +18,6 @@
   } from "./api";
   import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
   import AccountView from "./AccountView.svelte";
-  import AdminView from "./AdminView.svelte";
   import ApprovalsView from "./ApprovalsView.svelte";
   import DeviceView from "./DeviceView.svelte";
   import EmergenciesView from "./EmergenciesView.svelte";
@@ -32,11 +31,11 @@
   import HomeView from "./HomeView.svelte";
   import Icon from "./Icon.svelte";
   import { noticeGate } from "./native-notice";
+  import { invitationOf } from "./people";
   import PasswordsView from "./PasswordsView.svelte";
   import Passage from "./Passage.svelte";
   import RequestForm from "./RequestForm.svelte";
   import RequestsView from "./RequestsView.svelte";
-  import ReviewsAdmin from "./ReviewsAdmin.svelte";
   import ReviewsView from "./ReviewsView.svelte";
   import Ring from "./Ring.svelte";
   import SessionView from "./SessionView.svelte";
@@ -45,7 +44,6 @@
   import SearchView from "./SearchView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import SupervisionView from "./SupervisionView.svelte";
-  import VaultView from "./VaultView.svelte";
   import { openOnes } from "./checkouts";
   import { toReview } from "./emergencies";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
@@ -69,7 +67,13 @@
     "account",
     "device",
     "federation",
+    "overview",
+    "journal",
+    "people",
+    "teams",
+    "rights",
     "admin",
+    "gateways",
     "groups",
     "campaigns",
     "suspended",
@@ -95,18 +99,29 @@
   // A session waiting for its second factor is not open yet.
   let open = $derived(session !== null && !session.second_factor_pending);
   let view = $state<View>(viewOfHash());
+  /** What follows the view in the address: a person, a group. */
+  let page = $state(pageOfHash());
+  /** The link of an invitation (ADR-0052), before any session. */
+  let invited = $state<string | null>(invitationOf(window.location.hash));
 
   // The views of a role only: the core refuses them anyway (WEB-E004,
   // APR-E011).
   const has = (role: string) => session?.roles.includes(role) ?? false;
   function allowed(v: View): boolean {
     switch (v) {
+      case "overview":
+      case "people":
+      case "teams":
       case "admin":
+      case "gateways":
       case "groups":
       case "campaigns":
       case "suspended":
       case "vault":
         return has("admin");
+      // An administrator without the role is told how to take it.
+      case "rights":
+        return has("admin") || has("policy");
       case "approvals":
       case "reviews":
       case "emergencies":
@@ -114,12 +129,30 @@
       case "live":
         return has("supervisor");
       case "audit":
+      case "journal":
         return has("audit");
       default:
         return true;
     }
   }
   let shown = $derived<View>(allowed(view) ? view : "home");
+  /** The pages of the administration, loaded with the first one shown. */
+  let Administration = $state.raw<typeof import("./Administration.svelte").default | null>(null);
+  $effect(() => {
+    if (open && inAdmin(shown)) {
+      void loadAdministration();
+    }
+  });
+  async function loadAdministration() {
+    if (Administration !== null) {
+      return;
+    }
+    try {
+      Administration = (await import("./Administration.svelte")).default;
+    } catch {
+      flash = { text: t("refusal.PORTAL-E009"), alert: true };
+    }
+  }
   /** The rights to review that wait for the user. */
   let reviewing = $state(0);
   /** The emergency accesses of the others still to review. */
@@ -140,8 +173,15 @@
     ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
     ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
     ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
+    ...(has("admin")
+      ? (["admin"] as const)
+      : [...(has("policy") ? (["rights"] as const) : []), ...(has("audit") ? (["journal"] as const) : [])]),
   ]);
-  const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
+  const inAdmin = (v: View) => v === "overview" || v === "journal" || v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "gateways" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
+  /** The pages of the administration this person may open. */
+  const band = $derived((["overview", "people", "rights", "campaigns", "admin", "gateways", "vault", "journal"] as const).filter(allowed));
+  /** The entry of the administration a view belongs to. */
+  const bandOf = (v: View): View => (v === "teams" ? "people" : v === "groups" ? "admin" : v === "suspended" ? "rights" : v);
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(
     shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,
@@ -209,6 +249,15 @@
     // What follows a bar belongs to the view (a page of the help).
     const wanted = window.location.hash.replace(/^#/, "").replace(/\/.*$/, "");
     return ALIASES[wanted] ?? VIEWS.find((v) => v === wanted && v !== "federation") ?? "home";
+  }
+
+  function pageOfHash(): string {
+    const wanted = /^#[a-z]+\/([^/]*)$/.exec(window.location.hash)?.[1] ?? "";
+    try {
+      return decodeURIComponent(wanted);
+    } catch {
+      return "";
+    }
   }
 
   // A hint that a session may be open (never the session itself, which is
@@ -406,12 +455,18 @@
     if (next !== "request") {
       draft = null;
     }
+    if (open && inAdmin(next) && allowed(next)) {
+      // Its title takes the focus below.
+      await loadAdministration();
+    }
     view = next;
+    page = pageOfHash();
     await tick();
     window.scrollTo(0, 0);
     document.getElementById(`titre-${shown}`)?.focus();
   }
   function hashChanged() {
+    invited = invitationOf(window.location.hash);
     if (open && front === null) {
       void navigate(viewOfHash());
     }
@@ -492,6 +547,9 @@
   });
 
   async function opened(next: SessionInfo) {
+    if (session !== null && session.user !== next.user) {
+      forget();
+    }
     session = next;
     error = null;
     hint(true);
@@ -682,6 +740,23 @@
 
 {#if !ready}
   <p class="visually-hidden" role="status">{t("app.loading")}</p>
+{:else if invited !== null}
+  {#await import("./WelcomeView.svelte")}
+    <p class="visually-hidden" role="status">{t("app.loading")}</p>
+  {:then { default: WelcomeView }}
+    {#key invited}
+      <WelcomeView
+        token={invited}
+        current={session}
+        onSession={(s) => {
+          invited = null;
+          void opened(s);
+        }}
+      />
+    {/key}
+  {:catch}
+    <main id="contenu" tabindex="-1"><ErrorNote code="PORTAL-E009" /></main>
+  {/await}
 {:else if session === null || session.second_factor_pending}
   <Gate
     pending={session}
@@ -697,20 +772,20 @@
       <header class="admin-band">
         <Ring /><span class="admin-title">{t("title.admin")}</span>
         <nav aria-label={t("title.admin")}>
-          <a href="#admin" aria-current={shown === "admin" ? "page" : undefined}>{t("admin.resources")}</a>
-          <a href="#groups" aria-current={shown === "groups" ? "page" : undefined}>{t("admin.groups")}</a>
-          <a href="#campaigns" aria-current={shown === "campaigns" ? "page" : undefined}>{t("title.campaigns")}</a>
-          <a href="#suspended" aria-current={shown === "suspended" ? "page" : undefined}>{t("title.suspended")}</a>
-          <a href="#vault" aria-current={shown === "vault" ? "page" : undefined}>{t("title.vault")}</a>
+          {#each band as v (v)}
+            <a href={`#${v}`} aria-current={bandOf(shown) === v ? "page" : undefined}
+              >{t(v === "admin" ? "admin.resources" : (`title.${v}` as Key))}</a
+            >
+          {/each}
         </nav>
-        <a class="leave" href="#account"><Icon name="back" />{t("admin.leave")}</a>
+        <a class="leave" href="#home"><Icon name="back" />{t("admin.leave")}</a>
       </header>
     {:else}
       <header class="top">
         <a class="brand" href="#home" aria-label={t("app.home")}><Ring /><span class="name">ostena</span></a>
         <nav class="main-nav" aria-label={t("app.nav")}>
           {#each nav as v (v)}
-            <a href={`#${v}`} aria-current={section === v ? "page" : undefined}>
+            <a href={v === "admin" ? "#overview" : `#${v}`} aria-current={section === v ? "page" : undefined}>
               {t(`title.${v}` as Key)}{#if v === "approvals" && waiting > 0}
                 <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
               {:else if v === "reviews" && reviewing > 0}
@@ -795,12 +870,6 @@
         <EmergenciesView {session} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "passwords"}
         <PasswordsView {session} {decisions} onFailure={failed} onChange={() => void poll()} />
-      {:else if shown === "vault"}
-        <VaultView onFailure={failed} />
-      {:else if shown === "campaigns" || shown === "suspended"}
-        {#key shown}
-          <ReviewsAdmin {session} suspended={shown === "suspended"} onFailure={failed} />
-        {/key}
       {:else if shown === "sessions"}
         <SessionsView onFailure={failed} />
       {:else if shown === "search"}
@@ -808,7 +877,7 @@
       {:else if shown === "live"}
         <SupervisionView onFailure={failed} />
       {:else if shown === "audit"}
-        <SessionsView audit me={session.username} onFailure={failed} />
+        {#key page}<SessionsView audit about={page} me={session.username} onFailure={failed} />{/key}
       {:else if shown === "help"}
         <HelpView onFailure={failed} />
       {:else if shown === "device"}
@@ -824,8 +893,8 @@
         {/key}
       {:else if shown === "account"}
         <AccountView {session} admin={has("admin")} audit={has("audit")} onSignOut={signOut} onFailure={failed} />
-      {:else}
-        <AdminView {session} groups={shown === "groups"} onFailure={failed} />
+      {:else if Administration !== null}
+        <Administration {shown} {page} {session} onSession={(s) => (session = s)} onFailure={failed} />
       {/if}
       {#if error}
         <ErrorNote code={error} />

@@ -24,35 +24,59 @@ use ostena_crypto::tls::{self, TrustAnchor};
 
 use crate::{agent, enroll};
 
-/// Parameters of `ostena agent setup`. An empty value counts as absent: the
-/// MSI passes every property, set or not.
-#[derive(Debug, Default)]
+// Parameters of `ostena agent setup` (not a doc comment: clap would show it
+// as the help of the command). An empty value counts as absent: the MSI
+// passes every property, set or not.
+#[derive(Debug, Default, clap::Args)]
 pub(crate) struct SetupArgs {
-    /// Configuration file.
+    /// Configuration file (kept if it exists).
+    #[arg(long, default_value_os_t = agent::default_config())]
     pub config: PathBuf,
     /// Executable to register (default: this one).
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub executable: Option<PathBuf>,
-    /// `agent.core_address`, for a new configuration; several addresses,
-    /// separated by commas, make `agent.core_addresses` (ADR-0041).
+    /// Core address, `host:port` (new configuration); several,
+    /// separated by commas, for a pair of core nodes.
+    #[arg(long)]
     pub core_address: Option<String>,
-    /// `agent.gateway_group`, for a new configuration.
+    /// Gateway group, a UUID (new configuration).
+    #[arg(long)]
     pub gateway_group: Option<String>,
-    /// `agent.enrollment_address`, for a new configuration; as many as core
-    /// addresses, in the same order.
+    /// Enrolment address, `host:port`, if not port 8444 of the core host
+    /// (new configuration); as many as core addresses.
+    #[arg(long)]
     pub enrollment_address: Option<String>,
-    /// Root certificate (PEM) to install.
+    /// What the agent serves, separated by commas: `ssh` (native
+    /// access on port 2222 and terminal of the portal), `rdp` (Windows
+    /// only), `vnc`, `web` (new configuration). Default: nothing.
+    #[arg(long)]
+    pub serve: Option<String>,
+    /// Networks the agent may reach at most, whatever the core allows,
+    /// separated by commas (new configuration). Default: none.
+    #[arg(long)]
+    pub reach: Option<String>,
+    /// Root certificate (PEM) to install next to the configuration.
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub root_ca: Option<PathBuf>,
-    /// Expected SHA-256 of the root certificate (ceremony record).
+    /// SHA-256 fingerprint of the root certificate, from the ceremony
+    /// record (required with --root-ca).
+    #[arg(long)]
     pub root_fingerprint: Option<String>,
-    /// Enrolment token file.
+    /// Enrolment token file (never the token itself), used if the agent
+    /// has no certificate yet.
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub token_file: Option<PathBuf>,
-    /// Deadline of the enrolment exchange, in seconds.
+    /// Deadline for the exchange with the core, in seconds.
+    #[arg(long, default_value_t = 15)]
     pub timeout: u64,
     /// Do not start the service.
+    #[arg(long)]
     pub no_start: bool,
     /// No output on success.
+    #[arg(long)]
     pub quiet: bool,
-    /// Also append every message to this file (the MSI has no console).
+    /// Also append the messages to this file.
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub log: Option<PathBuf>,
 }
 
@@ -69,11 +93,73 @@ impl SetupArgs {
         self.core_address = text(self.core_address);
         self.gateway_group = text(self.gateway_group);
         self.enrollment_address = text(self.enrollment_address);
+        self.serve = text(self.serve);
+        self.reach = text(self.reach);
         self.root_ca = path(self.root_ca);
         self.root_fingerprint = text(self.root_fingerprint);
         self.token_file = path(self.token_file);
         self.log = path(self.log);
         self
+    }
+}
+
+/// What an agent opens sessions with: a section of its configuration each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Served {
+    /// `[agent.ssh]`: the native access, and the terminal of the portal.
+    Ssh,
+    /// `[agent.rdp]`: the Windows agent only.
+    Rdp,
+    /// `[agent.vnc]`.
+    Vnc,
+    /// `[agent.web]`.
+    Web,
+}
+
+/// Where the SSH server of a new configuration listens.
+const SSH_LISTEN: &str = "0.0.0.0:2222";
+
+impl Served {
+    const ALL: [Self; 4] = [Self::Ssh, Self::Rdp, Self::Vnc, Self::Web];
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Ssh => "ssh",
+            Self::Rdp => "rdp",
+            Self::Vnc => "vnc",
+            Self::Web => "web",
+        }
+    }
+
+    /// The list of `--serve`, each once.
+    fn parse(list: &str, windows: bool) -> Result<Vec<Self>, String> {
+        let mut served = Vec::new();
+        for name in list.split(',').map(str::trim) {
+            let one = Self::ALL
+                .into_iter()
+                .find(|s| s.name() == name)
+                .ok_or_else(|| {
+                    format!("[AGT-E012] --serve : « {name} » inconnu (ssh, rdp, vnc ou web)")
+                })?;
+            if one == Self::Rdp && !windows {
+                return Err(
+                    "[AGT-E012] --serve rdp : seul l'agent Windows ouvre des sessions RDP".into(),
+                );
+            }
+            if !served.contains(&one) {
+                served.push(one);
+            }
+        }
+        Ok(served)
+    }
+
+    fn is_in(self, agent: &ostena_common::config::AgentConfig) -> bool {
+        match self {
+            Self::Ssh => agent.ssh.is_some(),
+            Self::Rdp => agent.rdp.is_some(),
+            Self::Vnc => agent.vnc.is_some(),
+            Self::Web => agent.web.is_some(),
+        }
     }
 }
 
@@ -90,6 +176,12 @@ pub(crate) struct Layout {
 }
 
 impl Layout {
+    /// The secrets of the RDP accounts: in the state directory, which
+    /// `install` closes to everyone but the service and the administrators.
+    fn rdp_accounts(&self) -> PathBuf {
+        self.state.join("rdp-accounts")
+    }
+
     /// The layout of this platform for `config` (ADR-0007): Windows keeps
     /// everything under the configuration directory (`…\Ostena\state`);
     /// Linux uses the systemd `StateDirectory`, `/var/lib/ostena`, the only
@@ -192,6 +284,12 @@ pub(crate) fn prepare(
         .as_deref()
         .map(parse_fingerprint)
         .transpose()?;
+    let served = args
+        .serve
+        .as_deref()
+        .map(|list| Served::parse(list, cfg!(windows)))
+        .transpose()?
+        .unwrap_or_default();
     // The root given by the deployer is checked before anything is written.
     let given_root = match &args.root_ca {
         Some(path) => {
@@ -222,6 +320,13 @@ pub(crate) fn prepare(
             args.core_address.as_deref().map(join).as_deref(),
             &existing.cores().join(","),
         )?;
+        if let Some(missing) = served.iter().find(|s| !s.is_in(&existing)) {
+            return Err(format!(
+                "[AGT-E012] la configuration en place n'a pas de section [agent.{}] : rien n'est \
+                 modifié. Ajoutez-la à la main, puis redémarrez le service.",
+                missing.name()
+            ));
+        }
         say(&format!(
             "Configuration existante conservée : {}",
             args.config.display()
@@ -239,42 +344,24 @@ pub(crate) fn prepare(
                 "[AGT-E011] certificat de la racine absent : donnez --root-ca et --root-fingerprint".into(),
             );
         }
-        let text = render_config(core, group, args.enrollment_address.as_deref(), layout)?;
+        let text = render_config(
+            core,
+            group,
+            args.enrollment_address.as_deref(),
+            &served,
+            args.reach.as_deref(),
+            layout,
+        )?;
+        if served.contains(&Served::Rdp) {
+            let dir = layout.rdp_accounts();
+            fs::create_dir_all(&dir).map_err(|e| format!("{} : {e}", dir.display()))?;
+        }
         write_new(&args.config, text.as_bytes(), 0o640)?;
         say(&format!("Configuration écrite : {}", args.config.display()));
         layout.root.clone()
     };
 
-    // The root next to the configuration: copied once, never replaced by a
-    // different one; an existing one is checked when a fingerprint is given.
-    match (&given_root, root_path.exists()) {
-        (Some(pem), false) => {
-            write_new(&root_path, pem, 0o644)?;
-            say(&format!(
-                "Certificat de la racine installé : {}",
-                root_path.display()
-            ));
-        }
-        (Some(pem), true) => {
-            let current =
-                fs::read(&root_path).map_err(|e| format!("{} : {e}", root_path.display()))?;
-            if fingerprint_of(&current, &root_path)? != fingerprint_of(pem, &root_path)? {
-                return Err(format!(
-                    "[AGT-E011] {} contient une autre racine : rien n'est remplacé. Retirez-la à la main si \
-                     le changement de racine est voulu.",
-                    root_path.display()
-                ));
-            }
-        }
-        (None, true) => {
-            if let Some(expected) = &expected {
-                let current =
-                    fs::read(&root_path).map_err(|e| format!("{} : {e}", root_path.display()))?;
-                check_root(&current, expected, &root_path)?;
-            }
-        }
-        (None, false) => {}
-    }
+    place_root(given_root.as_deref(), &root_path, expected.as_ref(), say)?;
 
     // Enrolment, once.
     let config = agent::read(&args.config)?;
@@ -419,13 +506,56 @@ fn path_string(path: &Path) -> Result<String, String> {
         .ok_or_else(|| format!("{} : chemin non UTF-8", path.display()))
 }
 
-/// The minimal production configuration of a new agent: no SSH server (no
-/// listening port: the agent only dials out), safe defaults for the rest.
+/// The root next to the configuration: copied once, never replaced by a
+/// different one; an existing one is checked when a fingerprint is given.
+fn place_root(
+    given: Option<&[u8]>,
+    root_path: &Path,
+    expected: Option<&[u8; 32]>,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
+    match (given, root_path.exists()) {
+        (Some(pem), false) => {
+            write_new(root_path, pem, 0o644)?;
+            say(&format!(
+                "Certificat de la racine installé : {}",
+                root_path.display()
+            ));
+        }
+        (Some(pem), true) => {
+            let current =
+                fs::read(root_path).map_err(|e| format!("{} : {e}", root_path.display()))?;
+            if fingerprint_of(&current, root_path)? != fingerprint_of(pem, root_path)? {
+                return Err(format!(
+                    "[AGT-E011] {} contient une autre racine : rien n'est remplacé. Retirez-la à la main si \
+                     le changement de racine est voulu.",
+                    root_path.display()
+                ));
+            }
+        }
+        (None, true) => {
+            if let Some(expected) = expected {
+                let current =
+                    fs::read(root_path).map_err(|e| format!("{} : {e}", root_path.display()))?;
+                check_root(&current, expected, root_path)?;
+            }
+        }
+        (None, false) => {}
+    }
+    Ok(())
+}
+
+/// The minimal production configuration of a new agent: only what `served`
+/// asks for (nothing: no listening port, the agent only dials out), only
+/// the networks of `reach` (nothing: no destination), safe defaults for the
+/// rest.
 /// Checked like `install` checks it before it is written.
 pub(crate) fn render_config(
     core_address: &str,
     gateway_group: &str,
     enrollment_address: Option<&str>,
+    served: &[Served],
+    reach: Option<&str>,
     layout: &Layout,
 ) -> Result<String, String> {
     let mut text = String::from(
@@ -461,6 +591,34 @@ pub(crate) fn render_config(
         path_string(&layout.root)?,
         path_string(&layout.state.join("replay.journal"))?,
     );
+    if let Some(reach) = reach {
+        let networks = reach
+            .split(',')
+            .map(|n| match ostena_scope::Network::parse(n.trim()) {
+                Ok(_) => Ok(toml_string(n.trim())),
+                Err(e) => Err(format!("[AGT-E012] --reach : {n} : {}", e.message())),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let _ = write!(
+            text,
+            "\n# The ceiling of this machine: the core cannot go beyond (ADR-0005).\n\
+             [[agent.scope.allow]]\nnetworks = [{}]\nports = [\"1-65535\"]\n",
+            networks.join(", ")
+        );
+    }
+    for one in served {
+        let _ = write!(text, "\n[agent.{}]\n", one.name());
+        match one {
+            Served::Ssh => {
+                let _ = writeln!(text, "listen = [\"{SSH_LISTEN}\"]");
+            }
+            Served::Rdp => {
+                let dir = path_string(&layout.rdp_accounts())?;
+                let _ = writeln!(text, "accounts_dir = {dir}");
+            }
+            Served::Vnc | Served::Web => {}
+        }
+    }
     let config = ostena_common::config::Config::from_toml_str(&text).map_err(|e| e.to_string())?;
     config.validate().map_err(|v| v.to_string())?;
     Ok(text)

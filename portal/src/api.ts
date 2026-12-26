@@ -32,9 +32,12 @@ export interface Provider {
 /** A refusal: the stable code of the core, or a local one. */
 export class ApiError extends Error {
   readonly code: string;
-  constructor(code: string) {
+  /** The field of the request it is about, when the core names one. */
+  readonly field: string | null;
+  constructor(code: string, field: string | null = null) {
     super(code);
     this.code = code;
+    this.field = field;
   }
 }
 
@@ -42,6 +45,7 @@ export class ApiError extends Error {
 export const UNREACHABLE = "PORTAL-E001";
 
 const CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
+const FIELD = /^[a-z][a-z0-9_.]{0,63}$/;
 
 async function refusal(response: Response): Promise<ApiError> {
   try {
@@ -49,7 +53,8 @@ async function refusal(response: Response): Promise<ApiError> {
     if (typeof body === "object" && body !== null && "code" in body) {
       const code = (body as { code: unknown }).code;
       if (typeof code === "string" && CODE.test(code)) {
-        return new ApiError(code);
+        const field = "field" in body ? body.field : null;
+        return new ApiError(code, typeof field === "string" && FIELD.test(field) ? field : null);
       }
     }
   } catch {
@@ -269,10 +274,12 @@ export async function requestNativeRdp(
   return (await response.json()) as AccessGrant;
 }
 
-/** Saves `text` as the file `name` (`application/x-rdp`): nothing is
- *  kept in the page once saved. */
-export function saveRdpFile(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/x-rdp" }));
+/** Saves `text` as the file `name`: nothing is kept in the page once
+ *  saved. */
+export const saveRdpFile = (name: string, text: string): void => saveFile(name, text, "application/x-rdp");
+
+export function saveFile(name: string, text: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
@@ -794,6 +801,501 @@ export const admin = {
     change("DELETE", "/api/v1/admin/account-group-members", m),
 };
 
+/** An administration role. */
+export type AdminRole = "admin" | "policy" | "audit" | "supervisor";
+
+export type PeopleFilter = "all" | "roles" | "invited" | "disabled";
+
+/** One person of the list (ADR-0052). Dates in Unix seconds. */
+export interface PersonItem {
+  id: string;
+  name: string;
+  display_name: string;
+  /** Their identity source; absent for an account created in Ostena. */
+  source?: string;
+  state: "active" | "disabled";
+  roles: AdminRole[];
+  groups: string[];
+  destinations: number;
+  ready: boolean;
+  invited_until?: number;
+  last_login_at?: number;
+}
+
+export interface PersonGroup {
+  id: string;
+  display_name: string;
+  /** The source that put the person there; absent if Ostena did. */
+  source?: string;
+}
+
+/** A destination a person may open, or ask for. */
+export interface PersonAccess {
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocols: Protocol[];
+  valid_until: number;
+  on_request: boolean;
+}
+
+export interface PersonDetail {
+  person: PersonItem;
+  groups: PersonGroup[];
+  accesses: PersonAccess[];
+  sign_in: { password_set_at?: number; totp: boolean; security_keys: number; locked_until?: number };
+  open_logins: number;
+  last_admin: boolean;
+  own: boolean;
+  disabled_at?: number;
+  disabled_reason?: string;
+}
+
+export interface NewPerson {
+  name: string;
+  display_name: string;
+  groups: string[];
+  roles: AdminRole[];
+}
+
+/** A link to hand to a person, given once. */
+export interface InvitationLink {
+  id: string;
+  link: string;
+  expires_at: number;
+}
+
+export interface UserGroupItem {
+  id: string;
+  name: string;
+  display_name: string;
+  /** Created here; otherwise its members come from a source. */
+  local: boolean;
+  members: number;
+  accesses: number;
+}
+
+export interface UserGroupMember {
+  id: string;
+  name: string;
+  display_name: string;
+  state: "active" | "disabled";
+  source?: string;
+}
+
+export interface UserGroupDetail {
+  group: UserGroupItem;
+  members: UserGroupMember[];
+  truncated: boolean;
+}
+
+async function create<T>(path: string, body: unknown): Promise<T> {
+  const response = await call("POST", path, body);
+  if (!response.ok) {
+    throw await refusal(response);
+  }
+  return (await response.json()) as T;
+}
+
+const USERS = "/api/v1/admin/users";
+const USER_GROUPS = "/api/v1/admin/user-groups";
+/** The person was told, and goes on. */
+const gone = (despite: boolean) => (despite ? { despite_advice: true } : {});
+
+/** The people, their roles and their groups (role admin, ADR-0052): each
+ *  change is audited by the core. */
+export const people = {
+  list: (search: string, state: PeopleFilter) => {
+    const query = new URLSearchParams();
+    if (search !== "") {
+      query.set("q", search);
+    }
+    if (state !== "all") {
+      query.set("state", state);
+    }
+    // The core reads %20, not the + of a form.
+    const text = query.toString().replaceAll("+", "%20");
+    return read<{ people: PersonItem[]; truncated: boolean }>(text === "" ? USERS : `${USERS}?${text}`);
+  },
+  page: (id: string) => read<PersonDetail>(`${USERS}/${encodeURIComponent(id)}`),
+  invite: (person: NewPerson, despite: boolean) => create<InvitationLink>(USERS, { ...person, ...gone(despite) }),
+  renew: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/invitation`, {}),
+  disable: (id: string, reason: string, despite: boolean) =>
+    change("POST", `${USERS}/${encodeURIComponent(id)}/disable`, {
+      ...(reason === "" ? {} : { reason }),
+      ...gone(despite),
+    }),
+  /** Back, with a link to choose new factors. */
+  enable: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/enable`, {}),
+  setRole: (id: string, role: AdminRole, granted: boolean, despite: boolean) =>
+    change("POST", `${USERS}/${encodeURIComponent(id)}/roles`, { role, granted, ...gone(despite) }),
+  groups: () => read<{ groups: UserGroupItem[]; truncated: boolean }>(USER_GROUPS),
+  group: (id: string) => read<UserGroupDetail>(`${USER_GROUPS}/${encodeURIComponent(id)}`),
+  addGroup: (display_name: string) => create<{ id: string }>(USER_GROUPS, { display_name }),
+  addMember: (group: string, user: string) =>
+    change("POST", `${USER_GROUPS}/${encodeURIComponent(group)}/members`, { user }),
+  removeMember: (group: string, user: string) =>
+    change("POST", `${USER_GROUPS}/${encodeURIComponent(group)}/members/remove`, { user }),
+};
+
+export type AccessVerdict = "allowed" | "on_request" | "outside_window" | "denied" | "suspended" | "none";
+
+/** One right of the list (ADR-0052, section 5). Dates in Unix seconds. */
+export interface RightItem {
+  id: string;
+  subject: { kind: "user" | "group"; id: string; name: string; display_name: string };
+  target: { kind: "account" | "group"; id: string; name: string; display_name?: string; account?: string };
+  protocols: Protocol[];
+  effect: "allow" | "deny" | "deny_functions";
+  functions: string[];
+  /** Its hours, by name; absent: at any time. */
+  schedule?: string;
+  /** Someone agrees each time. */
+  on_request: boolean;
+  /** Absent: no end. */
+  valid_until?: number;
+  max_session_secs?: number;
+  last_used_at?: number;
+}
+
+export interface NamedChoice {
+  id: string;
+  name: string;
+  display_name: string;
+}
+
+export interface AccountChoice {
+  id: string;
+  resource: string;
+  display_name?: string;
+  account: string;
+  protocols: Protocol[];
+  /** An approval each time is advised (ADV-E002). */
+  privileged: boolean;
+}
+
+/** What a right may be made of. */
+export interface RightChoices {
+  people: NamedChoice[];
+  groups: NamedChoice[];
+  accounts: AccountChoice[];
+  account_groups: { id: string; name: string; privileged: boolean }[];
+  schedules: string[];
+  truncated: boolean;
+}
+
+/** A right to give, or to put in the place of `replaces`. */
+export interface NewRight {
+  user?: string;
+  user_group?: string;
+  account?: string;
+  account_group?: string;
+  protocols: Protocol[];
+  effect: "allow" | "deny";
+  functions?: string[];
+  schedule?: string;
+  on_request?: boolean;
+  valid_until?: number;
+  max_session_secs?: number;
+  replaces?: string;
+}
+
+export interface CheckedAccess {
+  account: string;
+  protocol: Protocol;
+  verdict: AccessVerdict;
+  /** The right that decides. */
+  right?: RightItem;
+}
+
+export interface AccessAnswer {
+  active: boolean;
+  gateway: boolean;
+  accesses: CheckedAccess[];
+}
+
+/** Hours of access (ADR-0031): its ranges as `mon-fri/08:00-18:00`. */
+export interface ScheduleItem {
+  name: string;
+  time_zone: string;
+  target_zone: boolean;
+  slots: string[];
+}
+
+const RIGHTS = "/api/v1/admin/rights";
+const SCHEDULES = "/api/v1/admin/schedules";
+
+/** The rights (role policy): each change is audited by the core. */
+export const rights = {
+  list: () => read<{ rights: RightItem[]; truncated: boolean }>(RIGHTS),
+  choices: () => read<RightChoices>(`${RIGHTS}/choices`),
+  give: (right: NewRight) => create<{ id: string }>(RIGHTS, right),
+  takeBack: (id: string) => change("POST", `${RIGHTS}/${encodeURIComponent(id)}/revoke`, {}),
+  check: (user: string, resource: string, at?: number) =>
+    create<AccessAnswer>(`${RIGHTS}/check`, { user, resource, ...(at === undefined ? {} : { at }) }),
+  schedules: async () => (await read<{ schedules: ScheduleItem[] }>(SCHEDULES)).schedules,
+  addSchedule: (schedule: ScheduleItem) => change("POST", SCHEDULES, schedule),
+};
+
+/** Networks a gateway may reach, or never reaches. */
+export interface AllowedNetworks {
+  label?: string;
+  networks: string[];
+  ports: string[];
+}
+export interface RefusedNetworks {
+  label?: string;
+  networks: string[];
+}
+
+/** One machine of a gateway (ADR-0053). Dates in Unix seconds. */
+export interface GatewayMachine {
+  id: string;
+  display_name?: string;
+  enrolled_at: number;
+  version?: string;
+  address?: string;
+  last_seen_at?: number;
+  /** Absent: not connected now. */
+  link?: { transport: "quic" | "tcp"; rtt_ms: number; channels: number };
+}
+
+/** One gateway: a group of machines that reach the same networks. */
+export interface GatewayGroup {
+  id: string;
+  name: string;
+  ssh_names: string[];
+  scope_version?: number;
+  allow: AllowedNetworks[];
+  deny: RefusedNetworks[];
+  destinations: number;
+  machines: GatewayMachine[];
+}
+
+/** What the command of a new machine is made of: nothing secret. */
+export interface GatewaySetup {
+  version: string;
+  root_certificate: string;
+  root_fingerprint: string;
+  names: string[];
+  core_port: number;
+  enrollment_port: number;
+}
+
+const GATEWAYS = "/api/v1/admin/gateways";
+const MACHINES = "/api/v1/admin/gateway-machines";
+const gateway = (id: string) => `${GATEWAYS}/${encodeURIComponent(id)}`;
+
+/** The gateways (role admin): each change is audited by the core. */
+export const gateways = {
+  list: (background = false) => read<{ version: string; groups: GatewayGroup[] }>(GATEWAYS, background),
+  setup: () => read<GatewaySetup>(`${GATEWAYS}/setup`),
+  add: (name: string, allow: AllowedNetworks[]) => create<{ id: string }>(GATEWAYS, { name, allow }),
+  rename: (id: string, name: string, ssh_names: string[]) => change("POST", `${gateway(id)}/names`, { name, ssh_names }),
+  setScope: (g: GatewayGroup, allow: AllowedNetworks[], deny: RefusedNetworks[]) =>
+    change("POST", `${gateway(g.id)}/scope`, {
+      ...(g.scope_version === undefined ? {} : { from_version: g.scope_version }),
+      allow,
+      deny,
+    }),
+  /** The secret of one new machine, given once. */
+  token: (id: string, minutes: number) =>
+    create<{ token: string; expires_at: number }>(`${gateway(id)}/tokens`, { minutes }),
+  nameMachine: (id: string, name: string) =>
+    change("POST", `${MACHINES}/${encodeURIComponent(id)}/name`, name === "" ? {} : { display_name: name }),
+  revokeMachine: (id: string) => change("POST", `${MACHINES}/${encodeURIComponent(id)}/revoke`, {}),
+};
+
+/** A web application of a destination (ADR-0030). */
+export type WebAuth =
+  | { kind: "none" | "basic" }
+  | { kind: "header"; name: string; prefix: string }
+  | { kind: "form"; path: string; username_field: string; password_field: string; hidden_fields?: boolean };
+export interface ResourceWeb {
+  /** `https://host[:port]`, the first being the entry. */
+  origins: string[];
+  spki_sha256: string[];
+  mode: "proxy" | "isolated";
+  tls12: boolean;
+  paths: string[];
+  auth: WebAuth;
+}
+
+export type VncLegacy = "ard" | "vnc_auth" | "none" | "plain";
+/** The VNC settings of a destination (ADR-0029). */
+export interface ResourceVnc {
+  port: number;
+  security: "vencrypt" | "legacy";
+  target_name: string | null;
+  certificate_sha256: string | null;
+  legacy: VncLegacy[];
+  credentials: "none" | "password" | "account";
+}
+
+/** What a destination is, whole: a change replaces all of it (ADR-0054). */
+export interface DestinationSettings {
+  display_name?: string;
+  host: string;
+  port: number;
+  group: string;
+  ssh_host_key?: string;
+  rdp?: ResourceRdp;
+  vnc?: ResourceVnc;
+  web?: ResourceWeb;
+  remote_app?: { program: string; arguments?: string };
+  target_ends_sessions?: boolean;
+  time_zone?: string;
+}
+
+export interface DestinationAccount {
+  name: string;
+  /** Who keeps its password. */
+  custody: "local" | "vault" | "laps";
+  disabled?: boolean;
+}
+
+export interface Destination {
+  id: string;
+  name: string;
+  disabled_at?: number;
+  settings: DestinationSettings;
+  accounts: DestinationAccount[];
+  farm_hosts?: number;
+  federated?: boolean;
+}
+
+export interface DestinationList {
+  groups: string[];
+  destinations: Destination[];
+  truncated: boolean;
+}
+
+/** What the gateways of a group are asked to try. */
+export interface DestinationTest {
+  group: string;
+  protocol: Protocol;
+  host: string;
+  port: number;
+  tls_name?: string;
+  expected?: string;
+  account?: string;
+  tls12?: boolean;
+  vencrypt?: boolean;
+}
+
+/** Where a test stopped. */
+export type TestStep =
+  | "outdated"
+  | "silent"
+  | "busy"
+  | "served"
+  | "name"
+  | "scope"
+  | "connect"
+  | "protocol"
+  | "identity"
+  | "account"
+  | "done";
+
+/** What one machine saw. */
+export interface MachineTest {
+  id: string;
+  name?: string;
+  step: TestStep;
+  detail?: string;
+  presented?: string;
+  fingerprint?: string;
+  agent_key?: string;
+}
+
+const DESTINATIONS = "/api/v1/admin/destinations";
+const destination = (id: string, action = "") => `${DESTINATIONS}/${encodeURIComponent(id)}${action}`;
+
+/** The destinations (role admin): each change is audited by the core. */
+export const destinations = {
+  list: () => read<DestinationList>(DESTINATIONS),
+  add: (name: string, settings: DestinationSettings, accounts: string[]) =>
+    create<{ id: string }>(DESTINATIONS, { name, settings, accounts }),
+  change: (id: string, settings: DestinationSettings) => change("POST", destination(id), settings),
+  disable: (id: string) => change("POST", destination(id, "/disable"), {}),
+  enable: (id: string) => change("POST", destination(id, "/enable"), {}),
+  remove: (id: string) => change("POST", destination(id, "/delete"), {}),
+  setAccount: (id: string, account: string, enabled: boolean) =>
+    change("POST", destination(id, "/accounts/state"), { account, enabled }),
+  setCustody: (id: string, account: string, custody: DestinationAccount["custody"]) =>
+    change("POST", destination(id, "/accounts/custody"), { account, custody }),
+  test: async (asked: DestinationTest) =>
+    (await create<{ machines: MachineTest[] }>(`${DESTINATIONS}/test`, asked)).machines,
+};
+
+/** What an event is about (ADR-0055). */
+export type JournalTopic =
+  | "people"
+  | "rights"
+  | "destinations"
+  | "gateways"
+  | "vault"
+  | "system"
+  | "logins"
+  | "sessions"
+  | "reads";
+
+/** What is looked for in the journal; without a topic, every change. */
+export interface JournalRequest {
+  topic?: JournalTopic;
+  query?: string;
+  from?: number;
+  until?: number;
+  before?: number;
+}
+
+/** One thing an entry says: its value, or the name of what `id` is; absent
+ *  if the name was erased. */
+export interface JournalField {
+  name: string;
+  value?: string;
+  id?: string;
+}
+
+/** One record of the audit chain, to read. */
+export interface JournalEntry {
+  seq: number;
+  at: number;
+  event: string;
+  topic: JournalTopic;
+  outcome: "success" | "refused" | "failure";
+  actor: { kind: "core" | "admin" | "agent" | "peer" | "user"; name?: string; id?: string };
+  fields: JournalField[];
+}
+
+export interface JournalAnswer {
+  entries: JournalEntry[];
+  /** Where to go on; absent at the end. */
+  next?: number;
+  /** How far back it looked. */
+  reached?: number;
+}
+
+/** The journal, for the role audit: each reading is audited by the core. */
+export const readJournal = (asked: JournalRequest) => create<JournalAnswer>("/api/v1/audit/journal", asked);
+
+/** What the holder of a link reads: who it is for, and the secret of the
+ *  application to pair. */
+export interface InvitationView {
+  name: string;
+  display_name: string;
+  expires_at: number;
+  min_password: number;
+  totp_secret: string;
+  totp_uri: string;
+}
+
+export const invitation = (token: string) => create<InvitationView>("/api/v1/invitation", { token });
+
+/** Chooses the factors, and opens the session. */
+export const acceptInvitation = (token: string, password: string, totp: string) =>
+  create<SessionInfo>("/api/v1/invitation/accept", { token, password, totp });
+
 /** Bounds of an access request (ADR-0031, § 8): the core refuses beyond. */
 export const REASON_MIN = 10;
 export const REASON_MAX = 500;
@@ -935,6 +1437,8 @@ export interface ReviewItem {
   confirmed: number;
   withdrawn: number;
   expired: number;
+  /** The only reviewer also reviews their own rights. */
+  self_review?: boolean;
 }
 
 /** A right and its holder, as the core names them. */
@@ -995,6 +1499,8 @@ export interface NewReview {
   account_group?: string;
   user_group?: string;
   reviewers?: string[];
+  /** The only reviewer also reviews their own rights (RVW-E005). */
+  despite_advice?: boolean;
 }
 
 /** Bounds of the core. */

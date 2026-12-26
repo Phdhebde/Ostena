@@ -27,8 +27,17 @@ use hyper::StatusCode;
 use ostena_audit::{Record, Value};
 use ostena_common::api::approval::{AccessRequestList, RequestState};
 use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
-use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView};
+use ostena_common::api::gateways::{
+    EnrollmentSecret, GatewayLink, GatewayList, GatewaySetup, LinkTransport,
+};
+use ostena_common::api::people::{
+    InvitationLink, InvitationView, PersonDetail, PersonList, PersonState, UserGroupDetail,
+};
+use ostena_common::api::portal::{
+    AccessSessionList, Catalog, Created, InventoryView, Protocol as WebProtocol,
+};
 use ostena_common::api::review::{ReviewList, ReviewedRights, SuspendedRights};
+use ostena_common::api::rights::{AccessAnswer, AccessVerdict, RightChoices, RightList};
 use ostena_common::api::web::{AccessGrant, LoginSessionList, Role, SessionInfo};
 use ostena_common::config::{CoreEmergencyConfig, CoreLoginConfig, WormSetting};
 use ostena_common::secret::{SecretBytes, SecretString};
@@ -82,6 +91,14 @@ impl Agents for FakeAgents {
 
     fn group_tunnels(&self, _: Uuid) -> Vec<(Uuid, Arc<ostena_tunnel::CoreTunnel>)> {
         Vec::new()
+    }
+
+    fn link(&self, agent: Uuid) -> Option<GatewayLink> {
+        (agent == AGENT && self.0.load(Ordering::Relaxed)).then_some(GatewayLink {
+            transport: LinkTransport::Quic,
+            rtt_ms: 2,
+            channels: 1,
+        })
     }
 }
 
@@ -204,6 +221,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         policies: policies.clone(),
         agents: agents.clone(),
         relays: Arc::default(),
+        probes: Arc::default(),
         rdp_files: None,
     };
     let pki = TestPki::new("web-pg").unwrap();
@@ -251,6 +269,14 @@ async fn fixture(test: &str) -> Option<Fixture> {
             ))
             .with_access(access)
             .with_transcripts(Some(transcripts.clone()))
+            .with_gateway_setup(GatewaySetup {
+                version: "1.0.0".into(),
+                root_certificate: "-----BEGIN CERTIFICATE-----".into(),
+                root_fingerprint: "ab".repeat(32),
+                names: vec!["core.test".into()],
+                core_port: 8443,
+                enrollment_port: 8444,
+            })
             .with_search(true),
     );
     let listener = WebListener::bind(
@@ -658,6 +684,12 @@ fn administrators_change_the_inventory_from_the_portal() {
             (reply.status, reply.code()),
             (StatusCode::CONFLICT, "CORE-E012".to_owned())
         );
+        let field = |reply: &web_stub::Reply| {
+            ostena_common::api::web::ErrorBody::parse(&reply.body)
+                .unwrap()
+                .field
+        };
+        assert_eq!(field(&reply).as_deref(), Some("name"));
         // A host key that is not one.
         let reply = send(
             "POST",
@@ -667,6 +699,7 @@ fn administrators_change_the_inventory_from_the_portal() {
         )
         .await;
         assert_eq!(reply.code(), "WEB-E006");
+        assert_eq!(field(&reply).as_deref(), Some("ssh_host_key"));
         // An unknown gateway group.
         let line = ostena_ssh::keys::public_line(&key, "x");
         let reply = send(
@@ -1974,6 +2007,7 @@ fn an_emergency_is_opened_and_reviewed_through_the_portal() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("later"),
+                on_request: false,
             },
         )
         .await
@@ -2225,6 +2259,961 @@ fn rights_are_reviewed_through_the_portal() {
         assert_eq!(get(&paul, &rights).await.code(), "RVW-E001");
         let restored = last_record(&f.pool, "right.restored").await;
         assert!(restored.actor.starts_with("user:"), "{}", restored.actor);
+        f.end().await;
+    });
+}
+
+/// The TOTP secret of an invitation, as an application reads it.
+fn secret_of(view: &InvitationView) -> TotpSecret {
+    // SECRET-EXPOSURE: the test plays the authenticator application.
+    #[expect(clippy::disallowed_methods)]
+    let text = view.totp_secret.expose_secret();
+    let mut bits = 0_u32;
+    let mut held = 0;
+    let mut bytes = Vec::new();
+    for c in text.bytes() {
+        let value = match c {
+            b'A'..=b'Z' => c - b'A',
+            _ => c - b'2' + 26,
+        };
+        bits = (bits << 5) | u32::from(value);
+        held += 5;
+        if held >= 8 {
+            held -= 8;
+            bytes.push(u8::try_from((bits >> held) & 0xff).unwrap());
+        }
+    }
+    TotpSecret::from_bytes(TotpAlgorithm::Sha1, SecretBytes::from(bytes)).unwrap()
+}
+
+fn code_of(secret: &TotpSecret) -> String {
+    // SECRET-EXPOSURE: test builds the request body.
+    #[expect(clippy::disallowed_methods)]
+    let code = secret.code(step_at(now())).expose_secret().to_owned();
+    code
+}
+
+/// The token of the link of a reply, and the person.
+fn link_of(reply: &web_stub::Reply) -> (String, String) {
+    assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+    let link: InvitationLink = serde_json::from_slice(&reply.body).unwrap();
+    // SECRET-EXPOSURE: test follows the link.
+    #[expect(clippy::disallowed_methods)]
+    let text = link.link.expose_secret();
+    let token = text
+        .strip_prefix(&format!("{ORIGIN}/#invitation/"))
+        .unwrap();
+    assert!(link.expires_at > now() + 2 * 86_400);
+    (link.id, token.to_owned())
+}
+
+/// ADR-0052: a person is invited, chooses their factors by the link, once,
+/// is disabled and enabled again; what is advised against is told, then
+/// done and recorded.
+#[test]
+fn people_are_administered_from_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_people").await else {
+            return;
+        };
+        let post = async |cookie: Option<&str>, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, cookie, body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (root, info) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let users = "/api/v1/admin/users";
+        let groups = "/api/v1/admin/user-groups";
+        assert_eq!(get(&alice, users).await.code(), "WEB-E004");
+        assert_eq!(post(Some(&alice), users, "{}").await.code(), "WEB-E004");
+
+        // The list counts the destinations, and searches.
+        let list = async |query: &str| {
+            let reply = get(&root, &format!("{users}{query}")).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<PersonList>(&reply.body)
+                .unwrap()
+                .people
+        };
+        let everyone = list("").await;
+        let names: Vec<_> = everyone.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(names, ["alice", "paul", "root"]);
+        assert_eq!(everyone[0].destinations, 1);
+        assert_eq!(everyone[1].destinations, 0);
+        assert!(everyone[0].ready && everyone[0].last_login_at.is_some());
+        assert_eq!(list("?state=roles").await[0].roles, [Role::Admin]);
+        assert_eq!(list("?q=PAU").await.len(), 1);
+
+        // A group, then a person in it, with two roles advised against.
+        let reply = post(Some(&root), groups, r#"{"display_name":"Équipe systèmes"}"#).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let group = Created::parse(&reply.body).unwrap().id;
+        let again = post(Some(&root), groups, r#"{"display_name":"équipe SYSTÈMES"}"#).await;
+        assert_eq!(again.code(), "CORE-E012");
+        let new = |advice: &str| {
+            format!(
+                r#"{{"name":"lea.martin","display_name":"Léa Martin","groups":["{group}"],
+                    "roles":["admin","audit"]{advice}}}"#
+            )
+        };
+        let reply = post(Some(&root), users, &new("")).await;
+        assert_eq!(
+            (reply.status, reply.code().as_str()),
+            (StatusCode::CONFLICT, "POL-E006")
+        );
+        assert_eq!(list("?q=lea").await.len(), 0, "nothing is left behind");
+        let reply = post(Some(&root), users, &new(r#","despite_advice":true"#)).await;
+        let (lea, first) = link_of(&reply);
+        let duplicate = post(Some(&root), users, &new(r#","despite_advice":true"#)).await;
+        assert_eq!(duplicate.code(), "CORE-E012");
+        let granted = last_record(&f.pool, "user.role_granted").await;
+        assert_eq!(
+            granted.field("advice"),
+            Some(&Value::Text("POL-E006".into()))
+        );
+        // Accepted for this account: the core starts in production.
+        ostena_core::policy::enforce_role_separation(
+            &f.pool,
+            Separation::Strict,
+            ostena_common::config::Mode::Production,
+        )
+        .await
+        .unwrap();
+        let person = &list("?state=invited").await[0];
+        assert_eq!(person.groups, ["Équipe systèmes"]);
+        assert!(!person.ready && person.invited_until.is_some());
+
+        // A new link replaces the first one; only its digest is stored.
+        let page = format!("{users}/{lea}");
+        let (_, token) = link_of(&post(Some(&root), &format!("{page}/invitation"), "").await);
+        let open = "/api/v1/invitation";
+        let body = |t: &str| format!(r#"{{"token":"{t}"}}"#);
+        for old in [first.as_str(), &"A".repeat(43)] {
+            assert_eq!(post(None, open, &body(old)).await.code(), "PPL-E001");
+        }
+        let reply = post(None, open, &body(&token)).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let view: InvitationView = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(view.name, "lea.martin");
+        let secret = secret_of(&view);
+
+        // What is wrong is named, and the link still works.
+        let accept = "/api/v1/invitation/accept";
+        let chosen = |password: &str, code: &str| {
+            format!(r#"{{"token":"{token}","password":"{password}","totp":"{code}"}}"#)
+        };
+        let short = post(None, accept, &chosen("trop court", "123456")).await;
+        assert_eq!(short.code(), "PPL-E003");
+        let good = code_of(&secret);
+        let wrong = if good == "000000" { "000001" } else { "000000" };
+        let reply = post(None, accept, &chosen(PASSWORD, wrong)).await;
+        assert_eq!(reply.code(), "PPL-E002");
+        assert_eq!(audit_count(&f.pool, "user.invitation_used").await, 0);
+
+        // Accepted: logged in at once, and the link is spent.
+        let reply = post(None, accept, &chosen(PASSWORD, &code_of(&secret))).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let own = reply.cookie().unwrap();
+        let session = SessionInfo::parse(&reply.body).unwrap();
+        assert_eq!(session.username, "lea.martin");
+        assert_eq!(post(None, open, &body(&token)).await.code(), "PPL-E001");
+        let person = &list("?q=lea").await[0];
+        assert!(person.ready && person.invited_until.is_none());
+        let stored: i64 = sqlx::query_scalar("SELECT count(*) FROM user_invitation")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(stored, 0);
+
+        // A new link leaves the factors alone until it is used.
+        link_of(&post(Some(&root), &format!("{page}/invitation"), "").await);
+        assert_eq!(f.get(&own, "127.0.0.1").await.status, StatusCode::OK);
+
+        // Disabled with a reason: out at once, the audit has no text.
+        let reply = post(
+            Some(&root),
+            &format!("{page}/disable"),
+            r#"{"reason":"Fin de mission"}"#,
+        )
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(
+            f.get(&own, "127.0.0.1").await.status,
+            StatusCode::UNAUTHORIZED
+        );
+        let detail = async || {
+            let reply = get(&root, &page).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<PersonDetail>(&reply.body).unwrap()
+        };
+        let disabled = detail().await;
+        assert_eq!(disabled.person.state, PersonState::Disabled);
+        assert_eq!(disabled.disabled_reason.as_deref(), Some("Fin de mission"));
+        assert_eq!(disabled.person.roles, [Role::Admin, Role::Audit]);
+        let record = last_record(&f.pool, "user.disabled").await;
+        assert_eq!(record.field("reason"), None);
+        assert_eq!(record.field("length"), Some(&Value::U64(14)));
+        let renewed = post(Some(&root), &format!("{page}/invitation"), "").await;
+        assert_eq!(renewed.code(), "PPL-E006");
+
+        // Enabled again: the same roles and groups, and a new link.
+        link_of(&post(Some(&root), &format!("{page}/enable"), "").await);
+        let back = detail().await;
+        assert_eq!(back.person.state, PersonState::Active);
+        assert_eq!(back.disabled_reason, None);
+        assert_eq!(back.groups[0].display_name, "Équipe systèmes");
+        assert_eq!(back.sign_in.password_set_at, None);
+        assert_eq!(audit_count(&f.pool, "user.enabled").await, 1);
+
+        // Out of the group; then roots leaves alone: advised against, done.
+        let members = format!("{groups}/{group}/members");
+        let member = format!(r#"{{"user":"{lea}"}}"#);
+        let reply = post(Some(&root), &format!("{members}/remove"), &member).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        let reply = get(&root, &format!("{groups}/{group}")).await;
+        let left = serde_json::from_slice::<UserGroupDetail>(&reply.body).unwrap();
+        assert!(left.members.is_empty() && left.group.local);
+        assert_eq!(
+            post(Some(&root), &members, &member).await.status,
+            StatusCode::NO_CONTENT
+        );
+        sqlx::query("UPDATE user_group SET created_by = NULL")
+            .execute(&f.pool)
+            .await
+            .unwrap_err();
+        let off =
+            |role: &str, advice: &str| format!(r#"{{"role":"{role}","granted":false{advice}}}"#);
+        let roles = format!("{page}/roles");
+        let reply = post(Some(&root), &roles, &off("admin", "")).await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        let own_page = format!("{users}/{}", info.user);
+        let reply = get(&root, &own_page).await;
+        let me = serde_json::from_slice::<PersonDetail>(&reply.body).unwrap();
+        assert!(me.own && me.last_admin);
+        let roles = format!("{own_page}/roles");
+        assert_eq!(
+            post(Some(&root), &roles, &off("admin", "")).await.code(),
+            "ADV-E001"
+        );
+        let despite = off("admin", r#","despite_advice":true"#);
+        assert_eq!(
+            post(Some(&root), &roles, &despite).await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(get(&root, users).await.code(), "WEB-E004");
+        let record = last_record(&f.pool, "user.role_revoked").await;
+        assert_eq!(
+            record.field("advice"),
+            Some(&Value::Text("ADV-E001".into()))
+        );
+        f.end().await;
+    });
+}
+
+/// Who may go where, from the portal: read, given, changed, taken back,
+/// and asked about (ADR-0052, section 5).
+#[test]
+fn rights_are_administered_from_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_rights").await else {
+            return;
+        };
+        inventory::grant_role(&f.pool, "paul", Role::Policy, Separation::Strict)
+            .await
+            .unwrap();
+        // In three days: closed now. The first day of Unix is a Thursday.
+        let days = ["thu", "fri", "sat", "sun", "mon", "tue", "wed"];
+        let closed = days[usize::try_from((now() / 86_400 + 3) % 7).unwrap()];
+        inventory::create_schedule(
+            &f.pool,
+            &inventory::NewSchedule {
+                name: "nuit",
+                time_zone: "Europe/Paris",
+                target_zone: false,
+                slots: vec![parse_slot(&format!("{closed}/00:00-00:01")).unwrap()],
+            },
+        )
+        .await
+        .unwrap();
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        let rights = "/api/v1/admin/rights";
+        assert_eq!(get(&root, rights).await.code(), "WEB-E004");
+        assert_eq!(post(&root, rights, "{}").await.code(), "WEB-E004");
+        let list = async || {
+            let reply = get(&paul, rights).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<RightList>(&reply.body)
+                .unwrap()
+                .rights
+        };
+        // The right of ADR-0014 is listed with the rules.
+        let old = list().await.remove(0);
+        assert_eq!(
+            (old.subject.name.as_str(), old.target.account.as_deref()),
+            ("alice", Some("root"))
+        );
+
+        let reply = get(&paul, &format!("{rights}/choices")).await;
+        let choices = serde_json::from_slice::<RightChoices>(&reply.body).unwrap();
+        assert_eq!(choices.people.len(), 3);
+        assert_eq!(choices.schedules, ["nuit"]);
+        let account = |name: &str| {
+            choices
+                .accounts
+                .iter()
+                .find(|a| a.account == name)
+                .unwrap()
+                .clone()
+        };
+        let person = |name: &str| {
+            let found = choices.people.iter().find(|p| p.name == name);
+            found.unwrap().id.clone()
+        };
+        assert!(account("root").privileged && !account("backup").privileged);
+        assert_eq!(account("root").protocols, [WebProtocol::Ssh]);
+
+        // Asked about: the reason of each answer.
+        let ask = async |user: &str| {
+            f.policies.reload(&f.pool, now()).await.unwrap();
+            let body = format!(r#"{{"user":"{user}","resource":"srv-lab01"}}"#);
+            let reply = post(&paul, &format!("{rights}/check"), &body).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<AccessAnswer>(&reply.body).unwrap()
+        };
+        let verdicts = |answer: &AccessAnswer| -> Vec<_> {
+            answer.accesses.iter().map(|a| a.verdict).collect()
+        };
+        let (alice, paul_id) = (person("alice"), person("paul"));
+        let answer = ask(&alice).await;
+        assert!(answer.active && answer.gateway);
+        // `backup`, then `root`.
+        assert_eq!(
+            verdicts(&answer),
+            [AccessVerdict::None, AccessVerdict::Allowed]
+        );
+        assert_eq!(answer.accesses[1].right.as_ref().unwrap().id, old.id);
+
+        // Changed: `root`, without end nor approval. Advised against, done,
+        // and written.
+        let give = async |body: String| post(&paul, rights, &body).await;
+        let reply = give(format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"allow","functions":["transfer"],"replaces":"{}"}}"#,
+            account("root").id,
+            old.id
+        ))
+        .await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let endless = Created::parse(&reply.body).unwrap().id;
+        let now_listed = list().await;
+        assert_eq!(now_listed.len(), 1);
+        assert_eq!(
+            (
+                now_listed[0].id.as_str(),
+                now_listed[0].valid_until,
+                now_listed[0].max_session_secs,
+                now_listed[0].functions.as_slice()
+            ),
+            (endless.as_str(), None, Some(3600), &["transfer".into()][..])
+        );
+        let record = last_record(&f.pool, "access_rule.created").await;
+        assert!(record.actor.starts_with("user:"), "{}", record.actor);
+        assert_eq!(
+            record.field("advice"),
+            Some(&Value::Text("ADV-E002,ADV-E003".into()))
+        );
+        // Its place is taken: not twice.
+        let again = give(format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"allow","replaces":"{}"}}"#,
+            account("root").id,
+            old.id
+        ))
+        .await;
+        assert_eq!(again.status, StatusCode::NOT_FOUND, "{}", again.code());
+        assert_eq!(list().await.len(), 1);
+
+        // On request, and outside its hours.
+        for (who, rest, verdict) in [
+            (&paul_id, r#","on_request":true"#, AccessVerdict::OnRequest),
+            (
+                &alice,
+                r#","schedule":"nuit""#,
+                AccessVerdict::OutsideWindow,
+            ),
+        ] {
+            let until = now() + 86_400;
+            let reply = give(format!(
+                r#"{{"user":"{who}","account":"{}","protocols":["ssh"],"effect":"allow","valid_until":{until}{rest}}}"#,
+                account("backup").id
+            ))
+            .await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+            let answer = ask(who).await;
+            assert_eq!(answer.accesses[0].verdict, verdict);
+            assert!(answer.accesses[0].right.is_some());
+        }
+
+        // Forbidden, whatever the rest; taken back, allowed again.
+        let reply = give(format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"deny"}}"#,
+            account("root").id
+        ))
+        .await;
+        let refusal = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(ask(&alice).await.accesses[1].verdict, AccessVerdict::Denied);
+        let revoke = format!("{rights}/{refusal}/revoke");
+        assert_eq!(
+            post(&paul, &revoke, "{}").await.status,
+            StatusCode::NO_CONTENT
+        );
+        // Twice is once; an unknown one is told.
+        assert_eq!(
+            post(&paul, &revoke, "{}").await.status,
+            StatusCode::NO_CONTENT
+        );
+        let unknown = revoke.replace(&refusal, "00000000-0000-4000-8000-000000000001");
+        assert_eq!(post(&paul, &unknown, "{}").await.code(), "CORE-E009");
+        assert_eq!(
+            ask(&alice).await.accesses[1].verdict,
+            AccessVerdict::Allowed
+        );
+
+        // Bounds, unknown names, and a recent authentication.
+        let body = format!(
+            r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"allow","valid_until":1}}"#,
+            account("root").id
+        );
+        assert_eq!(give(body.clone()).await.code(), "CORE-E012");
+        let unknown = body
+            .replace(&alice, "00000000-0000-4000-8000-000000000001")
+            .replace(r#","valid_until":1"#, "");
+        assert_eq!(give(unknown).await.code(), "CORE-E009");
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(give(body).await.code(), "WEB-E007");
+        f.end().await;
+    });
+}
+
+/// The administration of the gateways in the portal (ADR-0053).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey, in order")]
+fn gateways_are_administered_from_the_portal() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_gateways").await else {
+            return;
+        };
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let post = async |path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(&root), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        let gateways = "/api/v1/admin/gateways";
+        assert_eq!(get(&alice, gateways).await.code(), "WEB-E004");
+        let list = async || {
+            let reply = get(&root, gateways).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<GatewayList>(&reply.body)
+                .unwrap()
+                .groups
+        };
+        let setup = get(&root, &format!("{gateways}/setup")).await;
+        let setup = serde_json::from_slice::<GatewaySetup>(&setup.body).unwrap();
+        assert_eq!((setup.core_port, setup.names.len()), (8443, 1));
+
+        // The group of the test: its machine is linked, then was.
+        ostena_core::gateways::connected(&f.pool, AGENT, "0.9\n", "192.0.2.7".parse().unwrap())
+            .await
+            .unwrap();
+        let lab = list().await.remove(0);
+        let machine = &lab.machines[0];
+        assert_eq!(
+            (lab.name.as_str(), lab.destinations, lab.scope_version),
+            ("lab", 1, None)
+        );
+        assert_eq!(
+            (machine.version.as_deref(), machine.address.as_deref()),
+            (Some("0.9"), Some("192.0.2.7"))
+        );
+        assert!(machine.link.as_ref().is_some_and(|l| l.rtt_ms == 2));
+        f.agents.0.store(false, Ordering::Relaxed);
+        let machine = list().await.remove(0).machines.remove(0);
+        assert!(machine.link.is_none() && machine.last_seen_at.is_some());
+
+        // Its networks: each field at fault is named, a wide network is
+        // done and written, and what was read must still be there.
+        let scope = format!("{gateways}/{}/scope", lab.id);
+        for (body, field) in [
+            (
+                r#"{"allow":[{"networks":["10.0.0.1/8"],"ports":["22"]}],"deny":[]}"#,
+                "allow",
+            ),
+            (
+                r#"{"allow":[{"networks":["10.0.0.0/8"],"ports":["ssh"]}],"deny":[]}"#,
+                "ports",
+            ),
+            (r#"{"allow":[],"deny":[{"networks":["srv"]}]}"#, "deny"),
+            (
+                r#"{"from_version":999,"allow":[],"deny":[]}"#,
+                "from_version",
+            ),
+        ] {
+            let reply = post(&scope, body).await;
+            assert_eq!(reply.code(), "CORE-E012", "{body}");
+            let error: serde_json::Value = serde_json::from_slice(&reply.body).unwrap();
+            assert_eq!(error["field"], field, "{body}");
+        }
+        let narrow = r#"{"allow":[{"label":"Serveurs","networks":["10.20.0.0/24"],"ports":["22","8000-8100"]}],"deny":[{"networks":["10.20.0.9"]}]}"#;
+        assert_eq!(post(&scope, narrow).await.status, StatusCode::NO_CONTENT);
+        let record = last_record(&f.pool, "gateway_group.updated").await;
+        assert!(record.actor.starts_with("user:") && record.field("advice").is_none());
+        let lab = list().await.remove(0);
+        assert_eq!(lab.allow[0].ports, ["22", "8000-8100"]);
+        assert_eq!(lab.deny[0].networks, ["10.20.0.9"]);
+        // What only the commands set stays.
+        sqlx::query(
+            "UPDATE gateway_group
+             SET policy = jsonb_set(policy::jsonb, '{infrastructure}',
+                                    '[{\"role\":\"core\",\"networks\":[\"10.9.0.1\"]}]')::text",
+        )
+        .execute(&f.pool)
+        .await
+        .unwrap();
+        let wide = format!(
+            r#"{{"from_version":{},"allow":[{{"networks":["10.0.0.0/8"],"ports":["22"]}}],"deny":[]}}"#,
+            lab.scope_version.unwrap()
+        );
+        assert_eq!(post(&scope, &wide).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(post(&scope, &wide).await.status, StatusCode::CONFLICT);
+        let record = last_record(&f.pool, "gateway_group.updated").await;
+        assert_eq!(
+            record.field("advice"),
+            Some(&Value::Text("ADV-E004".into()))
+        );
+        let kept: bool = sqlx::query_scalar("SELECT policy LIKE '%10.9.0.1%' FROM gateway_group")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        assert!(kept);
+
+        // A new group, its names, the token of a machine: shown once, only
+        // its digest stored.
+        let new = r#"{"name":"lyon","ssh_names":["gw.lyon.example"],"allow":[{"networks":["10.30.0.0/24"],"ports":["3389"]}]}"#;
+        let reply = post(gateways, new).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let lyon = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(post(gateways, new).await.status, StatusCode::CONFLICT);
+        let names = format!("{gateways}/{lyon}/names");
+        assert_eq!(
+            post(&names, r#"{"name":"lab","ssh_names":[]}"#)
+                .await
+                .status,
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            post(&names, r#"{"name":"lyon-2","ssh_names":[]}"#)
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(list().await[1].name, "lyon-2");
+        let tokens = format!("{gateways}/{lyon}/tokens");
+        let reply = post(&tokens, r#"{"minutes":15}"#).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let secret = serde_json::from_slice::<EnrollmentSecret>(&reply.body).unwrap();
+        assert!(secret.token.starts_with("ostena-enroll-v1."));
+        assert!(secret.expires_at > now() + 800);
+        let issued = last_record(&f.pool, "enroll.token_issued").await;
+        assert!(issued.actor.starts_with("user:"));
+        let nowhere = format!("{gateways}/{}/tokens", Uuid::from_bytes([9; 16]));
+        assert_eq!(
+            post(&nowhere, r#"{"minutes":15}"#).await.status,
+            StatusCode::NOT_FOUND
+        );
+
+        // The machine: a name, then no more link.
+        let machine = format!("/api/v1/admin/gateway-machines/{AGENT}");
+        assert_eq!(
+            post(&format!("{machine}/name"), r#"{"display_name":"Paris 1"}"#)
+                .await
+                .status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(
+            list().await[0].machines[0].display_name.as_deref(),
+            Some("Paris 1")
+        );
+        assert_eq!(
+            post(&format!("{machine}/revoke"), "").await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(list().await[0].machines, []);
+        let revoked = last_record(&f.pool, "agent.revoked").await;
+        assert!(revoked.actor.starts_with("user:"));
+        assert_eq!(
+            post(&format!("{machine}/name"), "{}").await.status,
+            StatusCode::NOT_FOUND
+        );
+        f.end().await;
+    });
+}
+
+/// The administration of the destinations in the portal (ADR-0054).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey, in order")]
+fn destinations_are_administered_from_the_portal() {
+    use ostena_common::api::destinations::{DestinationList, TestReport};
+    block_on(async {
+        let Some(f) = fixture("web_pg_destinations").await else {
+            return;
+        };
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let post = async |path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(&root), body))
+                .await
+        };
+        let base = "/api/v1/admin/destinations";
+        let read = async |cookie: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", base, Some(cookie)))
+                .await
+        };
+        assert_eq!(read(&alice).await.code(), "WEB-E004");
+        let find = async |name: &str| {
+            serde_json::from_slice::<DestinationList>(&read(&root).await.body)
+                .unwrap()
+                .destinations
+                .into_iter()
+                .find(|d| d.name == name)
+        };
+        let field = |reply: &web_stub::Reply| {
+            serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()["field"].clone()
+        };
+        let key =
+            ostena_ssh::keys::public_line(&SigningKey::generate().unwrap().0.verifying_key(), "");
+
+        // Created whole, or not at all, the field at fault named.
+        let body = |name: &str, group: &str, account: &str| {
+            format!(
+                r#"{{"name":"{name}","accounts":["{account}","backup"],"settings":{{"host":"10.20.0.7","port":2222,"group":"{group}","display_name":"Sauvegarde","ssh_host_key":"{key}","rdp":{{"port":3389,"target_name":"bak.example","mode":"restricted_admin"}},"remote_app":{{"program":"||calc"}},"time_zone":"Europe/Paris"}}}}"#
+            )
+        };
+        let nowhere = post(base, &body("bak01", "nowhere", "admin")).await;
+        assert_eq!(
+            (nowhere.code(), field(&nowhere)),
+            ("CORE-E012".into(), "group".into())
+        );
+        let zone = body("bak01", "lab", "admin").replace("Europe/Paris", "Europe/Nowhere");
+        assert_eq!(field(&post(base, &zone).await), "time_zone");
+        assert!(find("bak01").await.is_none());
+        let reply = post(base, &body("bak01", "lab", "admin")).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let id = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(
+            field(&post(base, &body("bak01", "lab", "admin")).await),
+            "name"
+        );
+        let made = find("bak01").await.unwrap();
+        assert_eq!((made.id.as_str(), made.accounts.len()), (id.as_str(), 2));
+        assert_eq!(made.settings.ssh_host_key.as_deref(), Some(key.as_str()));
+        assert_eq!(made.settings.display_name.as_deref(), Some("Sauvegarde"));
+        let created = last_record(&f.pool, "resource.created").await;
+        assert!(created.actor.starts_with("user:"));
+
+        // Changed whole: what goes with RDP goes with it.
+        let one = format!("{base}/{id}");
+        let mut settings = made.settings.clone();
+        settings.host = "10.20.0.8".into();
+        settings.rdp = None;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(field(&post(&one, &text).await), "remote_app");
+        settings.remote_app = None;
+        let text = serde_json::to_string(&settings).unwrap();
+        for _ in 0..2 {
+            let reply = post(&one, &text).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        assert_eq!(find("bak01").await.unwrap().settings, settings);
+        let changed = last_record(&f.pool, "resource.changed").await;
+        assert_eq!(
+            changed.field("changed_settings"),
+            Some(&Value::Text("host rdp remote_app".into()))
+        );
+        let written: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_record WHERE event = 'resource.changed'",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(written, 1, "the second change changes nothing");
+        settings.ssh_host_key = None;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(field(&post(&one, &text).await), "ssh_host_key");
+
+        // Its accounts, then itself: disabled, enabled again.
+        let state = format!("{one}/accounts/state");
+        for (body, status) in [
+            (
+                r#"{"account":"backup","enabled":false}"#,
+                StatusCode::NO_CONTENT,
+            ),
+            (
+                r#"{"account":"nobody","enabled":false}"#,
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            assert_eq!(post(&state, body).await.status, status, "{body}");
+        }
+        let now = find("bak01").await.unwrap();
+        assert!(
+            now.accounts
+                .iter()
+                .any(|a| a.name == "backup" && a.disabled)
+        );
+        last_record(&f.pool, "target_account.disabled").await;
+        for (verb, disabled) in [("disable", true), ("enable", false)] {
+            let reply = post(&format!("{one}/{verb}"), "").await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+            let now = find("bak01").await.unwrap();
+            assert_eq!(now.disabled_at.is_some(), disabled);
+            last_record(&f.pool, &format!("resource.{verb}d")).await;
+        }
+
+        // Deleted: only what never served and that nothing names.
+        assert_eq!(
+            post(&format!("{one}/delete"), "").await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert!(find("bak01").await.is_none());
+        last_record(&f.pool, "resource.deleted").await;
+        assert_eq!(
+            post(&format!("{one}/delete"), "").await.status,
+            StatusCode::NOT_FOUND
+        );
+        let list = serde_json::from_slice::<DestinationList>(&read(&root).await.body).unwrap();
+        let served = &list.destinations[0];
+        let reply = post(&format!("{base}/{}/delete", served.id), "").await;
+        assert_eq!(
+            (reply.status, field(&reply)),
+            (StatusCode::CONFLICT, "used".into())
+        );
+        assert!(find(&served.name).await.is_some());
+
+        // A test without a connected machine says so; it is written.
+        f.agents.0.store(false, Ordering::Relaxed);
+        let trial = r#"{"group":"lab","protocol":"ssh","host":"10.20.0.8","port":22}"#;
+        let reply = post(&format!("{base}/test"), trial).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let report = serde_json::from_slice::<TestReport>(&reply.body).unwrap();
+        assert_eq!(report.machines, []);
+        last_record(&f.pool, "resource.tested").await;
+        for _ in 0..20 {
+            post(&format!("{base}/test"), trial).await;
+        }
+        assert_eq!(
+            post(&format!("{base}/test"), trial).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        // What changes where people go asks for a recent authentication;
+        // closing a door does not.
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let served = format!("{base}/{}", served.id);
+        assert_eq!(post(&served, "{}").await.code(), "WEB-E007");
+        assert_eq!(
+            post(&format!("{served}/disable"), "").await.status,
+            StatusCode::NO_CONTENT
+        );
+        f.end().await;
+    });
+}
+
+/// The journal, and an account handed to the vault (ADR-0055).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey, in order")]
+fn the_journal_is_read_from_the_portal() {
+    use ostena_common::api::destinations::{AccountCustody, DestinationList};
+    use ostena_common::api::journal::{JournalAnswer, JournalTopic, MAX_ENTRIES};
+    block_on(async {
+        let Some(f) = fixture("web_pg_journal").await else {
+            return;
+        };
+        assert!(
+            inventory::grant_role(&f.pool, "paul", Role::Audit, Separation::Strict)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let journal = "/api/v1/audit/journal";
+        assert_eq!(post(&root, journal, "{}").await.code(), "WEB-E004");
+        let read = async |body: &str| {
+            let reply = post(&paul, journal, body).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<JournalAnswer>(&reply.body).unwrap()
+        };
+
+        // Root hands an account to the vault: once.
+        let list = f
+            .connect("127.0.0.1")
+            .await
+            .send(bare("GET", "/api/v1/admin/destinations", Some(&root)))
+            .await;
+        let list: DestinationList = serde_json::from_slice(&list.body).unwrap();
+        let one = list
+            .destinations
+            .iter()
+            .find(|d| d.name == "srv-lab01")
+            .unwrap();
+        let custody = format!("/api/v1/admin/destinations/{}/accounts/custody", one.id);
+        let vault = r#"{"account":"backup","custody":"vault"}"#;
+        for _ in 0..2 {
+            let reply = post(&root, &custody, vault).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        // LAPS keeps the passwords of Windows machines only.
+        let laps = r#"{"account":"backup","custody":"laps"}"#;
+        let refused = post(&root, &custody, laps).await;
+        let refused_body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(
+            (refused.code(), &refused_body["field"]),
+            ("CORE-E012".into(), &serde_json::json!("custody"))
+        );
+        let unknown = r#"{"account":"nobody","custody":"vault"}"#;
+        assert_eq!(
+            post(&root, &custody, unknown).await.status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(audit_count(&f.pool, "target_account.custody_set").await, 1);
+        let kept = ostena_core::destinations::list(&f.pool, std::num::NonZeroU32::MAX)
+            .await
+            .unwrap();
+        let kept = kept.iter().flat_map(|d| &d.accounts);
+        assert!(
+            kept.clone()
+                .any(|a| a.name == "backup" && a.custody == AccountCustody::Vault)
+        );
+
+        // The change comes first, with the names of people and things.
+        let changes = read("{}").await;
+        let newest = &changes.entries[0];
+        assert_eq!(newest.event, "target_account.custody_set");
+        assert_eq!(newest.topic, JournalTopic::Destinations);
+        assert_eq!(newest.actor.name.as_deref(), Some("root"));
+        assert!(newest.actor.id.is_some());
+        let said = |name: &str| {
+            let field = newest.fields.iter().find(|f| f.name == name).unwrap();
+            field.value.clone().unwrap()
+        };
+        assert_eq!(said("account_id"), "backup@srv-lab01");
+        assert_eq!(said("account"), "backup");
+        assert_eq!(said("custody"), "vault");
+        // The logins are a topic of their own.
+        assert!(
+            changes
+                .entries
+                .iter()
+                .all(|e| e.topic != JournalTopic::Logins)
+        );
+        let logins = read(r#"{"topic":"logins","query":"PAUL"}"#).await;
+        assert_ne!(logins.entries, []);
+        assert!(logins.entries.iter().all(|e| e.event.starts_with("login")));
+
+        // By text, by period.
+        let found = read(r#"{"query":"Backup@SRV"}"#).await;
+        assert!(found.entries.iter().any(|e| e.seq == newest.seq));
+        assert!(found.next.is_none());
+        assert_eq!(read(r#"{"query":"nothing says this"}"#).await.entries, []);
+        // By the name that people read on their home page, too.
+        for (table, name) in [("resource", "srv-lab01"), ("app_user", "paul")] {
+            let shown = format!("UPDATE {table} SET display_name = 'Shown Name' WHERE name = $1");
+            sqlx::query(sqlx::AssertSqlSafe(shown))
+                .bind(name)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        let found = read(r#"{"query":"shown name"}"#).await;
+        assert!(found.entries.iter().any(|e| e.seq == newest.seq));
+        let logins = read(r#"{"topic":"logins","query":"shown name"}"#).await;
+        assert_ne!(logins.entries, []);
+        let ago = now() - 3600;
+        assert_eq!(read(&format!(r#"{{"until":{ago}}}"#)).await.entries, []);
+        let since = read(&format!(r#"{{"from":{ago}}}"#)).await;
+        assert_eq!(since.entries[0].seq, newest.seq);
+
+        // Every page once, in order, to the end.
+        for n in 0..MAX_ENTRIES + 5 {
+            inventory::create_account_group(&f.pool, &format!("group-{n}"))
+                .await
+                .unwrap();
+        }
+        let (mut seen, mut asked) = (Vec::new(), "{}".to_owned());
+        loop {
+            let page = read(&asked).await;
+            assert!(page.entries.len() <= MAX_ENTRIES);
+            seen.extend(page.entries.iter().map(|e| e.seq));
+            let Some(next) = page.next else { break };
+            asked = format!(r#"{{"before":{next}}}"#);
+        }
+        assert!(seen.len() > MAX_ENTRIES + 5);
+        assert!(seen.windows(2).all(|w| w[0] > w[1]));
+
+        // Whoever reads is in the journal too, with what they looked for,
+        // which names people: by reference in the chain.
+        f.flushed().await;
+        let reads = read(r#"{"topic":"reads","query":"nothing says"}"#).await;
+        let mine = reads.entries.last().unwrap();
+        assert_eq!(mine.event, "audit.journal_read");
+        assert_eq!(mine.actor.name.as_deref(), Some("paul"));
+        let raw = last_record(&f.pool, "audit.journal_read").await;
+        assert!(matches!(raw.field("looked_for"), Some(Value::Bytes(_))));
         f.end().await;
     });
 }

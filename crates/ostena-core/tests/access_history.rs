@@ -188,6 +188,7 @@ fn allow<'a>(subject: RuleSubject<'a>, target: RuleTarget<'a>, until: u64) -> Ne
         },
         valid_until: Some(until),
         schedule: None,
+        on_request: false,
     }
 }
 
@@ -1109,6 +1110,8 @@ impl World {
             } => {
                 let user = user_name((*subject).min(5));
                 let (resource, account) = account_of((*target).min(5));
+                // Someone agrees each time: the rule has no window then.
+                let on_request = *effect == 4 && schedule.is_none();
                 let effect = match effect {
                     0..=4 => RuleEffect::Allow {
                         functions: Functions::parse(&["transfer", "clipboard", "port-forwarding"])
@@ -1141,6 +1144,7 @@ impl World {
                         // A refusal may have no end.
                         valid_until: (allows || hours % 2 == 0).then(|| now() + hours * 3600),
                         schedule: schedule.filter(|_| allows).map(|s| SCHEDULES[s].0),
+                        on_request,
                     },
                 )
                 .await;
@@ -1544,7 +1548,11 @@ impl Chain {
                         },
                         valid_from,
                         valid_until,
-                        schedule: id(r, field::SCHEDULE_ID).map(ScheduleId),
+                        schedule: if flag(r, field::ON_REQUEST) {
+                            Some(ScheduleId::ON_REQUEST)
+                        } else {
+                            id(r, field::SCHEDULE_ID).map(ScheduleId)
+                        },
                     },
                 );
             }

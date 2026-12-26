@@ -133,6 +133,7 @@ pub(super) async fn disable<B: WebBackend>(
             status: StatusCode::NOT_FOUND,
             code: WebCode::NotFound.as_str(),
             message: "authentificateur inconnu".into(),
+            field: None,
         })
     }
 }

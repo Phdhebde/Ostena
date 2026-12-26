@@ -894,3 +894,61 @@ fn a_suspended_right_stays_refused_after_a_rollback() {
         db.drop_database().await;
     });
 }
+
+/// A return to schema 59 opens nothing that schema 60 kept closed: a rule
+/// on request is revoked, a rule without end ends, and what someone decided
+/// on their own right stays written.
+#[test]
+fn reverting_the_rights_on_request_never_widens_them() {
+    block_on(async {
+        let Some(db) = TestDb::create("reverting_the_rights_on_request_never_widens").await else {
+            return;
+        };
+        db.migrate().await;
+        let owner = db.owner_pool().await;
+        sqlx::raw_sql(
+            "INSERT INTO app_user (id, name, display_name)
+             VALUES ('00000000-0000-4000-8000-000000000001', 'alice', 'Alice');
+             INSERT INTO account_group (id, name, created_by)
+             VALUES ('00000000-0000-4000-8000-000000000004', 'servers', 't');
+             INSERT INTO access_rule (id, user_id, account_group_id, protocols, effect, functions,
+                                      max_session_secs, valid_from, valid_until, created_by,
+                                      on_request)
+             SELECT id::uuid, '00000000-0000-4000-8000-000000000001',
+                    '00000000-0000-4000-8000-000000000004', '{ssh}', 'allow', '{}', 3600, 1000,
+                    until, 't', asked
+               FROM (VALUES ('00000000-0000-4000-8000-000000000005', 253402300799, false),
+                            ('00000000-0000-4000-8000-000000000006', 2000, true)) AS r (id, until,
+                                                                                        asked);
+             INSERT INTO review_campaign (id, opened_at, opened_by, deadline_at, named_reviewers,
+                                          self_review)
+             VALUES ('00000000-0000-4000-8000-000000000007', 1000, 't', 700000, false, true);
+             INSERT INTO review_item (campaign_id, user_id, rule_id)
+             VALUES ('00000000-0000-4000-8000-000000000007',
+                     '00000000-0000-4000-8000-000000000001',
+                     '00000000-0000-4000-8000-000000000005');
+             UPDATE review_campaign SET state = 'open';
+             UPDATE review_item SET decision = 'confirmed', decided_at = 1500, decided_by = user_id",
+        )
+        .execute(&owner)
+        .await
+        .unwrap();
+        schema::revert(&owner, 59).await.unwrap();
+        let rules: Vec<(i64, bool)> = sqlx::query_as(
+            "SELECT valid_until, revoked_at IS NOT NULL FROM access_rule ORDER BY id",
+        )
+        .fetch_all(&owner)
+        .await
+        .unwrap();
+        assert_eq!(rules, [(1000 + 31_622_400, false), (2000, true)]);
+        let own: i64 =
+            sqlx::query_scalar("SELECT count(*) FROM review_item WHERE decided_by = user_id")
+                .fetch_one(&owner)
+                .await
+                .unwrap();
+        assert_eq!(own, 1);
+        MIGRATOR.run(&owner).await.unwrap();
+        owner.close().await;
+        db.drop_database().await;
+    });
+}

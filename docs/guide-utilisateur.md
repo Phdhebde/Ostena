@@ -28,7 +28,7 @@ La langue (français ou anglais) et le thème (**Auto**, **Clair** ou **Sombre**
 
 Certaines actions (accepter une demande, autoriser un ordinateur, ajouter ou retirer une clé) demandent une authentification de **moins de 5 minutes**. Le portail affiche alors **C'est bien vous ?** : saisissez de nouveau votre mot de passe et un code, utilisez votre clé (**Confirmer avec ma clé**), ou repassez par votre source d'identité (**Confirmer auprès de ma source d'identité**).
 
-En haut de chaque page : **Accueil**, **Demandes**, **Historique** et, pour le rôle `policy`, **À valider**. Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Audit**.
+En haut de chaque page : **Accueil**, **Demandes**, **Historique** et, selon vos rôles, **À valider** (`policy`) et **Administration** (`admin`). Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Audit**.
 
 ### 2.2 Accueil : vos destinations
 
@@ -131,7 +131,7 @@ Certaines destinations demandent l'accord de **deux personnes différentes**. **
 
 Une demande ne lève jamais une **interdiction** : si une règle vous interdit l'accès, la demande est refusée d'emblée (`APR-E003`).
 
-**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Hors de ses heures habituelles.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. L'écran montre aussi ce que la personne veut faire de plus, son numéro de ticket, et, quand deux accords sont nécessaires, combien sont donnés, par qui et avec quel mot. Après le vôtre, « Accord enregistré. Une autre personne doit encore accepter. » : la demande quitte votre liste et reste ouverte pour les autres. Contrôlez le ticket dans votre outil : le bastion n'en vérifie que la forme, sauf si votre organisation l'a relié à l'outil de tickets. Un badge du menu indique le nombre de demandes en attente.
+**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Un droit y mène, mais il demande un accord en ce moment.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. L'écran montre aussi ce que la personne veut faire de plus, son numéro de ticket, et, quand deux accords sont nécessaires, combien sont donnés, par qui et avec quel mot. Après le vôtre, « Accord enregistré. Une autre personne doit encore accepter. » : la demande quitte votre liste et reste ouverte pour les autres. Contrôlez le ticket dans votre outil : le bastion n'en vérifie que la forme, sauf si votre organisation l'a relié à l'outil de tickets. Un badge du menu indique le nombre de demandes en attente.
 
 Une fois la demande acceptée, la destination s'ouvre depuis l'accueil. La session est coupée à la fin de la période accordée.
 

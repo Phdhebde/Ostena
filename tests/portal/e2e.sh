@@ -302,11 +302,15 @@ for project in chromium firefox; do
   # and its supervisor; 36 and 37: desktop watched and its supervisor;
   # 38 and 39: session that needs a supervisor, and who watches it; 40 and 41:
   # web application in the isolated browser, and its supervisor; 42 and
-  # 43: applications that trust Ostena; 44: guides read in the portal
-  # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts,
+  # 43: applications that trust Ostena; 44: guides read in the portal;
+  # 45: administrator of the people; 46 and 47: who gives the rights, and
+  # the person who gets one; 48: administrator of the destinations;
+  # 49: administrator who reads the journal; 50: who adds the gateways
+  # (portal.spec.ts, terminal.spec.ts, catalog.spec.ts, admin.spec.ts, people.spec.ts, rights.spec.ts,
+  # gateways.spec.ts, destinations.spec.ts, journal.spec.ts,
   # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # federation.spec.ts, review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 44); do
+  for slot in $(seq 1 50); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -327,6 +331,11 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-11" admin > /dev/null
   core user role-grant "e2e-$project-12" admin > /dev/null
   core user role-grant "e2e-$project-20" admin > /dev/null
+  core user role-grant "e2e-$project-45" admin > /dev/null
+  core user role-grant "e2e-$project-46" admin > /dev/null
+  core user role-grant "e2e-$project-48" admin > /dev/null
+  core user role-grant "e2e-$project-49" admin > /dev/null
+  core user role-grant "e2e-$project-50" admin > /dev/null
   # The approver of the access requests (ADR-0031, § 8).
   core user role-grant "e2e-$project-16" policy > /dev/null
   core user role-grant "e2e-$project-24" policy > /dev/null
@@ -646,7 +655,7 @@ status=0
   # database of the core.
   psql_args="[\"psql\",\"-h\",\"$db_socket\",\"-U\",\"$db_user\",\"-d\",\"$db\"]"
   env OSTENA_E2E_ORIGIN="$origin" OSTENA_E2E_USERS="$users" OSTENA_E2E_RESULTS="$work/results" \
-    OSTENA_E2E_PSQL="$psql_args" \
+    OSTENA_E2E_PSQL="$psql_args" OSTENA_E2E_BIN="$bin" \
     "${ssh_env[@]}" "${rdp_env[@]}" "${vnc_env[@]}" "${web_env[@]}" "${bench_env[@]}" \
     npx --no-install playwright test "$@"
 ) || status=$?

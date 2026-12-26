@@ -1044,6 +1044,14 @@ async fn serve_until_stopped(
     };
     #[cfg(not(feature = "ssh"))]
     let drivers = ostena_tunnel::browser::NoDriver;
+    // The tests of a destination, from the portal (ADR-0054).
+    #[cfg(feature = "ssh")]
+    let probes = crate::probe::follow(
+        loaded,
+        agent,
+        &info.gateway,
+        ssh.as_ref().map(crate::ssh::SshService::driver),
+    );
     let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers, transfers);
     let server = tokio::spawn(control::serve(Arc::clone(&listener), Arc::clone(&info)));
     let footprint = tokio::spawn(async {
@@ -1074,6 +1082,10 @@ async fn serve_until_stopped(
     drop(metrics);
     if let Some(vault) = vault {
         vault.abort();
+    }
+    #[cfg(feature = "ssh")]
+    if let Some(probes) = probes {
+        probes.abort();
     }
     #[cfg(target_os = "linux")]
     ostena_platform::service::notify("STOPPING=1");

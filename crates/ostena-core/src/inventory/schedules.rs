@@ -61,7 +61,7 @@ fn check_schedule(schedule: &NewSchedule<'_>) -> Result<(), CoreError> {
 
 /// The zone must be known to the embedded database of the decision point:
 /// an unknown one would make the whole policy invalid (`POL-E004`).
-fn check_zone(zone: &str) -> Result<(), CoreError> {
+pub(crate) fn check_zone(zone: &str) -> Result<(), CoreError> {
     if is_time_zone(zone) {
         Ok(())
     } else {

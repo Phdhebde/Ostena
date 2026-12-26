@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE resource SET disabled_at = CASE WHEN $2 THEN NULL ELSE now() END\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ac241bcc599c6ffedb2d45df4b2f91825c42c8499bf5e55a78cc40e197a10390"
+}

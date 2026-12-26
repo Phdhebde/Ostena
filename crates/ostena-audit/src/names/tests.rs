@@ -157,6 +157,7 @@ const NOT_TEXT: &[&str] = &[
     field::SUPERVISED,
     field::TARGET_ENDS_SESSIONS,
     field::ISOLATED,
+    field::ON_REQUEST,
     field::TARGET_ZONE,
     field::TERM,
     field::THRESHOLD,

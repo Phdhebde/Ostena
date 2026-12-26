@@ -105,6 +105,7 @@ pr "the CI itself" true all .github/ci-plan.sh
 pr "unknown file" true all something/new.bin
 pr "laboratory only" true "" lab/x.sh
 pr "laboratory SIEM" true "portal release-linux docker" lab/siem-check.sh
+pr "test environment" true "portal release-linux docker" compose.yaml tests/docker/test-env.py
 
 # What dev gained since the branch left it is not part of the pull request.
 git checkout -q --detach "$base"

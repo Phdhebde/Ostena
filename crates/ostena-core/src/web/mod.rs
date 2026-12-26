@@ -27,11 +27,15 @@
 //! the lockout is the account's, in the database.
 
 pub mod apps;
+pub mod destinations;
 mod federation;
 pub mod gateway;
+pub mod gateways;
+pub mod people;
 pub mod pg;
 pub mod portal;
 pub mod resume;
+pub mod rights;
 pub mod routes;
 pub mod session;
 pub mod sso;
@@ -54,6 +58,7 @@ use hyper::header::{
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
+use ostena_common::api::journal::JournalRequest;
 use ostena_common::api::search::SearchRequest;
 use ostena_common::api::supervision::{MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
@@ -233,6 +238,7 @@ pub struct WebError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    field: Option<&'static str>,
 }
 
 impl WebError {
@@ -243,7 +249,14 @@ impl WebError {
             status,
             code,
             message: message.into(),
+            field: None,
         }
+    }
+
+    /// The refusal, about `field` of the request.
+    pub(crate) fn about(mut self, field: Option<&'static str>) -> Self {
+        self.field = field;
+        self
     }
 
     /// The stable code.
@@ -261,6 +274,10 @@ impl WebError {
             status,
             code: WebCode::Body.as_str(),
             message: error.to_string(),
+            field: match error {
+                WireError::Field(field, _) => Some(field),
+                WireError::Json(_) | WireError::TooLarge => None,
+            },
         }
     }
 
@@ -268,6 +285,7 @@ impl WebError {
         let body = ErrorBody {
             code: self.code.to_owned(),
             message: self.message.clone(),
+            field: self.field.map(str::to_owned),
         };
         let mut response = json(self.status, &body);
         if self.code == WebCode::Negotiate.as_str() {
@@ -285,6 +303,7 @@ impl From<WebCode> for WebError {
             status: code.status(),
             code: code.as_str(),
             message: code.message().to_owned(),
+            field: None,
         }
     }
 }
@@ -295,6 +314,7 @@ impl From<ApiError> for WebError {
             status: e.status(),
             code: e.code.as_str(),
             message: e.message,
+            field: None,
         }
     }
 }
@@ -942,6 +962,7 @@ fn serve_portal(
             status: StatusCode::NOT_FOUND,
             code: WebCode::NotFound.as_str(),
             message: "fichier du portail inconnu".into(),
+            field: None,
         })
 }
 
@@ -1016,7 +1037,12 @@ async fn handle<B: WebBackend>(
     }
     let secrets = matches!(
         route.handler,
-        Handler::Login | Handler::Reauthenticate | Handler::SecondFactor | Handler::Negotiate
+        Handler::Login
+            | Handler::Reauthenticate
+            | Handler::SecondFactor
+            | Handler::Negotiate
+            | Handler::Invitation
+            | Handler::AcceptInvitation
     );
     let headers = request.headers().clone();
     let query = request.uri().query().map(str::to_owned);
@@ -1085,7 +1111,8 @@ fn gateway_refused(status: StatusCode, code: &'static str, label: &'static str) 
 /// `GET /api/v1/gateway` (ADR-0020, § 4), checked in this order: `Origin`,
 /// the session cookie, the WebSocket handshake and the `ostena-frame.v1`
 /// sub-protocol, then the grant (sub-protocol `ostena-grant.<grant>`),
-/// checked and marked presented by the store, and the agent answer. The
+/// checked and marked presented by the store, and the agent answer. A
+/// refusal of the agent closes the accepted WebSocket (4004, its code). The
 /// `101` selects `ostena-frame.v1` only; the relay runs on the upgraded
 /// connection.
 async fn open_gateway<B: WebBackend>(
@@ -1123,18 +1150,32 @@ async fn open_gateway<B: WebBackend>(
     let Presented::Grant { grant, ticket } = presented else {
         return Err(bad_handshake("grant et reprise à la fois"));
     };
-    let stream = shared
+    let opened = shared
         .backend
         .open_gateway(&session, &grant, peer, false, ticket)
-        .await?;
+        .await;
+    // The grant itself refused stays an HTTP refusal. Past it, the page
+    // must be able to say why its agent opened nothing: the WebSocket is
+    // accepted, then closed with the code.
+    let stream = match opened {
+        Err(e) if e.code == crate::access::GATEWAY_GRANT => return Err(e),
+        other => other.map_err(|e| e.code),
+    };
     let on_upgrade = hyper::upgrade::on(&mut request);
-    let relay = tokio::spawn(relay_gateway(
-        shared.clone(),
-        session,
-        peer,
-        on_upgrade,
-        stream,
-    ));
+    let relay = match stream {
+        Ok(stream) => tokio::spawn(relay_gateway(
+            shared.clone(),
+            session,
+            peer,
+            on_upgrade,
+            stream,
+        )),
+        Err(code) => tokio::spawn(async move {
+            if let Ok(io) = on_upgrade.await {
+                gateway::refuse(TokioIo::new(io), gateway::REFUSED, code).await;
+            }
+        }),
+    };
     if let Ok(mut relays) = upgrades.lock() {
         relays.push(relay);
     }
@@ -1431,6 +1472,12 @@ async fn run<B: WebBackend>(
         Handler::CspReport => csp_report(&c, body),
         Handler::Login => login(&c, body).await,
         Handler::Negotiate => negotiate(&c, body).await,
+        Handler::Invitation => people::invitation(&c, body).await,
+        Handler::AcceptInvitation => people::accept(&c, body).await,
+        Handler::People(route) => people::respond(route, &c, body).await,
+        Handler::Rights(route) => rights::respond(route, &c, body).await,
+        Handler::Destinations(route) => destinations::respond(route, &c, body).await,
+        Handler::Gateways(route) => gateways::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {
@@ -1498,6 +1545,7 @@ async fn run<B: WebBackend>(
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
         Handler::AuditSessions => audit_sessions(&c).await,
+        Handler::Journal => journal(&c, body).await,
         Handler::Search => search(&c, body).await,
         Handler::LiveSessions
         | Handler::CutSession
@@ -1843,6 +1891,7 @@ async fn revoke_login_session<B: WebBackend>(
             status: StatusCode::NOT_FOUND,
             code: WebCode::NotFound.as_str(),
             message: "session de connexion inconnue".into(),
+            field: None,
         })
     }
 }
@@ -1926,6 +1975,20 @@ async fn audit_sessions<B: WebBackend>(
     Ok(json(StatusCode::OK, &list))
 }
 
+/// `POST /api/v1/audit/journal` (role `audit`, ADR-0055).
+async fn journal<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let request = JournalRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let answer = c
+        .shared
+        .backend
+        .journal(c.session()?, request, c.peer)
+        .await?;
+    Ok(json(StatusCode::OK, &answer))
+}
+
 /// The search in the history of the sessions (ADR-0046).
 async fn search<B: WebBackend>(
     c: &Context<'_, B>,
@@ -2001,6 +2064,7 @@ pub(crate) fn access_session_unknown() -> WebError {
         status: StatusCode::NOT_FOUND,
         code: WebCode::NotFound.as_str(),
         message: "session inconnue ou terminée".into(),
+        field: None,
     }
 }
 
@@ -2011,6 +2075,7 @@ pub(crate) fn recording_unknown() -> WebError {
         status: StatusCode::NOT_FOUND,
         code: WebCode::NotFound.as_str(),
         message: "enregistrement inconnu ou indisponible".into(),
+        field: None,
     }
 }
 
@@ -2020,6 +2085,7 @@ pub(crate) fn device_unknown() -> WebError {
         status: StatusCode::NOT_FOUND,
         code: WebCode::NotFound.as_str(),
         message: "code de poste inconnu, expiré ou déjà utilisé".into(),
+        field: None,
     }
 }
 
@@ -2174,6 +2240,7 @@ fn csp_report<B>(c: &Context<'_, B>, body: &[u8]) -> Result<Response<Full<Bytes>
             status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
             code: WebCode::Body.as_str(),
             message: "type de contenu de rapport CSP attendu".into(),
+            field: None,
         });
     }
     if let Some(unlogged) = c.shared.csp_logs.take(c.now) {

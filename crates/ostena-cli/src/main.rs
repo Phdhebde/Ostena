@@ -52,6 +52,8 @@ mod native_rdp;
 mod native_vnc;
 #[cfg(target_os = "linux")]
 mod pair;
+#[cfg(feature = "ssh")]
+mod probe;
 #[cfg(any(all(windows, feature = "rdp"), test))]
 mod rd_gateway;
 mod rdp_secret;
@@ -635,15 +637,20 @@ enum CoreUserCommand {
         name: String,
     },
     /// Give a role to a user: `admin`, `policy`, `audit` or `supervisor`
-    /// (the last two are incompatible with the first two, ADR-0022).
+    /// (the last two are advised against with the first two, ADR-0022).
     RoleGrant {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
-        /// Role: `admin`.
+        /// Role.
         role: String,
+        /// Give it although it is incompatible with another role of the
+        /// user: the core then starts in production, and the audit chain
+        /// keeps the choice (ADR-0052).
+        #[arg(long)]
+        despite_advice: bool,
     },
     /// Take a role of the portal from a user.
     RoleRevoke {
@@ -813,7 +820,7 @@ enum CoreResourceCommand {
     /// its name; without one, clear it.
     DisplayName {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Resource name.
         name: String,
@@ -846,6 +853,32 @@ enum CoreResourceCommand {
         resource: String,
         /// `ostena` or `windows`.
         by: SessionEnder,
+    },
+    /// Disable a resource (ADR-0054): nobody opens it any more, its
+    /// sessions end; its rights stay.
+    Disable {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+    },
+    /// Have a disabled resource serve again.
+    Enable {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+    },
+    /// Delete a resource that never served and that nothing names, with its
+    /// accounts; disable the others.
+    Delete {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
     },
     /// The RDS farm behind an RDP resource (ADR-0042): the hosts its
     /// Connection Broker may send the sessions to.
@@ -913,6 +946,29 @@ enum CoreFarmCommand {
 enum CoreAccountCommand {
     /// Add an account to a resource; prints its identifier.
     Add {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        #[arg(long)]
+        resource: String,
+        /// Account on the target.
+        name: String,
+    },
+    /// Disable an account of a resource (ADR-0054): nobody opens it any
+    /// more, its sessions end.
+    Disable {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        #[arg(long)]
+        resource: String,
+        /// Account on the target.
+        name: String,
+    },
+    /// Have a disabled account of a resource serve again.
+    Enable {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
@@ -1073,6 +1129,14 @@ struct RuleCreate {
     /// refusal without it has no end.
     #[arg(long)]
     days: Option<u64>,
+    /// An allowing rule without end. An end is advised.
+    #[arg(long, conflicts_with_all = ["days", "deny", "deny_function"])]
+    no_end: bool,
+    /// An allowing rule that needs the agreement of someone each time: the
+    /// user asks for the access in the portal, a holder of the role policy
+    /// answers.
+    #[arg(long, conflicts_with_all = ["schedule", "deny", "deny_function"])]
+    on_request: bool,
     /// Longest session in minutes of an allowing rule, 1 to 720.
     #[arg(long, default_value_t = 60)]
     max_session_mins: u32,
@@ -1251,7 +1315,7 @@ enum CoreAccessRequestCommand {
 #[derive(Debug, Subcommand)]
 enum CoreRuleCommand {
     /// Create an access rule; prints its identifier.
-    Create(RuleCreate),
+    Create(Box<RuleCreate>),
     /// List the access rules.
     List {
         /// Configuration file.
@@ -2012,48 +2076,7 @@ enum AgentCommand {
     /// root certificate, write a configuration if none exists, enrol if a
     /// token is given, then `install`. Non-interactive; can be run again.
     /// Empty values count as absent.
-    Setup {
-        /// Configuration file (kept if it exists).
-        #[arg(long, default_value_os_t = agent::default_config())]
-        config: PathBuf,
-        /// Executable to register (default: this one).
-        #[arg(long, value_parser = path_or_empty())]
-        executable: Option<PathBuf>,
-        /// Core address, `host:port` (new configuration); several,
-        /// separated by commas, for a pair of core nodes.
-        #[arg(long)]
-        core_address: Option<String>,
-        /// Gateway group, a UUID (new configuration).
-        #[arg(long)]
-        gateway_group: Option<String>,
-        /// Enrolment address, `host:port`, if not port 8444 of the core host
-        /// (new configuration); as many as core addresses.
-        #[arg(long)]
-        enrollment_address: Option<String>,
-        /// Root certificate (PEM) to install next to the configuration.
-        #[arg(long, value_parser = path_or_empty())]
-        root_ca: Option<PathBuf>,
-        /// SHA-256 fingerprint of the root certificate, from the ceremony
-        /// record (required with --root-ca).
-        #[arg(long)]
-        root_fingerprint: Option<String>,
-        /// Enrolment token file (never the token itself), used if the agent
-        /// has no certificate yet.
-        #[arg(long, value_parser = path_or_empty())]
-        token_file: Option<PathBuf>,
-        /// Deadline for the exchange with the core, in seconds.
-        #[arg(long, default_value_t = 15)]
-        timeout: u64,
-        /// Do not start the service.
-        #[arg(long)]
-        no_start: bool,
-        /// No output on success.
-        #[arg(long)]
-        quiet: bool,
-        /// Also append the messages to this file.
-        #[arg(long, value_parser = path_or_empty())]
-        log: Option<PathBuf>,
-    },
+    Setup(Box<setup::SetupArgs>),
     /// Stop and unregister the service (configuration, data and account kept).
     Uninstall {
         /// No output on success.
@@ -2234,33 +2257,7 @@ fn run_agent(command: AgentCommand) -> ExitCode {
             no_start,
             quiet,
         } => agent::install(&config, executable, !no_start, quiet),
-        AgentCommand::Setup {
-            config,
-            executable,
-            core_address,
-            gateway_group,
-            enrollment_address,
-            root_ca,
-            root_fingerprint,
-            token_file,
-            timeout,
-            no_start,
-            quiet,
-            log,
-        } => setup::setup(setup::SetupArgs {
-            config,
-            executable,
-            core_address,
-            gateway_group,
-            enrollment_address,
-            root_ca,
-            root_fingerprint,
-            token_file,
-            timeout,
-            no_start,
-            quiet,
-            log,
-        }),
+        AgentCommand::Setup(args) => setup::setup(*args),
         AgentCommand::Uninstall { quiet } => agent::uninstall(quiet),
         AgentCommand::Run { config, service } => agent::run(&config, service),
         AgentCommand::Status { config, pid } => agent::status(&config, pid),
@@ -2674,6 +2671,8 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             max_file_mib: rule.max_file_mib,
             schedule: rule.schedule.as_deref(),
             emergency_mins: rule.emergency_mins,
+            no_end: rule.no_end,
+            on_request: rule.on_request,
         }),
         CoreRuleCommand::List { config } => inv::rule_list(&config),
         CoreRuleCommand::Revoke { config, rule } => inv::rule_revoke(&config, &rule),
@@ -2768,7 +2767,41 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             resource,
             by,
         } => inv::resource_session_end(&config, &resource, matches!(by, SessionEnder::Windows)),
+        CoreResourceCommand::Disable { config, name } => {
+            inv::resource_enabled(&config, &name, false)
+        }
+        CoreResourceCommand::Enable { config, name } => inv::resource_enabled(&config, &name, true),
+        CoreResourceCommand::Delete { config, name } => inv::resource_delete(&config, &name),
         CoreResourceCommand::Farm { command } => run_farm(command),
+    }
+}
+
+/// `ostena core account`.
+#[cfg(target_os = "linux")]
+fn run_account(command: CoreAccountCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreAccountCommand::Add {
+            config,
+            resource,
+            name,
+        } => inv::account_add(&config, &resource, &name),
+        CoreAccountCommand::Disable {
+            config,
+            resource,
+            name,
+        } => inv::account_enabled(&config, &resource, &name, false),
+        CoreAccountCommand::Enable {
+            config,
+            resource,
+            name,
+        } => inv::account_enabled(&config, &resource, &name, true),
+        CoreAccountCommand::Source {
+            config,
+            resource,
+            name,
+            source,
+        } => inv::account_source(&config, &resource, &name, source.into()),
     }
 }
 
@@ -2929,19 +2962,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         },
         CoreCommand::User { command } => run_core_user(command),
         CoreCommand::Resource { command } => run_resource(command),
-        CoreCommand::Account { command } => match command {
-            CoreAccountCommand::Add {
-                config,
-                resource,
-                name,
-            } => inv::account_add(&config, &resource, &name),
-            CoreAccountCommand::Source {
-                config,
-                resource,
-                name,
-                source,
-            } => inv::account_source(&config, &resource, &name, source.into()),
-        },
+        CoreCommand::Account { command } => run_account(command),
         CoreCommand::Right { command } => run_right(command),
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
@@ -3032,11 +3053,14 @@ fn run_core_user(command: CoreUserCommand) -> ExitCode {
         } => core_credential::totp_enroll(&config, &name, confirm, stdin),
         CoreUserCommand::TotpReset { config, name } => core_credential::totp_reset(&config, &name),
         CoreUserCommand::Unlock { config, name } => core_credential::unlock(&config, &name),
-        CoreUserCommand::RoleGrant { config, name, role } => {
-            inv::user_role(&config, &name, &role, true)
-        }
+        CoreUserCommand::RoleGrant {
+            config,
+            name,
+            role,
+            despite_advice,
+        } => inv::user_role(&config, &name, &role, Some(despite_advice)),
         CoreUserCommand::RoleRevoke { config, name, role } => {
-            inv::user_role(&config, &name, &role, false)
+            inv::user_role(&config, &name, &role, None)
         }
     }
 }

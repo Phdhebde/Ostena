@@ -53,6 +53,10 @@ pub struct NewReview {
     /// The users who decide; none: every holder of the role `policy`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviewers: Vec<String>,
+    /// Goes on although the only reviewer reviews their own rights
+    /// (`RVW-E005`, ADR-0052).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub despite_advice: bool,
 }
 
 impl NewReview {
@@ -251,6 +255,10 @@ pub struct ReviewItem {
     pub deadline_at: u64,
     /// Whether the deadline was put off for want of answers.
     pub postponed: bool,
+    /// The only reviewer also decides on their own rights (ADR-0052).
+    /// Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub self_review: bool,
     /// The end, Unix seconds.
     pub closed_at: Option<u64>,
     /// The named reviewers; empty: every holder of the role `policy`.
@@ -309,7 +317,8 @@ pub struct ReviewedRight {
 }
 
 /// Core → browser: `GET /api/v1/reviews/{id}/rights`, one page of the
-/// rights still to decide, the caller's own left out.
+/// rights still to decide, the caller's own left out unless the campaign is
+/// `self_review`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewedRights {

@@ -1040,6 +1040,11 @@ impl SshService {
         self.web.clone()
     }
 
+    /// The driver of the SSH targets, for the tests of a destination.
+    pub(crate) fn driver(&self) -> ostena_ssh::driver::SshDriver {
+        self.web.driver.clone()
+    }
+
     /// The session manager of the agent, shared with the RDP sessions and
     /// the web applications of the portal (ADR-0018).
     pub(crate) fn sessions_manager(&self) -> ostena_session::SessionManager {

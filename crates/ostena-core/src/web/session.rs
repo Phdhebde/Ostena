@@ -38,6 +38,8 @@ use ostena_common::api::checkout::{
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
+use ostena_common::api::journal::{JournalAnswer, JournalRequest};
+use ostena_common::api::people::{InvitationAcceptance, InvitationToken, InvitationView};
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
 };
@@ -45,7 +47,11 @@ use ostena_common::api::search::{SearchAnswer, SearchRequest};
 use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 
 use super::WebError;
+use super::destinations::{DestinationsAnswer, DestinationsRequest};
 use super::gateway::{GatewayStream, Relayed};
+use super::gateways::{GatewaysAnswer, GatewaysRequest};
+use super::people::{PeopleAnswer, PeopleRequest};
+use super::rights::{RightsAnswer, RightsRequest};
 use super::sso::{self, Callback, SamlPost};
 use crate::api::ApiError;
 
@@ -559,6 +565,87 @@ pub trait WebBackend: Send + Sync + 'static {
         change: InventoryChange,
     ) -> impl Future<Output = Result<Option<Created>, WebError>> + Send {
         let _ = (session, change);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads or changes the people as the administrator of `session`
+    /// (ADR-0052). A store without inventory refuses (`503`).
+    fn people(
+        &self,
+        session: &SessionRecord,
+        request: PeopleRequest,
+    ) -> impl Future<Output = Result<PeopleAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads or changes the rights as the holder of the role `policy` of
+    /// `session` (ADR-0052). A store without inventory refuses (`503`).
+    fn rights(
+        &self,
+        session: &SessionRecord,
+        request: RightsRequest,
+    ) -> impl Future<Output = Result<RightsAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads the journal as the holder of the role `audit` of `session`
+    /// (ADR-0055), and records that they did. A store without an audit chain
+    /// refuses (`503`).
+    fn journal(
+        &self,
+        session: &SessionRecord,
+        request: JournalRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<JournalAnswer, WebError>> + Send {
+        let _ = (session, request, peer);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads, changes or tests the destinations as the holder of the role
+    /// `admin` of `session` (ADR-0054). A store without inventory refuses
+    /// (`503`).
+    fn destinations(
+        &self,
+        session: &SessionRecord,
+        request: DestinationsRequest,
+    ) -> impl Future<Output = Result<DestinationsAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads or changes the gateways as the holder of the role `admin` of
+    /// `session` (ADR-0053). A store without inventory refuses (`503`).
+    fn gateways(
+        &self,
+        session: &SessionRecord,
+        request: GatewaysRequest,
+    ) -> impl Future<Output = Result<GatewaysAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The invitation of `token` (`POST /api/v1/invitation`).
+    fn invitation(
+        &self,
+        token: InvitationToken,
+    ) -> impl Future<Output = Result<InvitationView, WebError>> + Send {
+        let _ = token;
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Gives the account of an invitation the factors chosen, then opens a
+    /// browser session as [`Self::open`] does.
+    fn accept_invitation(
+        &self,
+        acceptance: InvitationAcceptance,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SessionRecord, WebError>> + Send {
+        let _ = (acceptance, cookie_sha256, source, session_secs, peer);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 

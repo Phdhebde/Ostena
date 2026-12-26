@@ -66,8 +66,10 @@ pub enum Class {
 /// not be (and `every_field_has_a_class` asks for the decision).
 const PLAIN: &[&str] = &[
     // Words of the product: codes, modes, roles, formats, versions.
+    field::ADVICE,
     field::AGENT_VERSION,
     field::AUTH_METHOD,
+    field::CHANGED_SETTINGS,
     field::CHANNEL,
     field::CODE,
     field::CUSTODY,
@@ -100,6 +102,7 @@ const PLAIN: &[&str] = &[
     field::SERIAL,
     field::SIGNATURE_ALGORITHM,
     field::TICKET_CHECK,
+    field::TOPIC,
     field::TIME_ZONE,
     field::TRANSFER,
     field::VERDICT,
@@ -150,7 +153,10 @@ const ADDRESSES: &[&str] = &[field::CLIENT_ADDR, field::PEER_ADDR, field::SOURCE
 const HARMLESS: &[(EventKind, &str)] = &[
     (EventKind::GatewayGroupUpdated, field::NAME),
     (EventKind::ResourceCreated, field::NAME),
+    (EventKind::ResourceCreated, field::DISPLAY_NAME),
     (EventKind::ResourceDisplayNameSet, field::DISPLAY_NAME),
+    (EventKind::ResourceChanged, field::DISPLAY_NAME),
+    (EventKind::AgentRenamed, field::DISPLAY_NAME),
     (EventKind::CorePairKeysExported, field::NAME),
     (EventKind::CorePairSolo, field::NAME),
     (EventKind::CorePairRestored, field::NAME),
@@ -437,6 +443,7 @@ pub const PERSONAL: &[&str] = &[
     field::ACCOUNT,
     field::DIRECTORY_DN,
     field::DISPLAY_NAME,
+    field::LOOKED_FOR,
     field::MESSAGE,
     field::NAME,
     field::PRINCIPAL,

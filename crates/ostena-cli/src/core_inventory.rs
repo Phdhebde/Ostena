@@ -15,9 +15,11 @@ use ostena_common::api::portal::{
 };
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
+use ostena_core::CoreError;
+use ostena_core::destinations::DestinationError;
 use ostena_core::functions::Functions;
 use ostena_core::inventory::Custody;
-use ostena_core::{access, credential, erasure, inventory, login, retention, server};
+use ostena_core::{access, credential, destinations, erasure, inventory, login, retention, server};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::RdpRemoteAppParams;
 
@@ -202,25 +204,27 @@ pub(crate) fn user_erase(path: &Path, name: &str, reason: &str) -> ExitCode {
 }
 
 /// `ostena core user role-grant|role-revoke`: a role of the portal
-/// (ADR-0020).
-pub(crate) fn user_role(path: &Path, name: &str, role: &str, grant: bool) -> ExitCode {
+/// (ADR-0020). `grant` says whether an incompatible role is given despite
+/// the advice (ADR-0052); `None` takes the role back.
+pub(crate) fn user_role(path: &Path, name: &str, role: &str, grant: Option<bool>) -> ExitCode {
     init_admin_logging(path);
     let Some(role) = Role::parse(role) else {
         return fail(&format!(
-            "rôle « {} » inconnu : admin attendu",
+            "rôle « {} » inconnu : admin, policy, audit ou supervisor attendu",
             role.escape_debug()
         ));
     };
     done(admin_core(path, async move |pool, core| {
-        let changed = if grant {
+        let changed = if let Some(despite_advice) = grant {
             let separation = ostena_core::policy::separation(&core.admin);
-            inventory::grant_role(&pool, name, role, separation).await?
+            let admin = inventory::Admin::Database;
+            inventory::grant_role_by(&pool, admin, name, role, separation, despite_advice).await?
         } else {
             inventory::revoke_role(&pool, name, role).await?
         };
         let roles = inventory::user_roles(&pool, name).await?;
         let list: Vec<_> = roles.iter().map(|r| r.as_str()).collect();
-        let what = match (grant, changed) {
+        let what = match (grant.is_some(), changed) {
             (true, true) => "rôle accordé",
             (true, false) => "rôle déjà accordé",
             (false, true) => "rôle retiré",
@@ -593,6 +597,8 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) max_file_mib: Option<NonZeroU16>,
     pub(crate) schedule: Option<&'a str>,
     pub(crate) emergency_mins: Option<u32>,
+    pub(crate) no_end: bool,
+    pub(crate) on_request: bool,
 }
 
 /// The rule asked by `args`, checked as far as the command line can.
@@ -636,6 +642,8 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         }
     };
     let valid_until = match args.days {
+        // The reserved end of what has none (ADR-0052, section 5).
+        None if args.no_end => Some(ostena_policy::NO_END),
         Some(days) if (1..=366).contains(&days) => Some(now + days * DAY),
         Some(_) => return Err("--days : 1 à 366 jours".into()),
         None => None,
@@ -647,6 +655,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         effect,
         valid_until,
         schedule: args.schedule,
+        on_request: args.on_request,
     })
 }
 
@@ -661,7 +670,7 @@ pub(crate) fn rule_create(args: &RuleArgs<'_>) -> ExitCode {
     done(admin_core(args.config, async move |pool, config| {
         // Nothing would open: said now rather than on the day it is needed.
         if emergency && config.approval.emergency.is_none() {
-            return Err(ostena_core::CoreError::Invalid(
+            return Err(CoreError::Invalid(
                 "--emergency-mins : aucun accès d'urgence sans [core.approval.emergency]".into(),
             ));
         }
@@ -677,12 +686,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)	sur demande",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -691,7 +700,11 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                     r.functions.label(),
                     r.max_session_secs
                         .map_or_else(|| "-".into(), |s| s.to_string()),
-                    r.valid_until.map_or_else(|| "-".into(), |u| u.to_string()),
+                    match r.valid_until {
+                        None => "-".to_owned(),
+                        Some(ostena_policy::NO_END) => "sans fin".to_owned(),
+                        Some(until) => until.to_string(),
+                    },
                     r.schedule.as_deref().unwrap_or("-"),
                     if r.revoked { "oui" } else { "non" },
                     file_limit(r.max_file_mib),
@@ -699,7 +712,8 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                         (Some(secs), _) => secs.to_string(),
                         (None, true) => "ouverte en urgence".to_owned(),
                         (None, false) => "-".to_owned(),
-                    }
+                    },
+                    if r.on_request { "oui" } else { "non" }
                 );
             }
             out
@@ -896,7 +910,7 @@ pub(crate) fn approval_require(
     init_admin_logging(path);
     done(admin_core(path, async move |pool, core| {
         if ticket && core.approval.ticket_formats.is_empty() {
-            return Err(ostena_core::CoreError::Invalid(
+            return Err(CoreError::Invalid(
                 "--ticket : aucun format dans core.approval.ticket_formats ; toute demande \
                  serait refusée (APR-E016)"
                     .into(),
@@ -1009,6 +1023,63 @@ fn scope_label(resource: Option<&str>, group: Option<&str>) -> String {
         (None, Some(group)) => format!("groupe de comptes {group}"),
         (None, None) => "tout".to_owned(),
     }
+}
+
+/// A refusal of the destinations, as the commands print it.
+fn plainly(e: DestinationError) -> CoreError {
+    match e {
+        DestinationError::Field(_, message) => CoreError::Invalid(message),
+        DestinationError::Core(e) => e,
+    }
+}
+
+fn unless_changed(changed: bool) -> String {
+    if changed {
+        String::new()
+    } else {
+        "inchangé".into()
+    }
+}
+
+/// `ostena core resource disable` and `enable`.
+pub(crate) fn resource_enabled(path: &Path, name: &str, enabled: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let id = destinations::id_of(&pool, name).await?;
+        destinations::set_enabled(&pool, inventory::Admin::Database, id, enabled)
+            .await
+            .map(unless_changed)
+            .map_err(plainly)
+    }))
+}
+
+/// `ostena core resource delete`.
+pub(crate) fn resource_delete(path: &Path, name: &str) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let id = destinations::id_of(&pool, name).await?;
+        destinations::delete(&pool, inventory::Admin::Database, id)
+            .await
+            .map_err(plainly)?;
+        Ok(String::new())
+    }))
+}
+
+/// `ostena core account disable` and `enable`.
+pub(crate) fn account_enabled(
+    path: &Path,
+    resource: &str,
+    account: &str,
+    enabled: bool,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let id = destinations::id_of(&pool, resource).await?;
+        destinations::set_account_enabled(&pool, inventory::Admin::Database, id, account, enabled)
+            .await
+            .map(unless_changed)
+            .map_err(plainly)
+    }))
 }
 
 /// `ostena core resource time-zone`.

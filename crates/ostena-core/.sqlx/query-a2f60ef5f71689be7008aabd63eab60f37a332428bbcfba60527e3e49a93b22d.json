@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT user_id::text AS \"user!\", source::text AS \"source!\" FROM review_item\n           WHERE campaign_id = $1::text::uuid AND decision IS NULL\n             AND ($6 OR user_id <> $2::text::uuid)\n             AND (user_id, source) > ($3::text::uuid, $4::text::uuid)\n           ORDER BY user_id, source LIMIT $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "user!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "source!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "a2f60ef5f71689be7008aabd63eab60f37a332428bbcfba60527e3e49a93b22d"
+}

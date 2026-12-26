@@ -520,10 +520,15 @@ fn auto_mode_closes_the_transport_it_gives_up() {
         // The heartbeat must not be what closes the tunnel.
         let limits = Limits::default();
         for winner in [Transport::Quic, Transport::Tcp] {
-            // The TCP port of the number QUIC got may be taken.
+            // Both transports need the same number. Windows reserves whole
+            // ranges of TCP ports and gives UDP ports in sequence: the
+            // number comes from TCP, where a reserved one is never given.
             let listener = (0..20)
                 .find_map(|_| {
-                    CoreListener::bind(([127, 0, 0, 1], 0).into(), core.server_tls(), limits).ok()
+                    let free = std::net::TcpListener::bind(("127.0.0.1", 0)).ok()?;
+                    let addr = free.local_addr().ok()?;
+                    drop(free);
+                    CoreListener::bind(addr, core.server_tls(), limits).ok()
                 })
                 .unwrap();
             let mut config = core.agent_config(&id, group(), limits).unwrap();

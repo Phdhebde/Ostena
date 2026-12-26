@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM account_group_member m USING target_account a\n         WHERE a.id = m.account_id AND a.resource_id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa60bbef5c78f2292f0685ab734171a2d02d4349a76ef4d079f7902ed9391e09"
+}

@@ -330,6 +330,8 @@ struct Settings {
     lockout_secs: u64,
     ssh_hosts: Vec<String>,
     ssh_port: u16,
+    totp_algorithm: TotpAlgorithm,
+    totp_issuer: String,
 }
 
 /// The authenticator of the running core.
@@ -474,6 +476,8 @@ impl PgAuthenticator {
                 lockout_secs: u64::from(config.lockout_minutes.max(1)) * 60,
                 ssh_hosts: config.ssh_hosts.clone(),
                 ssh_port: config.ssh_port,
+                totp_algorithm: crate::credential::algorithm_of(config.totp_algorithm),
+                totp_issuer: config.totp_issuer.clone(),
             },
             hashing: Semaphore::new(HASHING_SLOTS),
             refusal_floor: REFUSAL_FLOOR,
@@ -511,6 +515,42 @@ impl PgAuthenticator {
     /// The relying party of the portal, if WebAuthn is on.
     pub(crate) fn webauthn(&self) -> Option<&WebAuthnRp> {
         self.webauthn.as_deref()
+    }
+
+    /// What the invitations make their TOTP secrets with (ADR-0052).
+    pub(crate) fn factors(&self) -> crate::people::invitations::Factors<'_> {
+        crate::people::invitations::Factors {
+            key: &self.totp,
+            algorithm: self.settings.totp_algorithm,
+        }
+    }
+
+    /// `core.login.totp_issuer`: the name of this bastion in the
+    /// authenticator applications.
+    pub(crate) fn totp_issuer(&self) -> &str {
+        &self.settings.totp_issuer
+    }
+
+    /// The keyed hash of the names and of the reasons, if it is set.
+    pub(crate) fn name_mac(&self) -> Option<&NameMac> {
+        self.name_mac.as_deref()
+    }
+
+    /// The digest of a new password, derived in a hashing slot as at a
+    /// login, and the password back for the login that follows.
+    pub(crate) async fn hash_password(
+        &self,
+        password: SecretString,
+    ) -> Result<(SecretString, String), CoreError> {
+        let interrupted = |e: &dyn std::fmt::Display| CoreError::Keys(e.to_string());
+        let _slot = self.hashing.acquire().await.map_err(|e| interrupted(&e))?;
+        tokio::task::spawn_blocking(move || {
+            let digest = password::hash(&password).map(|d| d.encode());
+            (password, digest)
+        })
+        .await
+        .map_err(|e| interrupted(&e))
+        .and_then(|(password, digest)| Ok((password, digest.map_err(|e| interrupted(&e))?)))
     }
 
     /// The identity sources whose users may log in (ADR-0021).

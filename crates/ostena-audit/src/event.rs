@@ -86,6 +86,9 @@ event_kinds! {
     AgentCertificateRenewed => "agent.certificate_renewed",
     /// An agent was revoked.
     AgentRevoked => "agent.revoked",
+    /// The name to read of an agent was set or cleared (ADR-0053):
+    /// granting, an administrator chooses which one to revoke by it.
+    AgentRenamed => "agent.renamed",
     /// The tunnels of a revoked agent were closed.
     AgentRevocationApplied => "agent.revocation_applied",
     /// A certificate renewal was refused.
@@ -137,6 +140,13 @@ event_kinds! {
     UserCreated => "user.created",
     /// A user was disabled (their login sessions revoked).
     UserDisabled => "user.disabled",
+    /// An administrator enabled a disabled user again (ADR-0052). Granting.
+    UserEnabled => "user.enabled",
+    /// A link to choose a password and pair an authenticator application was
+    /// created for a user (ADR-0052). Granting.
+    UserInvited => "user.invited",
+    /// The link was used: the person has new factors. Granting.
+    UserInvitationUsed => "user.invitation_used",
     /// The factors of a disabled user were deleted (ADR-0033, section 7):
     /// which ones (`factors`), never the name. Protective in the
     /// transaction of the disabling, granting in the hourly pass.
@@ -164,6 +174,23 @@ event_kinds! {
     UserUnlocked => "user.unlocked",
     /// A resource was added to the inventory.
     ResourceCreated => "resource.created",
+    /// The settings of a resource were replaced (ADR-0054): granting, the
+    /// next sessions go where they say.
+    ResourceChanged => "resource.changed",
+    /// A resource was disabled: nobody opens it, its sessions end.
+    ResourceDisabled => "resource.disabled",
+    /// A disabled resource serves again.
+    ResourceEnabled => "resource.enabled",
+    /// A resource that never served was deleted, with its accounts.
+    ResourceDeleted => "resource.deleted",
+    /// An administrator had the gateways of a group try to reach a target
+    /// (ADR-0054); no session was opened.
+    ResourceTested => "resource.tested",
+    /// An account of a resource was disabled: nobody opens it, its sessions
+    /// end.
+    TargetAccountDisabled => "target_account.disabled",
+    /// A disabled account of a resource serves again.
+    TargetAccountEnabled => "target_account.enabled",
     /// A target account was added to a resource.
     TargetAccountCreated => "target_account.created",
     /// The password of a target account is now kept by the vault, or by the
@@ -490,6 +517,10 @@ event_kinds! {
     /// what was asked (person, resource, account), and the digest of the
     /// answer.
     AccessHistoryRead => "access_history.read",
+    /// A user of the audit role read the journal in the portal (ADR-0055):
+    /// the topic and the text asked for, the records shown (`results`,
+    /// `first_seq`, `last_seq`). Granting: nothing is shown without it.
+    AuditJournalRead => "audit.journal_read",
     /// The current epoch of the chain was closed (ADR-0034): its number and
     /// its first seq. Granting; the head signed right after it, covering
     /// it, is the closing head of the epoch.
@@ -750,6 +781,11 @@ pub mod field {
     pub const CODE: &str = "code";
     /// Human-readable reason.
     pub const REASON: &str = "reason";
+    /// The code of the advice the person went against, told before
+    /// (ADR-0052).
+    pub const ADVICE: &str = "advice";
+    /// Someone agrees each time to the access of the rule (ADR-0052).
+    pub const ON_REQUEST: &str = "on_request";
     /// Number of lost events.
     pub const LOST_COUNT: &str = "lost_count";
     /// First sequence number of a range.
@@ -1245,8 +1281,20 @@ pub mod field {
     /// Whether it must prove that it made the request (PKCE).
     pub const PKCE_REQUIRED: &str = "pkce_required";
 
+    /// The settings of a resource that changed (`resource.changed`), space
+    /// separated.
+    pub const CHANGED_SETTINGS: &str = "changed_settings";
+    /// What a reader of the journal asked for (`audit.journal_read`): the
+    /// topic, `changes` for every change of the administration.
+    pub const TOPIC: &str = "topic";
+    /// The text they looked for; it may name anyone.
+    pub const LOOKED_FOR: &str = "looked_for";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
+        CHANGED_SETTINGS,
+        TOPIC,
+        LOOKED_FOR,
         FEDERATION_CLIENT,
         FEDERATION_CHANGE,
         REDIRECT_URIS,
@@ -1334,6 +1382,7 @@ pub mod field {
         BYTES_FROM_TARGET,
         NOTIFIED_AGENTS,
         REVOKED_SESSIONS,
+        ADVICE,
         HMAC,
         LOCKED_UNTIL,
         SHA256,
@@ -1659,7 +1708,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 233);
+        assert_eq!(names.len(), 245);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

@@ -1,0 +1,88 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id::text AS \"id!\", r.name AS resource, r.display_name, a.name AS account,\n                  r.ssh_host_p256_public IS NOT NULL\n                  OR num_nonnulls(r.rdp_port, r.vnc_port, r.web_mode, f.id) = 0 AS \"ssh!\",\n                  r.rdp_port IS NOT NULL AS \"rdp!\", r.vnc_port IS NOT NULL AS \"vnc!\",\n                  num_nonnulls(r.web_mode, f.id) > 0 AS \"web!\"\n           FROM target_account a JOIN resource r ON r.id = a.resource_id\n           LEFT JOIN federation_client f ON f.resource_id = r.id AND f.removed_at IS NULL\n           WHERE a.disabled_at IS NULL AND r.disabled_at IS NULL\n             AND ($1::text IS NULL OR r.name = $1)\n           ORDER BY lower(COALESCE(r.display_name, r.name)), r.name, a.name LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "ssh!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "rdp!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "vnc!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "web!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      true,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "0ad623501591c5d8388b7649c4a883e19767c7dd83b90e35345c51abbcaafaa7"
+}

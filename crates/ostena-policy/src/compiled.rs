@@ -23,6 +23,9 @@ use crate::schedule::{self, MAX_SLOTS};
 
 /// Longest validity of an allowing rule: 366 days, as a right (ADR-0014).
 pub const MAX_ALLOW_SECS: u64 = 366 * 86_400;
+/// The end of an allowing rule without end (ADR-0052): 9999-12-31T23:59:59Z.
+/// An instant rather than an absence: every comparison of an end holds.
+pub const NO_END: u64 = 253_402_300_799;
 /// Shortest session an allowing rule may set, seconds.
 pub const MIN_SESSION_SECS: u32 = 60;
 /// Longest session an allowing rule may set: 12 h.
@@ -122,6 +125,10 @@ struct CompiledRule {
 
 /// [`CompiledRule::schedule`] of a rule without window.
 const NO_SCHEDULE: u32 = u32::MAX;
+
+/// [`CompiledRule::schedule`] of a rule on request ([`ScheduleId::ON_REQUEST`]):
+/// never open. Above every index, [`MAX_ITEMS`] being far below.
+const ON_REQUEST: u32 = u32::MAX - 1;
 
 /// A window, its zone resolved (ADR-0031).
 #[derive(Debug)]
@@ -238,7 +245,7 @@ fn validate(rule: &Rule) -> Result<(), PolicyError> {
         Effect::Allow {
             max_session_secs, ..
         } => {
-            if rule.valid_until - rule.valid_from > MAX_ALLOW_SECS {
+            if rule.valid_until != NO_END && rule.valid_until - rule.valid_from > MAX_ALLOW_SECS {
                 return Err(PolicyError::AllowTooLong(rule.id));
             }
             if !(MIN_SESSION_SECS..=MAX_SESSION_SECS).contains(&max_session_secs) {
@@ -326,18 +333,20 @@ fn compiled_schedules(
     let mut sorted: Vec<&Schedule> = schedules.iter().collect();
     sorted.sort_unstable_by_key(|s| s.id);
     let mut index = HashMap::with_capacity(sorted.len());
+    // A window with this identifier is one in double.
+    index.insert(ScheduleId::ON_REQUEST, ON_REQUEST);
     let mut compiled = Vec::with_capacity(sorted.len());
     for (i, s) in sorted.into_iter().enumerate() {
+        // At most MAX_ITEMS schedules: the index fits.
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        if index.insert(s.id, i).is_some() {
+            return Err(PolicyError::DuplicateSchedule(s.id));
+        }
         if s.slots.is_empty()
             || s.slots.len() > MAX_SLOTS
             || !s.slots.iter().all(schedule::is_valid_slot)
         {
             return Err(PolicyError::Slots(s.id));
-        }
-        // At most MAX_ITEMS schedules: the index fits.
-        let i = u32::try_from(i).unwrap_or(u32::MAX);
-        if index.insert(s.id, i).is_some() {
-            return Err(PolicyError::DuplicateSchedule(s.id));
         }
         compiled.push(CompiledSchedule {
             zone: zones.intern(&s.time_zone)?,
@@ -354,7 +363,8 @@ impl CompiledPolicy {
     /// # Errors
     ///
     /// [`PolicyError`] (`POL-E004`): a rule in double, without protocol,
-    /// with an empty window, an allowing rule longer than 366 days or with
+    /// with an empty window, an allowing rule longer than 366 days (but
+    /// without end, [`NO_END`]) or with
     /// a session out of `[60 s, 12 h]`, a refusal of no function, or a list
     /// longer than [`MAX_ITEMS`]. Nothing is partly compiled.
     pub fn compile(snapshot: &Snapshot) -> Result<Self, PolicyError> {
