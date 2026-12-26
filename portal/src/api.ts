@@ -1240,13 +1240,29 @@ export type JournalTopic =
   | "sessions"
   | "reads";
 
-/** What is looked for in the journal; without a topic, every change. */
+/** What the journal is filtered and counted by. */
+export type JournalFacet = "topic" | "event" | "outcome" | "actor" | "target" | "source";
+export type JournalOutcome = "success" | "refused" | "failure";
+
+/** Keeps a value, or excludes it. */
+export interface JournalFilter {
+  on: JournalFacet;
+  value: string;
+  not?: boolean;
+}
+
+/** What is looked for in the journal. */
 export interface JournalRequest {
-  topic?: JournalTopic;
+  filters?: JournalFilter[];
   query?: string;
   from?: number;
   until?: number;
   before?: number;
+  /** Only what came since this record: the `tip` of an answer. */
+  after?: number;
+  /** Also what happens by itself again and again. */
+  background?: boolean;
+  summary?: boolean;
 }
 
 /** One thing an entry says: its value, or the name of what `id` is; absent
@@ -1263,9 +1279,46 @@ export interface JournalEntry {
   at: number;
   event: string;
   topic: JournalTopic;
-  outcome: "success" | "refused" | "failure";
+  outcome: JournalOutcome;
   actor: { kind: "core" | "admin" | "agent" | "peer" | "user"; name?: string; id?: string };
+  /** The destination it names. */
+  target?: string;
+  /** The address it came from. */
+  source?: string;
   fields: JournalField[];
+}
+
+/** The entries of a while. */
+export interface JournalBucket {
+  at: number;
+  success: number;
+  refused: number;
+  failure: number;
+}
+
+export interface JournalCount {
+  value: string;
+  label?: string;
+  count: number;
+}
+
+export interface JournalCounts {
+  on: JournalFacet;
+  values: JournalCount[];
+  /** How many other values there are. */
+  others?: number;
+}
+
+export interface JournalSummary {
+  total: number;
+  /** Whether the whole period was counted, or only from `reached` on. */
+  complete: boolean;
+  start: number;
+  end: number;
+  width: number;
+  /** Those that hold something. */
+  buckets: JournalBucket[];
+  facets: JournalCounts[];
 }
 
 export interface JournalAnswer {
@@ -1274,6 +1327,9 @@ export interface JournalAnswer {
   next?: number;
   /** How far back it looked. */
   reached?: number;
+  /** The last record, to follow from there. */
+  tip: number;
+  summary?: JournalSummary;
 }
 
 /** The journal, for the role audit: each reading is audited by the core. */

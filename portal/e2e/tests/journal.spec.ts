@@ -1,7 +1,8 @@
 // The home page of the administration and the journal end to end
 // (ADR-0055): what is to be done, a role taken from one's own page, an
-// account handed to the vault, then both read back in the journal. Axe on
-// every page, in both themes.
+// account handed to the vault, then both read back in the journal, filtered,
+// followed and exported. Axe on every page, in both themes.
+import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
 import { axe, clean, login, userFor, watch } from "./common";
 
@@ -23,7 +24,7 @@ async function everywhere(page: Page) {
   await page.setViewportSize(size ?? { width: 1280, height: 800 });
 }
 
-test("journal : l'accueil de l'administration, un compte confié au coffre, tout relu", async ({ page }, info) => {
+test("journal : l'accueil de l'administration, un compte confié au coffre, tout relu", async ({ browser, page }, info) => {
   test.skip(resource === "", "aucune cible SSH");
   test.setTimeout(180_000);
   const me = userFor(info, 49);
@@ -65,25 +66,84 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   // From the destination to what was done to it.
   await page.getByRole("link", { name: "Voir dans le journal" }).click();
   await expect(heading("Journal")).toBeFocused();
-  await expect(page.getByLabel("Rechercher")).toHaveValue(resource);
-  const kept = page.getByRole("listitem").filter({ hasText: "Gardien d'un mot de passe changé" }).filter({ hasText: account });
-  await expect(kept).toContainText(`${account}@${resource}`);
-  await expect(kept).toContainText(`par ${me.name}`);
-  await kept.locator("summary").click();
-  await expect(kept.getByText("Le coffre", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Rechercher", { exact: true })).toHaveValue(resource);
+  const table = page.getByRole("table", { name: "Journal" });
+  const row = (event: string) => table.getByRole("row").filter({ has: page.getByRole("button", { name: event, exact: true }) });
+  const facets = page.getByRole("complementary", { name: "Filtres" });
+  const custody = "Gardien d'un mot de passe changé";
+  const kept = row(custody).first();
+  await expect(kept).toContainText(me.name);
+  await expect(kept).toContainText(resource);
+  await expect(kept).toContainText(account);
+  await kept.getByRole("button", { name: custody }).click();
+  await expect(table.getByText("Le coffre", { exact: true })).toBeVisible();
+  await expect(table.getByText("target_account.custody_set", { exact: true })).toBeVisible();
+  await expect(page.getByRole("img", { name: /^Activité, de/ })).toBeVisible();
   await everywhere(page);
 
-  // Another topic: who read the journal, this person included.
-  await page.getByLabel("Rechercher").fill(me.name);
-  await page.getByLabel("Afficher").selectOption({ label: "Consultations" });
-  await expect(page.getByRole("listitem").filter({ hasText: "Journal consulté" }).first()).toContainText(`par ${me.name}`);
-  await page.getByLabel("Période").selectOption({ label: "Dates choisies" });
+  // A facet keeps, its other button excludes, the filter goes by its name.
+  await facets.getByRole("button", { name: new RegExp(`^${custody}`) }).click();
+  await expect(row("Compte ajouté à une destination")).toHaveCount(0);
+  await expect(kept).toBeVisible();
+  await facets.getByRole("button", { name: `Exclure ${custody}` }).click();
+  await expect(row(custody)).toHaveCount(0);
+  await expect(row("Compte ajouté à une destination").first()).toBeVisible();
+  await everywhere(page);
+  await page.getByRole("button", { name: `Retirer le filtre Événement sauf ${custody}` }).click();
+  await expect(kept).toBeVisible();
+  // What the screen shows, for a spreadsheet.
+  const saving = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Exporter en CSV" }).click();
+  const file = await saving;
+  expect(file.suggestedFilename()).toMatch(/^ostena-journal-.*\.csv$/);
+  expect(readFileSync(await file.path(), "utf8")).toContain("target_account.custody_set");
+
+  // The chart zooms in on what is chosen.
+  const chart = page.getByRole("img", { name: /^Activité, de/ });
+  const box = await chart.boundingBox();
+  expect(box).not.toBeNull();
+  if (box !== null) {
+    await page.mouse.move(box.x + box.width * 0.6, box.y + 20);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width - 2, box.y + 20);
+    await page.mouse.up();
+  }
+  await expect(page.getByLabel("Période", { exact: true })).toHaveValue("span");
+  await expect(kept).toBeVisible();
+  await page.getByRole("button", { name: "Tout effacer" }).click();
+  await expect(page.getByLabel("Période", { exact: true })).toHaveValue("day");
+
+  // Who read the journal, this person included, among what is automatic.
+  await page.getByLabel("Rechercher", { exact: true }).fill(me.name);
+  await page.getByLabel("Montrer aussi l'activité automatique").check();
+  await page.getByRole("button", { name: "Consultations", exact: true }).click();
+  await expect(row("Journal consulté").first()).toContainText(me.name);
+  await page.getByLabel("Montrer aussi l'activité automatique").uncheck();
+  await expect(row("Journal consulté")).toHaveCount(0);
+
+  // Followed live: what someone else does shows without a click.
+  await page.getByLabel("Rechercher", { exact: true }).fill("");
+  await page.getByRole("button", { name: "Tout", exact: true }).click();
+  await page.getByRole("button", { name: "Suivre en direct" }).click();
+  await expect(page.getByRole("button", { name: "En direct" })).toHaveAttribute("aria-pressed", "true");
+  const other = await browser.newContext();
+  const stranger = await other.newPage();
+  await stranger.goto("/");
+  await login(stranger, { ...me, name: `inconnu-${info.project.name}` });
+  await expect(stranger.getByRole("alert")).toBeVisible();
+  await other.close();
+  await expect(page.getByRole("status").filter({ hasText: /nouve/ })).toBeAttached({ timeout: 20_000 });
+  await expect(row("Connexion à Ostena refusée").first()).toBeVisible();
+  await page.getByRole("button", { name: "En direct" }).click();
+
+  // Dates the wrong way round, then a period without anything.
+  await page.getByLabel("Période", { exact: true }).selectOption({ label: "Dates choisies" });
   await page.getByLabel("Du", { exact: true }).fill("2026-02-02");
   await page.getByLabel("Au", { exact: true }).fill("2026-02-01");
   await expect(page.getByRole("alert")).toHaveText("La période se termine avant de commencer.");
   await page.getByLabel("Du", { exact: true }).fill("2020-01-01");
   await page.getByLabel("Au", { exact: true }).fill("2020-01-02");
-  await page.getByRole("button", { name: "Rechercher" }).click();
+  await page.getByRole("button", { name: "Rechercher", exact: true }).click();
   await expect(page.getByText(/^Rien ne correspond/)).toBeVisible();
   await everywhere(page);
 
