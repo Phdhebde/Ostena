@@ -448,6 +448,8 @@ pub(crate) struct Portal {
     pub(crate) size: Option<(u16, u16)>,
     pub(crate) images: u32,
     pub(crate) notices: Vec<String>,
+    /// Supervisors that watch.
+    pub(crate) observers: u16,
     pub(crate) closed: Option<u16>,
     pub(crate) functions: u32,
     pub(crate) texts: Vec<String>,
@@ -471,6 +473,7 @@ impl Portal {
             size: None,
             images: 0,
             notices: Vec::new(),
+            observers: 0,
             closed: None,
             functions: 0,
             texts: Vec::new(),
@@ -520,6 +523,7 @@ impl Portal {
                         self.images += u32::from(!more);
                     }
                     Payload::Notice(text) => self.notices.push(text.as_str().to_owned()),
+                    Payload::ObserverPresence { observers, .. } => self.observers = observers,
                     Payload::ClipboardText(text) => {
                         assert!(!more);
                         let text = String::from_utf8(text.as_bytes().to_vec()).unwrap();
