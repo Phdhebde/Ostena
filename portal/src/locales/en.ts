@@ -29,6 +29,8 @@ export const en: Record<Key, string> = {
   "title.federation": "Enter an application",
   "title.device": "Authorise a computer",
   "title.admin": "Administration",
+  "title.overview": "Overview",
+  "title.journal": "Log",
   "title.people": "Users",
   "title.gateways": "Gateways",
   "title.rights": "Rights",

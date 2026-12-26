@@ -34,6 +34,8 @@ test("administration : groupe de comptes, authentification récente, membres", a
   await expect(home(page)).toBeVisible();
 
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  await expect(page.getByRole("heading", { name: "Vue d'ensemble", level: 1 })).toBeFocused();
+  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(page.getByRole("heading", { name: "Utilisateurs", level: 1 })).toBeFocused();
   await page.getByRole("link", { name: "Destinations", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Destinations", level: 1 })).toBeFocused();

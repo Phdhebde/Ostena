@@ -204,7 +204,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| people_round_trip(name, bytes))
                 .or_else(|| rights_round_trip(name, bytes))
                 .or_else(|| gateways_round_trip(name, bytes))
-                .or_else(|| destinations_round_trip(name, bytes));
+                .or_else(|| destinations_round_trip(name, bytes))
+                .or_else(|| journal_round_trip(name, bytes));
         }
     })
 }
@@ -335,11 +336,31 @@ fn rights_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     })
 }
 
+/// The messages of the journal (ADR-0055).
+fn journal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::journal::{
+        JournalActor, JournalAnswer, JournalEntry, JournalField, JournalRequest, JournalTopic,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "JournalTopic" => strict::<JournalTopic>(bytes),
+        "JournalActor" => strict::<JournalActor>(bytes),
+        "JournalField" => strict::<JournalField>(bytes),
+        "JournalEntry" => strict::<JournalEntry>(bytes),
+        "JournalAnswer" => strict::<JournalAnswer>(bytes),
+        "JournalRequest" => serde_json::to_value(JournalRequest::parse(bytes).unwrap()).unwrap(),
+        _ => return None,
+    })
+}
+
 /// The messages of the administration of the destinations (ADR-0054).
 fn destinations_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::destinations::{
-        AccountState, Destination, DestinationAccount, DestinationList, DestinationSettings,
-        DestinationTest, MachineTest, NewDestination, RemoteApplication, TestReport,
+        AccountState, CustodyChange, Destination, DestinationAccount, DestinationList,
+        DestinationSettings, DestinationTest, MachineTest, NewDestination, RemoteApplication,
+        TestReport,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
@@ -355,6 +376,7 @@ fn destinations_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             serde_json::to_value(DestinationSettings::parse(bytes).unwrap()).unwrap()
         }
         "NewDestination" => serde_json::to_value(NewDestination::parse(bytes).unwrap()).unwrap(),
+        "CustodyChange" => serde_json::to_value(CustodyChange::parse(bytes).unwrap()).unwrap(),
         "AccountState" => serde_json::to_value(AccountState::parse(bytes).unwrap()).unwrap(),
         "DestinationTest" => serde_json::to_value(DestinationTest::parse(bytes).unwrap()).unwrap(),
         _ => return None,

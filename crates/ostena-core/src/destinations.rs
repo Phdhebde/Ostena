@@ -13,8 +13,8 @@ use std::num::NonZeroU32;
 
 use ostena_audit::{Event, EventKind, field};
 use ostena_common::api::destinations::{
-    AccountCustody, Destination, DestinationAccount, DestinationSettings, NewDestination,
-    RemoteApplication,
+    AccountCustody, CustodyChange, Destination, DestinationAccount, DestinationSettings,
+    NewDestination, RemoteApplication,
 };
 use ostena_common::api::portal::{RdpMode, ResourceRdp};
 use ostena_crypto::p256::VerifyingKey;
@@ -513,6 +513,39 @@ pub async fn set_account_enabled(
     commit_state(tx, enabled, event).await?;
     tracing::info!(event = kind.name(), resource = %id);
     Ok(true)
+}
+
+/// Has another keeper hold the password of an account of the destination
+/// `id`, from the next session on (ADR-0055). Returns whether it changed.
+///
+/// # Errors
+///
+/// [`DestinationError`]; nothing is written then.
+pub async fn set_custody(
+    pool: &PgPool,
+    by: Admin,
+    id: Uuid,
+    change: &CustodyChange,
+) -> Result<bool, DestinationError> {
+    // The name of a destination never changes.
+    let name = sqlx::query_scalar!(
+        "SELECT name FROM resource WHERE id = $1::text::uuid",
+        id.to_string()
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| CoreError::NotFound("destination".into()))?;
+    let custody = match change.custody {
+        AccountCustody::Local => Custody::Local,
+        AccountCustody::Vault => Custody::Vault,
+        AccountCustody::Laps => Custody::Laps,
+    };
+    crate::inventory::set_account_custody(pool, by, &name, &change.account, custody)
+        .await
+        .map_err(|e| match e {
+            CoreError::Invalid(message) => DestinationError::Field("custody", message),
+            e => e.into(),
+        })
 }
 
 /// A foreign key (`23503`) names what is deleted.

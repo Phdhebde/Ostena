@@ -517,6 +517,10 @@ event_kinds! {
     /// what was asked (person, resource, account), and the digest of the
     /// answer.
     AccessHistoryRead => "access_history.read",
+    /// A user of the audit role read the journal in the portal (ADR-0055):
+    /// the topic and the text asked for, the records shown (`results`,
+    /// `first_seq`, `last_seq`). Granting: nothing is shown without it.
+    AuditJournalRead => "audit.journal_read",
     /// The current epoch of the chain was closed (ADR-0034): its number and
     /// its first seq. Granting; the head signed right after it, covering
     /// it, is the closing head of the epoch.
@@ -1280,10 +1284,17 @@ pub mod field {
     /// The settings of a resource that changed (`resource.changed`), space
     /// separated.
     pub const CHANGED_SETTINGS: &str = "changed_settings";
+    /// What a reader of the journal asked for (`audit.journal_read`): the
+    /// topic, `changes` for every change of the administration.
+    pub const TOPIC: &str = "topic";
+    /// The text they looked for; it may name anyone.
+    pub const LOOKED_FOR: &str = "looked_for";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
         CHANGED_SETTINGS,
+        TOPIC,
+        LOOKED_FOR,
         FEDERATION_CLIENT,
         FEDERATION_CHANGE,
         REDIRECT_URIS,
@@ -1697,7 +1708,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 244);
+        assert_eq!(names.len(), 245);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

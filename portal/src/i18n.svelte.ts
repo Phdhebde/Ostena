@@ -74,6 +74,9 @@ export function t(key: Key, params: Record<string, string | number> = {}): strin
   );
 }
 
+/** Whether there is a text of this name: for the names the core writes. */
+export const hasText = (key: string): boolean => key in texts.fr;
+
 /** The text of a number of things: `key.one` or `key.other`, as the
  *  language counts. */
 export function counted(key: string, count: number): string {

@@ -3067,3 +3067,153 @@ fn destinations_are_administered_from_the_portal() {
         f.end().await;
     });
 }
+
+/// The journal, and an account handed to the vault (ADR-0055).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey, in order")]
+fn the_journal_is_read_from_the_portal() {
+    use ostena_common::api::destinations::{AccountCustody, DestinationList};
+    use ostena_common::api::journal::{JournalAnswer, JournalTopic, MAX_ENTRIES};
+    block_on(async {
+        let Some(f) = fixture("web_pg_journal").await else {
+            return;
+        };
+        assert!(
+            inventory::grant_role(&f.pool, "paul", Role::Audit, Separation::Strict)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let journal = "/api/v1/audit/journal";
+        assert_eq!(post(&root, journal, "{}").await.code(), "WEB-E004");
+        let read = async |body: &str| {
+            let reply = post(&paul, journal, body).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<JournalAnswer>(&reply.body).unwrap()
+        };
+
+        // Root hands an account to the vault: once.
+        let list = f
+            .connect("127.0.0.1")
+            .await
+            .send(bare("GET", "/api/v1/admin/destinations", Some(&root)))
+            .await;
+        let list: DestinationList = serde_json::from_slice(&list.body).unwrap();
+        let one = list
+            .destinations
+            .iter()
+            .find(|d| d.name == "srv-lab01")
+            .unwrap();
+        let custody = format!("/api/v1/admin/destinations/{}/accounts/custody", one.id);
+        let vault = r#"{"account":"backup","custody":"vault"}"#;
+        for _ in 0..2 {
+            let reply = post(&root, &custody, vault).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        // LAPS keeps the passwords of Windows machines only.
+        let laps = r#"{"account":"backup","custody":"laps"}"#;
+        let refused = post(&root, &custody, laps).await;
+        let refused_body: serde_json::Value = serde_json::from_slice(&refused.body).unwrap();
+        assert_eq!(
+            (refused.code(), &refused_body["field"]),
+            ("CORE-E012".into(), &serde_json::json!("custody"))
+        );
+        let unknown = r#"{"account":"nobody","custody":"vault"}"#;
+        assert_eq!(
+            post(&root, &custody, unknown).await.status,
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(audit_count(&f.pool, "target_account.custody_set").await, 1);
+        let kept = ostena_core::destinations::list(&f.pool, std::num::NonZeroU32::MAX)
+            .await
+            .unwrap();
+        let kept = kept.iter().flat_map(|d| &d.accounts);
+        assert!(
+            kept.clone()
+                .any(|a| a.name == "backup" && a.custody == AccountCustody::Vault)
+        );
+
+        // The change comes first, with the names of people and things.
+        let changes = read("{}").await;
+        let newest = &changes.entries[0];
+        assert_eq!(newest.event, "target_account.custody_set");
+        assert_eq!(newest.topic, JournalTopic::Destinations);
+        assert_eq!(newest.actor.name.as_deref(), Some("root"));
+        assert!(newest.actor.id.is_some());
+        let said = |name: &str| {
+            let field = newest.fields.iter().find(|f| f.name == name).unwrap();
+            field.value.clone().unwrap()
+        };
+        assert_eq!(said("account_id"), "backup@srv-lab01");
+        assert_eq!(said("account"), "backup");
+        assert_eq!(said("custody"), "vault");
+        // The logins are a topic of their own.
+        assert!(
+            changes
+                .entries
+                .iter()
+                .all(|e| e.topic != JournalTopic::Logins)
+        );
+        let logins = read(r#"{"topic":"logins","query":"PAUL"}"#).await;
+        assert_ne!(logins.entries, []);
+        assert!(logins.entries.iter().all(|e| e.event.starts_with("login")));
+
+        // By text, by period.
+        let found = read(r#"{"query":"Backup@SRV"}"#).await;
+        assert!(found.entries.iter().any(|e| e.seq == newest.seq));
+        assert!(found.next.is_none());
+        assert_eq!(read(r#"{"query":"nothing says this"}"#).await.entries, []);
+        // By the name that people read on their home page, too.
+        for (table, name) in [("resource", "srv-lab01"), ("app_user", "paul")] {
+            let shown = format!("UPDATE {table} SET display_name = 'Shown Name' WHERE name = $1");
+            sqlx::query(sqlx::AssertSqlSafe(shown))
+                .bind(name)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        let found = read(r#"{"query":"shown name"}"#).await;
+        assert!(found.entries.iter().any(|e| e.seq == newest.seq));
+        let logins = read(r#"{"topic":"logins","query":"shown name"}"#).await;
+        assert_ne!(logins.entries, []);
+        let ago = now() - 3600;
+        assert_eq!(read(&format!(r#"{{"until":{ago}}}"#)).await.entries, []);
+        let since = read(&format!(r#"{{"from":{ago}}}"#)).await;
+        assert_eq!(since.entries[0].seq, newest.seq);
+
+        // Every page once, in order, to the end.
+        for n in 0..MAX_ENTRIES + 5 {
+            inventory::create_account_group(&f.pool, &format!("group-{n}"))
+                .await
+                .unwrap();
+        }
+        let (mut seen, mut asked) = (Vec::new(), "{}".to_owned());
+        loop {
+            let page = read(&asked).await;
+            assert!(page.entries.len() <= MAX_ENTRIES);
+            seen.extend(page.entries.iter().map(|e| e.seq));
+            let Some(next) = page.next else { break };
+            asked = format!(r#"{{"before":{next}}}"#);
+        }
+        assert!(seen.len() > MAX_ENTRIES + 5);
+        assert!(seen.windows(2).all(|w| w[0] > w[1]));
+
+        // Whoever reads is in the journal too, with what they looked for,
+        // which names people: by reference in the chain.
+        f.flushed().await;
+        let reads = read(r#"{"topic":"reads","query":"nothing says"}"#).await;
+        let mine = reads.entries.last().unwrap();
+        assert_eq!(mine.event, "audit.journal_read");
+        assert_eq!(mine.actor.name.as_deref(), Some("paul"));
+        let raw = last_record(&f.pool, "audit.journal_read").await;
+        assert!(matches!(raw.field("looked_for"), Some(Value::Bytes(_))));
+        f.end().await;
+    });
+}

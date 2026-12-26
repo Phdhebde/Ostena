@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.seq, r.body\n           FROM (SELECT found.seq FROM unnest($1::text[]) AS asked (event)\n                 CROSS JOIN LATERAL\n                     (SELECT a.seq FROM audit_record a\n                       WHERE a.event = asked.event AND a.seq >= $2 AND a.seq < $3\n                       ORDER BY a.seq DESC LIMIT $4) AS found\n                 ORDER BY found.seq DESC LIMIT $4) AS last\n           JOIN audit_record r ON r.seq = last.seq\n           ORDER BY r.seq DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "audit_record",
+            "name": "seq"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "body",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "audit_record",
+            "name": "body"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "17011e4c6c154fcc4f1b46a5168c516f6e1bfff88475ddb97a9028df84760ea1"
+}

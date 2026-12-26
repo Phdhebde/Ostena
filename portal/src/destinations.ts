@@ -1,6 +1,6 @@
 // What the pages of the destinations compute (ADR-0054): apart from them,
 // so that it is tested without a browser.
-import type { DestinationSettings, DestinationTest, Protocol, ResourceRdp, VncLegacy, WebAuth } from "./api";
+import type { Destination, DestinationSettings, DestinationTest, Protocol, ResourceRdp, VncLegacy, WebAuth } from "./api";
 import { itemsOf } from "./gateways.ts";
 
 export const PROTOCOLS: readonly Protocol[] = ["ssh", "rdp", "vnc", "web"];
@@ -293,3 +293,24 @@ export function trust(d: Draft, { asked, index }: Trial, presented: string): voi
 /** A SHA-256 to compare by eye, four characters at a time. */
 export const readable = (fingerprint: string): string =>
   /^[0-9a-f]{64}$/.test(fingerprint) ? (fingerprint.match(/.{4}/g) ?? []).join(" ") : fingerprint;
+
+/** The command that prepares, on the vault, the sheet of an account. Where
+ *  the machine is and what proves it are left to fill in: the vault holds
+ *  them from the inventory of its own administrator, not from what the core
+ *  shows (ADR-0038). `null` for an account no command should carry. */
+export function sheetCommandOf(d: Destination, account: string, group: string): string | null {
+  if (!/^[^'\p{Cc}]+$/u.test(account)) {
+    return null;
+  }
+  const { rdp, vnc, web } = d.settings;
+  // With SSH alone, the vault signs certificates and keeps no password.
+  const certificate = rdp === undefined && vnc === undefined && web === undefined;
+  const proof = certificate ? "ssh-host-key=SHA256:EMPREINTE" : "pki-name=NOM";
+  return [
+    `sudo ostena vault secret put${certificate ? " --type ssh-certificate" : ""}`,
+    `  --resource ${d.id}`,
+    `  --group ${group}`,
+    `  --account '${account}'`,
+    `  --destination 'ADRESSE:PORT,${proof}'`,
+  ].join(" \\\n");
+}

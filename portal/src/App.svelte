@@ -67,6 +67,8 @@
     "account",
     "device",
     "federation",
+    "overview",
+    "journal",
     "people",
     "teams",
     "rights",
@@ -107,6 +109,7 @@
   const has = (role: string) => session?.roles.includes(role) ?? false;
   function allowed(v: View): boolean {
     switch (v) {
+      case "overview":
       case "people":
       case "teams":
       case "admin":
@@ -126,6 +129,7 @@
       case "live":
         return has("supervisor");
       case "audit":
+      case "journal":
         return has("audit");
       default:
         return true;
@@ -169,11 +173,13 @@
     ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
     ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
     ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
-    ...(has("admin") ? (["admin"] as const) : has("policy") ? (["rights"] as const) : []),
+    ...(has("admin")
+      ? (["admin"] as const)
+      : [...(has("policy") ? (["rights"] as const) : []), ...(has("audit") ? (["journal"] as const) : [])]),
   ]);
-  const inAdmin = (v: View) => v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "gateways" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
+  const inAdmin = (v: View) => v === "overview" || v === "journal" || v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "gateways" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
   /** The pages of the administration this person may open. */
-  const band = $derived((["people", "rights", "campaigns", "admin", "gateways", "vault"] as const).filter(allowed));
+  const band = $derived((["overview", "people", "rights", "campaigns", "admin", "gateways", "vault", "journal"] as const).filter(allowed));
   /** The entry of the administration a view belongs to. */
   const bandOf = (v: View): View => (v === "teams" ? "people" : v === "groups" ? "admin" : v === "suspended" ? "rights" : v);
   /** The entry of the navigation a view belongs to. */
@@ -779,7 +785,7 @@
         <a class="brand" href="#home" aria-label={t("app.home")}><Ring /><span class="name">ostena</span></a>
         <nav class="main-nav" aria-label={t("app.nav")}>
           {#each nav as v (v)}
-            <a href={v === "admin" ? "#people" : `#${v}`} aria-current={section === v ? "page" : undefined}>
+            <a href={v === "admin" ? "#overview" : `#${v}`} aria-current={section === v ? "page" : undefined}>
               {t(`title.${v}` as Key)}{#if v === "approvals" && waiting > 0}
                 <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
               {:else if v === "reviews" && reviewing > 0}

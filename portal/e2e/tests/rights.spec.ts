@@ -40,6 +40,8 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await login(page, userFor(info, 46));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  await expect(heading("Vue d'ensemble")).toBeFocused();
+  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(heading("Utilisateurs")).toBeFocused();
   await page.getByRole("link", { name: "Droits", exact: true }).click();
   await expect(heading("Droits")).toBeFocused();

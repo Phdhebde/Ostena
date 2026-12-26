@@ -29,6 +29,8 @@ export const fr = {
   "title.federation": "Entrer dans une application",
   "title.device": "Autoriser un ordinateur",
   "title.admin": "Administration",
+  "title.overview": "Vue d'ensemble",
+  "title.journal": "Journal",
   "title.people": "Utilisateurs",
   "title.gateways": "Passerelles",
   "title.rights": "Droits",
