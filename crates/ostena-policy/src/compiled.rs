@@ -337,16 +337,16 @@ fn compiled_schedules(
     index.insert(ScheduleId::ON_REQUEST, ON_REQUEST);
     let mut compiled = Vec::with_capacity(sorted.len());
     for (i, s) in sorted.into_iter().enumerate() {
+        // At most MAX_ITEMS schedules: the index fits.
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        if index.insert(s.id, i).is_some() {
+            return Err(PolicyError::DuplicateSchedule(s.id));
+        }
         if s.slots.is_empty()
             || s.slots.len() > MAX_SLOTS
             || !s.slots.iter().all(schedule::is_valid_slot)
         {
             return Err(PolicyError::Slots(s.id));
-        }
-        // At most MAX_ITEMS schedules: the index fits.
-        let i = u32::try_from(i).unwrap_or(u32::MAX);
-        if index.insert(s.id, i).is_some() {
-            return Err(PolicyError::DuplicateSchedule(s.id));
         }
         compiled.push(CompiledSchedule {
             zone: zones.intern(&s.time_zone)?,
