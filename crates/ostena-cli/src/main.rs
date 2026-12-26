@@ -813,7 +813,7 @@ enum CoreResourceCommand {
     /// its name; without one, clear it.
     DisplayName {
         /// Configuration file.
-        #[arg(long, default_value = CORE_CONFIG)]
+        #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Resource name.
         name: String,
