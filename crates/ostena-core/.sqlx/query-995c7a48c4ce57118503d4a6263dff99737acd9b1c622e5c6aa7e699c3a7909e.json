@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_credential\n             (user_id, password_hash, password_changed_at, totp_secret, totp_algorithm,\n              totp_pending, totp_enrolled_at, totp_last_step)\n         VALUES ($1::text::uuid, $2, now(), $3, $4, false, now(), $5)\n         ON CONFLICT (user_id) DO UPDATE\n         SET password_hash = EXCLUDED.password_hash, password_changed_at = now(),\n             totp_secret = EXCLUDED.totp_secret, totp_algorithm = EXCLUDED.totp_algorithm,\n             totp_pending = false, totp_enrolled_at = now(),\n             totp_last_step = EXCLUDED.totp_last_step,\n             failed_attempts = 0, last_failure_at = NULL, locked_until = NULL",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Bytea",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "995c7a48c4ce57118503d4a6263dff99737acd9b1c622e5c6aa7e699c3a7909e"
+}

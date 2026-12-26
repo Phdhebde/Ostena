@@ -1,0 +1,84 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id::text AS \"id!\", u.name, u.display_name, i.expires_at, i.totp_secret,\n                  i.totp_algorithm\n           FROM user_invitation i JOIN app_user u ON u.id = i.user_id\n           WHERE i.token_sha256 = $1 AND i.expires_at > $2 AND u.state = 'active'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "expires_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_invitation",
+            "name": "expires_at"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "totp_secret",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "user_invitation",
+            "name": "totp_secret"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "totp_algorithm",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "user_invitation",
+            "name": "totp_algorithm"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Bytea",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0b45632c53eb3d8ff23bca097c41d7e8fd6dc22b8c39d2312dabc9bab9199189"
+}

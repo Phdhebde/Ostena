@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_invitation WHERE user_id = $1::text::uuid AND token_sha256 = $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Bytea"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "aa00d5a47a9daba0f8a6dca83b98e977e7da7f6fafc0d8e154687dd5cd9792f8"
+}

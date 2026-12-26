@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE login_session\n           SET revoked_at = now(), revoked_by = $2, revocation_reason = $3\n           WHERE user_id = $1::text::uuid AND revoked_at IS NULL AND expires_at > $4\n           RETURNING id::text AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "bd4cf3fb0d528c7b0d66258199561947962fc2e18c886cec2abb754a35b7471c"
+}

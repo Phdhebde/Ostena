@@ -102,6 +102,9 @@ fn public_routes_are_a_closed_list() {
             (Verb::Post, "/api/v1/federation/saml/sso"),
             (Verb::Get, "/api/v1/federation/saml/metadata"),
             (Verb::Get, "/api/v1/federation/saml/metadata-rsa"),
+            // The token of the link is the proof (ADR-0052).
+            (Verb::Post, "/api/v1/invitation"),
+            (Verb::Post, "/api/v1/invitation/accept"),
         ]
     );
 }

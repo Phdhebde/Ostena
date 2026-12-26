@@ -603,33 +603,41 @@ pub async fn check_role_grant(
 
 /// The accounts that hold incompatible administration roles, by their UUID
 /// (the system journal names nobody, ADR-0036), with the first conflicting
-/// pair: checked at every start.
+/// pair, and whether an administrator accepted every such pair
+/// (`user_role.accepted`, ADR-0052): checked at every start.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
 pub async fn role_cumulations(
     pool: &PgPool,
-) -> Result<Vec<(String, roles::Cumulation)>, CoreError> {
-    let rows: Vec<(String, Vec<String>)> = sqlx::query_as(
-        "SELECT user_id::text, array_agg(role ORDER BY role) FROM user_role
-         GROUP BY user_id ORDER BY user_id",
+) -> Result<Vec<(String, roles::Cumulation, bool)>, CoreError> {
+    let rows: Vec<(String, Vec<String>, Vec<String>)> = sqlx::query_as(
+        "SELECT user_id::text, array_agg(role ORDER BY role),
+                COALESCE(array_agg(role ORDER BY role) FILTER (WHERE NOT accepted), '{}')
+         FROM user_role GROUP BY user_id ORDER BY user_id",
     )
     .fetch_all(pool)
     .await?;
     Ok(rows
         .into_iter()
-        .filter_map(|(user, names)| {
-            let held: Vec<AdminRole> = names.iter().filter_map(|n| AdminRole::parse(n)).collect();
-            roles::cumulation(&held).map(|c| (user, c))
+        .filter_map(|(user, names, plain)| {
+            let of = |names: &[String]| -> Vec<AdminRole> {
+                names.iter().filter_map(|n| AdminRole::parse(n)).collect()
+            };
+            // A pair is accepted if one of its roles was given despite the
+            // advice: no conflict is left among the others.
+            let accepted = roles::cumulation(&of(&plain)).is_none();
+            roles::cumulation(&of(&names)).map(|c| (user, c, accepted))
         })
         .collect())
 }
 
 /// The start check of the separate administration roles: an account that
 /// holds incompatible roles stops the core in production unless the
-/// cumulation is allowed by `core.admin.allow_role_cumulation`; otherwise
-/// each one is logged (`admin.role_cumulation`).
+/// cumulation is allowed by `core.admin.allow_role_cumulation`, or was
+/// accepted for this account (ADR-0052); each one is logged
+/// (`admin.role_cumulation`).
 ///
 /// # Errors
 ///
@@ -640,18 +648,20 @@ pub async fn enforce_role_separation(
     mode: ostena_common::config::Mode,
 ) -> Result<(), CoreError> {
     let found = role_cumulations(pool).await?;
-    for (user, cumulation) in &found {
+    for (user, cumulation, accepted) in &found {
         tracing::warn!(
             event = "admin.role_cumulation",
             user = %user,
             held = cumulation.held.name(),
             other = cumulation.asked.name(),
             allowed = separation == Separation::CumulationAllowed,
+            accepted,
             "{cumulation}"
         );
     }
-    match found.first() {
-        Some((user, cumulation))
+    let mut refused = found.iter().filter(|(_, _, accepted)| !accepted);
+    match refused.next() {
+        Some((user, cumulation, _))
             if separation == Separation::Strict
                 && mode == ostena_common::config::Mode::Production =>
         {
@@ -659,8 +669,8 @@ pub async fn enforce_role_separation(
                 code: cumulation.code().as_str(),
                 message: format!(
                     "{cumulation} (utilisateur {user}, {} compte(s) en tout) ; retirez un rôle \
-                     ou voir core.admin.allow_role_cumulation (ADR-0022)",
-                    found.len()
+                     ou acceptez le cumul (ostena core user role-grant --despite-advice, ADR-0052)",
+                    1 + refused.count()
                 ),
             })
         }

@@ -1,0 +1,76 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT extract(epoch FROM u.disabled_at)::bigint AS disabled_at, u.disabled_reason,\n                  extract(epoch FROM c.password_changed_at)::bigint AS password_set_at,\n                  COALESCE(c.totp_secret IS NOT NULL AND NOT c.totp_pending, false) AS \"totp!\",\n                  c.locked_until AS \"locked_until?\",\n                  (SELECT count(*) FROM webauthn_credential w\n                   WHERE w.user_id = u.id AND w.disabled_at IS NULL) AS \"keys!\",\n                  (SELECT count(*) FROM login_session l\n                   WHERE l.user_id = u.id AND l.revoked_at IS NULL\n                     AND l.expires_at > $2) AS \"logins!\"\n           FROM app_user u LEFT JOIN user_credential c ON c.user_id = u.id\n           WHERE u.id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "disabled_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "disabled_reason",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "disabled_reason"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "password_set_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "totp!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 4,
+        "name": "locked_until?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "user_credential",
+            "name": "locked_until"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "keys!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "logins!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      null,
+      null,
+      true,
+      null,
+      null
+    ]
+  },
+  "hash": "53623dfd22c3fb84ad11022ce6ebaf69d24f24ecc46289c53cbe8100809fe38f"
+}

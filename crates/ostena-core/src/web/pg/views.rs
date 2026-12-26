@@ -75,7 +75,7 @@ impl PgWebBackend {
     /// `GET /api/v1/catalog`.
     pub(super) async fn catalog_of(
         &self,
-        session: &SessionRecord,
+        user: Uuid,
         filter: Option<String>,
     ) -> Result<Catalog, WebError> {
         let Some(web) = &self.access else {
@@ -85,7 +85,7 @@ impl PgWebBackend {
                 policy_version: 0,
             });
         };
-        let Some((version, entries)) = web.policies.catalog(session.user, unix_now()) else {
+        let Some((version, entries)) = web.policies.catalog(user, unix_now()) else {
             return Err(WebError::refused(
                 StatusCode::SERVICE_UNAVAILABLE,
                 access::POLICY_UNAVAILABLE,
@@ -104,7 +104,7 @@ impl PgWebBackend {
             .named(&ids, filter.as_deref())
             .await
             .map_err(|e| WebError::from(broken(&e)))?;
-        let emergencies = self.emergencies_offered(session.user).await?;
+        let emergencies = self.emergencies_offered(user).await?;
         let truncated = named.len() > MAX_CATALOG_ITEMS;
         let items = named
             .into_iter()

@@ -202,25 +202,27 @@ pub(crate) fn user_erase(path: &Path, name: &str, reason: &str) -> ExitCode {
 }
 
 /// `ostena core user role-grant|role-revoke`: a role of the portal
-/// (ADR-0020).
-pub(crate) fn user_role(path: &Path, name: &str, role: &str, grant: bool) -> ExitCode {
+/// (ADR-0020). `grant` says whether an incompatible role is given despite
+/// the advice (ADR-0052); `None` takes the role back.
+pub(crate) fn user_role(path: &Path, name: &str, role: &str, grant: Option<bool>) -> ExitCode {
     init_admin_logging(path);
     let Some(role) = Role::parse(role) else {
         return fail(&format!(
-            "rôle « {} » inconnu : admin attendu",
+            "rôle « {} » inconnu : admin, policy, audit ou supervisor attendu",
             role.escape_debug()
         ));
     };
     done(admin_core(path, async move |pool, core| {
-        let changed = if grant {
+        let changed = if let Some(despite_advice) = grant {
             let separation = ostena_core::policy::separation(&core.admin);
-            inventory::grant_role(&pool, name, role, separation).await?
+            let admin = inventory::Admin::Database;
+            inventory::grant_role_by(&pool, admin, name, role, separation, despite_advice).await?
         } else {
             inventory::revoke_role(&pool, name, role).await?
         };
         let roles = inventory::user_roles(&pool, name).await?;
         let list: Vec<_> = roles.iter().map(|r| r.as_str()).collect();
-        let what = match (grant, changed) {
+        let what = match (grant.is_some(), changed) {
             (true, true) => "rôle accordé",
             (true, false) => "rôle déjà accordé",
             (false, true) => "rôle retiré",

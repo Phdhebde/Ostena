@@ -95,7 +95,8 @@ impl TotpKey {
             .map_err(|e| CoreError::Keys(format!("core.login.totp_key : {e}")))
     }
 
-    fn seal(&self, user: Uuid, secret: &TotpSecret) -> Result<Vec<u8>, CoreError> {
+    /// `secret` of `user`, sealed for the database and bound to them.
+    pub(crate) fn seal(&self, user: Uuid, secret: &TotpSecret) -> Result<Vec<u8>, CoreError> {
         self.0
             .seal(secret.bytes(), &user.to_bytes())
             .map_err(|e| CoreError::Keys(format!("chiffrement du secret TOTP : {e}")))

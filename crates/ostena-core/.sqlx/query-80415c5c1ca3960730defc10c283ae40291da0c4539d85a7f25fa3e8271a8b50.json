@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE app_user SET state = 'active', disabled_at = NULL, directory_disabled = false,\n                source_gone_at = NULL, disabled_reason = NULL\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "80415c5c1ca3960730defc10c283ae40291da0c4539d85a7f25fa3e8271a8b50"
+}

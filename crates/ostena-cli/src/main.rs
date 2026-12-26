@@ -635,15 +635,20 @@ enum CoreUserCommand {
         name: String,
     },
     /// Give a role to a user: `admin`, `policy`, `audit` or `supervisor`
-    /// (the last two are incompatible with the first two, ADR-0022).
+    /// (the last two are advised against with the first two, ADR-0022).
     RoleGrant {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
         /// Login name.
         name: String,
-        /// Role: `admin`.
+        /// Role.
         role: String,
+        /// Give it although it is incompatible with another role of the
+        /// user: the core then starts in production, and the audit chain
+        /// keeps the choice (ADR-0052).
+        #[arg(long)]
+        despite_advice: bool,
     },
     /// Take a role of the portal from a user.
     RoleRevoke {
@@ -3032,11 +3037,14 @@ fn run_core_user(command: CoreUserCommand) -> ExitCode {
         } => core_credential::totp_enroll(&config, &name, confirm, stdin),
         CoreUserCommand::TotpReset { config, name } => core_credential::totp_reset(&config, &name),
         CoreUserCommand::Unlock { config, name } => core_credential::unlock(&config, &name),
-        CoreUserCommand::RoleGrant { config, name, role } => {
-            inv::user_role(&config, &name, &role, true)
-        }
+        CoreUserCommand::RoleGrant {
+            config,
+            name,
+            role,
+            despite_advice,
+        } => inv::user_role(&config, &name, &role, Some(despite_advice)),
         CoreUserCommand::RoleRevoke { config, name, role } => {
-            inv::user_role(&config, &name, &role, false)
+            inv::user_role(&config, &name, &role, None)
         }
     }
 }

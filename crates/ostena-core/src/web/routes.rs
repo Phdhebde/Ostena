@@ -59,6 +59,36 @@ pub enum Access {
     Role(Role),
 }
 
+/// The administration of the people (`/api/v1/admin/users`,
+/// `/api/v1/admin/user-groups`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PeopleRoute {
+    /// The people.
+    List,
+    /// A person.
+    Page,
+    /// Invites a person: a new account and its link.
+    Invite,
+    /// A new link for a person.
+    Renew,
+    /// Disables a person.
+    Disable,
+    /// Enables a person again.
+    Enable,
+    /// Gives or takes back an administration role.
+    Role,
+    /// The groups.
+    Groups,
+    /// A group and its members.
+    Group,
+    /// Creates a group.
+    NewGroup,
+    /// Puts a person into a group.
+    AddMember,
+    /// Takes a person out of a group.
+    RemoveMember,
+}
+
 /// What a route does; the dispatch is a `match` on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Handler {
@@ -136,6 +166,13 @@ pub enum Handler {
     AuditSessions,
     /// `POST /api/v1/search` (ADR-0046).
     Search,
+    /// `POST /api/v1/invitation` (ADR-0052): what the holder of a link has
+    /// to choose.
+    Invitation,
+    /// `POST /api/v1/invitation/accept`: the factors chosen, then a login.
+    AcceptInvitation,
+    /// The people and their groups, for the role `admin` (ADR-0052).
+    People(PeopleRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
     LiveSessions,
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -744,6 +781,114 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/admin/account-group-members",
         Access::Role(Role::Admin),
         Handler::AdminRemoveMember,
+    ),
+    // The link of an invitation (ADR-0052): its token is the proof, and the
+    // attempts count with those of the logins.
+    route(
+        Verb::Post,
+        "/api/v1/invitation",
+        Access::Public,
+        Handler::Invitation,
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/invitation/accept",
+        Access::Public,
+        Handler::AcceptInvitation,
+    ),
+    // The people (ADR-0052). Taking someone out of a group only takes away.
+    route(
+        Verb::Get,
+        "/api/v1/admin/users",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::List),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Invite),
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/users/{id}",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::Page),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/invitation",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Renew),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/disable",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Disable),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/enable",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Enable),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/users/{id}/roles",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::Role),
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/user-groups",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::Groups),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/user-groups",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::NewGroup),
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/user-groups/{id}",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::Group),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/user-groups/{id}/members",
+            Access::Role(Role::Admin),
+            Handler::People(PeopleRoute::AddMember),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/user-groups/{id}/members/remove",
+        Access::Role(Role::Admin),
+        Handler::People(PeopleRoute::RemoveMember),
     ),
     // Access requests (ADR-0031, § 8): any user asks and withdraws; the
     // role `policy` decides, never on its own request (checked by the

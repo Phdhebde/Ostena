@@ -4096,6 +4096,664 @@
           }
         }
       }
+    },
+    "/api/v1/invitation": {
+      "post": {
+        "operationId": "readInvitation",
+        "summary": "Ce que le porteur d'un lien d'invitation doit choisir.",
+        "description": "Le jeton vient du fragment du lien, que le navigateur n'envoie pas de lui-même. La réponse contient le secret TOTP à relier : elle n'est jamais mise en cache. Un jeton inconnu, servi, remplacé ou périmé reçoit toujours PPL-E001. Compte avec les tentatives de connexion (AUTH-E002).",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationToken"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "L'invitation.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationView"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/InvitationInvalid"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          }
+        }
+      }
+    },
+    "/api/v1/invitation/accept": {
+      "post": {
+        "operationId": "acceptInvitation",
+        "summary": "Choisit un mot de passe et relie l'application, puis ouvre la session.",
+        "description": "Remplace tous les facteurs du compte, révoque ses sessions de connexion ouvertes et détruit le lien, en une transaction. Mot de passe trop court : PPL-E003 (champ password) ; code refusé : PPL-E002 (champ totp) ; le lien reste alors utilisable. Événements accordants `user.invitation_used`, `user.password_set`, `user.totp_enrolled`.",
+        "security": [],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InvitationAcceptance"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les facteurs sont en place, la session est ouverte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionInfo"
+                }
+              }
+            },
+            "headers": {
+              "Set-Cookie": {
+                "$ref": "#/components/headers/SetSessionCookie"
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/InvalidCredentials"
+          },
+          "403": {
+            "$ref": "#/components/responses/CrossSite"
+          },
+          "404": {
+            "$ref": "#/components/responses/InvitationInvalid"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "429": {
+            "$ref": "#/components/responses/RateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users": {
+      "get": {
+        "operationId": "adminListUsers",
+        "summary": "Les personnes.",
+        "description": "200 au plus, par nom à lire ; au-delà, `truncated`. Les comptes effacés n'y sont pas.",
+        "x-ostena-role": "admin",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Partie du nom, de l'identifiant ou d'un groupe, sans tenir compte des majuscules.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, ou désactivées.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "roles",
+                "invited",
+                "disabled"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les personnes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminInviteUser",
+        "summary": "Invite une personne : son compte et le lien pour choisir son mot de passe.",
+        "description": "Crée le compte, ses groupes et ses rôles, et un lien valable trois jours et une fois, en une transaction. Des rôles incompatibles demandent `despite_advice` (POL-E006). Événements accordants `user.created`, `user_group.member_added`, `user.role_granted`, `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewPerson"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Le lien, montré une seule fois.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationLink"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}": {
+      "get": {
+        "operationId": "adminGetUser",
+        "summary": "Une personne : où elle peut aller, ses rôles, ses groupes, sa connexion.",
+        "description": "Les accès sont ceux que la politique décide à cet instant, 500 au plus. Aucun secret, aucune empreinte.",
+        "x-ostena-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La personne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La personne.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/invitation": {
+      "post": {
+        "operationId": "adminRenewInvitation",
+        "summary": "Un nouveau lien de connexion.",
+        "description": "Remplace le lien précédent. Le mot de passe et l'application actuels restent valables jusqu'à ce que le lien serve. Refusé pour un compte d'annuaire ou de fournisseur (PPL-E004) et pour un compte désactivé (PPL-E006). Événement accordant `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La personne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Le lien, montré une seule fois.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationLink"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/disable": {
+      "post": {
+        "operationId": "adminDisableUser",
+        "summary": "Désactive une personne.",
+        "description": "Coupe ses sessions, efface ses facteurs et son invitation ; ses rôles, groupes et droits sont gardés. Le dernier compte qui administre demande `despite_advice` (ADV-E001). Événement protecteur `user.disabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La personne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Disabling"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Désactivée."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/enable": {
+      "post": {
+        "operationId": "adminEnableUser",
+        "summary": "Réactive une personne.",
+        "description": "Avec ses rôles, groupes et droits. Un compte créé dans Ostena reçoit un nouveau lien (201), un compte de source n'en a pas besoin (204). Refusé si la source l'a elle-même désactivé (PPL-E004). Événements accordants `user.enabled`, `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La personne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Le lien, montré une seule fois.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InvitationLink"
+                }
+              }
+            }
+          },
+          "204": {
+            "description": "Réactivée ; sa source garde ses facteurs."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/roles": {
+      "post": {
+        "operationId": "adminChangeRole",
+        "summary": "Donne ou retire un rôle dans Ostena.",
+        "description": "Un rôle incompatible avec un autre du même compte demande `despite_advice` (POL-E006), comme le retrait du dernier compte qui administre (ADV-E001) ; l'audit garde alors le code dans `advice`. Événement accordant `user.role_granted` ou protecteur `user.role_revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La personne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RoleChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait, ou rien à changer."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/user-groups": {
+      "get": {
+        "operationId": "adminListUserGroups",
+        "summary": "Les groupes de personnes.",
+        "description": "500 au plus, par nom à lire.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les groupes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserGroupList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminAddUserGroup",
+        "summary": "Crée un groupe de personnes.",
+        "description": "Son nom pour les commandes et les règles vient du nom à lire. Nom déjà pris : CORE-E012. Événement accordant `user_group.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewUserGroup"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/user-groups/{id}": {
+      "get": {
+        "operationId": "adminGetUserGroup",
+        "summary": "Un groupe et ses membres.",
+        "description": "500 membres au plus, par nom à lire.",
+        "x-ostena-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le groupe, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le groupe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserGroupDetail"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/user-groups/{id}/members": {
+      "post": {
+        "operationId": "adminAddUserGroupMember",
+        "summary": "Met une personne dans un groupe.",
+        "description": "Elle reçoit aussitôt les accès du groupe. Refusé pour un groupe alimenté par une source (PPL-E005). Événement accordant `user_group.member_added`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le groupe, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait, ou rien à changer."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/user-groups/{id}/members/remove": {
+      "post": {
+        "operationId": "adminRemoveUserGroupMember",
+        "summary": "Retire une personne d'un groupe.",
+        "description": "Elle perd aussitôt les accès du groupe ; ses sessions ouvertes sous ces accès se ferment. Refusé pour une appartenance donnée par une source (PPL-E005). Événement protecteur `user_group.member_removed`.",
+        "x-ostena-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le groupe, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/MemberChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait, ou rien à changer."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/PeopleConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
     }
   },
   "components": {
@@ -4620,6 +5278,36 @@
       },
       "SearchUnavailable": {
         "description": "SCH-E001 : recherche absente ou désactivée. SCH-E002 : recherche trop longue, à préciser. SCH-E003 : trop de recherches en cours.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PersonUnknown": {
+        "description": "CORE-E009 : personne ou groupe inconnu ; WEB-E005 : adresse inconnue.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "PeopleConflict": {
+        "description": "Déconseillé, à confirmer avec `despite_advice` : rôles incompatibles (POL-E006), dernier compte qui administre (ADV-E001). Refusé : nom déjà pris (CORE-E012), code de l'application (PPL-E002), compte dirigé par sa source (PPL-E004), groupe dirigé par une source (PPL-E005), compte désactivé (PPL-E006).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "InvitationInvalid": {
+        "description": "PPL-E001 : lien inconnu, déjà servi, remplacé ou périmé, sans dire lequel.",
         "content": {
           "application/json": {
             "schema": {
@@ -9888,6 +10576,909 @@
             "more": false,
             "pending": 0
           }
+        ]
+      },
+      "PersonState": {
+        "type": "string",
+        "enum": [
+          "active",
+          "disabled"
+        ],
+        "examples": [
+          "active"
+        ]
+      },
+      "PersonItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une personne.",
+        "required": [
+          "id",
+          "name",
+          "display_name",
+          "state",
+          "roles",
+          "groups",
+          "destinations",
+          "ready"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Nom à lire."
+          },
+          "source": {
+            "type": "string",
+            "description": "Annuaire ou fournisseur d'identité ; absent : compte créé dans Ostena."
+          },
+          "state": {
+            "$ref": "#/components/schemas/PersonState"
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "description": "Rôles dans Ostena."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Groupes, par leur nom à lire."
+          },
+          "destinations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Destinations que la personne peut ouvrir ou demander."
+          },
+          "ready": {
+            "type": "boolean",
+            "description": "Le compte a un mot de passe et un second facteur ; toujours vrai pour un compte de source."
+          },
+          "invited_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin de l'invitation ouverte, secondes Unix."
+          },
+          "last_login_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernière connexion, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "name": "julie.moreau",
+            "display_name": "Julie Moreau",
+            "state": "active",
+            "roles": [
+              "admin",
+              "policy"
+            ],
+            "groups": [
+              "Équipe systèmes"
+            ],
+            "destinations": 12,
+            "ready": true,
+            "last_login_at": 1800000000
+          },
+          {
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "name": "lea.martin",
+            "display_name": "Léa Martin",
+            "state": "active",
+            "roles": [],
+            "groups": [],
+            "destinations": 0,
+            "ready": false,
+            "invited_until": 1800259200
+          },
+          {
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "name": "corp/karim",
+            "display_name": "Karim Haddad",
+            "source": "corp",
+            "state": "disabled",
+            "roles": [],
+            "groups": [
+              "Réseau"
+            ],
+            "destinations": 0,
+            "ready": true
+          }
+        ],
+        "x-ostena-optional": [
+          "source",
+          "invited_until",
+          "last_login_at"
+        ]
+      },
+      "PersonList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des personnes.",
+        "required": [
+          "people",
+          "truncated"
+        ],
+        "properties": {
+          "people": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/PersonItem"
+            },
+            "description": "Par nom à lire."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres."
+          }
+        },
+        "examples": [
+          {
+            "people": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "name": "julie.moreau",
+                "display_name": "Julie Moreau",
+                "state": "active",
+                "roles": [
+                  "admin",
+                  "policy"
+                ],
+                "groups": [
+                  "Équipe systèmes"
+                ],
+                "destinations": 12,
+                "ready": true,
+                "last_login_at": 1800000000
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "PersonGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe d'une personne.",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Nom à lire."
+          },
+          "source": {
+            "type": "string",
+            "description": "Source qui a donné l'appartenance ; absent : donnée dans Ostena."
+          }
+        },
+        "examples": [
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "display_name": "Équipe systèmes"
+          },
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "display_name": "reseau",
+            "source": "corp"
+          }
+        ],
+        "x-ostena-optional": [
+          "source"
+        ]
+      },
+      "PersonAccess": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un accès d'une personne, tel que la politique le décide.",
+        "required": [
+          "resource",
+          "account",
+          "protocols",
+          "valid_until",
+          "on_request"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Nom à lire de la destination."
+          },
+          "account": {
+            "type": "string"
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Protocol"
+            },
+            "description": "Triés."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin la plus lointaine, secondes Unix."
+          },
+          "on_request": {
+            "type": "boolean",
+            "description": "Pas ouvert à cet instant : la personne doit le demander."
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-web01",
+            "display_name": "Site public",
+            "account": "deploy",
+            "protocols": [
+              "ssh"
+            ],
+            "valid_until": 1800259200,
+            "on_request": false
+          }
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ]
+      },
+      "SignIn": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Comment la personne se connecte ; rien des facteurs eux-mêmes.",
+        "required": [
+          "totp",
+          "security_keys"
+        ],
+        "properties": {
+          "password_set_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Choix du mot de passe, secondes Unix."
+          },
+          "totp": {
+            "type": "boolean",
+            "description": "Une application est reliée."
+          },
+          "security_keys": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Clés de sécurité enregistrées."
+          },
+          "locked_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Verrouillé jusque-là après trop d'échecs, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "password_set_at": 1799000000,
+            "totp": true,
+            "security_keys": 1
+          }
+        ],
+        "x-ostena-optional": [
+          "password_set_at",
+          "locked_until"
+        ]
+      },
+      "NewPerson": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une personne à inviter.",
+        "required": [
+          "name",
+          "display_name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+            "description": "Identifiant."
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Nom à lire."
+          },
+          "groups": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Groupes à rejoindre."
+          },
+          "roles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Role"
+            },
+            "description": "Rôles dans Ostena."
+          },
+          "despite_advice": {
+            "type": "boolean",
+            "description": "La personne a lu le conseil et continue ; absent : non."
+          }
+        },
+        "examples": [
+          {
+            "name": "lea.martin",
+            "display_name": "Léa Martin"
+          },
+          {
+            "name": "lea.martin",
+            "display_name": "Léa Martin",
+            "groups": [
+              "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+            ],
+            "roles": [
+              "admin",
+              "audit"
+            ],
+            "despite_advice": true
+          }
+        ],
+        "x-ostena-optional": [
+          "groups",
+          "roles",
+          "despite_advice"
+        ]
+      },
+      "InvitationLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Le lien à transmettre, montré une seule fois : Ostena n'en garde que l'empreinte.",
+        "required": [
+          "id",
+          "link",
+          "expires_at"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "link": {
+            "type": "string",
+            "description": "Adresse à ouvrir ; le jeton est dans son fragment."
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin du lien, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "link": "https://ostena.example/#invitation/q7Vw0y3cS1mXe5R8tKZbN2pLdGfHjU4aYiOoPxWvE6k",
+            "expires_at": 1800259200
+          }
+        ]
+      },
+      "RoleChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un rôle à donner ou à retirer.",
+        "required": [
+          "role",
+          "granted"
+        ],
+        "properties": {
+          "role": {
+            "$ref": "#/components/schemas/Role"
+          },
+          "granted": {
+            "type": "boolean",
+            "description": "Donné, ou retiré."
+          },
+          "despite_advice": {
+            "type": "boolean",
+            "description": "La personne a lu le conseil et continue ; absent : non."
+          }
+        },
+        "examples": [
+          {
+            "role": "policy",
+            "granted": true
+          },
+          {
+            "role": "audit",
+            "granted": true,
+            "despite_advice": true
+          }
+        ],
+        "x-ostena-optional": [
+          "despite_advice"
+        ]
+      },
+      "Disabling": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une désactivation.",
+        "required": [],
+        "properties": {
+          "reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Pourquoi. Gardé avec le compte ; l'audit n'en a que la longueur et l'empreinte."
+          },
+          "despite_advice": {
+            "type": "boolean",
+            "description": "La personne a lu le conseil et continue ; absent : non."
+          }
+        },
+        "examples": [
+          {
+            "reason": "Fin de mission"
+          }
+        ],
+        "x-ostena-optional": [
+          "reason",
+          "despite_advice"
+        ]
+      },
+      "UserGroupItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe de personnes.",
+        "required": [
+          "id",
+          "name",
+          "display_name",
+          "local",
+          "members",
+          "accesses"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Nom pour les commandes et les règles."
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Nom à lire."
+          },
+          "local": {
+            "type": "boolean",
+            "description": "Créé dans Ostena ; sinon par les règles d'une source."
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Membres actifs."
+          },
+          "accesses": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Règles en vigueur qui donnent un accès au groupe."
+          }
+        },
+        "examples": [
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "equipe-systemes",
+            "display_name": "Équipe systèmes",
+            "local": true,
+            "members": 4,
+            "accesses": 3
+          }
+        ]
+      },
+      "UserGroupList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les groupes.",
+        "required": [
+          "groups",
+          "truncated"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/UserGroupItem"
+            },
+            "description": "Par nom à lire."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres."
+          }
+        },
+        "examples": [
+          {
+            "groups": [
+              {
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "equipe-systemes",
+                "display_name": "Équipe systèmes",
+                "local": true,
+                "members": 4,
+                "accesses": 3
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "UserGroupMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un membre d'un groupe.",
+        "required": [
+          "id",
+          "name",
+          "display_name",
+          "state"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Nom à lire."
+          },
+          "state": {
+            "$ref": "#/components/schemas/PersonState"
+          },
+          "source": {
+            "type": "string",
+            "description": "Source qui a donné l'appartenance ; absent : donnée dans Ostena."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "name": "julie.moreau",
+            "display_name": "Julie Moreau",
+            "state": "active"
+          }
+        ],
+        "x-ostena-optional": [
+          "source"
+        ]
+      },
+      "UserGroupDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe et ses membres.",
+        "required": [
+          "group",
+          "members",
+          "truncated"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/UserGroupItem"
+          },
+          "members": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/UserGroupMember"
+            },
+            "description": "Par nom à lire."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres."
+          }
+        },
+        "examples": [
+          {
+            "group": {
+              "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+              "name": "equipe-systemes",
+              "display_name": "Équipe systèmes",
+              "local": true,
+              "members": 4,
+              "accesses": 3
+            },
+            "members": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "name": "julie.moreau",
+                "display_name": "Julie Moreau",
+                "state": "active"
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "NewUserGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe à créer.",
+        "required": [
+          "display_name"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64,
+            "description": "Nom à lire."
+          }
+        },
+        "examples": [
+          {
+            "display_name": "Équipe systèmes"
+          }
+        ]
+      },
+      "MemberChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une personne à mettre dans un groupe, ou à en retirer.",
+        "required": [
+          "user"
+        ],
+        "properties": {
+          "user": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "user": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+          }
+        ]
+      },
+      "InvitationToken": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Le jeton d'un lien.",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          }
+        },
+        "examples": [
+          {
+            "token": "q7Vw0y3cS1mXe5R8tKZbN2pLdGfHjU4aYiOoPxWvE6k"
+          }
+        ]
+      },
+      "InvitationView": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "L'invitation, pour le porteur de son lien.",
+        "required": [
+          "name",
+          "display_name",
+          "expires_at",
+          "min_password",
+          "totp_secret",
+          "totp_uri"
+        ],
+        "properties": {
+          "name": {
+            "$ref": "#/components/schemas/Username"
+          },
+          "display_name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Nom à lire."
+          },
+          "expires_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin du lien, secondes Unix."
+          },
+          "min_password": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Caractères du mot de passe, au moins."
+          },
+          "totp_secret": {
+            "type": "string",
+            "description": "Secret TOTP en base32, à taper dans l'application."
+          },
+          "totp_uri": {
+            "type": "string",
+            "description": "Le même en adresse otpauth://, à montrer en QR code."
+          }
+        },
+        "examples": [
+          {
+            "name": "lea.martin",
+            "display_name": "Léa Martin",
+            "expires_at": 1800259200,
+            "min_password": 12,
+            "totp_secret": "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP",
+            "totp_uri": "otpauth://totp/Ostena:lea.martin?secret=JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP&issuer=Ostena&algorithm=SHA1&digits=6&period=30"
+          }
+        ]
+      },
+      "InvitationAcceptance": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce que la personne a choisi.",
+        "required": [
+          "token",
+          "password",
+          "totp"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{43}$"
+          },
+          "password": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1024,
+            "description": "12 caractères au moins, 1024 octets au plus."
+          },
+          "totp": {
+            "type": "string",
+            "pattern": "^[0-9]{6}$",
+            "description": "Un code de l'application."
+          }
+        },
+        "examples": [
+          {
+            "token": "q7Vw0y3cS1mXe5R8tKZbN2pLdGfHjU4aYiOoPxWvE6k",
+            "password": "une phrase que je retiens",
+            "totp": "123456"
+          }
+        ]
+      },
+      "PersonDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La page d'une personne.",
+        "required": [
+          "person",
+          "groups",
+          "accesses",
+          "sign_in",
+          "open_logins",
+          "last_admin",
+          "own"
+        ],
+        "properties": {
+          "person": {
+            "$ref": "#/components/schemas/PersonItem"
+          },
+          "groups": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/PersonGroup"
+            },
+            "description": "Ses groupes."
+          },
+          "accesses": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/PersonAccess"
+            },
+            "description": "Où elle peut aller."
+          },
+          "sign_in": {
+            "$ref": "#/components/schemas/SignIn"
+          },
+          "open_logins": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sessions de connexion ouvertes."
+          },
+          "last_admin": {
+            "type": "boolean",
+            "description": "Personne d'autre n'administre les personnes (ADV-E001)."
+          },
+          "own": {
+            "type": "boolean",
+            "description": "Le compte de la personne qui demande."
+          },
+          "disabled_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Désactivation, secondes Unix."
+          },
+          "disabled_reason": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 256,
+            "description": "Motif donné."
+          }
+        },
+        "examples": [
+          {
+            "person": {
+              "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+              "name": "julie.moreau",
+              "display_name": "Julie Moreau",
+              "state": "active",
+              "roles": [
+                "admin",
+                "policy"
+              ],
+              "groups": [
+                "Équipe systèmes"
+              ],
+              "destinations": 12,
+              "ready": true,
+              "last_login_at": 1800000000
+            },
+            "groups": [
+              {
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "display_name": "Équipe systèmes"
+              }
+            ],
+            "accesses": [
+              {
+                "resource": "srv-web01",
+                "display_name": "Site public",
+                "account": "deploy",
+                "protocols": [
+                  "ssh"
+                ],
+                "valid_until": 1800259200,
+                "on_request": false
+              }
+            ],
+            "sign_in": {
+              "password_set_at": 1799000000,
+              "totp": true,
+              "security_keys": 1
+            },
+            "open_logins": 1,
+            "last_admin": false,
+            "own": false
+          }
+        ],
+        "x-ostena-optional": [
+          "disabled_at",
+          "disabled_reason"
         ]
       }
     }

@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_role (user_id, role, granted_by, accepted)\n             VALUES ($1::text::uuid, $2, $3, $4)\n             ON CONFLICT (user_id, role) DO UPDATE SET accepted = true\n             WHERE EXCLUDED.accepted AND NOT user_role.accepted",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3286aae17a8a6868168d8e5e37232dfe992d881a60d16b878b88f5c0c4a3248e"
+}

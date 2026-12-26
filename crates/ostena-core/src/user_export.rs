@@ -91,6 +91,8 @@ struct Person {
     synced_at: Option<i64>,
     created_at: i64,
     disabled_at: Option<i64>,
+    /// What the administrator wrote then (ADR-0052).
+    disabled_reason: Option<String>,
     /// What their provider said through SCIM (ADR-0040, section 9).
     scim_user_name: Option<String>,
     scim_departed_at: Option<i64>,
@@ -108,6 +110,10 @@ struct Credentials {
     failed_attempts: i32,
     locked_until: Option<i64>,
     last_success_at: Option<i64>,
+    /// The link to choose new factors (ADR-0052), if one is open.
+    invited_at: Option<i64>,
+    invited_by: Option<String>,
+    invitation_expires_at: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -569,7 +575,7 @@ async fn person(conn: &mut PgConnection, name: &str) -> Result<Option<Person>, C
         r#"SELECT id::text AS "id!", name, display_name, state, source, external_id,
                   directory_dn, directory_disabled, synced_at,
                   extract(epoch FROM created_at)::bigint AS "created_at!",
-                  extract(epoch FROM disabled_at)::bigint AS disabled_at,
+                  extract(epoch FROM disabled_at)::bigint AS disabled_at, disabled_reason,
                   s.user_name AS "scim_user_name?", s.departed_at, s.deleted_at
            FROM app_user LEFT JOIN scim_user s ON s.user_id = id
            WHERE name = $1 AND erased_at IS NULL"#,
@@ -592,6 +598,7 @@ async fn person(conn: &mut PgConnection, name: &str) -> Result<Option<Person>, C
         synced_at: p.synced_at,
         created_at: p.created_at,
         disabled_at: p.disabled_at,
+        disabled_reason: p.disabled_reason,
         scim_user_name: p.scim_user_name,
         scim_departed_at: p.departed_at,
         scim_deleted_at: p.deleted_at,
@@ -664,7 +671,14 @@ async fn account(
     conn: &mut PgConnection,
     id: &str,
 ) -> Result<(Credentials, Vec<WebAuthnKey>, Vec<RoleItem>, Vec<GroupItem>), CoreError> {
-    let credentials = sqlx::query!(
+    let invitation = sqlx::query!(
+        r#"SELECT extract(epoch FROM created_at)::bigint AS "created_at!", created_by, expires_at
+           FROM user_invitation WHERE user_id = $1::text::uuid"#,
+        id,
+    )
+    .fetch_optional(&mut *conn)
+    .await?;
+    let mut credentials = sqlx::query!(
         r#"SELECT password_hash IS NOT NULL AS "password!",
                   extract(epoch FROM password_changed_at)::bigint AS password_changed_at,
                   totp_secret IS NOT NULL AS "totp!", totp_pending, totp_algorithm,
@@ -694,8 +708,14 @@ async fn account(
             failed_attempts: c.failed_attempts,
             locked_until: c.locked_until,
             last_success_at: c.last_success_at,
+            ..Credentials::default()
         },
     );
+    if let Some(i) = invitation {
+        credentials.invited_at = Some(i.created_at);
+        credentials.invited_by = Some(i.created_by);
+        credentials.invitation_expires_at = Some(i.expires_at);
+    }
 
     let webauthn_keys: Vec<WebAuthnKey> = sqlx::query!(
         r#"SELECT id::text AS "id!", name, algorithm,

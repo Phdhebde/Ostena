@@ -29,6 +29,7 @@
 pub mod apps;
 mod federation;
 pub mod gateway;
+pub mod people;
 pub mod pg;
 pub mod portal;
 pub mod resume;
@@ -1032,7 +1033,12 @@ async fn handle<B: WebBackend>(
     }
     let secrets = matches!(
         route.handler,
-        Handler::Login | Handler::Reauthenticate | Handler::SecondFactor | Handler::Negotiate
+        Handler::Login
+            | Handler::Reauthenticate
+            | Handler::SecondFactor
+            | Handler::Negotiate
+            | Handler::Invitation
+            | Handler::AcceptInvitation
     );
     let headers = request.headers().clone();
     let query = request.uri().query().map(str::to_owned);
@@ -1462,6 +1468,9 @@ async fn run<B: WebBackend>(
         Handler::CspReport => csp_report(&c, body),
         Handler::Login => login(&c, body).await,
         Handler::Negotiate => negotiate(&c, body).await,
+        Handler::Invitation => people::invitation(&c, body).await,
+        Handler::AcceptInvitation => people::accept(&c, body).await,
+        Handler::People(route) => people::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {

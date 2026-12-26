@@ -26,6 +26,7 @@ use crate::audit::{self, Tx};
 use crate::erasure;
 use crate::error::CoreError;
 use crate::functions::Functions;
+use crate::name_mac::NameMac;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
 mod farms;
@@ -105,12 +106,12 @@ impl Admin {
     }
 }
 
-fn new_id() -> Result<Uuid, CoreError> {
+pub(crate) fn new_id() -> Result<Uuid, CoreError> {
     Uuid::random().map_err(|e| CoreError::Keys(format!("aléa : {e}")))
 }
 
 /// A unique violation (`23505`) becomes a readable refusal.
-fn unique(what: &str) -> impl Fn(sqlx::Error) -> CoreError + '_ {
+pub(crate) fn unique(what: &str) -> impl Fn(sqlx::Error) -> CoreError + '_ {
     move |e| match &e {
         sqlx::Error::Database(d) if d.code().as_deref() == Some("23505") => {
             CoreError::Exists(what.to_owned())
@@ -120,7 +121,7 @@ fn unique(what: &str) -> impl Fn(sqlx::Error) -> CoreError + '_ {
 }
 
 /// Writes a granting record and commits; the record is the last statement.
-async fn commit_granting(mut tx: Tx<'_>, event: Event) -> Result<(), CoreError> {
+pub(crate) async fn commit_granting(mut tx: Tx<'_>, event: Event) -> Result<(), CoreError> {
     notify_audit(&mut tx).await?;
     audit::append(&mut tx, event).await?;
     tx.commit()
@@ -455,8 +456,35 @@ pub async fn list_users(pool: &PgPool) -> Result<Vec<UserRow>, CoreError> {
 ///
 /// [`CoreError::NotFound`], [`CoreError::Database`].
 pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError> {
+    disable_user_by(pool, Admin::Database, name, &Disabling::default()).await
+}
+
+/// What accompanies the disabling of a user (ADR-0052, section 3).
+#[derive(Clone, Copy, Default)]
+pub struct Disabling<'a> {
+    /// Why, 1 to 256 characters: kept with the account; the audit chain
+    /// holds its length and its keyed hash.
+    pub reason: Option<&'a str>,
+    /// The key of that hash.
+    pub mac: Option<&'a NameMac>,
+    /// The code of the advice the administrator went against.
+    pub advice: Option<&'static str>,
+}
+
+/// [`disable_user`], by `admin`, with what `with` says.
+///
+/// # Errors
+///
+/// As [`disable_user`].
+#[allow(clippy::too_many_lines, reason = "one transaction, read in order")]
+pub async fn disable_user_by(
+    pool: &PgPool,
+    admin: Admin,
+    name: &str,
+    with: &Disabling<'_>,
+) -> Result<usize, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = admin.actor(&mut tx).await?;
     let factors_actor = actor.clone();
     // Lock order (ADR-0014): the user, then their login sessions.
     let user = sqlx::query!(
@@ -470,9 +498,10 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
     let id = uuid(&user.id)?;
     if user.active {
         sqlx::query!(
-            "UPDATE app_user SET state = 'disabled', disabled_at = now()
+            "UPDATE app_user SET state = 'disabled', disabled_at = now(), disabled_reason = $2
              WHERE id = $1::text::uuid",
             id.to_string(),
+            with.reason,
         )
         .execute(&mut *tx)
         .await?;
@@ -480,56 +509,52 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
     // The factors go with the account (ADR-0033, section 7), also those of
     // an account its source had disabled.
     let factors = erasure::erase_factors(&mut tx, id).await?;
-    let sessions = sqlx::query_scalar!(
-        r#"UPDATE login_session
-           SET revoked_at = now(), revoked_by = $2, revocation_reason = 'utilisateur désactivé'
-           WHERE user_id = $1::text::uuid AND revoked_at IS NULL AND expires_at > $3
-           RETURNING id::text AS "id!""#,
-        id.to_string(),
-        actor,
-        i64_of(unix_now()),
-    )
-    .fetch_all(&mut *tx)
-    .await?;
-    let sessions = sessions
-        .iter()
-        .map(|s| uuid(s))
-        .collect::<Result<Vec<_>, _>>()?;
+    let sessions = revoke_logins(&mut tx, id, &actor, DISABLED).await?;
     if !user.active && sessions.is_empty() && factors.is_none() {
         // Already disabled, nothing left: nothing changes.
         tx.rollback().await?;
         return Ok(0);
-    }
-    for session in &sessions {
-        notify_notice(&mut tx, &Notice::LoginRevoked(*session)).await?;
     }
     notify_audit(&mut tx).await?;
     // Protective, last statements before the commit.
     for session in &sessions {
         audit::append_protective(
             &mut tx,
-            admin_event(EventKind::LoginSessionRevoked, actor.clone())
+            admin
+                .event(EventKind::LoginSessionRevoked, actor.clone())
                 .uuid(field::LOGIN_SESSION, session.to_bytes())
                 .uuid(field::USER_ID, id.to_bytes())
-                .text(field::REASON, "utilisateur désactivé"),
+                .text(field::REASON, DISABLED),
         )
         .await;
     }
     if user.active {
-        audit::append_protective(
-            &mut tx,
-            admin_event(EventKind::UserDisabled, actor)
-                .uuid(field::USER_ID, id.to_bytes())
-                .text(field::NAME, name)
-                .u64(field::REVOKED_SESSIONS, sessions.len() as u64),
-        )
-        .await;
+        let mut event = admin
+            .event(EventKind::UserDisabled, actor)
+            .uuid(field::USER_ID, id.to_bytes())
+            .text(field::NAME, name)
+            .u64(field::REVOKED_SESSIONS, sessions.len() as u64);
+        if let Some(reason) = with.reason {
+            event = event.u64(field::LENGTH, reason.chars().count() as u64);
+            if let Some(mac) = with.mac {
+                event = event
+                    .bytes(
+                        field::REASON_HMAC,
+                        mac.disabling_reason_tag(&id.to_bytes(), reason),
+                    )
+                    .text(field::KID, mac.kid());
+            }
+        }
+        if let Some(code) = with.advice {
+            event = event.text(field::ADVICE, code);
+        }
+        audit::append_protective(&mut tx, event).await;
     }
     if let Some(factors) = factors {
         audit::append_protective(
             &mut tx,
             erasure::factors_event(
-                admin_event(EventKind::UserFactorsErased, factors_actor),
+                admin.event(EventKind::UserFactorsErased, factors_actor),
                 id,
                 &factors,
             ),
@@ -539,6 +564,38 @@ pub async fn disable_user(pool: &PgPool, name: &str) -> Result<usize, CoreError>
     tx.commit().await?;
     tracing::warn!(event = "user.disabled", user = %id, revoked_sessions = sessions.len());
     Ok(sessions.len())
+}
+
+const DISABLED: &str = "utilisateur désactivé";
+
+/// Revokes the login sessions of `user` still valid, by `by` for `reason`,
+/// and tells the running core. Returns them; the caller audits each one.
+pub(crate) async fn revoke_logins(
+    tx: &mut Tx<'_>,
+    user: Uuid,
+    by: &str,
+    reason: &str,
+) -> Result<Vec<Uuid>, CoreError> {
+    let sessions = sqlx::query_scalar!(
+        r#"UPDATE login_session
+           SET revoked_at = now(), revoked_by = $2, revocation_reason = $3
+           WHERE user_id = $1::text::uuid AND revoked_at IS NULL AND expires_at > $4
+           RETURNING id::text AS "id!""#,
+        user.to_string(),
+        by,
+        reason,
+        i64_of(unix_now()),
+    )
+    .fetch_all(&mut **tx)
+    .await?;
+    let sessions = sessions
+        .iter()
+        .map(|s| uuid(s))
+        .collect::<Result<Vec<_>, _>>()?;
+    for session in &sessions {
+        notify_notice(tx, &Notice::LoginRevoked(*session)).await?;
+    }
+    Ok(sessions)
 }
 
 /// Gives `role` to the user `name` (portal, ADR-0020). Giving a role the
@@ -556,33 +613,97 @@ pub async fn grant_role(
     role: Role,
     separation: Separation,
 ) -> Result<bool, CoreError> {
+    grant_role_by(pool, Admin::Database, name, role, separation, false).await
+}
+
+/// [`grant_role`], by `admin`. With `despite_advice`, an incompatible role
+/// is given all the same, marked as accepted and recorded with the code of
+/// the advice (ADR-0052, section 1).
+///
+/// # Errors
+///
+/// As [`grant_role`].
+pub async fn grant_role_by(
+    pool: &PgPool,
+    admin: Admin,
+    name: &str,
+    role: Role,
+    separation: Separation,
+    despite_advice: bool,
+) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = admin.actor(&mut tx).await?;
     let id = user_id(&mut tx, name).await?;
-    // Separate administration roles (ADR-0022), `POL-E006`.
-    crate::policy::check_role_grant(&mut tx, id, role.as_str(), separation).await?;
-    let granted = sqlx::query!(
-        "INSERT INTO user_role (user_id, role, granted_by) VALUES ($1::text::uuid, $2, $3)
-         ON CONFLICT DO NOTHING",
-        id.to_string(),
-        role.as_str(),
+    let given = RoleGrant {
+        admin,
         actor,
-    )
-    .execute(&mut *tx)
-    .await?
-    .rows_affected()
-        == 1;
-    if !granted {
+        separation,
+        despite_advice,
+    };
+    let Some(event) = given.insert(&mut tx, id, name, role).await? else {
         tx.rollback().await?;
         return Ok(false);
-    }
-    let event = admin_event(EventKind::UserRoleGranted, actor)
-        .uuid(field::USER_ID, id.to_bytes())
-        .text(field::NAME, name)
-        .text(field::ROLE, role.as_str());
+    };
     commit_granting(tx, event).await?;
     tracing::info!(event = "user.role_granted", user = %id, role = role.as_str());
     Ok(true)
+}
+
+/// How roles are given in a transaction of the caller.
+pub(crate) struct RoleGrant {
+    pub admin: Admin,
+    pub actor: String,
+    pub separation: Separation,
+    pub despite_advice: bool,
+}
+
+impl RoleGrant {
+    /// Gives `role` to `id`, named `name`, or accepts the cumulation of a
+    /// role they had. Returns the record to write; `None` if nothing
+    /// changes.
+    pub(crate) async fn insert(
+        &self,
+        tx: &mut Tx<'_>,
+        id: Uuid,
+        name: &str,
+        role: Role,
+    ) -> Result<Option<Event>, CoreError> {
+        // Separate administration roles (ADR-0022), `POL-E006`.
+        let checked =
+            crate::policy::check_role_grant(&mut *tx, id, role.as_str(), self.separation).await;
+        let advice = match checked {
+            Ok(()) => None,
+            Err(CoreError::Policy { code, .. }) if self.despite_advice => Some(code),
+            Err(e) => return Err(e),
+        };
+        let granted = sqlx::query!(
+            "INSERT INTO user_role (user_id, role, granted_by, accepted)
+             VALUES ($1::text::uuid, $2, $3, $4)
+             ON CONFLICT (user_id, role) DO UPDATE SET accepted = true
+             WHERE EXCLUDED.accepted AND NOT user_role.accepted",
+            id.to_string(),
+            role.as_str(),
+            self.actor,
+            advice.is_some(),
+        )
+        .execute(&mut **tx)
+        .await?
+        .rows_affected()
+            == 1;
+        if !granted {
+            return Ok(None);
+        }
+        let event = self
+            .admin
+            .event(EventKind::UserRoleGranted, self.actor.clone())
+            .uuid(field::USER_ID, id.to_bytes())
+            .text(field::NAME, name)
+            .text(field::ROLE, role.as_str());
+        Ok(Some(match advice {
+            Some(code) => event.text(field::ADVICE, code),
+            None => event,
+        }))
+    }
 }
 
 /// Takes `role` from the user `name`; the browser sessions open see it at
@@ -592,8 +713,23 @@ pub async fn grant_role(
 ///
 /// [`CoreError::NotFound`], [`CoreError::Database`].
 pub async fn revoke_role(pool: &PgPool, name: &str, role: Role) -> Result<bool, CoreError> {
+    revoke_role_by(pool, Admin::Database, name, role, None).await
+}
+
+/// [`revoke_role`], by `admin`, who went against `advice`, if any.
+///
+/// # Errors
+///
+/// As [`revoke_role`].
+pub async fn revoke_role_by(
+    pool: &PgPool,
+    admin: Admin,
+    name: &str,
+    role: Role,
+    advice: Option<&'static str>,
+) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = audit::admin_actor(&mut tx).await?;
+    let actor = admin.actor(&mut tx).await?;
     let id = user_id(&mut tx, name).await?;
     let removed = sqlx::query!(
         "DELETE FROM user_role WHERE user_id = $1::text::uuid AND role = $2",
@@ -610,14 +746,16 @@ pub async fn revoke_role(pool: &PgPool, name: &str, role: Role) -> Result<bool, 
     }
     notify_audit(&mut tx).await?;
     // Protective, last statement before the commit.
-    audit::append_protective(
-        &mut tx,
-        admin_event(EventKind::UserRoleRevoked, actor)
-            .uuid(field::USER_ID, id.to_bytes())
-            .text(field::NAME, name)
-            .text(field::ROLE, role.as_str()),
-    )
-    .await;
+    let event = admin
+        .event(EventKind::UserRoleRevoked, actor)
+        .uuid(field::USER_ID, id.to_bytes())
+        .text(field::NAME, name)
+        .text(field::ROLE, role.as_str());
+    let event = match advice {
+        Some(code) => event.text(field::ADVICE, code),
+        None => event,
+    };
+    audit::append_protective(&mut tx, event).await;
     tx.commit().await?;
     tracing::warn!(event = "user.role_revoked", user = %id, role = role.as_str());
     Ok(true)

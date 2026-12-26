@@ -9,6 +9,7 @@
 mod approval;
 mod checkout;
 mod emergency;
+mod people;
 mod review;
 mod saml;
 mod search;
@@ -30,6 +31,7 @@ use ostena_common::api::checkout::{
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
+use ostena_common::api::people::{InvitationAcceptance, InvitationToken, InvitationView};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
@@ -46,6 +48,7 @@ use ostena_common::api::webauthn::{
     WebAuthnRegistration,
 };
 use ostena_common::secret::SecretBytes;
+use ostena_policy::roles::Separation;
 use ostena_tunnel::browser::{Opening as AgentOpening, RESUMABLE_SINCE};
 use ostena_tunnel::control::HYBRID_GRANTS_SINCE;
 use ostena_tunnel::control::ISOLATED_SINCE;
@@ -53,6 +56,7 @@ use ostena_tunnel::{CoreTunnel, Uuid};
 
 use super::WebError;
 use super::gateway::{self, Continuity, GatewayStream, Opening as StreamOpening, Relayed, Relays};
+use super::people::{PeopleAnswer, PeopleRequest};
 use super::resume::{self, Refused};
 use super::session::{
     IDLE_REASON, InventoryChange, RecordingFile, SessionEnd, SessionRecord, WebBackend,
@@ -184,6 +188,9 @@ pub struct PgWebBackend {
     observations: Arc<Observations>,
     /// The identity provider of the applications (ADR-0047).
     federation: Option<Arc<crate::federation::Federation>>,
+    /// Whether incompatible administration roles need to be accepted
+    /// (ADR-0052).
+    separation: Separation,
     /// Whether the writes wait for the other node of the pair (ADR-0041).
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
 }
@@ -211,6 +218,7 @@ impl PgWebBackend {
             searches: None,
             observations: Arc::default(),
             federation: None,
+            separation: Separation::Strict,
             stalled: None,
         }
     }
@@ -220,6 +228,14 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_stalled(mut self, stalled: tokio::sync::watch::Receiver<bool>) -> Self {
         self.stalled = Some(stalled);
+        self
+    }
+
+    /// The same store, where incompatible administration roles are accepted
+    /// one by one (`Strict`) or for everyone (`core.admin`).
+    #[must_use]
+    pub fn with_separation(mut self, separation: Separation) -> Self {
+        self.separation = separation;
         self
     }
 
@@ -1361,7 +1377,7 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
         filter: Option<String>,
     ) -> Result<Catalog, WebError> {
-        self.catalog_of(session, filter).await
+        self.catalog_of(session.user, filter).await
     }
 
     async fn access_sessions(
@@ -1459,6 +1475,32 @@ impl WebBackend for PgWebBackend {
         change: InventoryChange,
     ) -> Result<Option<Created>, WebError> {
         self.change(session, change).await
+    }
+
+    async fn people(
+        &self,
+        session: &SessionRecord,
+        request: PeopleRequest,
+    ) -> Result<PeopleAnswer, WebError> {
+        self.people_of(session, request).await
+    }
+
+    async fn invitation(&self, token: InvitationToken) -> Result<InvitationView, WebError> {
+        self.invitation_of(&token).await
+    }
+
+    async fn accept_invitation(
+        &self,
+        acceptance: InvitationAcceptance,
+        cookie_sha256: [u8; 32],
+        source: IpAddr,
+        session_secs: u64,
+        peer: SocketAddr,
+    ) -> Result<SessionRecord, WebError> {
+        let request = self.invitation_accepted(acceptance, peer).await?;
+        Ok(self
+            .open(request, cookie_sha256, source, session_secs, peer)
+            .await?)
     }
 
     async fn access_requests(
