@@ -113,7 +113,7 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
 
   // Found among the disabled, enabled again with a new link.
   await page.getByRole("link", { name: "Utilisateurs" }).first().click();
-  await page.getByText("Désactivés", { exact: true }).click();
+  await page.getByRole("radio", { name: "Désactivés" }).check();
   await page.getByLabel("Chercher une personne").fill(person);
   await page.getByRole("link", { name: new RegExp(person) }).click();
   await page.getByRole("button", { name: "Réactiver" }).click();

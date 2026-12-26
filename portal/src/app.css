@@ -2156,6 +2156,16 @@ kbd {
   align-items: flex-end;
 }
 
+.view-people .segmented span {
+  white-space: nowrap;
+}
+
+.welcome .field,
+.welcome .field input {
+  width: 100%;
+  max-width: none;
+}
+
 .face {
   display: inline-flex;
   flex: none;
