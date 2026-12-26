@@ -116,7 +116,7 @@ if ($IdentityDir) {
 $fingerprint = Get-PemFingerprint $RootCa
 Write-Host "root fingerprint: $fingerprint"
 $arguments = @('/i', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$MsiLog`"",
-    "COREADDRESS=$CoreAddress", "GATEWAYGROUP=$Group", 'SERVE=rdp,vnc',
+    "COREADDRESS=$CoreAddress", "GATEWAYGROUP=$Group", 'SERVE=rdp,vnc', 'REACH=10.0.0.0/8',
     "ROOTCAFILE=`"$RootCa`"", "ROOTFINGERPRINT=$fingerprint")
 if ($TokenFile) { $arguments += "ENROLLTOKENFILE=`"$TokenFile`"" }
 $code = Invoke-Msiexec $arguments

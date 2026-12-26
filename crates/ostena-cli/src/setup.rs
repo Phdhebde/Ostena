@@ -24,37 +24,59 @@ use ostena_crypto::tls::{self, TrustAnchor};
 
 use crate::{agent, enroll};
 
-/// Parameters of `ostena agent setup`. An empty value counts as absent: the
-/// MSI passes every property, set or not.
-#[derive(Debug, Default)]
+// Parameters of `ostena agent setup` (not a doc comment: clap would show it
+// as the help of the command). An empty value counts as absent: the MSI
+// passes every property, set or not.
+#[derive(Debug, Default, clap::Args)]
 pub(crate) struct SetupArgs {
-    /// Configuration file.
+    /// Configuration file (kept if it exists).
+    #[arg(long, default_value_os_t = agent::default_config())]
     pub config: PathBuf,
     /// Executable to register (default: this one).
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub executable: Option<PathBuf>,
-    /// `agent.core_address`, for a new configuration; several addresses,
-    /// separated by commas, make `agent.core_addresses` (ADR-0041).
+    /// Core address, `host:port` (new configuration); several,
+    /// separated by commas, for a pair of core nodes.
+    #[arg(long)]
     pub core_address: Option<String>,
-    /// `agent.gateway_group`, for a new configuration.
+    /// Gateway group, a UUID (new configuration).
+    #[arg(long)]
     pub gateway_group: Option<String>,
-    /// `agent.enrollment_address`, for a new configuration; as many as core
-    /// addresses, in the same order.
+    /// Enrolment address, `host:port`, if not port 8444 of the core host
+    /// (new configuration); as many as core addresses.
+    #[arg(long)]
     pub enrollment_address: Option<String>,
-    /// What a new configuration serves, separated by commas ([`Served`]).
+    /// What the agent serves, separated by commas: `ssh` (native
+    /// access on port 2222 and terminal of the portal), `rdp` (Windows
+    /// only), `vnc`, `web` (new configuration). Default: nothing.
+    #[arg(long)]
     pub serve: Option<String>,
-    /// Root certificate (PEM) to install.
+    /// Networks the agent may reach at most, whatever the core allows,
+    /// separated by commas (new configuration). Default: none.
+    #[arg(long)]
+    pub reach: Option<String>,
+    /// Root certificate (PEM) to install next to the configuration.
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub root_ca: Option<PathBuf>,
-    /// Expected SHA-256 of the root certificate (ceremony record).
+    /// SHA-256 fingerprint of the root certificate, from the ceremony
+    /// record (required with --root-ca).
+    #[arg(long)]
     pub root_fingerprint: Option<String>,
-    /// Enrolment token file.
+    /// Enrolment token file (never the token itself), used if the agent
+    /// has no certificate yet.
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub token_file: Option<PathBuf>,
-    /// Deadline of the enrolment exchange, in seconds.
+    /// Deadline for the exchange with the core, in seconds.
+    #[arg(long, default_value_t = 15)]
     pub timeout: u64,
     /// Do not start the service.
+    #[arg(long)]
     pub no_start: bool,
     /// No output on success.
+    #[arg(long)]
     pub quiet: bool,
-    /// Also append every message to this file (the MSI has no console).
+    /// Also append the messages to this file.
+    #[arg(long, value_parser = crate::path_or_empty())]
     pub log: Option<PathBuf>,
 }
 
@@ -72,6 +94,7 @@ impl SetupArgs {
         self.gateway_group = text(self.gateway_group);
         self.enrollment_address = text(self.enrollment_address);
         self.serve = text(self.serve);
+        self.reach = text(self.reach);
         self.root_ca = path(self.root_ca);
         self.root_fingerprint = text(self.root_fingerprint);
         self.token_file = path(self.token_file);
@@ -326,6 +349,7 @@ pub(crate) fn prepare(
             group,
             args.enrollment_address.as_deref(),
             &served,
+            args.reach.as_deref(),
             layout,
         )?;
         if served.contains(&Served::Rdp) {
@@ -522,14 +546,16 @@ fn place_root(
 }
 
 /// The minimal production configuration of a new agent: only what `served`
-/// asks for (nothing: no listening port, the agent only dials out), safe
-/// defaults for the rest.
+/// asks for (nothing: no listening port, the agent only dials out), only
+/// the networks of `reach` (nothing: no destination), safe defaults for the
+/// rest.
 /// Checked like `install` checks it before it is written.
 pub(crate) fn render_config(
     core_address: &str,
     gateway_group: &str,
     enrollment_address: Option<&str>,
     served: &[Served],
+    reach: Option<&str>,
     layout: &Layout,
 ) -> Result<String, String> {
     let mut text = String::from(
@@ -565,6 +591,21 @@ pub(crate) fn render_config(
         path_string(&layout.root)?,
         path_string(&layout.state.join("replay.journal"))?,
     );
+    if let Some(reach) = reach {
+        let networks = reach
+            .split(',')
+            .map(|n| match ostena_scope::Network::parse(n.trim()) {
+                Ok(_) => Ok(toml_string(n.trim())),
+                Err(e) => Err(format!("[AGT-E012] --reach : {n} : {}", e.message())),
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let _ = write!(
+            text,
+            "\n# The ceiling of this machine: the core cannot go beyond (ADR-0005).\n\
+             [[agent.scope.allow]]\nnetworks = [{}]\nports = [\"1-65535\"]\n",
+            networks.join(", ")
+        );
+    }
     for one in served {
         let _ = write!(text, "\n[agent.{}]\n", one.name());
         match one {

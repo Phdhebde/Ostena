@@ -115,6 +115,7 @@ fn toml_strings_are_escaped() {
         GROUP,
         None,
         &[],
+        None,
         &Layout {
             root: PathBuf::from("/etc/ostena/root.pem"),
             state: PathBuf::from("/var/lib/ostena"),
@@ -136,6 +137,7 @@ fn new_configuration_is_production_and_valid() {
         GROUP,
         Some("core.example.test:9444"),
         &[],
+        None,
         &layout,
     )
     .unwrap();
@@ -157,7 +159,17 @@ fn new_configuration_is_production_and_valid() {
     );
     // Dial-back only: no listening SSH server.
     assert!(agent.ssh.is_none());
-    assert!(render_config("core.example.test:8443", "not-a-uuid", None, &[], &layout).is_err());
+    assert!(
+        render_config(
+            "core.example.test:8443",
+            "not-a-uuid",
+            None,
+            &[],
+            None,
+            &layout
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -167,10 +179,29 @@ fn a_new_configuration_serves_what_is_asked() {
     let layout = dir.layout();
     let all = Served::parse("ssh, rdp,vnc,web,ssh", true).unwrap();
     assert_eq!(all, Served::ALL);
-    let text = render_config("core.example.test:8443", GROUP, None, &all, &layout).unwrap();
+    let text = render_config(
+        "core.example.test:8443",
+        GROUP,
+        None,
+        &all,
+        Some("10.0.0.0/8, 192.168.0.0/16"),
+        &layout,
+    )
+    .unwrap();
     let config = ostena_common::config::Config::from_toml_str(&text).unwrap();
     let agent = config.agent.unwrap();
     assert!(Served::ALL.iter().all(|s| s.is_in(&agent)));
+    let scope = agent.scope_policy();
+    assert_eq!(scope.allow[0].networks, ["10.0.0.0/8", "192.168.0.0/16"]);
+    let wrong = render_config(
+        "a.example.test:1",
+        GROUP,
+        None,
+        &[],
+        Some("serveur"),
+        &layout,
+    );
+    assert!(wrong.is_err());
     assert_eq!(agent.ssh.unwrap().listen, ["0.0.0.0:2222"]);
     assert_eq!(agent.rdp.unwrap().accounts_dir, layout.rdp_accounts());
     for refused in ["telnet", "ssh,,vnc", "rdp"] {
@@ -197,7 +228,7 @@ fn several_cores_make_a_list() {
     let dir = Dir::new("pair");
     let layout = dir.layout();
     let render = |core: &str, enrollment: Option<&str>| {
-        render_config(core, GROUP, enrollment, &[], &layout).map(|text| {
+        render_config(core, GROUP, enrollment, &[], None, &layout).map(|text| {
             let config = ostena_common::config::Config::from_toml_str(&text).unwrap();
             config.agent.unwrap()
         })
@@ -368,7 +399,7 @@ fn an_agent_not_enrolled_is_not_started() {
     let d = Dir::new("start");
     let layout = d.layout();
     let config = d.0.join("ostena.toml");
-    let text = render_config("core.example.test:8443", GROUP, None, &[], &layout).unwrap();
+    let text = render_config("core.example.test:8443", GROUP, None, &[], None, &layout).unwrap();
     fs::write(&config, text).unwrap();
     // No certificate nor key yet: installed, not started.
     assert!(!start_after_setup(false, &config).unwrap());
