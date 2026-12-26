@@ -534,6 +534,12 @@ async fn dial_tcp(config: &AgentConfig) -> Result<Conn, TunnelError> {
         let tcp = TcpStream::connect(config.core)
             .await
             .map_err(|e| TunnelError::ConnectionLost(format!("{} : {e}", config.core)))?;
+        // On one machine, a core that is away may leave the agent connected
+        // to itself (simultaneous open): it would hold the port of the core.
+        if tcp.local_addr().is_ok_and(|own| own == config.core) {
+            let nobody = format!("{} : personne n'écoute", config.core);
+            return Err(TunnelError::ConnectionLost(nobody));
+        }
         tcp.set_nodelay(true)
             .map_err(|e| TunnelError::Io(e.to_string()))?;
         let stream = TlsConnector::from(config.tls.clone())
