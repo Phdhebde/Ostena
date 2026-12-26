@@ -123,6 +123,8 @@ pub enum DestinationsRoute {
     Delete,
     /// Disables or enables one of its accounts.
     AccountState,
+    /// Who keeps the password of one of its accounts (ADR-0055).
+    Custody,
 }
 
 /// The administration of the gateways (`/api/v1/admin/gateways`).
@@ -221,6 +223,8 @@ pub enum Handler {
     Recording,
     /// The sessions of every user, for the audit role (plan M3, R8).
     AuditSessions,
+    /// `POST /api/v1/audit/journal` (ADR-0055): the audit chain, to read.
+    Journal,
     /// `POST /api/v1/search` (ADR-0046).
     Search,
     /// `POST /api/v1/invitation` (ADR-0052): what the holder of a link has
@@ -736,6 +740,14 @@ pub static ROUTES: &[Route] = &[
         Access::Role(Role::Audit),
         Handler::AuditSessions,
     ),
+    // What was done on this core (ADR-0055): a `POST`, so that what is
+    // looked for stays out of the addresses.
+    route(
+        Verb::Post,
+        "/api/v1/audit/journal",
+        Access::Role(Role::Audit),
+        Handler::Journal,
+    ),
     // In the recordings of the user, or of everyone for the audit role with
     // a reason: the backend decides (ADR-0046).
     route(
@@ -1051,6 +1063,15 @@ pub static ROUTES: &[Route] = &[
             "/api/v1/admin/destinations/{id}/accounts/state",
             Access::Role(Role::Admin),
             Handler::Destinations(DestinationsRoute::AccountState),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/accounts/custody",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Custody),
         )
     },
     // The gateways (ADR-0053): the role `admin`. Revoking only takes away;

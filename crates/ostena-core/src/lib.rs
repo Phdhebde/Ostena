@@ -35,6 +35,7 @@ pub mod grant_keys;
 pub mod history;
 pub mod identity;
 pub mod inventory;
+pub mod journal;
 pub mod login;
 pub mod metrics;
 pub mod name_mac;

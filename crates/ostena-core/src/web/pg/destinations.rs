@@ -87,6 +87,11 @@ impl PgWebBackend {
                     .await
                     .map_err(refused)?;
             }
+            DestinationsRequest::Custody(id, change) => {
+                destinations::set_custody(pool, admin, id, &change)
+                    .await
+                    .map_err(refused)?;
+            }
         }
         Ok(DestinationsAnswer::Done)
     }

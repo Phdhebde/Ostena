@@ -9,6 +9,7 @@ pub mod emergency;
 pub mod federation;
 pub mod gateways;
 pub mod history;
+pub mod journal;
 pub mod login;
 pub mod people;
 pub mod portal;

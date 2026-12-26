@@ -11,6 +11,7 @@ mod checkout;
 mod destinations;
 mod emergency;
 mod gateways;
+mod journal;
 mod people;
 mod review;
 mod rights;
@@ -35,6 +36,7 @@ use ostena_common::api::checkout::{
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
 use ostena_common::api::gateways::{GatewayLink, GatewaySetup, LinkTransport};
+use ostena_common::api::journal::{JournalAnswer, JournalRequest};
 use ostena_common::api::people::{InvitationAcceptance, InvitationToken, InvitationView};
 use ostena_common::api::portal::{AccessSessionList, Catalog, Created, InventoryView, Protocol};
 use ostena_common::api::review::{
@@ -1534,6 +1536,15 @@ impl WebBackend for PgWebBackend {
         request: RightsRequest,
     ) -> Result<RightsAnswer, WebError> {
         self.rights_of(session, request).await
+    }
+
+    async fn journal(
+        &self,
+        session: &SessionRecord,
+        request: JournalRequest,
+        peer: SocketAddr,
+    ) -> Result<JournalAnswer, WebError> {
+        self.journal_of(session, &request, peer).await
     }
 
     async fn destinations(

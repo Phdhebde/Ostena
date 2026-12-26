@@ -2,7 +2,8 @@
 //! the store.
 
 use ostena_common::api::destinations::{
-    AccountState, DestinationList, DestinationSettings, DestinationTest, NewDestination, TestReport,
+    AccountState, CustodyChange, DestinationList, DestinationSettings, DestinationTest,
+    NewDestination, TestReport,
 };
 use ostena_common::api::portal::Created;
 use ostena_common::api::web::WireError;
@@ -29,6 +30,8 @@ pub enum DestinationsRequest {
     Delete(Uuid),
     /// Whether one of its accounts serves.
     Account(Uuid, AccountState),
+    /// Who keeps the password of one of its accounts.
+    Custody(Uuid, CustodyChange),
 }
 
 /// What the store answers.
@@ -68,6 +71,9 @@ pub(super) async fn respond<B: WebBackend>(
         DestinationsRoute::Delete => Asked::Delete(id()?),
         DestinationsRoute::AccountState => {
             Asked::Account(id()?, AccountState::parse(body).map_err(bad)?)
+        }
+        DestinationsRoute::Custody => {
+            Asked::Custody(id()?, CustodyChange::parse(body).map_err(bad)?)
         }
     };
     let answer = c.shared.backend.destinations(c.session()?, request).await?;

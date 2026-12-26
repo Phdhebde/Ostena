@@ -58,6 +58,7 @@ use hyper::header::{
 use hyper::{Method, Request, Response, StatusCode};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceLookupRequest};
+use ostena_common::api::journal::JournalRequest;
 use ostena_common::api::search::SearchRequest;
 use ostena_common::api::supervision::{MessageRequest, ReasonRequest};
 use ostena_common::api::web::{
@@ -1544,6 +1545,7 @@ async fn run<B: WebBackend>(
         | Handler::AdminRemoveMember => portal_view(route.handler, &c, body).await,
         Handler::Recording => recording(&c).await,
         Handler::AuditSessions => audit_sessions(&c).await,
+        Handler::Journal => journal(&c, body).await,
         Handler::Search => search(&c, body).await,
         Handler::LiveSessions
         | Handler::CutSession
@@ -1971,6 +1973,20 @@ async fn audit_sessions<B: WebBackend>(
         .audit_sessions(c.session()?, filter)
         .await?;
     Ok(json(StatusCode::OK, &list))
+}
+
+/// `POST /api/v1/audit/journal` (role `audit`, ADR-0055).
+async fn journal<B: WebBackend>(
+    c: &Context<'_, B>,
+    body: &[u8],
+) -> Result<Response<Full<Bytes>>, WebError> {
+    let request = JournalRequest::parse(body).map_err(|e| WebError::body(&e))?;
+    let answer = c
+        .shared
+        .backend
+        .journal(c.session()?, request, c.peer)
+        .await?;
+    Ok(json(StatusCode::OK, &answer))
 }
 
 /// The search in the history of the sessions (ADR-0046).

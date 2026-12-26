@@ -173,6 +173,17 @@ pub struct AccountState {
     pub enabled: bool,
 }
 
+/// `POST /api/v1/admin/destinations/{id}/accounts/custody`: who keeps the
+/// password of an account from the next session on (ADR-0055).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CustodyChange {
+    /// The account.
+    pub account: String,
+    /// Its new keeper.
+    pub custody: AccountCustody,
+}
+
 /// `POST /api/v1/admin/destinations/test`: what the gateways of a group see
 /// of a target, whether or not it is a destination yet.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -466,6 +477,21 @@ impl AccountState {
     }
 }
 
+impl CustodyChange {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_bounded(body)?;
+        if !is_account(&r.account) {
+            return Err(WireError::Field("account", "1 à 256 octets"));
+        }
+        Ok(r)
+    }
+}
+
 impl DestinationTest {
     /// Parses and checks a request body.
     ///
@@ -522,6 +548,7 @@ pub fn fuzz(data: &[u8]) {
         NewDestination,
         DestinationSettings,
         AccountState,
+        CustodyChange,
         DestinationTest
     );
 }

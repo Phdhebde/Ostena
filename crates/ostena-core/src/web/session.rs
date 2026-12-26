@@ -38,6 +38,7 @@ use ostena_common::api::checkout::{
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
+use ostena_common::api::journal::{JournalAnswer, JournalRequest};
 use ostena_common::api::people::{InvitationAcceptance, InvitationToken, InvitationView};
 use ostena_common::api::review::{
     NewReview, ReviewDecision, ReviewList, ReviewedRights, RightRef, SuspendedRights,
@@ -586,6 +587,19 @@ pub trait WebBackend: Send + Sync + 'static {
         request: RightsRequest,
     ) -> impl Future<Output = Result<RightsAnswer, WebError>> + Send {
         let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads the journal as the holder of the role `audit` of `session`
+    /// (ADR-0055), and records that they did. A store without an audit chain
+    /// refuses (`503`).
+    fn journal(
+        &self,
+        session: &SessionRecord,
+        request: JournalRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<JournalAnswer, WebError>> + Send {
+        let _ = (session, request, peer);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 

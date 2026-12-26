@@ -2088,6 +2088,48 @@
         }
       }
     },
+    "/api/v1/audit/journal": {
+      "post": {
+        "operationId": "readJournal",
+        "summary": "Lit le journal : ce qui a été fait, par qui, sur quoi.",
+        "description": "Sans thème, tous les changements de l'administration, sauf ceux que le core et les passerelles font seuls et sans cesse. Le dernier d'abord, 50 au plus ; `next` donne la suite. Une réponse peut être vide avec un `next` : le texte cherché est plus loin, `reached` dit jusqu'où elle a regardé. Les identifiants portent le nom d'aujourd'hui ; un nom effacé est absent (ADR-0036). Rien n'est rendu sans l'événement `audit.journal_read` (ADR-0055). Ce journal se lit, il ne prouve rien : la preuve est l'export signé, vérifié par `ostena-verify`.",
+        "x-ostena-role": "audit",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/JournalRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les enregistrements.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JournalAnswer"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/search": {
       "post": {
         "operationId": "searchHistory",
@@ -4172,6 +4214,56 @@
         "responses": {
           "204": {
             "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/accounts/custody": {
+      "post": {
+        "operationId": "adminSetDestinationAccountCustody",
+        "summary": "Confie le mot de passe d'un compte aux passerelles, au coffre ou à LAPS.",
+        "description": "Dès la prochaine session, sans repli de l'un à l'autre : la fiche du coffre se crée avant. LAPS demande une destination RDP en mode Restricted Admin, avec son nom DNS, hors d'une ferme (400, `field` : `custody`). Événement `target_account.custody_set`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CustodyChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait, ou déjà ainsi."
           },
           "400": {
             "$ref": "#/components/responses/BadBody"
@@ -14568,6 +14660,339 @@
               }
             ]
           }
+        ]
+      },
+      "CustodyChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Qui garde le mot de passe d'un compte.",
+        "required": [
+          "account",
+          "custody"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Le compte.",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "custody": {
+            "type": "string",
+            "enum": [
+              "local",
+              "vault",
+              "laps"
+            ],
+            "description": "Les passerelles, le coffre, Windows LAPS."
+          }
+        },
+        "examples": [
+          {
+            "account": "root",
+            "custody": "vault"
+          }
+        ]
+      },
+      "JournalTopic": {
+        "type": "string",
+        "enum": [
+          "people",
+          "rights",
+          "destinations",
+          "gateways",
+          "vault",
+          "system",
+          "logins",
+          "sessions",
+          "reads"
+        ],
+        "description": "De quoi parle un événement : personnes, droits, destinations, passerelles, coffre, système, connexions, sessions, consultations.",
+        "examples": [
+          "rights"
+        ]
+      },
+      "JournalRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qu'on cherche dans le journal.",
+        "required": [],
+        "properties": {
+          "topic": {
+            "$ref": "#/components/schemas/JournalTopic"
+          },
+          "query": {
+            "type": "string",
+            "description": "Seulement ce qui nomme ce texte, sans casse : une personne, une destination, un groupe, un motif, un code.",
+            "maxLength": 128
+          },
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "À partir de cet instant, secondes Unix."
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Avant cet instant."
+          },
+          "before": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Seulement les enregistrements avant celui-ci : le `next` de la réponse précédente."
+          }
+        },
+        "examples": [
+          {
+            "topic": "rights",
+            "query": "alice",
+            "from": 1798000000,
+            "until": 1798300000,
+            "before": 412
+          },
+          {}
+        ],
+        "x-ostena-optional": [
+          "topic",
+          "query",
+          "from",
+          "until",
+          "before"
+        ]
+      },
+      "JournalActor": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Qui l'a fait.",
+        "required": [
+          "kind"
+        ],
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "core",
+              "admin",
+              "agent",
+              "peer",
+              "user"
+            ],
+            "description": "Le core, un administrateur, une passerelle, quelqu'un sans session, un utilisateur pour lui-même."
+          },
+          "name": {
+            "type": "string",
+            "description": "Son nom d'aujourd'hui, ou son adresse ; absent s'il a été effacé."
+          },
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "kind": "admin",
+            "name": "root",
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+          },
+          {
+            "kind": "core",
+            "name": "core"
+          },
+          {
+            "kind": "peer"
+          }
+        ],
+        "x-ostena-optional": [
+          "name",
+          "id"
+        ]
+      },
+      "JournalField": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une chose que dit un enregistrement.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Son nom dans la chaîne (ADR-0012)."
+          },
+          "value": {
+            "type": "string",
+            "description": "Sa valeur, ou le nom d'aujourd'hui de ce que l'identifiant désigne ; absente si le nom a été effacé."
+          },
+          "id": {
+            "type": "string",
+            "description": "L'identifiant, quand `value` est un nom trouvé d'après lui."
+          }
+        },
+        "examples": [
+          {
+            "name": "user_id",
+            "value": "alice",
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+          },
+          {
+            "name": "valid_until",
+            "value": "1798300000"
+          },
+          {
+            "name": "client_addr"
+          }
+        ],
+        "x-ostena-optional": [
+          "value",
+          "id"
+        ]
+      },
+      "JournalEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un enregistrement de la chaîne, à lire.",
+        "required": [
+          "seq",
+          "at",
+          "event",
+          "topic",
+          "outcome",
+          "actor",
+          "fields"
+        ],
+        "properties": {
+          "seq": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa place dans la chaîne."
+          },
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand, secondes Unix."
+          },
+          "event": {
+            "type": "string",
+            "description": "L'événement."
+          },
+          "topic": {
+            "$ref": "#/components/schemas/JournalTopic"
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "success",
+              "refused",
+              "failure"
+            ],
+            "description": "Comment il a fini."
+          },
+          "actor": {
+            "$ref": "#/components/schemas/JournalActor"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JournalField"
+            },
+            "description": "Le reste."
+          }
+        },
+        "examples": [
+          {
+            "seq": 412,
+            "at": 1798200000,
+            "event": "right.granted",
+            "topic": "rights",
+            "outcome": "success",
+            "actor": {
+              "kind": "admin",
+              "name": "root",
+              "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+            },
+            "fields": [
+              {
+                "name": "user_id",
+                "value": "alice",
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+              },
+              {
+                "name": "valid_until",
+                "value": "1798300000"
+              },
+              {
+                "name": "client_addr"
+              }
+            ]
+          }
+        ]
+      },
+      "JournalAnswer": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Le journal, le dernier enregistrement d'abord.",
+        "required": [
+          "entries"
+        ],
+        "properties": {
+          "entries": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/JournalEntry"
+            },
+            "description": "Les enregistrements.",
+            "maxItems": 50
+          },
+          "next": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Où continuer ; absent à la fin."
+          },
+          "reached": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Jusqu'où cette réponse a regardé, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "entries": [
+              {
+                "seq": 412,
+                "at": 1798200000,
+                "event": "right.granted",
+                "topic": "rights",
+                "outcome": "success",
+                "actor": {
+                  "kind": "admin",
+                  "name": "root",
+                  "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+                },
+                "fields": [
+                  {
+                    "name": "user_id",
+                    "value": "alice",
+                    "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+                  },
+                  {
+                    "name": "valid_until",
+                    "value": "1798300000"
+                  },
+                  {
+                    "name": "client_addr"
+                  }
+                ]
+              }
+            ],
+            "next": 412,
+            "reached": 1798200000
+          },
+          {
+            "entries": []
+          }
+        ],
+        "x-ostena-optional": [
+          "next",
+          "reached"
         ]
       }
     }

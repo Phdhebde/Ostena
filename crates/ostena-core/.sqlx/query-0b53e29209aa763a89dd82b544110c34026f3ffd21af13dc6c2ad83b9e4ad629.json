@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH asked AS (SELECT id::uuid AS id FROM unnest($1::text[]) AS a (id)),\n                accounts AS (SELECT a.id, a.name || '@' || r.name AS name\n                             FROM target_account a JOIN resource r ON r.id = a.resource_id)\n           SELECT id::text AS \"id!\", name AS \"name!\" FROM (\n               SELECT id, name FROM app_user\n               UNION ALL SELECT id, name FROM accounts\n               UNION ALL SELECT id, name FROM resource\n               UNION ALL SELECT id, name FROM gateway_group\n               UNION ALL SELECT id, display_name FROM agent WHERE display_name IS NOT NULL\n               UNION ALL SELECT id, name FROM user_group\n               UNION ALL SELECT id, name FROM account_group\n               UNION ALL SELECT id, name FROM access_schedule\n               UNION ALL SELECT g.id, u.name || ', ' || a.name FROM access_right g\n                         JOIN app_user u ON u.id = g.user_id JOIN accounts a ON a.id = g.account_id\n               UNION ALL SELECT g.id, coalesce(u.name, ug.name) || ', ' || coalesce(a.name, ag.name)\n                         FROM access_rule g\n                         LEFT JOIN app_user u ON u.id = g.user_id\n                         LEFT JOIN user_group ug ON ug.id = g.user_group_id\n                         LEFT JOIN accounts a ON a.id = g.account_id\n                         LEFT JOIN account_group ag ON ag.id = g.account_group_id\n           ) AS known (id, name)\n           WHERE id IN (SELECT id FROM asked) AND name IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "0b53e29209aa763a89dd82b544110c34026f3ffd21af13dc6c2ad83b9e4ad629"
+}
