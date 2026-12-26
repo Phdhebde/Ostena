@@ -2,8 +2,12 @@
 //! section 7): the preferred one first, then all the others in parallel,
 //! once it failed or did not answer within [`OTHERS_AFTER`]. The passive
 //! node of a pair does not listen, so at most one of them answers.
+//!
+//! The same way for the IP addresses of one name: a core that listens on
+//! IPv4 only is reached by a name that also has an IPv6 address.
 
 use std::future::{Future, poll_fn};
+use std::net::SocketAddr;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -12,6 +16,39 @@ use crate::error::TunnelError;
 
 /// How long the preferred address is tried alone.
 pub const OTHERS_AFTER: Duration = Duration::from_secs(1);
+
+/// Most IP addresses tried for one name.
+const MAX_RESOLVED: usize = 4;
+
+/// `host:port`: the host, which the certificate must name, and its IP
+/// addresses in the order of the system, each once.
+///
+/// # Errors
+///
+/// [`TunnelError::ConnectionLost`] if it does not resolve.
+pub async fn resolve(address: &str) -> Result<(String, Vec<SocketAddr>), TunnelError> {
+    let host = address
+        .rsplit_once(':')
+        .map_or(address, |(h, _)| h)
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .to_owned();
+    let found = tokio::net::lookup_host(address)
+        .await
+        .map_err(|e| TunnelError::ConnectionLost(format!("{address} : {e}")))?;
+    let mut resolved = Vec::new();
+    for one in found {
+        if resolved.len() < MAX_RESOLVED && !resolved.contains(&one) {
+            resolved.push(one);
+        }
+    }
+    if resolved.is_empty() {
+        return Err(TunnelError::ConnectionLost(format!(
+            "{address} : aucune adresse"
+        )));
+    }
+    Ok((host, resolved))
+}
 
 /// An attempt under way, with the index of its address.
 type Attempt<'a, T> = (
@@ -104,6 +141,16 @@ mod tests {
     use tokio::time::Instant;
 
     use super::*;
+
+    #[tokio::test]
+    async fn an_address_names_its_host_once() {
+        for (address, host) in [("127.0.0.1:8443", "127.0.0.1"), ("[::1]:8443", "::1")] {
+            let (name, resolved) = resolve(address).await.unwrap();
+            assert_eq!(name, host);
+            assert_eq!(resolved, [address.parse().unwrap()]);
+        }
+        assert!(resolve("sans-port").await.is_err());
+    }
 
     /// What an address does: answers after a delay, or fails after it.
     #[derive(Debug, Clone, Copy)]

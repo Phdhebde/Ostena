@@ -115,6 +115,7 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
   - keep-alive QUIC toutes les 5 s, délai d'inactivité de 15 s (`TUN-E013`) ;
   - **heartbeat applicatif** sur le flux de contrôle : Ping toutes les 10 s au plus (l'intervalle est annoncé par le core dans `HelloAck`), et pair déclaré muet sans Pong pendant 30 s (`TUN-E012`). Il détecte un core dont QUIC répond mais dont l'application est bloquée.
 - **Reconnexion** (`ostena_tunnel::link::AgentLink`, démarré avec l'agent, quel que soit le transport) :
+  - si le nom du core a plusieurs adresses IP (IPv4 et IPv6, quatre au plus) : la première, puis les autres en parallèle après 1 s ou dès son échec, à l'enrôlement comme pour le lien (révision du 2026-12-26 : seule la première était essayée, et un core qui n'écoute qu'en IPv4 restait injoignable) ;
   - avec plusieurs adresses (`agent.core_addresses`, ADR-0041) : la dernière qui a répondu, puis les autres en parallèle après 1 s ou dès son échec ; le backoff est alors borné à 10 s et la poignée de main à 4 s ;
   - backoff exponentiel de 1 s à 60 s, avec une **gigue complète** : un délai tiré au hasard entre zéro et la borne, pour que des agents coupés ensemble ne reviennent pas ensemble ;
   - la séquence repart de zéro après une connexion restée stable 60 s ;
