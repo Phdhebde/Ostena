@@ -104,7 +104,7 @@ fn proof<'a>(
     }
 }
 
-fn is_clean_text(s: &str, max_chars: usize) -> bool {
+pub(super) fn is_clean_text(s: &str, max_chars: usize) -> bool {
     !s.is_empty() && s.chars().count() <= max_chars && !s.chars().any(char::is_control)
 }
 
@@ -1004,6 +1004,7 @@ pub fn fuzz(data: &[u8]) {
     super::checkout::fuzz(data);
     crate::ticket::fuzz_answer(data);
     super::review::fuzz(data);
+    super::people::fuzz(data);
 }
 
 #[cfg(test)]

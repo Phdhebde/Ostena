@@ -346,7 +346,7 @@ pub(super) fn checked_reason(raw: &str) -> Result<Option<String>, WireError> {
 
 /// `application/x-www-form-urlencoded` value: `+` is a space, `%XX` a
 /// byte; the result must be UTF-8.
-fn percent_decode(value: &str) -> Option<String> {
+pub(super) fn percent_decode(value: &str) -> Option<String> {
     let mut out = Vec::with_capacity(value.len());
     let mut bytes = value.bytes();
     while let Some(b) = bytes.next() {

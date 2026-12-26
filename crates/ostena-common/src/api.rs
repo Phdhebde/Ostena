@@ -8,6 +8,7 @@ pub mod emergency;
 pub mod federation;
 pub mod history;
 pub mod login;
+pub mod people;
 pub mod portal;
 pub mod review;
 pub mod scim;
