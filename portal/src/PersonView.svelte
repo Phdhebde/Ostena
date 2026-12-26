@@ -13,6 +13,7 @@
   import { counted, formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { ROLES, initialsOf } from "./people";
+  import { endOf } from "./rights-words";
 
   interface Props {
     id: string;
@@ -157,7 +158,12 @@
       <div class="person-page">
         <div class="stack">
           <section class="card" aria-labelledby="titre-acces">
-            <h2 id="titre-acces">{t("people.where", { name: p.display_name })}</h2>
+            <div class="heading">
+              <h2 id="titre-acces">{t("people.where", { name: p.display_name })}</h2>
+              {#if active}
+                <a class="button secondary" href={`#rights/new:user:${id}`}><Icon name="plus" />{t("rights.give")}</a>
+              {/if}
+            </div>
             {#if d.accesses.length === 0}
               <p class="muted">{t("people.nowhere")}</p>
             {:else}
@@ -168,8 +174,15 @@
                       <strong>{a.display_name ?? a.resource}</strong><br />
                       <span class="muted"><span class="mono">{a.account}</span>, {a.protocols.map((x) => t(`protocol.${x}` as Key)).join(", ")}</span>
                     </span>
-                    <span class="muted">{t("people.until", { when: formatDate(a.valid_until) })}</span>
+                    <span class="muted">{endOf(a.valid_until)}</span>
                     {#if a.on_request}<span class="chip wait">{t("people.onRequest")}</span>{/if}
+                    {#if active}
+                      <a
+                        class="button secondary"
+                        href={`#rights/check:${id}:${a.resource}`}
+                        aria-label={t("rights.whyLabel", { target: a.display_name ?? a.resource })}>{t("rights.why")}</a
+                      >
+                    {/if}
                   </li>
                 {/each}
               </ul>

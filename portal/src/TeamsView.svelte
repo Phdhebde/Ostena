@@ -148,6 +148,7 @@
         <h2 id="titre-panel" tabindex="-1">{g.display_name}</h2>
         <p class="mono muted">{g.name}</p>
       </div>
+      <a class="button secondary" href={`#rights/new:group:${g.id}`}><Icon name="plus" />{t("rights.giveGroup")}</a>
       {#if !g.local}<p class="muted">{t("teams.sourceIntro")}</p>{/if}
       {#if detail.members.length === 0}
         <p>{t("teams.empty")}</p>

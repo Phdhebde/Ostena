@@ -5,6 +5,7 @@
   import InviteView from "./InviteView.svelte";
   import PeopleView from "./PeopleView.svelte";
   import PersonView from "./PersonView.svelte";
+  import RightsView from "./RightsView.svelte";
   import ReviewsAdmin from "./ReviewsAdmin.svelte";
   import TeamsView from "./TeamsView.svelte";
   import VaultView from "./VaultView.svelte";
@@ -14,14 +15,19 @@
     shown,
     page,
     session,
+    onSession,
     onFailure,
   }: {
     shown: string;
     /** What follows the view in the address: a person, a group. */
     page: string;
     session: SessionInfo;
+    /** The roles of the session changed. */
+    onSession: (s: SessionInfo) => void;
     onFailure: (e: unknown) => string | null;
   } = $props();
+  /** What was just done to a right, told on the list. */
+  let said = $state("");
 </script>
 
 {#if shown === "people"}
@@ -33,6 +39,10 @@
     {:else}
       <PersonView id={page} {session} {onFailure} />
     {/if}
+  {/key}
+{:else if shown === "rights"}
+  {#key page}
+    <RightsView {page} {session} {said} onSaid={(text) => (said = text)} {onSession} {onFailure} />
   {/key}
 {:else if shown === "teams"}
   {#key page}<TeamsView id={page} {session} {onFailure} />{/key}

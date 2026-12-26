@@ -4,10 +4,11 @@
   // give a right back. An administrator decides on no right here: that is
   // the role policy. Every change asks for a recent authentication.
   import { onMount, tick } from "svelte";
-  import { REVIEW_DAYS_MAX, REVIEW_DAYS_MIN, adminReviews, inventory, needsFreshAuthentication } from "./api";
+  import { REVIEW_DAYS_MAX, REVIEW_DAYS_MIN, adminReviews, inventory } from "./api";
   import type { NewReview, ReviewItem, ReviewedRight, SessionInfo, SuspendedRight, SuspendedRights } from "./api";
+  import ChangeNotes from "./ChangeNotes.svelte";
+  import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
-  import ReauthDialog from "./ReauthDialog.svelte";
   import { formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { keyOf, progress, refOf } from "./reviews";
@@ -19,14 +20,12 @@
     onFailure: (e: unknown) => string | null;
   }
   let { session, suspended, onFailure }: Props = $props();
+  const changes = new Changes((e) => onFailure(e));
 
   let campaigns = $state<ReviewItem[] | null>(null);
   let rights = $state<SuspendedRights | null>(null);
   let groups = $state<string[]>([]);
-  let busy = $state(false);
   let error = $state<string | null>(null);
-  let done = $state("");
-  let pending = $state<{ action: () => Promise<void>; message: Key } | null>(null);
   let stopping = $state<ReviewItem | null>(null);
   let stopDialog = $state<HTMLDialogElement | null>(null);
 
@@ -35,6 +34,8 @@
   let accountGroup = $state("");
   let userGroup = $state("");
   let reviewers = $state("");
+  /** The last change is the opening of a review: its answer goes there. */
+  let opening = $state(false);
   let title = $derived(suspended ? "titre-suspended" : "titre-campaigns");
 
   function scopeOf(c: ReviewItem): string {
@@ -64,36 +65,19 @@
     }
   });
 
-  async function run(action: () => Promise<void>, message: Key) {
-    busy = true;
-    error = null;
-    try {
-      await action();
-      done = t(message);
+  async function run(action: (despite: boolean) => Promise<void>, message: Key) {
+    await changes.run(async (despite) => {
+      await action(despite);
+      changes.done = t(message);
       await load();
       await tick();
       document.getElementById("reviews-admin-result")?.focus();
-    } catch (e) {
-      if (needsFreshAuthentication(e)) {
-        pending = { action, message };
-        return;
-      }
-      error = onFailure(e);
-    } finally {
-      busy = false;
-    }
-  }
-
-  async function authenticated() {
-    const waiting = pending;
-    pending = null;
-    if (waiting !== null) {
-      await run(waiting.action, waiting.message);
-    }
+    });
   }
 
   function open(event: SubmitEvent) {
     event.preventDefault();
+    opening = true;
     const review: NewReview = { duration_days: days };
     if (scope === "accounts") {
       review.account_group = accountGroup;
@@ -104,7 +88,7 @@
     if (names.length > 0) {
       review.reviewers = names;
     }
-    void run(() => adminReviews.open(review), "campaigns.opened");
+    void run((d) => adminReviews.open(d ? { ...review, despite_advice: true } : review), "campaigns.opened");
   }
 
   async function askStop(c: ReviewItem) {
@@ -132,15 +116,12 @@
   </span>
 {/snippet}
 
-{#if pending}
-  <ReauthDialog {session} onDone={authenticated} onCancel={() => (pending = null)} {onFailure} />
-{/if}
-
 <div class="admin">
   <section class="admin-list" aria-labelledby={title}>
     <h1 id={title} tabindex="-1">{t(suspended ? "title.suspended" : "title.campaigns")}</h1>
-    <p id="reviews-admin-result" class={done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{done}</p>
+    <p id="reviews-admin-result" class={changes.done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{changes.done}</p>
     {#if error}<ErrorNote code={error} />{/if}
+    {#if suspended || !opening}<ChangeNotes {changes} {session} {onFailure} />{/if}
     {#if suspended}
       <p class="lead">{t("suspended.intro")}</p>
       {#if rights === null}
@@ -159,7 +140,7 @@
                   <button
                     type="button"
                     class="secondary"
-                    disabled={busy}
+                    disabled={changes.busy}
                     aria-label={t("suspended.restoreLabel", { name: s.right.display_name, target: targetOf(s.right) })}
                     onclick={() => void run(() => adminReviews.restore(refOf(s.right)), "suspended.restored")}
                     >{t("suspended.restore")}</button
@@ -203,6 +184,7 @@
                 <span class="muted">
                   {t("campaigns.opening", { when: formatDate(c.opened_at) })}
                   {c.schedule === null ? "" : t("campaigns.schedule", { name: c.schedule })}
+                  {c.self_review === true ? t("campaigns.selfReview") : ""}
                   {c.reviewers.length === 0 ? "" : t("campaigns.reviewersOf", { names: c.reviewers.join(", ") })}
                 </span>
                 <span>
@@ -220,15 +202,18 @@
                   <button
                     type="button"
                     class="secondary"
-                    disabled={busy}
+                    disabled={changes.busy}
                     aria-label={t("campaigns.extendLabel", { scope: scopeOf(c) })}
-                    onclick={() => void run(() => adminReviews.extend(c.id, 7), "campaigns.extended")}
+                    onclick={() => {
+                      opening = false;
+                      void run(() => adminReviews.extend(c.id, 7), "campaigns.extended");
+                    }}
                     >{t("campaigns.extend")}</button
                   >
                   <button
                     type="button"
                     class="secondary"
-                    disabled={busy}
+                    disabled={changes.busy}
                     aria-label={t("campaigns.cancelLabel", { scope: scopeOf(c) })}
                     onclick={() => void askStop(c)}>{t("campaigns.cancel")}</button
                   >
@@ -300,7 +285,8 @@
         <p id="campaign-reviewers-aide" class="hint">{t("campaigns.reviewersHint")}</p>
       </div>
       <p class="hint">{t("campaigns.second")}</p>
-      <button type="submit" disabled={busy}>{t("campaigns.open")}</button>
+      {#if opening}<ChangeNotes {changes} {session} {onFailure} />{/if}
+      <button type="submit" disabled={changes.busy}>{t("campaigns.open")}</button>
     </form>
   {/if}
 </div>
@@ -315,6 +301,7 @@
       class="wide"
       onclick={() => {
         stopDialog?.close();
+        opening = false;
         void run(() => adminReviews.cancel(c.id), "campaigns.cancelled");
       }}>{t("campaigns.cancel")}</button
     >

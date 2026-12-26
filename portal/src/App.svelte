@@ -69,6 +69,7 @@
     "federation",
     "people",
     "teams",
+    "rights",
     "admin",
     "groups",
     "campaigns",
@@ -113,6 +114,9 @@
       case "suspended":
       case "vault":
         return has("admin");
+      // An administrator without the role is told how to take it.
+      case "rights":
+        return has("admin") || has("policy");
       case "approvals":
       case "reviews":
       case "emergencies":
@@ -163,9 +167,11 @@
     ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
     ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
     ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
-    ...(has("admin") ? (["admin"] as const) : []),
+    ...(has("admin") ? (["admin"] as const) : has("policy") ? (["rights"] as const) : []),
   ]);
-  const inAdmin = (v: View) => v === "people" || v === "teams" || v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
+  const inAdmin = (v: View) => v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
+  /** The pages of the administration this person may open. */
+  const band = $derived((["people", "rights", "admin", "groups", "campaigns", "suspended", "vault"] as const).filter(allowed));
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(
     shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,
@@ -756,12 +762,11 @@
       <header class="admin-band">
         <Ring /><span class="admin-title">{t("title.admin")}</span>
         <nav aria-label={t("title.admin")}>
-          <a href="#people" aria-current={shown === "people" || shown === "teams" ? "page" : undefined}>{t("title.people")}</a>
-          <a href="#admin" aria-current={shown === "admin" ? "page" : undefined}>{t("admin.resources")}</a>
-          <a href="#groups" aria-current={shown === "groups" ? "page" : undefined}>{t("admin.groups")}</a>
-          <a href="#campaigns" aria-current={shown === "campaigns" ? "page" : undefined}>{t("title.campaigns")}</a>
-          <a href="#suspended" aria-current={shown === "suspended" ? "page" : undefined}>{t("title.suspended")}</a>
-          <a href="#vault" aria-current={shown === "vault" ? "page" : undefined}>{t("title.vault")}</a>
+          {#each band as v (v)}
+            <a href={`#${v}`} aria-current={shown === v || (v === "people" && shown === "teams") ? "page" : undefined}
+              >{t(v === "admin" ? "admin.resources" : (`title.${v}` as Key))}</a
+            >
+          {/each}
         </nav>
         <a class="leave" href="#home"><Icon name="back" />{t("admin.leave")}</a>
       </header>
@@ -879,7 +884,7 @@
       {:else if shown === "account"}
         <AccountView {session} admin={has("admin")} audit={has("audit")} onSignOut={signOut} onFailure={failed} />
       {:else if Administration !== null}
-        <Administration {shown} {page} {session} onFailure={failed} />
+        <Administration {shown} {page} {session} onSession={(s) => (session = s)} onFailure={failed} />
       {/if}
       {#if error}
         <ErrorNote code={error} />
