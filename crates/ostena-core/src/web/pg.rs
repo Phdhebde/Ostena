@@ -317,6 +317,11 @@ fn gateway_refused(code: &'static str) -> WebError {
             StatusCode::FORBIDDEN,
             "protocole non servi dans le navigateur",
         ),
+        access::AGENT_REFUSED => (StatusCode::FORBIDDEN, access::label(code)),
+        c if c.starts_with("SCP-") => (
+            StatusCode::FORBIDDEN,
+            "cible hors du périmètre de la passerelle",
+        ),
         c if c.starts_with("GTW-") => (StatusCode::FORBIDDEN, "grant refusé"),
         _ => (StatusCode::SERVICE_UNAVAILABLE, "service indisponible"),
     };
@@ -518,14 +523,21 @@ fn not_kept(session: Uuid, result: Result<(), CoreError>) {
     }
 }
 
-/// The agent refused the grant.
+/// The refusals of an agent that the portal explains: a protocol it does
+/// not serve, and the network scope of its group (ADR-0005). The address
+/// and the rule stay in the journal of the agent.
+const EXPLAINED: [&str; 14] = [
+    "GTW-E006", "SCP-E001", "SCP-E002", "SCP-E003", "SCP-E004", "SCP-E005", "SCP-E006", "SCP-E007",
+    "SCP-E008", "SCP-E009", "SCP-E010", "SCP-E011", "SCP-E014", "SCP-E016",
+];
+
+/// The agent refused to open the session.
 fn refused_by_agent(agent: Uuid, code: &str) -> Refusal {
     Refusal {
-        code: if code == "GTW-E006" {
-            "GTW-E006"
-        } else {
-            access::GATEWAY_GRANT
-        },
+        code: EXPLAINED
+            .into_iter()
+            .find(|known| *known == code)
+            .unwrap_or(access::AGENT_REFUSED),
         reason: format!("refus de l'agent {agent} : {code}"),
         pdp_version: None,
     }

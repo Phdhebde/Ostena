@@ -63,8 +63,13 @@ export function t(key: Key, params: Record<string, string | number> = {}): strin
   );
 }
 
-/** The message of a refusal code; the code is always shown next to it. */
-export function refusalMessage(code: string): string {
+/** The message of a refusal code, for the field at fault if there is one of
+ *  its own; the code is always shown next to it. */
+export function refusalMessage(code: string, field: string | null = null): string {
+  const own = `refusal.${code}.${field}`;
+  if (field !== null && own in fr) {
+    return t(own as Key);
+  }
   const key = `refusal.${code}`;
   return key in fr ? t(key as Key) : t("refusal.default");
 }

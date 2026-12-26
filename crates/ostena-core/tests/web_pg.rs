@@ -658,6 +658,12 @@ fn administrators_change_the_inventory_from_the_portal() {
             (reply.status, reply.code()),
             (StatusCode::CONFLICT, "CORE-E012".to_owned())
         );
+        let field = |reply: &web_stub::Reply| {
+            ostena_common::api::web::ErrorBody::parse(&reply.body)
+                .unwrap()
+                .field
+        };
+        assert_eq!(field(&reply).as_deref(), Some("name"));
         // A host key that is not one.
         let reply = send(
             "POST",
@@ -667,6 +673,7 @@ fn administrators_change_the_inventory_from_the_portal() {
         )
         .await;
         assert_eq!(reply.code(), "WEB-E006");
+        assert_eq!(field(&reply).as_deref(), Some("ssh_host_key"));
         // An unknown gateway group.
         let line = ostena_ssh::keys::public_line(&key, "x");
         let reply = send(

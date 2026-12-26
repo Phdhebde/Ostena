@@ -32,9 +32,12 @@ export interface Provider {
 /** A refusal: the stable code of the core, or a local one. */
 export class ApiError extends Error {
   readonly code: string;
-  constructor(code: string) {
+  /** The field of the request it is about, when the core names one. */
+  readonly field: string | null;
+  constructor(code: string, field: string | null = null) {
     super(code);
     this.code = code;
+    this.field = field;
   }
 }
 
@@ -42,6 +45,7 @@ export class ApiError extends Error {
 export const UNREACHABLE = "PORTAL-E001";
 
 const CODE = /^[A-Z]{2,5}-E[0-9]{3}$/;
+const FIELD = /^[a-z][a-z0-9_.]{0,63}$/;
 
 async function refusal(response: Response): Promise<ApiError> {
   try {
@@ -49,7 +53,8 @@ async function refusal(response: Response): Promise<ApiError> {
     if (typeof body === "object" && body !== null && "code" in body) {
       const code = (body as { code: unknown }).code;
       if (typeof code === "string" && CODE.test(code)) {
-        return new ApiError(code);
+        const field = "field" in body ? body.field : null;
+        return new ApiError(code, typeof field === "string" && FIELD.test(field) ? field : null);
       }
     }
   } catch {

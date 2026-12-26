@@ -932,7 +932,7 @@ impl SessionRow {
 /// message (the portal translates the code).
 pub(super) fn inventory_refused(e: &CoreError) -> WebError {
     let status = match e {
-        CoreError::Invalid(_) => StatusCode::CONFLICT,
+        CoreError::Invalid(_) | CoreError::Exists(_) => StatusCode::CONFLICT,
         CoreError::NotFound(_) => StatusCode::NOT_FOUND,
         CoreError::AuditWrite(_) => StatusCode::SERVICE_UNAVAILABLE,
         _ => return WebError::from(broken(e)),
@@ -940,6 +940,7 @@ pub(super) fn inventory_refused(e: &CoreError) -> WebError {
     tracing::warn!(event = "inventory.web_refused", code = e.code(), "{e}");
     let label = match e {
         CoreError::Invalid(_) => "demande refusée par l'inventaire",
+        CoreError::Exists(_) => "nom déjà pris",
         CoreError::NotFound(_) => "groupe, ressource ou compte inconnu",
         _ => "chaîne d'audit indisponible",
     };
@@ -1011,6 +1012,14 @@ impl PgWebBackend {
         let pool = self.auth.pool();
         let by = Admin::Portal(session.user);
         let created = |id: Uuid| Some(Created { id: id.to_string() });
+        // The field that holds a name already taken.
+        let named = match &change {
+            InventoryChange::Resource(_) | InventoryChange::AccountGroup(_) => "name",
+            InventoryChange::DisplayName(_) => "display_name",
+            InventoryChange::Account(_)
+            | InventoryChange::AddMember(_)
+            | InventoryChange::RemoveMember(_) => "account",
+        };
         let result = match change {
             InventoryChange::Resource(r) => {
                 let bad = |field| {
@@ -1091,6 +1100,9 @@ impl PgWebBackend {
             .await
             .map(|_| None),
         };
-        result.map_err(|e| inventory_refused(&e))
+        result.map_err(|e| {
+            let taken = matches!(e, CoreError::Exists(_)).then_some(named);
+            inventory_refused(&e).about(taken)
+        })
     }
 }

@@ -6,7 +6,7 @@
   // (WEB-E007, WEB-E011): asked again (Reauth), then the change is retried
   // once.
   import { onMount, tick } from "svelte";
-  import { admin, inventory, needsFreshAuthentication } from "./api";
+  import { ApiError, admin, inventory, needsFreshAuthentication } from "./api";
   import type { AccountGroupMember, InventoryView, ResourceItem, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
@@ -26,9 +26,13 @@
   let view = $state<InventoryView | null>(null);
   let busy = $state(false);
   let error = $state<string | null>(null);
+  /** The field at fault, when the core names it. */
+  let fault = $state<string | null>(null);
+  /** The error belongs to the form of the panel, not to the list. */
+  let inPanel = $state(false);
   let done = $state("");
   // The change waiting for a recent authentication, and what follows it.
-  let pending = $state<{ action: () => Promise<void>; done: Key; then: () => void } | null>(null);
+  let pending = $state<{ action: () => Promise<void>; done: Key; then: () => void; panel: boolean } | null>(null);
 
   const EMPTY = { name: "", display: "", host: "", port: 22, group: "", ssh_host_key: "" };
   let query = $state("");
@@ -79,9 +83,11 @@
 
   onMount(load);
 
-  async function run(action: () => Promise<void>, message: Key, then: () => void = () => {}) {
+  async function run(action: () => Promise<void>, message: Key, then: () => void = () => {}, panel = true) {
     busy = true;
     error = null;
+    fault = null;
+    inPanel = panel;
     try {
       await action();
       done = t(message);
@@ -91,10 +97,14 @@
       document.getElementById("admin-result")?.focus();
     } catch (e) {
       if (needsFreshAuthentication(e)) {
-        pending = { action, done: message, then };
+        pending = { action, done: message, then, panel };
         return;
       }
       error = onFailure(e);
+      fault = e instanceof ApiError ? e.field : null;
+      // The field to correct, ready to be corrected.
+      await tick();
+      document.querySelector<HTMLElement>('.admin [aria-invalid="true"]')?.focus();
     } finally {
       busy = false;
     }
@@ -102,14 +112,18 @@
 
   async function confirmed() {
     if (pending !== null) {
-      const { action, done: message, then } = pending;
+      const { action, done: message, then, panel } = pending;
       pending = null;
-      await run(action, message, then);
+      await run(action, message, then, panel);
     }
   }
 
+  /** Whether `field` of the form of the panel, or of the list, is at fault. */
+  const wrong = (field: string, panel = true) => (inPanel === panel && fault === field ? "true" : undefined);
+
   async function focusPanel() {
     error = null;
+    fault = null;
     await tick();
     document.getElementById("titre-panel")?.focus();
   }
@@ -131,7 +145,7 @@
   function addResource(event: SubmitEvent) {
     event.preventDefault();
     const { display: shown, ...rest } = fresh;
-    const r = { ...rest, name: rest.name.trim(), host: rest.host.trim(), rdp: null };
+    const r = { ...rest, name: rest.name.trim(), host: rest.host.trim(), ssh_host_key: rest.ssh_host_key.trim(), rdp: null };
     const label = shown.trim();
     void run(
       async () => {
@@ -175,7 +189,7 @@
     void run(() => admin.addAccountGroup(name), "admin.done.group", () => {
       groupName = "";
       selectedGroup = name;
-    });
+    }, false);
   }
 
   function addMember(event: SubmitEvent) {
@@ -194,6 +208,10 @@
   <ReauthDialog {session} onDone={confirmed} onCancel={() => (pending = null)} {onFailure} />
 {/if}
 
+{#snippet refused()}
+  {#if error && inPanel}<ErrorNote code={error} field={fault} />{/if}
+{/snippet}
+
 <div class="admin">
   <section class="admin-list" aria-labelledby={groups ? "titre-groups" : "titre-admin"}>
     <div class="heading">
@@ -205,7 +223,7 @@
       {/if}
     </div>
     <p id="admin-result" class={done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{done}</p>
-    {#if error}<ErrorNote code={error} />{/if}
+    {#if error && !inPanel}<ErrorNote code={error} field={fault} />{/if}
     {#if view === null}
       <p class="muted">{error === null ? t("admin.loading") : ""}</p>
     {:else}
@@ -245,6 +263,7 @@
               autocapitalize="none"
               spellcheck="false"
               bind:value={groupName}
+              aria-invalid={wrong("name", false)}
               aria-describedby="group-name-aide"
             />
             <p id="group-name-aide" class="hint">{t("admin.groupHint")}</p>
@@ -282,6 +301,7 @@
   {#if view !== null && !groups && adding}
     <form class="card panel" aria-labelledby="titre-panel" onsubmit={addResource}>
       <h2 id="titre-panel" tabindex="-1">{t("admin.addResource")}</h2>
+      {@render refused()}
       <div class="field">
         <label for="resource-display">{t("admin.display")}</label>
         <input id="resource-display" maxlength="64" bind:value={fresh.display} aria-describedby="resource-display-aide" />
@@ -297,6 +317,7 @@
           autocapitalize="none"
           spellcheck="false"
           bind:value={fresh.name}
+          aria-invalid={wrong("name")}
           aria-describedby="resource-name-aide"
         />
         <p id="resource-name-aide" class="hint">{t("admin.nameHint")}</p>
@@ -312,16 +333,17 @@
             autocapitalize="none"
             spellcheck="false"
             bind:value={fresh.host}
+            aria-invalid={wrong("host")}
           />
         </div>
         <div class="field">
           <label for="resource-port">{t("admin.port")}</label>
-          <input id="resource-port" class="mono" type="number" required min="1" max="65535" bind:value={fresh.port} />
+          <input id="resource-port" class="mono" type="number" required min="1" max="65535" bind:value={fresh.port} aria-invalid={wrong("port")} />
         </div>
       </div>
       <div class="field">
         <label for="resource-group">{t("admin.gatewayGroup")}</label>
-        <select id="resource-group" required bind:value={fresh.group}>
+        <select id="resource-group" required bind:value={fresh.group} aria-invalid={wrong("group")}>
           <option value="" disabled>{t("admin.choose")}</option>
           {#each view.gateway_groups as g (g)}
             <option value={g}>{g}</option>
@@ -338,6 +360,7 @@
           rows="3"
           spellcheck="false"
           bind:value={fresh.ssh_host_key}
+          aria-invalid={wrong("ssh_host_key")}
           aria-describedby="resource-key-aide"
         ></textarea>
         <p id="resource-key-aide" class="hint">{t("admin.hostKeyHint")}</p>
@@ -354,6 +377,7 @@
         <h2 id="titre-panel" tabindex="-1">{labelOf(r)}</h2>
         <p class="mono muted">{r.name}</p>
       </div>
+      {@render refused()}
       <dl class="facts">
         <dt>{t("admin.address")}</dt>
         <dd class="mono">{r.host}:{r.port}</dd>
@@ -372,6 +396,7 @@
             maxlength="64"
             placeholder={r.name}
             bind:value={display}
+            aria-invalid={wrong("display_name")}
             aria-describedby="display-name-aide"
           />
           <p id="display-name-aide" class="hint">{t("admin.displayHint")}</p>
@@ -404,6 +429,7 @@
             autocapitalize="none"
             spellcheck="false"
             bind:value={account}
+            aria-invalid={wrong("account")}
           />
         </div>
         <button type="submit" class="secondary" disabled={busy}><Icon name="plus" />{t("admin.addAccountAction")}</button>
@@ -413,6 +439,7 @@
     {@const g = group}
     <section class="card panel" aria-labelledby="titre-panel">
       <h2 id="titre-panel" class="mono" tabindex="-1">{g.name}</h2>
+      {@render refused()}
       <p class="muted">{t("admin.groupIntro")}</p>
       {#if g.members.length === 0}
         <p>{t("admin.noMember")}</p>

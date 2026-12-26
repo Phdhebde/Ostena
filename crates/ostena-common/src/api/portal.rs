@@ -1358,7 +1358,8 @@ impl NewResource {
         if !is_group(&r.group) {
             return Err(WireError::Field("group", "nom de groupe attendu"));
         }
-        if r.ssh_host_key.as_deref().is_some_and(|k| {
+        // The line comes from a file, often pasted with its line ending.
+        if r.ssh_host_key.as_deref().map(str::trim).is_some_and(|k| {
             k.is_empty() || k.len() > MAX_HOST_KEY_LINE || k.chars().any(char::is_control)
         }) {
             return Err(WireError::Field(
@@ -1906,6 +1907,18 @@ mod tests {
     #[test]
     fn administration_messages_are_checked() {
         assert!(NewResource::parse(br#"{"name":"srv-lab02","host":"10.20.0.6","port":22,"group":"lab","ssh_host_key":"ecdsa-sha2-nistp256 AAAA"}"#).is_ok());
+        // Pasted from the file with its line ending; two lines stay refused.
+        for (key, ok) in [
+            ("k\\n", true),
+            (" k\\r\\n", true),
+            ("\\n", false),
+            ("k\\nk", false),
+        ] {
+            let body = format!(
+                r#"{{"name":"srv","host":"h","port":22,"group":"lab","ssh_host_key":"{key}"}}"#
+            );
+            assert_eq!(NewResource::parse(body.as_bytes()).is_ok(), ok, "{key}");
+        }
         // A Windows target without SSH, pinned or validated by PKI.
         let fp = "ab".repeat(32);
         let rdp = format!(

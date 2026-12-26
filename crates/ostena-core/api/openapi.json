@@ -467,7 +467,7 @@
       "get": {
         "operationId": "openGateway",
         "summary": "Ouvre la WebSocket de la passerelle navigateur pour un grant obtenu par POST /api/v1/access.",
-        "description": "Poignée de main WebSocket (RFC 6455) avec deux sous-protocoles : ostena-frame.v1 et ostena-grant.<grant> ; le grant ne passe jamais dans l'URL. Le core vérifie dans l'ordre : Origin, cookie de session, poignée de main et ostena-frame.v1, puis la signature ECDSA du grant et sa ligne (canal web, cette session de connexion, non expiré, jamais présenté), qu'il marque présentée de façon atomique (gateway.opened, accordant). L'agent ouvre alors la session ; la réponse 101 ne sélectionne que ostena-frame.v1. Chaque message WebSocket est une trame ostena-frame (binaire, 32 Kio au plus). Un troisième sous-protocole, ostena-ticket.<ticket>, annonce un ticket de reprise tiré par la page (256 bits en base64url). WebSocket perdue, la page reprend sa session avec ostena-frame.v1, ostena-resume.<ticket> et ostena-ticket.<suivant>, sans grant : usage unique, même session de connexion, droits décidés de nouveau (gateway.resumed, accordant) ; un refus arrive après le 101, dans la fermeture. Fermetures : 1000 (fin), 1002 (trame refusée, GTW-E005), 1003 (texte), 1008 (session révoquée), 1009 (trop grand), 4001 (la page quitte la liaison, pas la session), 4003 (navigateur trop lent, GTW-E004), 4004 (reprise refusée : GTW-E008, GTW-E009 ou un code POL), 4005 (reprise à réessayer : GTW-E003, GTW-E010).",
+        "description": "Poignée de main WebSocket (RFC 6455) avec deux sous-protocoles : ostena-frame.v1 et ostena-grant.<grant> ; le grant ne passe jamais dans l'URL. Le core vérifie dans l'ordre : Origin, cookie de session, poignée de main et ostena-frame.v1, puis la signature ECDSA du grant et sa ligne (canal web, cette session de connexion, non expiré, jamais présenté), qu'il marque présentée de façon atomique (gateway.opened, accordant). L'agent ouvre alors la session ; la réponse 101 ne sélectionne que ostena-frame.v1. Chaque message WebSocket est une trame ostena-frame (binaire, 32 Kio au plus). Un troisième sous-protocole, ostena-ticket.<ticket>, annonce un ticket de reprise tiré par la page (256 bits en base64url). WebSocket perdue, la page reprend sa session avec ostena-frame.v1, ostena-resume.<ticket> et ostena-ticket.<suivant>, sans grant : usage unique, même session de connexion, droits décidés de nouveau (gateway.resumed, accordant) ; un refus arrive après le 101, dans la fermeture. Fermetures : 1000 (fin), 1002 (trame refusée, GTW-E005), 1003 (texte), 1008 (session révoquée), 1009 (trop grand), 4001 (la page quitte la liaison, pas la session), 4003 (navigateur trop lent, GTW-E004), 4004 (session refusée une fois le grant présenté : GTW-E003, GTW-E006, GTW-E011 ou un code SCP du périmètre ; reprise refusée : GTW-E008, GTW-E009 ou un code POL), 4005 (reprise à réessayer : GTW-E003, GTW-E010).",
         "parameters": [
           {
             "name": "Sec-WebSocket-Protocol",
@@ -4269,7 +4269,7 @@
         }
       },
       "GatewayRefused": {
-        "description": "Passerelle refusée : GTW-E001 (grant absent, inconnu, expiré, déjà présenté ou émis pour une autre session), GTW-E006 (protocole non servi dans le navigateur par l'agent) ; WEB-E002 (Origin absente ou étrangère). La cause est dans la chaîne d'audit (gateway.refused).",
+        "description": "Passerelle refusée : GTW-E001 (grant absent, inconnu, expiré, déjà présenté ou émis pour une autre session) ; WEB-E002 (Origin absente ou étrangère). La cause est dans la chaîne d'audit (gateway.refused).",
         "content": {
           "application/json": {
             "schema": {
@@ -4996,6 +4996,9 @@
           "code",
           "message"
         ],
+        "x-ostena-optional": [
+          "field"
+        ],
         "properties": {
           "code": {
             "type": "string",
@@ -5006,6 +5009,12 @@
             "type": "string",
             "maxLength": 512,
             "description": "Pour les journaux et les tests ; le portail ne l'affiche jamais."
+          },
+          "field": {
+            "type": "string",
+            "maxLength": 64,
+            "pattern": "^[a-z][a-z0-9_.]*$",
+            "description": "Le champ de la requête en cause (WEB-E006), ou celui dont la valeur est déjà prise (CORE-E012) ; absent sinon."
           }
         },
         "examples": [
@@ -5016,6 +5025,11 @@
           {
             "code": "AUTH-E001",
             "message": "identifiants invalides ou compte indisponible"
+          },
+          {
+            "code": "WEB-E006",
+            "message": "champ « port » invalide : 1 à 65535",
+            "field": "port"
           }
         ]
       },
