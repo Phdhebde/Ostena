@@ -6,6 +6,7 @@
   import type { AccountGroupItem, Destination, DestinationAccount, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
+  import CustodyDialog from "./CustodyDialog.svelte";
   import DestinationForm from "./DestinationForm.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
@@ -31,6 +32,8 @@
   let error = $state<string | null>(null);
   let draft = $state(emptyDraft());
   let account = $state("");
+  /** The account whose keeper is being chosen. */
+  let keeping = $state.raw<DestinationAccount | null>(null);
   let dialog = $state<HTMLDialogElement | null>(null);
   let asked = $state<"disable" | "delete">("disable");
   type Place = "settings" | "accounts" | "state" | "end";
@@ -135,8 +138,15 @@
   <a class="back" href="#admin"><Icon name="back" />{t("admin.resources")}</a>
   <div class="heading">
     <h1 id="titre-admin" tabindex="-1">{one === null ? t("admin.resources") : label}</h1>
-    {#if one !== null && one.disabled_at === undefined && session.roles.includes("policy")}
-      <a class="button" href={`#rights/new:::${one.name}`}><Icon name="plus" />{t("rights.give")}</a>
+    {#if one !== null}
+      <div class="actions">
+        {#if session.roles.includes("audit")}
+          <a class="button secondary" href={`#journal/${encodeURIComponent(one.name)}`}>{t("journal.history")}</a>
+        {/if}
+        {#if one.disabled_at === undefined && session.roles.includes("policy")}
+          <a class="button" href={`#rights/new:::${one.name}`}><Icon name="plus" />{t("rights.give")}</a>
+        {/if}
+      </div>
     {/if}
   </div>
   <p id="admin-result" class={changes.done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{changes.done}</p>
@@ -177,6 +187,13 @@
                 >
               </span>
               {#if a.disabled}<span class="chip bad">{t("destinations.accountIsOff")}</span>{/if}
+              <button
+                type="button"
+                class="secondary"
+                disabled={changes.busy}
+                aria-label={t("custody.openLabel", { name: a.name })}
+                onclick={() => (keeping = a)}>{t("custody.open")}</button
+              >
               <button
                 type="button"
                 class="secondary"
@@ -249,6 +266,17 @@
     </section>
   {/if}
 </section>
+
+{#if one !== null && keeping !== null}
+  {@const a = keeping}
+  <CustodyDialog
+    destination={one}
+    account={a}
+    onChoose={(custody) => void run("accounts", () => destinations.setCustody(id, a.name, custody), `custody.done.${custody}`)}
+    onClose={() => (keeping = null)}
+    {onFailure}
+  />
+{/if}
 
 <dialog class="confirm" bind:this={dialog} aria-labelledby="titre-confirmer">
   <form onsubmit={confirmed}>

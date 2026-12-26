@@ -2,7 +2,7 @@
   // The page of a person (ADR-0052): where they may go, what they
   // administer, their groups, how they sign in; a new link, disable, enable.
   import { onMount, tick } from "svelte";
-  import { people } from "./api";
+  import { currentSession, people } from "./api";
   import type { AdminRole, InvitationLink, PersonDetail, SessionInfo, UserGroupItem } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
@@ -18,9 +18,11 @@
   interface Props {
     id: string;
     session: SessionInfo;
+    /** The roles of the session changed. */
+    onSession: (s: SessionInfo) => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { id, session, onFailure }: Props = $props();
+  let { id, session, onSession, onFailure }: Props = $props();
   const changes = new Changes((e) => onFailure(e));
 
   let detail = $state.raw<PersonDetail | null>(null);
@@ -68,7 +70,18 @@
     const granted = event.currentTarget.checked;
     // The box shows what the core holds, not what is asked.
     event.currentTarget.checked = !granted;
-    void run("roles", (d) => people.setRole(id, role, granted, d), granted ? "people.roleGiven" : "people.roleTaken");
+    void run(
+      "roles",
+      async (d) => {
+        await people.setRole(id, role, granted, d);
+        // One's own: the pages it opens or closes follow at once.
+        const own = id === session.user ? await currentSession() : null;
+        if (own !== null) {
+          onSession(own);
+        }
+      },
+      granted ? "people.roleGiven" : "people.roleTaken",
+    );
   }
 
   function link(at: typeof place, ask: () => Promise<InvitationLink>) {
@@ -133,6 +146,7 @@
         <div class="actions">
           {#if session.roles.includes("audit")}
             <a class="button secondary" href={`#audit/${encodeURIComponent(p.name)}`}>{t("people.sessions")}</a>
+            <a class="button secondary" href={`#journal/${encodeURIComponent(p.name)}`}>{t("journal.history")}</a>
           {/if}
           {#if active}
             <button type="button" class="secondary" disabled={changes.busy} onclick={() => void askDisable()}

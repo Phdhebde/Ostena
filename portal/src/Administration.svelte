@@ -2,6 +2,7 @@
   // The pages of the administration, in a file of their own: the login page
   // and the people who only connect never load it (budget, ADR-0020).
   import "./locales/admin";
+  import AuditView from "./AuditView.svelte";
   import AccountGroupsView from "./AccountGroupsView.svelte";
   import AddMachineView from "./AddMachineView.svelte";
   import DestinationView from "./DestinationView.svelte";
@@ -12,6 +13,7 @@
   import InviteView from "./InviteView.svelte";
   import NewDestinationView from "./NewDestinationView.svelte";
   import NewGatewayView from "./NewGatewayView.svelte";
+  import OverviewView from "./OverviewView.svelte";
   import PeopleView from "./PeopleView.svelte";
   import PersonView from "./PersonView.svelte";
   import RightsView from "./RightsView.svelte";
@@ -39,14 +41,18 @@
   let said = $state("");
 </script>
 
-{#if shown === "people"}
+{#if shown === "overview"}
+  <OverviewView {session} {onFailure} />
+{:else if shown === "journal"}
+  {#key page}<AuditView about={page} {onFailure} />{/key}
+{:else if shown === "people"}
   {#key page}
     {#if page === ""}
       <PeopleView {onFailure} />
     {:else if page === "new"}
       <InviteView {session} {onFailure} />
     {:else}
-      <PersonView id={page} {session} {onFailure} />
+      <PersonView id={page} {session} {onSession} {onFailure} />
     {/if}
   {/key}
 {:else if shown === "rights"}

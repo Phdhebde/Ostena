@@ -1222,9 +1222,62 @@ export const destinations = {
   remove: (id: string) => change("POST", destination(id, "/delete"), {}),
   setAccount: (id: string, account: string, enabled: boolean) =>
     change("POST", destination(id, "/accounts/state"), { account, enabled }),
+  setCustody: (id: string, account: string, custody: DestinationAccount["custody"]) =>
+    change("POST", destination(id, "/accounts/custody"), { account, custody }),
   test: async (asked: DestinationTest) =>
     (await create<{ machines: MachineTest[] }>(`${DESTINATIONS}/test`, asked)).machines,
 };
+
+/** What an event is about (ADR-0055). */
+export type JournalTopic =
+  | "people"
+  | "rights"
+  | "destinations"
+  | "gateways"
+  | "vault"
+  | "system"
+  | "logins"
+  | "sessions"
+  | "reads";
+
+/** What is looked for in the journal; without a topic, every change. */
+export interface JournalRequest {
+  topic?: JournalTopic;
+  query?: string;
+  from?: number;
+  until?: number;
+  before?: number;
+}
+
+/** One thing an entry says: its value, or the name of what `id` is; absent
+ *  if the name was erased. */
+export interface JournalField {
+  name: string;
+  value?: string;
+  id?: string;
+}
+
+/** One record of the audit chain, to read. */
+export interface JournalEntry {
+  seq: number;
+  at: number;
+  event: string;
+  topic: JournalTopic;
+  outcome: "success" | "refused" | "failure";
+  actor: { kind: "core" | "admin" | "agent" | "peer" | "user"; name?: string; id?: string };
+  fields: JournalField[];
+}
+
+export interface JournalAnswer {
+  entries: JournalEntry[];
+  /** Where to go on; absent at the end. */
+  next?: number;
+  /** How far back it looked. */
+  reached?: number;
+}
+
+/** The journal, for the role audit: each reading is audited by the core. */
+export const readJournal = (asked: JournalRequest) => create<JournalAnswer>("/api/v1/audit/journal", asked);
 
 /** What the holder of a link reads: who it is for, and the secret of the
  *  application to pair. */
