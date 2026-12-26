@@ -928,6 +928,7 @@ export const en: Record<Key, string> = {
   "refusal.SSO-E010": "No one-time code is enrolled for your account. Contact your administrator.",
   "refusal.PORTAL-E001": "The bastion cannot be reached. Try again later.",
   "refusal.PORTAL-E002": "The session client could not be loaded.",
+  "refusal.PORTAL-E009": "A part of the portal could not be loaded. Reload the page.",
   "refusal.PORTAL-E003": "The terminal could not be loaded.",
   "refusal.PORTAL-E004": "The security key did not answer, or the operation was cancelled.",
   "refusal.PORTAL-E005": "This browser does not support security keys.",

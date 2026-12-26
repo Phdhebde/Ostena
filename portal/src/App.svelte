@@ -18,7 +18,6 @@
   } from "./api";
   import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
   import AccountView from "./AccountView.svelte";
-  import AdminView from "./AdminView.svelte";
   import ApprovalsView from "./ApprovalsView.svelte";
   import DeviceView from "./DeviceView.svelte";
   import EmergenciesView from "./EmergenciesView.svelte";
@@ -31,16 +30,12 @@
   import Gate from "./Gate.svelte";
   import HomeView from "./HomeView.svelte";
   import Icon from "./Icon.svelte";
-  import InviteView from "./InviteView.svelte";
   import { noticeGate } from "./native-notice";
   import { invitationOf } from "./people";
-  import PeopleView from "./PeopleView.svelte";
-  import PersonView from "./PersonView.svelte";
   import PasswordsView from "./PasswordsView.svelte";
   import Passage from "./Passage.svelte";
   import RequestForm from "./RequestForm.svelte";
   import RequestsView from "./RequestsView.svelte";
-  import ReviewsAdmin from "./ReviewsAdmin.svelte";
   import ReviewsView from "./ReviewsView.svelte";
   import Ring from "./Ring.svelte";
   import SessionView from "./SessionView.svelte";
@@ -49,9 +44,6 @@
   import SearchView from "./SearchView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import SupervisionView from "./SupervisionView.svelte";
-  import TeamsView from "./TeamsView.svelte";
-  import VaultView from "./VaultView.svelte";
-  import WelcomeView from "./WelcomeView.svelte";
   import { openOnes } from "./checkouts";
   import { toReview } from "./emergencies";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
@@ -134,6 +126,23 @@
     }
   }
   let shown = $derived<View>(allowed(view) ? view : "home");
+  /** The pages of the administration, loaded with the first one shown. */
+  let Administration = $state.raw<typeof import("./Administration.svelte").default | null>(null);
+  $effect(() => {
+    if (open && inAdmin(shown)) {
+      void loadAdministration();
+    }
+  });
+  async function loadAdministration() {
+    if (Administration !== null) {
+      return;
+    }
+    try {
+      Administration = (await import("./Administration.svelte")).default;
+    } catch {
+      flash = { text: t("refusal.PORTAL-E009"), alert: true };
+    }
+  }
   /** The rights to review that wait for the user. */
   let reviewing = $state(0);
   /** The emergency accesses of the others still to review. */
@@ -430,6 +439,10 @@
     if (next !== "request") {
       draft = null;
     }
+    if (open && inAdmin(next) && allowed(next)) {
+      // Its title takes the focus below.
+      await loadAdministration();
+    }
     view = next;
     page = pageOfHash();
     await tick();
@@ -712,16 +725,22 @@
 {#if !ready}
   <p class="visually-hidden" role="status">{t("app.loading")}</p>
 {:else if invited !== null}
-  {#key invited}
-    <WelcomeView
-      token={invited}
-      current={session}
-      onSession={(s) => {
-        invited = null;
-        void opened(s);
-      }}
-    />
-  {/key}
+  {#await import("./WelcomeView.svelte")}
+    <p class="visually-hidden" role="status">{t("app.loading")}</p>
+  {:then { default: WelcomeView }}
+    {#key invited}
+      <WelcomeView
+        token={invited}
+        current={session}
+        onSession={(s) => {
+          invited = null;
+          void opened(s);
+        }}
+      />
+    {/key}
+  {:catch}
+    <main id="contenu" tabindex="-1"><ErrorNote code="PORTAL-E009" /></main>
+  {/await}
 {:else if session === null || session.second_factor_pending}
   <Gate
     pending={session}
@@ -836,12 +855,6 @@
         <EmergenciesView {session} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "passwords"}
         <PasswordsView {session} {decisions} onFailure={failed} onChange={() => void poll()} />
-      {:else if shown === "vault"}
-        <VaultView onFailure={failed} />
-      {:else if shown === "campaigns" || shown === "suspended"}
-        {#key shown}
-          <ReviewsAdmin {session} suspended={shown === "suspended"} onFailure={failed} />
-        {/key}
       {:else if shown === "sessions"}
         <SessionsView onFailure={failed} />
       {:else if shown === "search"}
@@ -850,18 +863,6 @@
         <SupervisionView onFailure={failed} />
       {:else if shown === "audit"}
         {#key page}<SessionsView audit about={page} me={session.username} onFailure={failed} />{/key}
-      {:else if shown === "people"}
-        {#key page}
-          {#if page === ""}
-            <PeopleView onFailure={failed} />
-          {:else if page === "new"}
-            <InviteView {session} onFailure={failed} />
-          {:else}
-            <PersonView id={page} {session} onFailure={failed} />
-          {/if}
-        {/key}
-      {:else if shown === "teams"}
-        {#key page}<TeamsView id={page} {session} onFailure={failed} />{/key}
       {:else if shown === "help"}
         <HelpView onFailure={failed} />
       {:else if shown === "device"}
@@ -877,8 +878,8 @@
         {/key}
       {:else if shown === "account"}
         <AccountView {session} admin={has("admin")} audit={has("audit")} onSignOut={signOut} onFailure={failed} />
-      {:else}
-        <AdminView {session} groups={shown === "groups"} onFailure={failed} />
+      {:else if Administration !== null}
+        <Administration {shown} {page} {session} onFailure={failed} />
       {/if}
       {#if error}
         <ErrorNote code={error} />

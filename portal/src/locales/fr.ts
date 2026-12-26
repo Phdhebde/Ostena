@@ -928,6 +928,7 @@ export const fr = {
   "refusal.SSO-E010": "Aucun code à usage unique n'est enrôlé pour votre compte. Contactez votre administrateur.",
   "refusal.PORTAL-E001": "Le bastion est injoignable. Réessayez plus tard.",
   "refusal.PORTAL-E002": "Le client de session n'a pas pu être chargé.",
+  "refusal.PORTAL-E009": "Une partie du portail n'a pas pu être chargée. Rechargez la page.",
   "refusal.PORTAL-E003": "Le terminal n'a pas pu être chargé.",
   "refusal.PORTAL-E004": "La clé de sécurité n'a pas répondu, ou l'opération a été annulée.",
   "refusal.PORTAL-E005": "Ce navigateur ne prend pas en charge les clés de sécurité.",
