@@ -140,6 +140,7 @@
     ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
     ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
     ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
+    ...(has("admin") ? (["admin"] as const) : []),
   ]);
   const inAdmin = (v: View) => v === "admin" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
   /** The entry of the navigation a view belongs to. */
@@ -703,7 +704,7 @@
           <a href="#suspended" aria-current={shown === "suspended" ? "page" : undefined}>{t("title.suspended")}</a>
           <a href="#vault" aria-current={shown === "vault" ? "page" : undefined}>{t("title.vault")}</a>
         </nav>
-        <a class="leave" href="#account"><Icon name="back" />{t("admin.leave")}</a>
+        <a class="leave" href="#home"><Icon name="back" />{t("admin.leave")}</a>
       </header>
     {:else}
       <header class="top">
