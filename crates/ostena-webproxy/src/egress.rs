@@ -243,7 +243,7 @@ impl<P: Pinning> Egress<P> {
 }
 
 /// The first of the pinned addresses that answers.
-async fn reach(addrs: &[SocketAddr]) -> Result<TcpStream, Denial> {
+pub(crate) async fn reach(addrs: &[SocketAddr]) -> Result<TcpStream, Denial> {
     let mut why = "aucune adresse".to_owned();
     for addr in addrs {
         match TcpStream::connect(addr).await {

@@ -348,3 +348,52 @@ fn without_a_certificate_the_target_is_not_even_called() {
         assert_eq!(calls(&sshd), 1);
     });
 }
+
+/// The test of a destination (ADR-0054): the host key is read without
+/// authenticating anyone, then the key of the agent is tried on an account,
+/// without any session.
+#[test]
+fn a_real_server_is_tested_without_any_session() {
+    let Some(sshd) = Sshd::start("target-tested") else {
+        return;
+    };
+    let timeout = Duration::from_secs(10);
+    common::runtime().block_on(async {
+        let target = loopback(sshd.port).await;
+        let key = ostena_ssh::driver::host_key(&target, timeout).await;
+        assert_eq!(key, Ok(sshd.host_key));
+        let agent = SshDriver::new(Arc::new(load(&sshd.agent)));
+        assert_eq!(agent.public_point().map(<[u8]>::len), Some(65));
+        agent
+            .try_account(&target, &sshd.host_key, &sshd.account, timeout)
+            .await
+            .unwrap();
+        let stranger = SshDriver::new(Arc::new(load(&sshd.agent.with_file_name("host"))));
+        let refused = stranger
+            .try_account(&target, &sshd.host_key, &sshd.account, timeout)
+            .await;
+        assert!(matches!(refused, Err(SshError::TargetAuth)), "{refused:?}");
+        let other = sshd.authority.verifying_key();
+        let refused = agent
+            .try_account(&target, &other, &sshd.account, timeout)
+            .await;
+        assert!(
+            matches!(refused, Err(SshError::TargetHostKey)),
+            "{refused:?}"
+        );
+        // What answers without speaking SSH, and what does not answer.
+        let mute = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = mute.local_addr().unwrap().port();
+        tokio::spawn(async move { while mute.accept().await.is_ok() {} });
+        let silent = ostena_ssh::driver::host_key(&loopback(port).await, timeout).await;
+        assert!(matches!(silent, Err(SshError::Refused(_))), "{silent:?}");
+        let closed = ostena_ssh::driver::host_key(&loopback(1).await, timeout).await;
+        assert!(
+            matches!(closed, Err(SshError::TargetUnreachable(_))),
+            "{closed:?}"
+        );
+    });
+    let log = sshd.log.lock().unwrap().join("\n");
+    assert_eq!(log.matches("Accepted publickey").count(), 1, "{log}");
+    assert!(!log.contains("Starting session"), "{log}");
+}

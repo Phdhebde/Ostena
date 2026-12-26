@@ -138,6 +138,23 @@ pub fn rewrite_connection_request(
     .map_err(|e| protocol("requête X.224", e))
 }
 
+/// The X.224 Connection Request of a test (ADR-0054), as the agent sends it
+/// for a session that requires `required`.
+///
+/// # Errors
+///
+/// [`RdpError::Protocol`]: never for these fields.
+pub fn connection_request(required: Required) -> Result<Vec<u8>, RdpError> {
+    let request = encode_vec(&X224(ConnectionRequest {
+        nego_data: None,
+        flags: RequestFlags::empty(),
+        protocol: nla_protocols(),
+        correlation_info: None,
+    }))
+    .map_err(|e| protocol("requête X.224", e))?;
+    rewrite_connection_request(&request, required, None)
+}
+
 /// What the target confirmed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Confirmed {

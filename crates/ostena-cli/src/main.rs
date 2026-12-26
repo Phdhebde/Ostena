@@ -52,6 +52,8 @@ mod native_rdp;
 mod native_vnc;
 #[cfg(target_os = "linux")]
 mod pair;
+#[cfg(feature = "ssh")]
+mod probe;
 #[cfg(any(all(windows, feature = "rdp"), test))]
 mod rd_gateway;
 mod rdp_secret;

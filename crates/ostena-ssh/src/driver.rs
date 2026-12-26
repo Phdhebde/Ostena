@@ -25,8 +25,8 @@
 //! by the target, which the library would accept by default).
 
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, PoisonError};
 use std::time::Duration;
 
 use ostena_common::secret::SecretBytes;
@@ -482,6 +482,61 @@ pub async fn connect(
     join(target, (host_key, account, label), proof, timeout, channels).await
 }
 
+/// Notes the host key of a target, and goes no further.
+struct Curious(Arc<std::sync::Mutex<Option<VerifyingKey>>>);
+
+impl client::Handler for Curious {
+    type Error = russh::Error;
+
+    #[allow(clippy::manual_async_fn, reason = "the trait asks for a Send future")]
+    fn check_server_key(
+        &mut self,
+        server: &PublicKeyOrCertificate,
+    ) -> impl Future<Output = Result<bool, Self::Error>> + Send {
+        let point = match server {
+            PublicKeyOrCertificate::PublicKey { key, .. } => sec1_point(key)
+                .and_then(|p| <&[u8; ostena_crypto::p256::PUBLIC_KEY_LEN]>::try_from(p).ok())
+                .and_then(|p| VerifyingKey::from_bytes(p).ok()),
+            PublicKeyOrCertificate::Certificate(_) => None,
+        };
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = point;
+        async move { Ok(false) }
+    }
+}
+
+/// The host key `target` presents, for an administrator to compare
+/// (ADR-0054): the connection ends there, nobody is authenticated and
+/// nothing is trusted.
+///
+/// # Errors
+///
+/// [`SshError::TargetUnreachable`]: nothing answers.
+/// [`SshError::Refused`]: what answers has no host key of the algorithm
+/// Ostena takes, or does not speak SSH.
+pub async fn host_key(target: &PinnedTarget, timeout: Duration) -> Result<VerifyingKey, SshError> {
+    let attempt = async {
+        let tcp = dial(target).await?;
+        let seen = Arc::new(std::sync::Mutex::new(None));
+        let stream = Prechecked::new(tcp, Role::Client, "test", timeout);
+        let ended = client::connect_stream(config::client(), stream, Curious(seen.clone())).await;
+        let key = seen.lock().unwrap_or_else(PoisonError::into_inner).take();
+        key.ok_or_else(|| {
+            if let Err(e) = ended {
+                tracing::info!(event = "ssh.host_key_unread", "{e}");
+            }
+            SshError::Refused("pas de clé d'hôte ecdsa-sha2-nistp256 présentée en SSH 2")
+        })
+    };
+    tokio::time::timeout(timeout, attempt)
+        .await
+        .unwrap_or_else(|_| {
+            Err(SshError::TargetUnreachable(format!(
+                "pas de réponse en {} s",
+                timeout.as_secs()
+            )))
+        })
+}
+
 /// Dials `target` and checks its host key; nobody is authenticated yet.
 pub(crate) async fn negotiate(
     target: &PinnedTarget,
@@ -600,6 +655,30 @@ impl SshDriver {
     /// A driver authenticating with `key` on the targets.
     pub fn new(key: Arc<PrivateKey>) -> Self {
         Self { key }
+    }
+
+    /// The public key of the agent on the targets, an uncompressed point.
+    pub fn public_point(&self) -> Option<&[u8]> {
+        sec1_point(self.key.public_key())
+    }
+
+    /// Whether `account` admits the key of the agent on `target`
+    /// (ADR-0054): authenticated, then closed, without any channel.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`connect`].
+    pub async fn try_account(
+        &self,
+        target: &PinnedTarget,
+        host_key: &VerifyingKey,
+        account: &str,
+        timeout: Duration,
+    ) -> Result<(), SshError> {
+        let key = self.key.clone();
+        let session = connect(target, host_key, account, key, timeout, "test", None).await?;
+        session.close().await;
+        Ok(())
     }
 }
 

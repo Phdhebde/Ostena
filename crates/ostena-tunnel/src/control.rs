@@ -18,6 +18,9 @@ use serde::{Deserialize, Serialize};
 use crate::error::TunnelError;
 use crate::ids::Uuid;
 
+mod probe;
+pub use probe::{MAX_PROBE_DETAIL, Probe, ProbeReport, ProbeStep};
+
 /// Version of the control protocol.
 pub const PROTOCOL_VERSION: u16 = 1;
 /// Version of the set of messages this build knows (ADR-0041, section 10).
@@ -43,11 +46,13 @@ pub const PROTOCOL_VERSION: u16 = 1;
 ///   ([`ISOLATED_SINCE`]);
 /// - 9: the assertions carried by the agent (ADR-0047):
 ///   `assertion_request`, `assertion_answer`, and `assertion_url` in the
-///   settings of a web application ([`ASSERTIONS_SINCE`]).
+///   settings of a web application ([`ASSERTIONS_SINCE`]);
+/// - 10: the test of a destination (ADR-0054): `target_probe` and
+///   `probe_report` ([`PROBES_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 9;
+pub const MESSAGES_VERSION: u16 = 10;
 /// The version of the messages from which an agent verifies the grants in
 /// double signature.
 pub const HYBRID_GRANTS_SINCE: u16 = 5;
@@ -63,6 +68,8 @@ pub const ISOLATED_SINCE: u16 = 8;
 /// The version of the messages from which an agent carries the assertions
 /// to the web applications that trust Ostena.
 pub const ASSERTIONS_SINCE: u16 = 9;
+/// The version of the messages from which an agent tests a destination.
+pub const PROBES_SINCE: u16 = 10;
 /// Largest request of an application, or answer to it, in an assertion
 /// message.
 pub const MAX_ASSERTION: usize = 32 * 1024;
@@ -228,6 +235,13 @@ pub enum AgentMessage {
         post: bool,
         /// Its parameters: the query, or the form.
         parameters: String,
+    },
+    /// Answer to [`CoreMessage::TargetProbe`].
+    ProbeReport {
+        /// That of the request.
+        request_id: u64,
+        /// How far it went.
+        report: ProbeReport,
     },
 }
 
@@ -516,6 +530,14 @@ pub enum CoreMessage {
         /// (`ostena_common::config::notice::is_banner`).
         banner: String,
     },
+    /// An administrator tests a destination (ADR-0054): the agent reaches
+    /// it, reads what it presents, and opens no session.
+    TargetProbe {
+        /// To match the answer.
+        request_id: u64,
+        /// What to try.
+        probe: Probe,
+    },
 }
 
 /// Longest deadline of [`CoreMessage::SessionDeadline`], in seconds: the
@@ -735,6 +757,7 @@ impl AgentMessage {
                 Ok(())
             }
             Self::VaultRequest { request, .. } => vault_message(request),
+            Self::ProbeReport { report, .. } => probe::check_report(report),
             Self::AssertionRequest {
                 session_id,
                 parameters,
@@ -1243,6 +1266,7 @@ impl CoreMessage {
             }
             Self::SessionMessage { session_id, text } => session_message(session_id, text),
             Self::Notice { banner } => notice(banner),
+            Self::TargetProbe { probe, .. } => probe::check(probe),
         }
     }
 }
@@ -1473,6 +1497,7 @@ impl Message for AgentMessage {
             | Self::RdpListenerKey { .. } => 0,
             Self::VaultRequest { .. } => 2,
             Self::AssertionRequest { .. } => ASSERTIONS_SINCE,
+            Self::ProbeReport { .. } => PROBES_SINCE,
         }
     }
     fn validate(&self) -> Result<(), TunnelError> {
@@ -1524,6 +1549,7 @@ impl Message for CoreMessage {
             Self::SessionCut { .. } | Self::SessionMessage { .. } => SUPERVISION_SINCE,
             Self::SessionObserved { .. } => OBSERVATION_SINCE,
             Self::AssertionAnswer { .. } => ASSERTIONS_SINCE,
+            Self::TargetProbe { .. } => PROBES_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }

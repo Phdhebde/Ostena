@@ -497,3 +497,50 @@ async fn a_silent_target_times_out() {
         .unwrap_err();
     assert_eq!(err, RfbError::Timeout);
 }
+
+/// The test of a destination (ADR-0054): what the target offers, and its
+/// certificate whether it is trusted or not.
+#[tokio::test]
+async fn an_offer_is_read_without_any_authentication() {
+    let read = async |port: u16, trust: Option<&TargetTrust>| {
+        let tcp = TcpStream::connect(("127.0.0.1", port)).await.unwrap();
+        let name = tokio_rustls::rustls::pki_types::ServerName::try_from("vnc01").unwrap();
+        ostena_rfb::handshake::offer(tcp, trust.map(|t| (t, name))).await
+    };
+    let identity = self_signed(KeyKind::EcdsaP256, "vnc01").unwrap();
+    let pin = identity.fingerprint();
+    for (trust, verified) in [(pin, true), ([0; 32], false)] {
+        let tls = server_config(&identity, Versions::Tls13).unwrap();
+        let (port, _done) = serve(move |mut s| async move {
+            assert_eq!(vencrypt_head(&mut s, &[257, 262]).await, 262);
+            s.write_all(&[1]).await.unwrap();
+            let _ = TlsAcceptor::from(tls).accept(s).await;
+            Vec::new()
+        })
+        .await;
+        let offer = read(port, Some(&TargetTrust::Pinned(trust))).await.unwrap();
+        assert_eq!(offer.types, [1, 2, 19]);
+        let seen = offer.certificate.unwrap();
+        assert_eq!((seen.fingerprint, seen.verified), (pin, verified));
+    }
+    for asked in [false, true] {
+        let (port, done) = serve(|mut s| async move {
+            s.write_all(b"RFB 003.008\n").await.unwrap();
+            read_n(&mut s, 12).await;
+            s.write_all(&[1, 2]).await.unwrap();
+            let mut rest = Vec::new();
+            let _ = s.read_to_end(&mut rest).await;
+            rest
+        })
+        .await;
+        let trust = TargetTrust::Pinned(pin);
+        let offer = read(port, asked.then_some(&trust)).await;
+        if asked {
+            assert!(matches!(offer, Err(RfbError::NoSecurity(_))), "{offer:?}");
+        } else {
+            assert_eq!(offer.unwrap().types, [2]);
+        }
+        // Nothing was chosen, nothing was sent.
+        assert_eq!(done.await.unwrap(), Vec::<u8>::new());
+    }
+}
