@@ -902,6 +902,18 @@ pub struct ErrorBody {
     pub code: String,
     /// Message in French, at most 512 bytes.
     pub message: String,
+    /// The field of the request the refusal is about, when there is one:
+    /// `[a-z][a-z0-9_.]{0,63}`. The portal says how to correct it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+}
+
+/// The name of a field in a refusal.
+fn is_field(s: &str) -> bool {
+    s.len() <= 64
+        && s.starts_with(|c: char| c.is_ascii_lowercase())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_' | b'.'))
 }
 
 impl ErrorBody {
@@ -927,6 +939,9 @@ impl ErrorBody {
                 "message",
                 "512 octets au plus, sans caractère de contrôle",
             ));
+        }
+        if error.field.as_deref().is_some_and(|f| !is_field(f)) {
+            return Err(WireError::Field("field", "nom de champ attendu"));
         }
         Ok(error)
     }
@@ -1103,6 +1118,17 @@ mod tests {
         ] {
             let body = format!(r#"{{"code":"{bad}","message":"x"}}"#);
             assert!(ErrorBody::parse(body.as_bytes()).is_err(), "{bad}");
+        }
+        for (field, ok) in [
+            ("ssh_host_key", true),
+            ("web.auth.name", true),
+            ("", false),
+            ("Name", false),
+            ("a b", false),
+            ("<b>", false),
+        ] {
+            let body = format!(r#"{{"code":"WEB-E006","message":"x","field":"{field}"}}"#);
+            assert_eq!(ErrorBody::parse(body.as_bytes()).is_ok(), ok, "{field}");
         }
         assert!(RevokeRequest::parse(br#"{"reason":"poste perdu"}"#).is_ok());
         assert!(RevokeRequest::parse(br#"{"reason":""}"#).is_err());

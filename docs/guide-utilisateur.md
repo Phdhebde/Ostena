@@ -28,7 +28,7 @@ La langue (français ou anglais) et le thème (**Auto**, **Clair** ou **Sombre**
 
 Certaines actions (accepter une demande, autoriser un ordinateur, ajouter ou retirer une clé) demandent une authentification de **moins de 5 minutes**. Le portail affiche alors **C'est bien vous ?** : saisissez de nouveau votre mot de passe et un code, utilisez votre clé (**Confirmer avec ma clé**), ou repassez par votre source d'identité (**Confirmer auprès de ma source d'identité**).
 
-En haut de chaque page : **Accueil**, **Demandes**, **Historique** et, pour le rôle `policy`, **À valider**. Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Audit**.
+En haut de chaque page : **Accueil**, **Demandes**, **Historique** et, selon vos rôles, **À valider** (`policy`) et **Administration** (`admin`). Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Audit**.
 
 ### 2.2 Accueil : vos destinations
 

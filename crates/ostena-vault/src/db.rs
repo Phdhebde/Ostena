@@ -230,6 +230,14 @@ pub async fn migrate(pool: &Pool) -> Result<Vec<i64>, VaultError> {
     if let Err(error) = MIGRATOR.run(&mut *conn).await {
         // sqlx leaves the session holding the advisory lock of the
         // migrations: closed, otherwise the next run would wait forever.
+        // PostgreSQL ends a session a moment after its connection is closed:
+        // the lock is given back first, so that it is free when this returns.
+        if let Err(unlock) = sqlx::query("SELECT pg_advisory_unlock_all()")
+            .execute(&mut *conn)
+            .await
+        {
+            tracing::debug!(error = %unlock, "releasing the lock of a failed migration");
+        }
         if let Err(close) = conn.close().await {
             tracing::debug!(error = %close, "closing the connection of a failed migration");
         }

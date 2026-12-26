@@ -1301,6 +1301,65 @@ fn a_session_is_resumed_by_its_page_only() {
     });
 }
 
+/// A target out of the scope of its agent: the page reads the code of the
+/// agent in the close of its WebSocket. A handshake refused in HTTP would
+/// tell a script nothing.
+#[test]
+fn a_page_reads_why_its_agent_refuses_a_target() {
+    block_on(async {
+        let name = "a_page_reads_why_its_agent_refuses_a_target";
+        let Some(b) = Bench::start(name).await else {
+            return;
+        };
+        // The scope of the group allows 10.20.0.0/16 only.
+        let key = SigningKey::generate().unwrap().0.verifying_key();
+        inventory::add_resource(&b.pool, "srv-out", "10.99.0.5", 22, "lab", &key)
+            .await
+            .unwrap();
+        inventory::add_account(&b.pool, "srv-out", "root")
+            .await
+            .unwrap();
+        inventory::grant_right(
+            &b.pool,
+            "alice",
+            "srv-out",
+            "root",
+            now() + 86_400,
+            1800,
+            Functions::NONE,
+            None,
+        )
+        .await
+        .unwrap();
+        let alice = b.login("alice").await;
+        let body = r#"{"resource":"srv-out","account":"root","protocol":"ssh"}"#;
+        let deadline = Instant::now() + WAIT;
+        let reply = loop {
+            let reply = b.send("POST", "/api/v1/access", Some(&alice), body).await;
+            // A right just given is not in the policy yet.
+            if reply.status == StatusCode::OK || Instant::now() > deadline {
+                break reply;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let grant = AccessGrant::parse(&reply.body).unwrap().grant;
+        let protocols = format!("ostena-grant.{grant}");
+        let Upgrade::Open(mut ws) = b.ws(&alice, &protocols).await else {
+            panic!("la page ne verrait pas ce refus");
+        };
+        let (opcode, payload) = ws.recv().await;
+        assert_eq!((opcode, close_code(&payload)), (Opcode::Close as u8, 4004));
+        assert_eq!(&payload[2..], b"SCP-E009");
+        // The grant is used up: it opens nothing more.
+        let Upgrade::Refused(status, code) = b.ws(&alice, &protocols).await else {
+            panic!("grant présenté deux fois");
+        };
+        assert_eq!((status, code.as_str()), (StatusCode::FORBIDDEN, "GTW-E001"));
+        b.end().await;
+    });
+}
+
 /// A session that the core ends while its page is still writing: the page
 /// reads why, instead of a connection reset, which it would take for a lost
 /// network.

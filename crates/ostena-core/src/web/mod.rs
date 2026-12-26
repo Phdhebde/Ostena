@@ -233,6 +233,7 @@ pub struct WebError {
     status: StatusCode,
     code: &'static str,
     message: String,
+    field: Option<&'static str>,
 }
 
 impl WebError {
@@ -243,7 +244,14 @@ impl WebError {
             status,
             code,
             message: message.into(),
+            field: None,
         }
+    }
+
+    /// The refusal, about `field` of the request.
+    pub(crate) fn about(mut self, field: Option<&'static str>) -> Self {
+        self.field = field;
+        self
     }
 
     /// The stable code.
@@ -261,6 +269,10 @@ impl WebError {
             status,
             code: WebCode::Body.as_str(),
             message: error.to_string(),
+            field: match error {
+                WireError::Field(field, _) => Some(field),
+                WireError::Json(_) | WireError::TooLarge => None,
+            },
         }
     }
 
@@ -268,6 +280,7 @@ impl WebError {
         let body = ErrorBody {
             code: self.code.to_owned(),
             message: self.message.clone(),
+            field: self.field.map(str::to_owned),
         };
         let mut response = json(self.status, &body);
         if self.code == WebCode::Negotiate.as_str() {
@@ -285,6 +298,7 @@ impl From<WebCode> for WebError {
             status: code.status(),
             code: code.as_str(),
             message: code.message().to_owned(),
+            field: None,
         }
     }
 }
@@ -295,6 +309,7 @@ impl From<ApiError> for WebError {
             status: e.status(),
             code: e.code.as_str(),
             message: e.message,
+            field: None,
         }
     }
 }
@@ -942,6 +957,7 @@ fn serve_portal(
             status: StatusCode::NOT_FOUND,
             code: WebCode::NotFound.as_str(),
             message: "fichier du portail inconnu".into(),
+            field: None,
         })
 }
 
@@ -1085,7 +1101,8 @@ fn gateway_refused(status: StatusCode, code: &'static str, label: &'static str) 
 /// `GET /api/v1/gateway` (ADR-0020, § 4), checked in this order: `Origin`,
 /// the session cookie, the WebSocket handshake and the `ostena-frame.v1`
 /// sub-protocol, then the grant (sub-protocol `ostena-grant.<grant>`),
-/// checked and marked presented by the store, and the agent answer. The
+/// checked and marked presented by the store, and the agent answer. A
+/// refusal of the agent closes the accepted WebSocket (4004, its code). The
 /// `101` selects `ostena-frame.v1` only; the relay runs on the upgraded
 /// connection.
 async fn open_gateway<B: WebBackend>(
@@ -1123,18 +1140,32 @@ async fn open_gateway<B: WebBackend>(
     let Presented::Grant { grant, ticket } = presented else {
         return Err(bad_handshake("grant et reprise à la fois"));
     };
-    let stream = shared
+    let opened = shared
         .backend
         .open_gateway(&session, &grant, peer, false, ticket)
-        .await?;
+        .await;
+    // The grant itself refused stays an HTTP refusal. Past it, the page
+    // must be able to say why its agent opened nothing: the WebSocket is
+    // accepted, then closed with the code.
+    let stream = match opened {
+        Err(e) if e.code == crate::access::GATEWAY_GRANT => return Err(e),
+        other => other.map_err(|e| e.code),
+    };
     let on_upgrade = hyper::upgrade::on(&mut request);
-    let relay = tokio::spawn(relay_gateway(
-        shared.clone(),
-        session,
-        peer,
-        on_upgrade,
-        stream,
-    ));
+    let relay = match stream {
+        Ok(stream) => tokio::spawn(relay_gateway(
+            shared.clone(),
+            session,
+            peer,
+            on_upgrade,
+            stream,
+        )),
+        Err(code) => tokio::spawn(async move {
+            if let Ok(io) = on_upgrade.await {
+                gateway::refuse(TokioIo::new(io), gateway::REFUSED, code).await;
+            }
+        }),
+    };
     if let Ok(mut relays) = upgrades.lock() {
         relays.push(relay);
     }
@@ -1843,6 +1874,7 @@ async fn revoke_login_session<B: WebBackend>(
             status: StatusCode::NOT_FOUND,
             code: WebCode::NotFound.as_str(),
             message: "session de connexion inconnue".into(),
+            field: None,
         })
     }
 }
@@ -2001,6 +2033,7 @@ pub(crate) fn access_session_unknown() -> WebError {
         status: StatusCode::NOT_FOUND,
         code: WebCode::NotFound.as_str(),
         message: "session inconnue ou terminée".into(),
+        field: None,
     }
 }
 
@@ -2011,6 +2044,7 @@ pub(crate) fn recording_unknown() -> WebError {
         status: StatusCode::NOT_FOUND,
         code: WebCode::NotFound.as_str(),
         message: "enregistrement inconnu ou indisponible".into(),
+        field: None,
     }
 }
 
@@ -2020,6 +2054,7 @@ pub(crate) fn device_unknown() -> WebError {
         status: StatusCode::NOT_FOUND,
         code: WebCode::NotFound.as_str(),
         message: "code de poste inconnu, expiré ou déjà utilisé".into(),
+        field: None,
     }
 }
 
@@ -2174,6 +2209,7 @@ fn csp_report<B>(c: &Context<'_, B>, body: &[u8]) -> Result<Response<Full<Bytes>
             status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
             code: WebCode::Body.as_str(),
             message: "type de contenu de rapport CSP attendu".into(),
+            field: None,
         });
     }
     if let Some(unlogged) = c.shared.csp_logs.take(c.now) {

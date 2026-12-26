@@ -299,6 +299,7 @@
         />
         <p id="campaign-reviewers-aide" class="hint">{t("campaigns.reviewersHint")}</p>
       </div>
+      <p class="hint">{t("campaigns.second")}</p>
       <button type="submit" disabled={busy}>{t("campaigns.open")}</button>
     </form>
   {/if}

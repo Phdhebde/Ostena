@@ -34,8 +34,7 @@ test("administration : groupe de comptes, authentification récente, membres", a
   await login(page, user);
   await expect(home(page)).toBeVisible();
 
-  await page.getByRole("link", { name: /^Compte de / }).click();
-  await page.getByRole("link", { name: /^Administration/ }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
   await expect(page.getByRole("heading", { name: "Destinations", level: 1 })).toBeFocused();
   await axe(page);
   await page.getByRole("link", { name: "Groupes de comptes" }).click();
@@ -87,10 +86,17 @@ test("administration : groupe de comptes, authentification récente, membres", a
   // A name already taken: the code of the inventory, translated.
   await page.locator("#group-name").fill(group);
   await page.getByRole("button", { name: "Créer" }).click();
+  await expect(page.getByRole("alert")).toContainText("Ce nom est déjà pris");
   await expect(page.getByRole("alert")).toContainText("(CORE-E012)");
+  await expect(page.locator("#group-name")).toBeFocused();
+  await expect(page.locator("#group-name")).toHaveAttribute("aria-invalid", "true");
+  await page.locator("#group-name").fill("Équipe Web");
+  await page.getByRole("button", { name: "Créer" }).click();
+  await expect(page.getByRole("alert")).toContainText("minuscules sans accent");
+  await axe(page);
   // The refused calls (401 for WEB-E007, 409) are reported by the browser
   // in the console.
-  await clean(page, [/401/, /409/]);
+  await clean(page, [/400/, /401/, /409/]);
 });
 
 /** A new SSH host key (ecdsa-sha2-nistp256), as `ssh_host_ecdsa_key.pub`. */
@@ -123,7 +129,14 @@ test("administration : une destination, son nom affiché, puis un autre", async 
   await page.getByLabel("Machine", { exact: true }).fill(name);
   await page.getByLabel("Adresse").fill("10.79.3.4");
   await page.getByLabel("Groupe de passerelles").selectOption("e2e-off");
-  await page.getByLabel("Clé d'hôte SSH").fill(hostKey());
+  // Another kind of key: the form says which one it needs.
+  await page.getByLabel("Clé d'hôte SSH").fill("ssh-ed25519 AAAA root@srv");
+  await page.locator("form.panel").getByRole("button", { name: "Ajouter" }).click();
+  await expect(page.locator("form.panel").getByRole("alert")).toContainText("ecdsa-sha2-nistp256");
+  await expect(page.getByLabel("Clé d'hôte SSH")).toBeFocused();
+  await axe(page);
+  // Pasted from the file, with its line ending.
+  await page.getByLabel("Clé d'hôte SSH").fill(`${hostKey()}\n`);
   await page.locator("form.panel").getByRole("button", { name: "Ajouter" }).click();
   await expect(page.locator("#admin-result")).toHaveText("Destination ajoutée.");
   const line = page.getByRole("button", { name: new RegExp(name) });
@@ -139,5 +152,6 @@ test("administration : une destination, son nom affiché, puis un autre", async 
   await page.getByRole("button", { name: "Changer le nom affiché" }).click();
   await expect(line).not.toContainText("Compta, nouvelle machine");
   await expect(page.getByRole("heading", { name, level: 2 })).toBeVisible();
-  await clean(page);
+  // The key refused (400) is reported by the browser in the console.
+  await clean(page, [/400/]);
 });

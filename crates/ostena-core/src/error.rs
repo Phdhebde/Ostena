@@ -52,6 +52,10 @@ pub enum CoreError {
     /// the inventory (ADR-0014).
     #[error("[CORE-E012] demande refusée : {0}")]
     Invalid(String),
+    /// A name already taken: the same code, told apart for the portal,
+    /// which names the field.
+    #[error("[CORE-E012] demande refusée : {0} existe déjà")]
+    Exists(String),
     /// The roles of the database are missing or wrongly assigned: a login
     /// role cannot take its group role, or the service role owns the
     /// schema (ADR-0011, separate roles).
@@ -106,7 +110,7 @@ impl CoreError {
             Self::NotFound(_) => "CORE-E009",
             Self::AuditWrite(_) => "CORE-E010",
             Self::AuditChain(_) => "CORE-E011",
-            Self::Invalid(_) => "CORE-E012",
+            Self::Invalid(_) | Self::Exists(_) => "CORE-E012",
             Self::Roles(_) => "CORE-E013",
             Self::RolesWeak(_) => "CORE-E014",
             Self::Directory(_) => "CORE-E015",
@@ -160,6 +164,12 @@ mod tests {
             assert_eq!(e.code(), code);
             assert!(e.to_string().starts_with(&format!("[{code}]")), "{e}");
         }
+        let taken = CoreError::Exists("ce compte".into());
+        assert_eq!(taken.code(), "CORE-E012");
+        assert_eq!(
+            taken.to_string(),
+            "[CORE-E012] demande refusée : ce compte existe déjà"
+        );
         let policy = CoreError::from(ostena_policy::PolicyError::Stale {
             installed: 2,
             offered: 1,

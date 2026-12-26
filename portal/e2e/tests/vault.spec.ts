@@ -108,6 +108,8 @@ test("coffre : sans coffre, rien n'est proposé", async ({ page }, info) => {
   await page.getByLabel("Nom, machine ou compte").fill("clients");
   await expect(lines).toHaveCount(1);
   await page.getByRole("link", { name: "Sortir" }).click();
+  await expect(home(page)).toBeVisible();
+  await page.goto("/#account");
   await setThemeHere(page, "Sombre");
   await page.goto("/#vault");
   await expect(lines).toHaveCount(5);

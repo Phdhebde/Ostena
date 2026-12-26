@@ -127,6 +127,7 @@ pub fn label(code: &str) -> &'static str {
         FUNCTIONS_REDUCED => "fonctions du droit réduites depuis le grant",
         NO_AGENT => "aucun agent du groupe joignable",
         GATEWAY_GRANT => "grant refusé",
+        AGENT_REFUSED => "session refusée par l'agent",
         POLICY_DENIED => "accès interdit par une règle",
         POLICY_UNAVAILABLE => "politique d'accès indisponible",
         OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
@@ -182,6 +183,9 @@ pub const NO_AGENT: &str = "GTW-E003";
 /// `GTW-E001`: grant presented on the gateway absent, unknown, expired,
 /// already presented or issued for another session (ADR-0020).
 pub const GATEWAY_GRANT: &str = "GTW-E001";
+/// `GTW-E011`: the agent refused to open the session, for a cause that only
+/// the audit chain and the journal of the agent tell.
+pub const AGENT_REFUSED: &str = "GTW-E011";
 /// `POL-E002`: a refusing rule of the access policy applies (ADR-0022).
 pub const POLICY_DENIED: &str = "POL-E002";
 /// `POL-E007`: an allowing rule would apply, outside its window
@@ -2713,6 +2717,7 @@ mod tests {
             FUNCTIONS_REDUCED,
             NO_AGENT,
             GATEWAY_GRANT,
+            AGENT_REFUSED,
             RESOURCE_UNKNOWN,
             OTHER_GROUP,
             ACCOUNT_UNKNOWN,

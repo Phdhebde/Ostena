@@ -17,6 +17,7 @@
 - **Révision** : 2026-11-30, PR 16b : administration minimale de l'inventaire (`/api/v1/admin/…`, rôle `admin`, changements audités avec le canal `web`, authentification récente pour ce qui accorde), vue « Administration » du portail et son E2E (« Mise en œuvre de la PR 16 »)
 - **Révision** : 2026-12-24, jalon M4, PR 14a à 14c ([ADR-0041](0041-haute-disponibilite.md#état-après-la-pr-14)) : reprise d'une session du portail par un ticket à usage unique, codes `GTW-E008` à `GTW-E010` et `APP-E006`, fermetures 4001, 4004 et 4005, événement `gateway.resumed` (« Mise en œuvre de la PR 14 du jalon M4 »)
 - **Révision** : 2026-12-25, Ostena fournisseur d'identité (jalon M5, ligne 12a, [ADR-0047](0047-ostena-fournisseur-d-identite.md)) : routes publiques `/.well-known/openid-configuration` et `/api/v1/federation/oidc/…` ; routes du portail `GET`, `POST` et `DELETE /api/v1/federation/requests/{id}`, authentifiées par la session ; page « Entrer dans une application » ; `start_url` au catalogue ; SAML (ligne 12b) : `/api/v1/federation/saml/{sso,metadata,metadata-rsa}`, publiques, et `GET /api/v1/federation/requests/{id}/response`, page qui poste la réponse avec sa propre politique de contenu
+- **Révision** : 2026-12-26 : champ facultatif `field` des refus (`WEB-E006`, `CORE-E012`), refus de l'agent rendus après le `101` (fermeture 4004), code `GTW-E011`, « Administration » dans la navigation du rôle `admin`
 
 ## Contexte
 
@@ -322,7 +323,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `WEB-E003` | 403 | requête intersite (`Sec-Fetch-Site`, type de contenu) |
 | `WEB-E004` | 403 | rôle insuffisant |
 | `WEB-E005` | 404 | route inconnue (avec une session seulement) |
-| `WEB-E006` | 400, 413 | corps invalide ou trop grand |
+| `WEB-E006` | 400, 413 | corps invalide ou trop grand ; `field` nomme le champ en cause, s'il y en a un, et le portail dit comment le corriger |
 | `WEB-E007` | 401 | ré-authentification exigée |
 | `WEB-E008` | 503 | portail absent du binaire |
 | `WEB-E009` | 401 | second facteur exigé : session ouverte par une source fédérée, en attente (ADR-0021) |
@@ -336,10 +337,11 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `GTW-E003` | 503 | aucun agent du groupe joignable |
 | `GTW-E004` | — | navigateur trop lent (fermeture 4003) |
 | `GTW-E005` | — | message WebSocket invalide : texte (fermeture 1003), trop grand (1009), trame refusée (1002), raison de fermeture hors UTF-8 (1007) |
-| `GTW-E006` | — | protocole non servi dans le navigateur par l'agent (refus de l'agent sur le flux navigateur ; le grant est consommé) |
+| `GTW-E006` | — | protocole non servi dans le navigateur par l'agent (refus de l'agent sur le flux navigateur ; le grant est consommé ; fermeture 4004) |
 | `GTW-E008` | — | reprise refusée : ticket inconnu, déjà utilisé, ou d'une autre session de connexion (fermeture 4004) |
 | `GTW-E009` | — | reprise refusée : la session est terminée (fermeture 4004) |
 | `GTW-E010` | — | reprise impossible pour l'instant, la page réessaie (fermeture 4005) |
+| `GTW-E011` | — | l'agent a refusé d'ouvrir la session, pour une cause que seuls l'audit et son journal donnent (fermeture 4004) |
 | `APP-E006` | 503 | application web : la session change de core, réessayer (`Retry-After: 2`) |
 
 **Événements** :
@@ -418,7 +420,7 @@ L'agent remet chaque session à un driver navigateur (trait `BrowserDriver`) pui
 
 **WebSocket et relais (3/3).** `GET /api/v1/gateway` (session exigée) est vérifiée dans l'ordre du parcours : `Origin` (`WEB-E002`), cookie (`WEB-E001`), poignée de main et `ostena-frame.v1` (`GTW-E002`), puis le grant, présent exactement une fois dans `ostena-grant.<grant>` (`GTW-E001`).
 - **Grant** : signature ECDSA vérifiée par `ostena-grant` pour le groupe qu'il désigne, puis, dans une transaction, `UPDATE access_grant SET presented_at` sur la ligne `web` de cette session de connexion, non expirée, jamais présentée ni consommée. L'enregistrement **accordant** `gateway.opened` (jti, groupe, agent) est écrit dans la même transaction : une seconde WebSocket avec le même grant est refusée (`GTW-E001`). Côté agent, `session_request` refuse un grant `web` jamais présenté (`ACC-E008`) : un grant du portail n'ouvre de session que par sa WebSocket.
-- **Agent** : celui choisi à l'émission, sinon un autre agent connecté du groupe ; sans agent, `503` `GTW-E003`. Le core ouvre le flux navigateur et attend la réponse de l'agent **avant** le `101` : un refus de l'agent est rendu en HTTP (`GTW-E006`, ou `GTW-E001` pour les autres codes, le code de l'agent allant dans `gateway.refused`).
+- **Agent** : celui choisi à l'émission, sinon un autre agent connecté du groupe ; sans agent, `503` `GTW-E003`. Le core ouvre le flux navigateur et attend la réponse de l'agent **avant** le `101`. Un refus une fois le grant présenté est rendu après le `101`, par la fermeture 4004 et son code : un script ne lit rien d'une WebSocket refusée en HTTP, et la page annonçait une passerelle perdue. Les codes transmis sont `GTW-E003`, `GTW-E006` et ceux du périmètre (`SCP-E…`, ADR-0005), sans l'adresse ni la règle ; tout autre refus de l'agent devient `GTW-E011`, son code allant dans `gateway.refused`. Le refus du grant lui-même reste en HTTP (`GTW-E001`).
 - **Relais** : chaque message binaire du navigateur doit être une trame `ostena-frame` vers la passerelle, décodée et acceptée par un `Receiver` (version, séquence consécutive, fragmentation), puis écrite telle quelle dans le flux. La version négociée est apprise du `HelloAck` de l'agent. Vers le navigateur, les trames sont découpées par leur en-tête, vérifié (sens, type, longueur), et mises dans une file de 64 trames : pleine, le core cesse de lire le flux, et le contrôle de flux du tunnel ralentit l'agent. Une écriture vers le navigateur bloquée 30 s ferme la session (4003, `GTW-E004`).
 - **Fermetures** : 1000 (fin par l'agent ou le navigateur), 1002 (trame refusée, `GTW-E005`), 1003, 1007, 1009 (message WebSocket refusé, `GTW-E005`), 1008 (session de connexion révoquée), 1011 (trame de l'agent refusée), 4003 (navigateur trop lent). Après sa fermeture, le core attend celle du navigateur, 2 s au plus, et jette ce qu'il envoie encore : une connexion coupée avec des données non lues est réinitialisée, et la page prendrait la fin de sa session pour une perte de réseau.
 - **Révocation** : la révocation d'une session de connexion (déconnexion, administrateur, inactivité, changement de source) coupe à l'instant ses sessions de passerelle, à la réception de la notification de révocation par le core.

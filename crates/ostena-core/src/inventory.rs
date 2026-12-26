@@ -113,7 +113,7 @@ fn new_id() -> Result<Uuid, CoreError> {
 fn unique(what: &str) -> impl Fn(sqlx::Error) -> CoreError + '_ {
     move |e| match &e {
         sqlx::Error::Database(d) if d.code().as_deref() == Some("23505") => {
-            invalid(format!("{what} existe déjà"))
+            CoreError::Exists(what.to_owned())
         }
         _ => CoreError::from(e),
     }
