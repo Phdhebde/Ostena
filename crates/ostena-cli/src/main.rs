@@ -2043,6 +2043,11 @@ enum AgentCommand {
         /// (new configuration); as many as core addresses.
         #[arg(long)]
         enrollment_address: Option<String>,
+        /// What the agent serves, separated by commas: `ssh` (native
+        /// access on port 2222 and terminal of the portal), `rdp` (Windows
+        /// only), `vnc`, `web` (new configuration). Default: nothing.
+        #[arg(long)]
+        serve: Option<String>,
         /// Root certificate (PEM) to install next to the configuration.
         #[arg(long, value_parser = path_or_empty())]
         root_ca: Option<PathBuf>,
@@ -2253,6 +2258,7 @@ fn run_agent(command: AgentCommand) -> ExitCode {
             core_address,
             gateway_group,
             enrollment_address,
+            serve,
             root_ca,
             root_fingerprint,
             token_file,
@@ -2266,6 +2272,7 @@ fn run_agent(command: AgentCommand) -> ExitCode {
             core_address,
             gateway_group,
             enrollment_address,
+            serve,
             root_ca,
             root_fingerprint,
             token_file,
