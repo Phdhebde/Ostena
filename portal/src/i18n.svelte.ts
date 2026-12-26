@@ -4,11 +4,22 @@
 // the first paint), otherwise the language of the browser.
 import { en } from "./locales/en";
 import { fr } from "./locales/fr";
-import type { Key } from "./locales/fr";
+import type { AdminKey } from "./locales/admin.fr";
+import type { Key as BaseKey } from "./locales/fr";
 
-export type { Key };
+/** Every text: those of the administration come with its pages. */
+export type Key = BaseKey | AdminKey;
 export type Lang = "fr" | "en";
 export const LANGS: readonly Lang[] = ["fr", "en"];
+
+/** The catalogues, by language; `locales/admin.ts` adds its own. */
+const texts: Record<Lang, Record<string, string>> = { fr: { ...fr }, en: { ...en } };
+
+/** Adds the texts of pages loaded apart, before they show anything. */
+export function addTexts(french: Record<string, string>, english: Record<string, string>) {
+  Object.assign(texts.fr, french);
+  Object.assign(texts.en, english);
+}
 
 const STORED = "ostena.lang";
 
@@ -57,7 +68,7 @@ const unbroken = (text: string) => text.replace(/ (?=[?!:;»])|(?<=«) /g, "\u00
 
 /** The text of `key` in the current language, `{name}` replaced. */
 export function t(key: Key, params: Record<string, string | number> = {}): string {
-  const text = state.lang === "fr" ? unbroken(fr[key]) : en[key];
+  const text = state.lang === "fr" ? unbroken(texts.fr[key] ?? key) : (texts.en[key] ?? key);
   return text.replace(/\{([a-z]+)\}/g, (whole, name: string) =>
     name in params ? String(params[name]) : whole,
   );
@@ -74,17 +85,17 @@ export function counted(key: string, count: number): string {
  *  its own; the code is always shown next to it. */
 export function refusalMessage(code: string, field: string | null = null): string {
   const own = `refusal.${code}.${field}`;
-  if (field !== null && own in fr) {
+  if (field !== null && own in texts.fr) {
     return t(own as Key);
   }
   const key = `refusal.${code}`;
-  return key in fr ? t(key as Key) : t("refusal.default");
+  return key in texts.fr ? t(key as Key) : t("refusal.default");
 }
 
 /** Why a terminal session ended (Close reason of ADR-0006, 0: lost). */
 export function endingMessage(reason: number): string {
   const key = `ending.${reason}`;
-  return key in fr ? t(key as Key) : t("ending.1");
+  return key in texts.fr ? t(key as Key) : t("ending.1");
 }
 
 const locale = () => (state.lang === "fr" ? "fr-FR" : "en-GB");

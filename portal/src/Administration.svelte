@@ -1,6 +1,7 @@
 <script lang="ts">
   // The pages of the administration, in a file of their own: the login page
   // and the people who only connect never load it (budget, ADR-0020).
+  import "./locales/admin";
   import AdminView from "./AdminView.svelte";
   import InviteView from "./InviteView.svelte";
   import PeopleView from "./PeopleView.svelte";
