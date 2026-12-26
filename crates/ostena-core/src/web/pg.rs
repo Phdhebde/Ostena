@@ -8,6 +8,7 @@
 
 mod approval;
 mod checkout;
+mod destinations;
 mod emergency;
 mod gateways;
 mod people;
@@ -69,6 +70,7 @@ use crate::access::{self, Refusal, WebRequest};
 use crate::api::{ApiCode, ApiError};
 use crate::audit::{self, CORE_ACTOR};
 use crate::authn::{FirstFactor, Opening, PgAuthenticator};
+use crate::destinations::Probes;
 use crate::error::CoreError;
 use crate::grant_keys::GrantAuthority;
 use crate::identity::oidc::OidcProviders;
@@ -78,6 +80,7 @@ use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use crate::transcripts::Transcripts;
+use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
 use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
 
@@ -130,6 +133,8 @@ pub struct WebAccess {
     pub agents: Arc<dyn Agents>,
     /// The gateway sessions, cut by the revocation of their login session.
     pub relays: Arc<Relays>,
+    /// The tests of destinations asked to the agents (ADR-0054).
+    pub probes: Arc<Probes>,
     /// The signed `.rdp` files, with `[core.rdp_files]` (ADR-0028).
     pub rdp_files: Option<Arc<crate::rdp_file::RdpFiles>>,
 }
@@ -139,6 +144,13 @@ impl std::fmt::Debug for WebAccess {
         f.debug_struct("WebAccess").finish_non_exhaustive()
     }
 }
+
+/// Tests of destinations of one user: 20 at once, then one every three
+/// seconds.
+pub const DESTINATION_TESTS: rate::Rate = rate::Rate {
+    burst: 20,
+    refill: std::time::Duration::from_secs(3),
+};
 
 /// Access requests of one browser session: 10 at once, then one every
 /// six seconds.
@@ -176,6 +188,8 @@ pub struct PgWebBackend {
     access: Option<WebAccess>,
     requests: rate::Limiter,
     devices: rate::Limiter,
+    /// Tests of destinations, by user (ADR-0054).
+    tests: rate::Limiter,
     /// The OIDC providers of the portal (ADR-0021).
     oidc: Arc<OidcProviders>,
     /// The SAML providers of the portal (ADR-0021).
@@ -224,6 +238,7 @@ impl PgWebBackend {
             access: None,
             requests: rate::Limiter::new(ACCESS_REQUESTS),
             devices: rate::Limiter::new(DEVICE_REQUESTS),
+            tests: rate::Limiter::new(DESTINATION_TESTS),
             oidc: Arc::default(),
             saml: Arc::default(),
             transcripts: None,
@@ -1519,6 +1534,14 @@ impl WebBackend for PgWebBackend {
         request: RightsRequest,
     ) -> Result<RightsAnswer, WebError> {
         self.rights_of(session, request).await
+    }
+
+    async fn destinations(
+        &self,
+        session: &SessionRecord,
+        request: DestinationsRequest,
+    ) -> Result<DestinationsAnswer, WebError> {
+        self.destinations_of(session, request).await
     }
 
     async fn gateways(

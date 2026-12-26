@@ -854,6 +854,32 @@ enum CoreResourceCommand {
         /// `ostena` or `windows`.
         by: SessionEnder,
     },
+    /// Disable a resource (ADR-0054): nobody opens it any more, its
+    /// sessions end; its rights stay.
+    Disable {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+    },
+    /// Have a disabled resource serve again.
+    Enable {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+    },
+    /// Delete a resource that never served and that nothing names, with its
+    /// accounts; disable the others.
+    Delete {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        name: String,
+    },
     /// The RDS farm behind an RDP resource (ADR-0042): the hosts its
     /// Connection Broker may send the sessions to.
     Farm {
@@ -920,6 +946,29 @@ enum CoreFarmCommand {
 enum CoreAccountCommand {
     /// Add an account to a resource; prints its identifier.
     Add {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        #[arg(long)]
+        resource: String,
+        /// Account on the target.
+        name: String,
+    },
+    /// Disable an account of a resource (ADR-0054): nobody opens it any
+    /// more, its sessions end.
+    Disable {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Resource name.
+        #[arg(long)]
+        resource: String,
+        /// Account on the target.
+        name: String,
+    },
+    /// Have a disabled account of a resource serve again.
+    Enable {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
         config: PathBuf,
@@ -2718,7 +2767,41 @@ fn run_resource(command: CoreResourceCommand) -> ExitCode {
             resource,
             by,
         } => inv::resource_session_end(&config, &resource, matches!(by, SessionEnder::Windows)),
+        CoreResourceCommand::Disable { config, name } => {
+            inv::resource_enabled(&config, &name, false)
+        }
+        CoreResourceCommand::Enable { config, name } => inv::resource_enabled(&config, &name, true),
+        CoreResourceCommand::Delete { config, name } => inv::resource_delete(&config, &name),
         CoreResourceCommand::Farm { command } => run_farm(command),
+    }
+}
+
+/// `ostena core account`.
+#[cfg(target_os = "linux")]
+fn run_account(command: CoreAccountCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreAccountCommand::Add {
+            config,
+            resource,
+            name,
+        } => inv::account_add(&config, &resource, &name),
+        CoreAccountCommand::Disable {
+            config,
+            resource,
+            name,
+        } => inv::account_enabled(&config, &resource, &name, false),
+        CoreAccountCommand::Enable {
+            config,
+            resource,
+            name,
+        } => inv::account_enabled(&config, &resource, &name, true),
+        CoreAccountCommand::Source {
+            config,
+            resource,
+            name,
+            source,
+        } => inv::account_source(&config, &resource, &name, source.into()),
     }
 }
 
@@ -2879,19 +2962,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         },
         CoreCommand::User { command } => run_core_user(command),
         CoreCommand::Resource { command } => run_resource(command),
-        CoreCommand::Account { command } => match command {
-            CoreAccountCommand::Add {
-                config,
-                resource,
-                name,
-            } => inv::account_add(&config, &resource, &name),
-            CoreAccountCommand::Source {
-                config,
-                resource,
-                name,
-                source,
-            } => inv::account_source(&config, &resource, &name, source.into()),
-        },
+        CoreCommand::Account { command } => run_account(command),
         CoreCommand::Right { command } => run_right(command),
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),

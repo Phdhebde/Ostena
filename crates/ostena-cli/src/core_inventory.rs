@@ -15,9 +15,11 @@ use ostena_common::api::portal::{
 };
 use ostena_common::api::web::Role;
 use ostena_common::config::scope::PolicySpec;
+use ostena_core::CoreError;
+use ostena_core::destinations::DestinationError;
 use ostena_core::functions::Functions;
 use ostena_core::inventory::Custody;
-use ostena_core::{access, credential, erasure, inventory, login, retention, server};
+use ostena_core::{access, credential, destinations, erasure, inventory, login, retention, server};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::RdpRemoteAppParams;
 
@@ -668,7 +670,7 @@ pub(crate) fn rule_create(args: &RuleArgs<'_>) -> ExitCode {
     done(admin_core(args.config, async move |pool, config| {
         // Nothing would open: said now rather than on the day it is needed.
         if emergency && config.approval.emergency.is_none() {
-            return Err(ostena_core::CoreError::Invalid(
+            return Err(CoreError::Invalid(
                 "--emergency-mins : aucun accès d'urgence sans [core.approval.emergency]".into(),
             ));
         }
@@ -908,7 +910,7 @@ pub(crate) fn approval_require(
     init_admin_logging(path);
     done(admin_core(path, async move |pool, core| {
         if ticket && core.approval.ticket_formats.is_empty() {
-            return Err(ostena_core::CoreError::Invalid(
+            return Err(CoreError::Invalid(
                 "--ticket : aucun format dans core.approval.ticket_formats ; toute demande \
                  serait refusée (APR-E016)"
                     .into(),
@@ -1021,6 +1023,63 @@ fn scope_label(resource: Option<&str>, group: Option<&str>) -> String {
         (None, Some(group)) => format!("groupe de comptes {group}"),
         (None, None) => "tout".to_owned(),
     }
+}
+
+/// A refusal of the destinations, as the commands print it.
+fn plainly(e: DestinationError) -> CoreError {
+    match e {
+        DestinationError::Field(_, message) => CoreError::Invalid(message),
+        DestinationError::Core(e) => e,
+    }
+}
+
+fn unless_changed(changed: bool) -> String {
+    if changed {
+        String::new()
+    } else {
+        "inchangé".into()
+    }
+}
+
+/// `ostena core resource disable` and `enable`.
+pub(crate) fn resource_enabled(path: &Path, name: &str, enabled: bool) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let id = destinations::id_of(&pool, name).await?;
+        destinations::set_enabled(&pool, inventory::Admin::Database, id, enabled)
+            .await
+            .map(unless_changed)
+            .map_err(plainly)
+    }))
+}
+
+/// `ostena core resource delete`.
+pub(crate) fn resource_delete(path: &Path, name: &str) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let id = destinations::id_of(&pool, name).await?;
+        destinations::delete(&pool, inventory::Admin::Database, id)
+            .await
+            .map_err(plainly)?;
+        Ok(String::new())
+    }))
+}
+
+/// `ostena core account disable` and `enable`.
+pub(crate) fn account_enabled(
+    path: &Path,
+    resource: &str,
+    account: &str,
+    enabled: bool,
+) -> ExitCode {
+    init_admin_logging(path);
+    done(admin(path, async move |pool| {
+        let id = destinations::id_of(&pool, resource).await?;
+        destinations::set_account_enabled(&pool, inventory::Admin::Database, id, account, enabled)
+            .await
+            .map(unless_changed)
+            .map_err(plainly)
+    }))
 }
 
 /// `ostena core resource time-zone`.

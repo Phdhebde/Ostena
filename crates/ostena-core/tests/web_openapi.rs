@@ -203,7 +203,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| federation_round_trip(name, bytes))
                 .or_else(|| people_round_trip(name, bytes))
                 .or_else(|| rights_round_trip(name, bytes))
-                .or_else(|| gateways_round_trip(name, bytes));
+                .or_else(|| gateways_round_trip(name, bytes))
+                .or_else(|| destinations_round_trip(name, bytes));
         }
     })
 }
@@ -330,6 +331,32 @@ fn rights_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "AccessVerdict" => strict::<AccessVerdict>(bytes),
         "CheckedAccess" => strict::<CheckedAccess>(bytes),
         "AccessAnswer" => strict::<AccessAnswer>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the administration of the destinations (ADR-0054).
+fn destinations_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::destinations::{
+        AccountState, Destination, DestinationAccount, DestinationList, DestinationSettings,
+        DestinationTest, MachineTest, NewDestination, RemoteApplication, TestReport,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "RemoteApplication" => strict::<RemoteApplication>(bytes),
+        "DestinationAccount" => strict::<DestinationAccount>(bytes),
+        "Destination" => strict::<Destination>(bytes),
+        "DestinationList" => strict::<DestinationList>(bytes),
+        "MachineTest" => strict::<MachineTest>(bytes),
+        "TestReport" => strict::<TestReport>(bytes),
+        "DestinationSettings" => {
+            serde_json::to_value(DestinationSettings::parse(bytes).unwrap()).unwrap()
+        }
+        "NewDestination" => serde_json::to_value(NewDestination::parse(bytes).unwrap()).unwrap(),
+        "AccountState" => serde_json::to_value(AccountState::parse(bytes).unwrap()).unwrap(),
+        "DestinationTest" => serde_json::to_value(DestinationTest::parse(bytes).unwrap()).unwrap(),
         _ => return None,
     })
 }

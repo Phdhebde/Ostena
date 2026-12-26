@@ -69,6 +69,7 @@ const PLAIN: &[&str] = &[
     field::ADVICE,
     field::AGENT_VERSION,
     field::AUTH_METHOD,
+    field::CHANGED_SETTINGS,
     field::CHANNEL,
     field::CODE,
     field::CUSTODY,
@@ -151,7 +152,9 @@ const ADDRESSES: &[&str] = &[field::CLIENT_ADDR, field::PEER_ADDR, field::SOURCE
 const HARMLESS: &[(EventKind, &str)] = &[
     (EventKind::GatewayGroupUpdated, field::NAME),
     (EventKind::ResourceCreated, field::NAME),
+    (EventKind::ResourceCreated, field::DISPLAY_NAME),
     (EventKind::ResourceDisplayNameSet, field::DISPLAY_NAME),
+    (EventKind::ResourceChanged, field::DISPLAY_NAME),
     (EventKind::AgentRenamed, field::DISPLAY_NAME),
     (EventKind::CorePairKeysExported, field::NAME),
     (EventKind::CorePairSolo, field::NAME),

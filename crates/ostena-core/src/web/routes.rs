@@ -104,6 +104,27 @@ pub enum RightsRoute {
     Check,
 }
 
+/// The administration of the destinations (`/api/v1/admin/destinations`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DestinationsRoute {
+    /// The destinations, the disabled ones included.
+    List,
+    /// Creates one, with its accounts.
+    Create,
+    /// Has the gateways of a group try a target.
+    Test,
+    /// Replaces what one is.
+    Change,
+    /// Nobody opens it any more.
+    Disable,
+    /// It serves again.
+    Enable,
+    /// Deletes one that never served.
+    Delete,
+    /// Disables or enables one of its accounts.
+    AccountState,
+}
+
 /// The administration of the gateways (`/api/v1/admin/gateways`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewaysRoute {
@@ -211,6 +232,8 @@ pub enum Handler {
     People(PeopleRoute),
     /// The rights, for the role `policy` (ADR-0052).
     Rights(RightsRoute),
+    /// The destinations, for the role `admin` (ADR-0054).
+    Destinations(DestinationsRoute),
     /// The gateways, for the role `admin` (ADR-0053).
     Gateways(GatewaysRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
@@ -965,6 +988,71 @@ pub static ROUTES: &[Route] = &[
         Access::Role(Role::Policy),
         Handler::Rights(RightsRoute::TakeBack),
     ),
+    // The destinations (ADR-0054): what grants or changes where people go
+    // asks for a fresh authentication; what only takes away does not.
+    route(
+        Verb::Get,
+        "/api/v1/admin/destinations",
+        Access::Role(Role::Admin),
+        Handler::Destinations(DestinationsRoute::List),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Create),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/destinations/test",
+        Access::Role(Role::Admin),
+        Handler::Destinations(DestinationsRoute::Test),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Change),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/destinations/{id}/disable",
+        Access::Role(Role::Admin),
+        Handler::Destinations(DestinationsRoute::Disable),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/enable",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Enable),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/delete",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::Delete),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/accounts/state",
+            Access::Role(Role::Admin),
+            Handler::Destinations(DestinationsRoute::AccountState),
+        )
+    },
     // The gateways (ADR-0053): the role `admin`. Revoking only takes away;
     // the name of a machine is only read.
     route(

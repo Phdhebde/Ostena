@@ -268,6 +268,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
             policies: policies.clone(),
             agents: Arc::new(NoAgent),
             relays: Arc::default(),
+            probes: Arc::default(),
             rdp_files: None,
         })
         .with_federation(Some(federation.clone()));

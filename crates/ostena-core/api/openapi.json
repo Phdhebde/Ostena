@@ -3866,6 +3866,331 @@
         }
       }
     },
+    "/api/v1/admin/destinations": {
+      "get": {
+        "operationId": "adminListDestinations",
+        "summary": "Les destinations, avec tous leurs réglages.",
+        "description": "Celles qui sont désactivées aussi, par nom, 1 000 au plus.",
+        "x-ostena-role": "admin",
+        "responses": {
+          "200": {
+            "description": "Les destinations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminCreateDestination",
+        "summary": "Crée une destination et ses comptes.",
+        "description": "Tout ou rien. `field` nomme le réglage refusé. Événements `resource.created` et `target_account.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewDestination"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/test": {
+      "post": {
+        "operationId": "adminTestDestination",
+        "summary": "Fait essayer une cible par les passerelles d'un groupe.",
+        "description": "Chaque machine reliée essaie, et dit à quelle étape elle s'arrête et ce que la cible présente. Aucune session n'est ouverte, aucun mot de passe n'est envoyé. La cible n'a pas besoin d'être déjà une destination. Réponse en 20 secondes au plus. Événement `resource.tested`, écrit avant l'essai.",
+        "x-ostena-role": "admin",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationTest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ce que chaque machine a vu.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "429": {
+            "$ref": "#/components/responses/DestinationRateLimited"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}": {
+      "post": {
+        "operationId": "adminChangeDestination",
+        "summary": "Remplace les réglages d'une destination.",
+        "description": "Tous à la fois ; son nom ne change jamais. Les sessions ouvertes continuent, les suivantes suivent les nouveaux réglages. Événement `resource.changed`, qui nomme ce qui a changé. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationSettings"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Remplacés, ou déjà ainsi."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/DestinationConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/disable": {
+      "post": {
+        "operationId": "adminDisableDestination",
+        "summary": "Désactive une destination.",
+        "description": "Personne ne l'ouvre plus et ses sessions se terminent ; ses droits restent, pour le jour où elle revient. Événement protecteur `resource.disabled`.",
+        "x-ostena-role": "admin",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Désactivée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/enable": {
+      "post": {
+        "operationId": "adminEnableDestination",
+        "summary": "Réactive une destination.",
+        "description": "Ses droits encore valables l'ouvrent à nouveau. Événement `resource.enabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Réactivée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/delete": {
+      "post": {
+        "operationId": "adminDeleteDestination",
+        "summary": "Supprime une destination qui n'a jamais servi.",
+        "description": "Pour défaire une erreur : une destination ouverte une fois, ou nommée par un droit, reste, et se désactive (409). Événement `resource.deleted`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Supprimée."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/DestinationConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/accounts/state": {
+      "post": {
+        "operationId": "adminSetDestinationAccountState",
+        "summary": "Désactive ou réactive un compte d'une destination.",
+        "description": "Désactivé, personne ne l'ouvre plus et ses sessions se terminent. Événements `target_account.disabled` et `target_account.enabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-role": "admin",
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La campagne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountState"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/gateways": {
       "get": {
         "operationId": "adminListGateways",
@@ -5856,6 +6181,36 @@
       },
       "GatewayConflict": {
         "description": "Nom déjà pris (`field` : `name`), ou réseaux changés entre-temps (`field` : `from_version`) (CORE-E012).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DestinationUnknown": {
+        "description": "Destination, groupe ou compte inconnu (CORE-E009).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DestinationConflict": {
+        "description": "Elle a déjà servi ou un droit la nomme (`field` : `used`), ou ses réglages sont ceux d'une application fédérée (`federated`) (CORE-E012).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DestinationRateLimited": {
+        "description": "ACC-E009 : trop d'essais (20 d'un coup, puis un toutes les trois secondes).",
         "content": {
           "application/json": {
             "schema": {
@@ -13563,6 +13918,656 @@
         ],
         "x-ostena-optional": [
           "display_name"
+        ]
+      },
+      "RemoteApplication": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "L'application qu'une destination RDP ouvre au lieu du bureau.",
+        "required": [
+          "program"
+        ],
+        "properties": {
+          "program": {
+            "type": "string",
+            "description": "`||alias` d'une application publiée, ou chemin sur la cible.",
+            "minLength": 1,
+            "maxLength": 260
+          },
+          "arguments": {
+            "type": "string",
+            "description": "Ses arguments.",
+            "minLength": 1,
+            "maxLength": 2048
+          }
+        },
+        "examples": [
+          {
+            "program": "||calc",
+            "arguments": "/s"
+          },
+          {
+            "program": "||calc"
+          }
+        ],
+        "x-ostena-optional": [
+          "arguments"
+        ]
+      },
+      "DestinationSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qu'est une destination, en entier : un changement remplace tout.",
+        "required": [
+          "host",
+          "port",
+          "group"
+        ],
+        "properties": {
+          "display_name": {
+            "type": "string",
+            "description": "Le nom que les gens lisent.",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "host": {
+            "type": "string",
+            "description": "Nom DNS ou adresse IP, sans espace.",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Port SSH (22 d'habitude, sans effet sans SSH)."
+          },
+          "group": {
+            "type": "string",
+            "description": "Groupe de passerelles.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "ssh_host_key": {
+            "type": "string",
+            "description": "SSH : ligne de clé publique OpenSSH de la cible, ecdsa-sha2-nistp256.",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "rdp": {
+            "$ref": "#/components/schemas/ResourceRdp"
+          },
+          "vnc": {
+            "$ref": "#/components/schemas/ResourceVnc"
+          },
+          "web": {
+            "$ref": "#/components/schemas/ResourceWeb"
+          },
+          "remote_app": {
+            "$ref": "#/components/schemas/RemoteApplication"
+          },
+          "target_ends_sessions": {
+            "type": "boolean",
+            "description": "RDP : Windows ferme lui-même ses sessions, par sa stratégie (ADR-0026) ; obligatoire avec Entra ID. Absent : non."
+          },
+          "time_zone": {
+            "type": "string",
+            "description": "Fuseau IANA de la cible, pour les fenêtres horaires qui le suivent.",
+            "minLength": 1,
+            "maxLength": 64
+          }
+        },
+        "examples": [
+          {
+            "display_name": "Serveur de laboratoire",
+            "host": "10.0.0.21",
+            "port": 22,
+            "group": "lab",
+            "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+            "time_zone": "Europe/Paris"
+          },
+          {
+            "host": "10.0.0.31",
+            "port": 22,
+            "group": "lab",
+            "rdp": {
+              "port": 3389,
+              "target_name": "win-lab01.corp.example",
+              "certificate_sha256": null,
+              "mode": "restricted_admin"
+            },
+            "remote_app": {
+              "program": "||calc",
+              "arguments": "/s"
+            },
+            "target_ends_sessions": true
+          }
+        ],
+        "x-ostena-optional": [
+          "display_name",
+          "ssh_host_key",
+          "rdp",
+          "vnc",
+          "web",
+          "remote_app",
+          "target_ends_sessions",
+          "time_zone"
+        ]
+      },
+      "DestinationAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un compte d'une destination.",
+        "required": [
+          "name",
+          "custody"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Compte sur la cible.",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "custody": {
+            "type": "string",
+            "enum": [
+              "local",
+              "vault",
+              "laps"
+            ],
+            "description": "Qui garde son mot de passe : les passerelles, le coffre, Windows LAPS."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Personne ne l'ouvre plus. Absent : il sert."
+          }
+        },
+        "examples": [
+          {
+            "name": "backup",
+            "custody": "vault",
+            "disabled": true
+          },
+          {
+            "name": "root",
+            "custody": "local"
+          }
+        ],
+        "x-ostena-optional": [
+          "disabled"
+        ]
+      },
+      "Destination": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination.",
+        "required": [
+          "id",
+          "name",
+          "settings",
+          "accounts"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Le nom tapé après `@` ; il ne change jamais.",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "disabled_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa désactivation, secondes Unix ; absente : elle sert."
+          },
+          "settings": {
+            "$ref": "#/components/schemas/DestinationSettings"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DestinationAccount"
+            },
+            "description": "Ses comptes, par nom."
+          },
+          "farm_hosts": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Hôtes de la ferme RDS derrière elle, déclarés en ligne de commande. Absent : aucun."
+          },
+          "federated": {
+            "type": "boolean",
+            "description": "Application qui fait confiance à Ostena (ADR-0047) : seul son nom affiché change ici. Absent : non."
+          }
+        },
+        "examples": [
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "srv-lab01",
+            "settings": {
+              "display_name": "Serveur de laboratoire",
+              "host": "10.0.0.21",
+              "port": 22,
+              "group": "lab",
+              "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+              "time_zone": "Europe/Paris"
+            },
+            "accounts": [
+              {
+                "name": "backup",
+                "custody": "vault",
+                "disabled": true
+              },
+              {
+                "name": "root",
+                "custody": "local"
+              }
+            ]
+          },
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "name": "win-lab01",
+            "disabled_at": 1798300000,
+            "settings": {
+              "host": "10.0.0.31",
+              "port": 22,
+              "group": "lab",
+              "rdp": {
+                "port": 3389,
+                "target_name": "win-lab01.corp.example",
+                "certificate_sha256": null,
+                "mode": "restricted_admin"
+              },
+              "remote_app": {
+                "program": "||calc",
+                "arguments": "/s"
+              },
+              "target_ends_sessions": true
+            },
+            "accounts": [],
+            "farm_hosts": 2,
+            "federated": true
+          }
+        ],
+        "x-ostena-optional": [
+          "disabled_at",
+          "farm_hosts",
+          "federated"
+        ]
+      },
+      "DestinationList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les destinations.",
+        "required": [
+          "groups",
+          "destinations",
+          "truncated"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Les noms des groupes de passerelles."
+          },
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Destination"
+            },
+            "description": "Par nom, les désactivées aussi.",
+            "maxItems": 1000
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres : la ligne de commande les liste toutes."
+          }
+        },
+        "examples": [
+          {
+            "groups": [
+              "lab"
+            ],
+            "destinations": [
+              {
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "srv-lab01",
+                "settings": {
+                  "display_name": "Serveur de laboratoire",
+                  "host": "10.0.0.21",
+                  "port": 22,
+                  "group": "lab",
+                  "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+                  "time_zone": "Europe/Paris"
+                },
+                "accounts": [
+                  {
+                    "name": "backup",
+                    "custody": "vault",
+                    "disabled": true
+                  },
+                  {
+                    "name": "root",
+                    "custody": "local"
+                  }
+                ]
+              },
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "name": "win-lab01",
+                "disabled_at": 1798300000,
+                "settings": {
+                  "host": "10.0.0.31",
+                  "port": 22,
+                  "group": "lab",
+                  "rdp": {
+                    "port": 3389,
+                    "target_name": "win-lab01.corp.example",
+                    "certificate_sha256": null,
+                    "mode": "restricted_admin"
+                  },
+                  "remote_app": {
+                    "program": "||calc",
+                    "arguments": "/s"
+                  },
+                  "target_ends_sessions": true
+                },
+                "accounts": [],
+                "farm_hosts": 2,
+                "federated": true
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "NewDestination": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination à créer ; au moins un protocole.",
+        "required": [
+          "name",
+          "settings"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Le nom tapé après `@`, définitif.",
+            "pattern": "^[a-z0-9][a-z0-9.-]{0,62}$"
+          },
+          "settings": {
+            "$ref": "#/components/schemas/DestinationSettings"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 256
+            },
+            "description": "Ses premiers comptes.",
+            "maxItems": 32
+          }
+        },
+        "examples": [
+          {
+            "name": "srv-lab01",
+            "settings": {
+              "display_name": "Serveur de laboratoire",
+              "host": "10.0.0.21",
+              "port": 22,
+              "group": "lab",
+              "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+              "time_zone": "Europe/Paris"
+            },
+            "accounts": [
+              "root"
+            ]
+          },
+          {
+            "name": "win-lab01",
+            "settings": {
+              "host": "10.0.0.31",
+              "port": 22,
+              "group": "lab",
+              "rdp": {
+                "port": 3389,
+                "target_name": "win-lab01.corp.example",
+                "certificate_sha256": null,
+                "mode": "restricted_admin"
+              },
+              "remote_app": {
+                "program": "||calc",
+                "arguments": "/s"
+              },
+              "target_ends_sessions": true
+            }
+          }
+        ],
+        "x-ostena-optional": [
+          "accounts"
+        ]
+      },
+      "AccountState": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "L'état d'un compte.",
+        "required": [
+          "account",
+          "enabled"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Compte sur la cible.",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Il ouvre des sessions."
+          }
+        },
+        "examples": [
+          {
+            "account": "root",
+            "enabled": false
+          }
+        ]
+      },
+      "DestinationTest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une cible à faire essayer.",
+        "required": [
+          "group",
+          "protocol",
+          "host",
+          "port"
+        ],
+        "properties": {
+          "group": {
+            "type": "string",
+            "description": "Groupe de passerelles.",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "protocol": {
+            "$ref": "#/components/schemas/Protocol"
+          },
+          "host": {
+            "type": "string",
+            "description": "Nom DNS ou adresse IP, sans espace.",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "port": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535,
+            "description": "Le port de ce protocole."
+          },
+          "tls_name": {
+            "type": "string",
+            "description": "Le nom que son certificat doit porter, s'il n'est pas `host`.",
+            "minLength": 1,
+            "maxLength": 253
+          },
+          "expected": {
+            "type": "string",
+            "description": "Ce qu'elle doit présenter : une ligne de clé publique OpenSSH en SSH, sinon un SHA-256 en hexadécimal minuscule (certificat en RDP et VNC, clé publique en web). Absent : ce qu'elle présente est seulement montré.",
+            "minLength": 1,
+            "maxLength": 1024
+          },
+          "account": {
+            "type": "string",
+            "description": "SSH, avec `expected` : un compte que la clé des passerelles doit ouvrir.",
+            "minLength": 1,
+            "maxLength": 256
+          },
+          "tls12": {
+            "type": "boolean",
+            "description": "Web : TLS 1.2 admis. Absent : non."
+          },
+          "vencrypt": {
+            "type": "boolean",
+            "description": "VNC : VeNCrypt attendu. Absent : un type ancien."
+          }
+        },
+        "examples": [
+          {
+            "group": "lab",
+            "protocol": "ssh",
+            "host": "10.0.0.21",
+            "port": 22,
+            "expected": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+            "account": "root"
+          },
+          {
+            "group": "lab",
+            "protocol": "web",
+            "host": "bmc-lab01.corp.example",
+            "port": 443,
+            "tls_name": "bmc-lab01.corp.example",
+            "expected": "abababababababababababababababababababababababababababababababab",
+            "tls12": true
+          },
+          {
+            "group": "lab",
+            "protocol": "vnc",
+            "host": "10.0.0.52",
+            "port": 5900,
+            "vencrypt": true
+          }
+        ],
+        "x-ostena-optional": [
+          "tls_name",
+          "expected",
+          "account",
+          "tls12",
+          "vencrypt"
+        ]
+      },
+      "MachineTest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qu'une machine a vu.",
+        "required": [
+          "id",
+          "step"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Son nom à lire, si elle en a un."
+          },
+          "step": {
+            "type": "string",
+            "enum": [
+              "outdated",
+              "silent",
+              "busy",
+              "served",
+              "name",
+              "scope",
+              "connect",
+              "protocol",
+              "identity",
+              "account",
+              "done"
+            ],
+            "description": "Où l'essai s'est arrêté ; `done` : nulle part."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Ce qu'elle a vu, dans ses mots."
+          },
+          "presented": {
+            "type": "string",
+            "description": "Ce que la cible a présenté, sous la forme de `expected`."
+          },
+          "fingerprint": {
+            "type": "string",
+            "description": "SSH : l'empreinte de `presented`, comme `ssh-keygen -l` la montre sur la cible."
+          },
+          "agent_key": {
+            "type": "string",
+            "description": "SSH : la ligne de clé publique de la passerelle, à admettre pour les comptes de la cible."
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "name": "Paris 1",
+            "step": "account",
+            "detail": "compte refusé",
+            "presented": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+            "fingerprint": "SHA256:exemple",
+            "agent_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE= ostena"
+          },
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "step": "done"
+          }
+        ],
+        "x-ostena-optional": [
+          "name",
+          "detail",
+          "presented",
+          "fingerprint",
+          "agent_key"
+        ]
+      },
+      "TestReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce que les passerelles ont vu.",
+        "required": [
+          "machines"
+        ],
+        "properties": {
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MachineTest"
+            },
+            "description": "Les machines reliées du groupe ; aucune : personne n'a pu essayer."
+          }
+        },
+        "examples": [
+          {
+            "machines": [
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "step": "done"
+              }
+            ]
+          }
         ]
       }
     }

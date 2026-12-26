@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE resource SET\n             host = $2, port = $3, ssh_host_p256_public = $4, gateway_group = $5::text::uuid,\n             rdp_port = $6, rdp_target_name = $7, rdp_certificate_sha256 = $8, rdp_mode = $9,\n             web_origins = $10, web_spki_sha256 = $11, web_mode = $12, web_tls12 = $13,\n             web_paths = $14, web_auth = $15, web_auth_params = $16,\n             vnc_port = $17, vnc_security = $18, vnc_target_name = $19,\n             vnc_certificate_sha256 = $20, vnc_legacy = $21, vnc_credentials = $22,\n             rdp_remote_app = NULL, rdp_remote_app_arguments = NULL,\n             rdp_target_ends_sessions = false\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int4",
+        "Bytea",
+        "Text",
+        "Int4",
+        "Text",
+        "Bytea",
+        "Text",
+        "TextArray",
+        "ByteaArray",
+        "Text",
+        "Bool",
+        "TextArray",
+        "Text",
+        "TextArray",
+        "Int4",
+        "Text",
+        "Text",
+        "Bytea",
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a9f85559dca5faca1d69290cc7cc22ae033419be272ed6064a60fc92bdc3ed04"
+}

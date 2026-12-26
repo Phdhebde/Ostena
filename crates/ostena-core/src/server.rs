@@ -45,6 +45,7 @@ use crate::audit::{self, Cadence, HeadSigner, Recorder, SystemClock};
 use crate::authn::PgAuthenticator;
 use crate::cache::AgentCache;
 use crate::credential::TotpKey;
+use crate::destinations::Probes;
 use crate::error::CoreError;
 use crate::federation::FedCode;
 use crate::forwarding::{Forwarder, Pseudonyms};
@@ -780,6 +781,8 @@ struct Shared {
     tunnels: Arc<Tunnels>,
     /// The gateway sessions of the portal (ADR-0020).
     relays: Arc<Relays>,
+    /// The tests of destinations asked to the agents (ADR-0054).
+    probes: Arc<Probes>,
     certificate_lifetime: u64,
     limits: Limits,
     recorder: Arc<Recorder>,
@@ -1398,6 +1401,7 @@ fn web_access(shared: &Shared) -> WebAccess {
             cache: shared.cache.clone(),
         }),
         relays: shared.relays.clone(),
+        probes: shared.probes.clone(),
         rdp_files: shared.rdp_files.clone(),
     }
 }
@@ -1468,6 +1472,7 @@ impl RunningCore {
             enrollment,
             tunnels: Arc::default(),
             relays: Arc::default(),
+            probes: Arc::default(),
             certificate_lifetime,
             limits,
             recorder: recorder.clone(),
@@ -2688,6 +2693,9 @@ async fn control(
             }
             message @ AgentMessage::SessionClosed { .. } => {
                 close_session(&tunnel, agent, message, &shared).await;
+            }
+            AgentMessage::ProbeReport { request_id, report } => {
+                shared.probes.answered(agent, request_id, report);
             }
             message @ AgentMessage::ReportsLost { .. } => {
                 reports_lost(&tunnel, agent, &message, &shared).await;
