@@ -118,6 +118,9 @@ cargo xtask <tâche>        # build reproductible, SBOM, etc.
 packaging/docker/build-image.sh core target/x86_64-unknown-linux-musl/release/ostena
 packaging/docker/build-image.sh postgres
 packaging/docker/lab.sh init && packaging/docker/lab.sh up
+# Environnement de test complet, avec agent et cible (compose.yaml, ADR-0027) :
+docker compose up -d --build && docker compose run --rm lab user <nom>
+tests/docker/test-env.py <binaire ostena>   # le parcours documenté, joué
 # Bascule automatique d'une paire (ADR-0041), laboratoire à trois nœuds :
 sudo tests/pair/witness-lab.sh <binaire ostena>
 # Signature jetable d'un bundle de test (ADR-0017) :

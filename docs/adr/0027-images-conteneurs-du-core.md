@@ -57,6 +57,15 @@ Sous systemd, rien ne change : la capacité ambiante est déjà effective, et l'
 - **Publication** (décision du mainteneur du 2026-12-01) : sur le registre du dépôt, `ghcr.io/phdhebde/ostena-core` et `ghcr.io/phdhebde/ostena-postgres`, par le job `docker-publish`. Seulement depuis `main` et les étiquettes de version `v*`, jamais depuis `dev` ni une PR, et seulement si toute la CI est verte (`ci-ok`). Les archives poussées sont celles que le job `docker` a construites deux fois, comparées et signées : `skopeo` les copie telles quelles, et le job vérifie que le registre garde la même empreinte. Étiquettes : `main` et `sha-<commit>` depuis `main` ; `<version>`, `sha-<commit>` et `latest` depuis une étiquette `v<version>`, qui doit égaler la version du binaire.
 - **Signature** : tant que la clé de publication du projet n'existe pas (ADR-0017, lot L15), le manifeste des archives est signé par la clé de test éphémère de la CI, qui prouve l'intégrité de l'artefact, pas son origine. L'origine se vérifie par la reproductibilité : l'empreinte publiée est celle qu'on obtient en reconstruisant l'image à partir du binaire signé. La clé de publication signera aussi le manifeste des images.
 
+### Environnement de test avec un agent (amendement du 2026-12-26)
+
+Le laboratoire ci-dessus demande bash, un binaire et un agent installé ailleurs : trop pour qui veut seulement essayer. `compose.yaml`, à la racine du dépôt, monte aussi un **agent Linux** et un **serveur SSH** de test, avec les seules commandes `docker compose`, sous Windows comme sous Linux.
+
+- C'est une exception à « l'agent reste natif », **pour les essais seulement** : mode `development`, aucune image d'agent publiée. L'image d'outils (`packaging/docker/test/`) est construite sur le poste, à partir d'Ubuntu et du binaire de l'image du core ; elle prépare la PKI et la base, et porte l'agent et la cible.
+- `ostena/core` et `ostena/postgres` y sont celles du registre, sans changement : `peer` seul, PostgreSQL sans réseau. Le stockage immuable y est désactivé (`core.audit.worm = "disabled"`, `CFG-P024`) : `docker compose down -v` ne pourrait pas effacer des fichiers scellés.
+- Un agent Windows, nécessaire pour RDP, se raccorde à cet environnement depuis sa propre machine.
+- Le job `docker` joue le parcours documenté avec `tests/docker/test-env.py`, jusqu'à une vraie session SSH enregistrée.
+
 ## Conséquences
 
 - Un laboratoire complet démarre en moins de deux minutes sur une machine qui n'a que Docker, sans affaiblir `peer`, le WORM ni la séparation des rôles PostgreSQL. Le core tourne en mode production en conteneur.
