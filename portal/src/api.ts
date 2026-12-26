@@ -1106,6 +1106,126 @@ export const gateways = {
   revokeMachine: (id: string) => change("POST", `${MACHINES}/${encodeURIComponent(id)}/revoke`, {}),
 };
 
+/** A web application of a destination (ADR-0030). */
+export type WebAuth =
+  | { kind: "none" | "basic" }
+  | { kind: "header"; name: string; prefix: string }
+  | { kind: "form"; path: string; username_field: string; password_field: string; hidden_fields?: boolean };
+export interface ResourceWeb {
+  /** `https://host[:port]`, the first being the entry. */
+  origins: string[];
+  spki_sha256: string[];
+  mode: "proxy" | "isolated";
+  tls12: boolean;
+  paths: string[];
+  auth: WebAuth;
+}
+
+export type VncLegacy = "ard" | "vnc_auth" | "none" | "plain";
+/** The VNC settings of a destination (ADR-0029). */
+export interface ResourceVnc {
+  port: number;
+  security: "vencrypt" | "legacy";
+  target_name: string | null;
+  certificate_sha256: string | null;
+  legacy: VncLegacy[];
+  credentials: "none" | "password" | "account";
+}
+
+/** What a destination is, whole: a change replaces all of it (ADR-0054). */
+export interface DestinationSettings {
+  display_name?: string;
+  host: string;
+  port: number;
+  group: string;
+  ssh_host_key?: string;
+  rdp?: ResourceRdp;
+  vnc?: ResourceVnc;
+  web?: ResourceWeb;
+  remote_app?: { program: string; arguments?: string };
+  target_ends_sessions?: boolean;
+  time_zone?: string;
+}
+
+export interface DestinationAccount {
+  name: string;
+  /** Who keeps its password. */
+  custody: "local" | "vault" | "laps";
+  disabled?: boolean;
+}
+
+export interface Destination {
+  id: string;
+  name: string;
+  disabled_at?: number;
+  settings: DestinationSettings;
+  accounts: DestinationAccount[];
+  farm_hosts?: number;
+  federated?: boolean;
+}
+
+export interface DestinationList {
+  groups: string[];
+  destinations: Destination[];
+  truncated: boolean;
+}
+
+/** What the gateways of a group are asked to try. */
+export interface DestinationTest {
+  group: string;
+  protocol: Protocol;
+  host: string;
+  port: number;
+  tls_name?: string;
+  expected?: string;
+  account?: string;
+  tls12?: boolean;
+  vencrypt?: boolean;
+}
+
+/** Where a test stopped. */
+export type TestStep =
+  | "outdated"
+  | "silent"
+  | "busy"
+  | "served"
+  | "name"
+  | "scope"
+  | "connect"
+  | "protocol"
+  | "identity"
+  | "account"
+  | "done";
+
+/** What one machine saw. */
+export interface MachineTest {
+  id: string;
+  name?: string;
+  step: TestStep;
+  detail?: string;
+  presented?: string;
+  fingerprint?: string;
+  agent_key?: string;
+}
+
+const DESTINATIONS = "/api/v1/admin/destinations";
+const destination = (id: string, action = "") => `${DESTINATIONS}/${encodeURIComponent(id)}${action}`;
+
+/** The destinations (role admin): each change is audited by the core. */
+export const destinations = {
+  list: () => read<DestinationList>(DESTINATIONS),
+  add: (name: string, settings: DestinationSettings, accounts: string[]) =>
+    create<{ id: string }>(DESTINATIONS, { name, settings, accounts }),
+  change: (id: string, settings: DestinationSettings) => change("POST", destination(id), settings),
+  disable: (id: string) => change("POST", destination(id, "/disable"), {}),
+  enable: (id: string) => change("POST", destination(id, "/enable"), {}),
+  remove: (id: string) => change("POST", destination(id, "/delete"), {}),
+  setAccount: (id: string, account: string, enabled: boolean) =>
+    change("POST", destination(id, "/accounts/state"), { account, enabled }),
+  test: async (asked: DestinationTest) =>
+    (await create<{ machines: MachineTest[] }>(`${DESTINATIONS}/test`, asked)).machines,
+};
+
 /** What the holder of a link reads: who it is for, and the secret of the
  *  application to pair. */
 export interface InvitationView {

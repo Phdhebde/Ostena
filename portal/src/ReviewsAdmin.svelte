@@ -9,6 +9,7 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import Icon from "./Icon.svelte";
   import { formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { keyOf, progress, refOf } from "./reviews";
@@ -118,6 +119,7 @@
 
 <div class="admin">
   <section class="admin-list" aria-labelledby={title}>
+    {#if suspended}<a class="back" href="#rights"><Icon name="back" />{t("title.rights")}</a>{/if}
     <h1 id={title} tabindex="-1">{t(suspended ? "title.suspended" : "title.campaigns")}</h1>
     <p id="reviews-admin-result" class={changes.done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{changes.done}</p>
     {#if error}<ErrorNote code={error} />{/if}
