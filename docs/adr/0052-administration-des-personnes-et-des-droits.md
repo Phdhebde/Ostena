@@ -26,6 +26,7 @@ Ce qui est **recommandé** ne bloque pas. Le portail explique le risque, la pers
 | aucun relecteur pour une partie des droits | `RVW-E005` | oui |
 | compte très privilégié (`root`, `administrator`…) sans accord préalable | `ADV-E002` | non : dit avant, écrit ensuite |
 | droit sans fin | `ADV-E003` | non : dit avant, écrit ensuite |
+| réseau très large pour une passerelle ([ADR-0053](0053-administration-des-passerelles.md)) | `ADV-E004` | non : dit avant, écrit ensuite |
 
 Avec « accord explicite », la requête faite sans `despite_advice` est refusée (409) avec le code ; la même requête avec `despite_advice: true` passe. Un client qui ignore le champ garde donc le comportement strict.
 
