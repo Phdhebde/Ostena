@@ -30,9 +30,10 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
   const heading = (title: string, level = 1) => page.getByRole("heading", { name: title, level, exact: true });
   const dir = mkdtempSync(join(tmpdir(), "ostena-gw-"));
   await page.goto("/");
-  await login(page, userFor(info, 46));
+  await login(page, userFor(info, 50));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  await expect(heading("Vue d'ensemble")).toBeFocused();
   await page.getByRole("navigation").getByRole("link", { name: "Passerelles" }).click();
   await expect(heading("Passerelles")).toBeFocused();
   await bothThemes(page);

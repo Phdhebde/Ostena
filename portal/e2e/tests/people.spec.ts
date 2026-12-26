@@ -28,6 +28,8 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await login(page, userFor(info, 45));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  await expect(heading("Vue d'ensemble")).toBeFocused();
+  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(heading("Utilisateurs")).toBeFocused();
   await expect(page.getByRole("link", { name: new RegExp(`E2E ${tag} 45`) })).toContainText("administre");
   await bothThemes(page);
