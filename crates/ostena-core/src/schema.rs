@@ -139,12 +139,20 @@ pub async fn revert(pool: &PgPool, target: i64) -> Result<Vec<i64>, CoreError> {
 /// sqlx leaves its session holding the advisory lock of the migrations: the
 /// connection is closed, otherwise the next run would wait for it forever.
 async fn release(
-    conn: PoolConnection<Postgres>,
+    mut conn: PoolConnection<Postgres>,
     done: Result<(), MigrateError>,
 ) -> Result<(), CoreError> {
     let Err(error) = done else {
         return Ok(());
     };
+    // PostgreSQL ends a session a moment after its connection is closed: the
+    // lock is given back first, so that it is free when this returns.
+    if let Err(unlock) = sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *conn)
+        .await
+    {
+        tracing::debug!(error = %unlock, "releasing the lock of a failed migration");
+    }
     if let Err(close) = conn.close().await {
         tracing::debug!(error = %close, "closing the connection of a failed migration");
     }
