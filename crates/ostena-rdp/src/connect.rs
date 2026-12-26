@@ -31,7 +31,9 @@ use ironrdp_pdu::nego::SecurityProtocol;
 use ironrdp_pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel};
 use ostena_common::secret::SecretBytes;
 use ostena_crypto::tls::ServerName;
-use ostena_crypto::tls::target::{TargetCheck, TargetTrust, target_client_config};
+use ostena_crypto::tls::target::{
+    PresentedCertificate, TargetCheck, TargetTrust, target_client_config,
+};
 use serde::Serialize;
 use tokio::net::TcpStream;
 
@@ -543,6 +545,41 @@ pub async fn establish(addr: SocketAddr, params: ConnectParams) -> Result<Establ
     match connect(addr, params, &Route::default(), None).await? {
         Attempt::Established(established) => Ok(*established),
         Attempt::Redirected(_) => Err(RdpError::Redirected),
+    }
+}
+
+/// The certificate `addr` presents, for an administrator to compare
+/// (ADR-0054): the negotiation as for a session that requires `required`,
+/// then TLS, and nothing after it. No account is tried.
+///
+/// The certificate is returned whether `trust` admits it or not.
+///
+/// # Errors
+///
+/// The [`RdpError`] of the step that failed before any certificate.
+pub async fn certificate(
+    addr: SocketAddr,
+    server_name: &str,
+    trust: &TargetTrust,
+    required: Required,
+) -> Result<PresentedCertificate, RdpError> {
+    let tcp = TcpStream::connect(addr)
+        .await
+        .map_err(|e| RdpError::Unreachable(e.kind().to_string()))?;
+    let mut transport = Transport::new(tcp);
+    let request = guard::connection_request(required)?;
+    transport.write_all(&request).await?;
+    let mut clock = Clock::new();
+    let confirm = read_hinted(&mut transport, &ironrdp_pdu::X224_HINT, &mut clock).await?;
+    guard::check_connection_confirm(&confirm, required)?;
+    let (config, check) = target_client_config(trust).map_err(|e| RdpError::Tls(e.to_string()))?;
+    let name = ServerName::try_from(server_name.to_owned())
+        .map_err(|_| RdpError::Params("nom de la cible invalide pour TLS".into()))?;
+    let shaken = transport.start_tls(config, name, &check).await;
+    match (check.presented(), shaken) {
+        (Some(presented), _) => Ok(presented),
+        (None, Err(e)) => Err(e),
+        (None, Ok(())) => Err(RdpError::Certificate("non vérifié")),
     }
 }
 

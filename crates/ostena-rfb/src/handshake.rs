@@ -25,7 +25,9 @@ use std::task::{Context, Poll};
 
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_crypto::legacy_vnc;
-use ostena_crypto::tls::target::{TargetTrust, is_pin_mismatch, vnc_client_config};
+use ostena_crypto::tls::target::{
+    PresentedCertificate, TargetTrust, is_pin_mismatch, vnc_client_config,
+};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -453,6 +455,78 @@ where
     })
 }
 
+/// What a VNC target presents to a test (ADR-0054).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// Its security types, by number.
+    pub types: Vec<u8>,
+    /// Its certificate, when `VeNCrypt` X.509 was asked and offered.
+    pub certificate: Option<PresentedCertificate>,
+}
+
+/// Reads what the target over `stream` offers and, with `vencrypt`, the
+/// certificate it presents, whether the trust admits it or not. Nobody is
+/// authenticated and no session is opened.
+///
+/// # Errors
+///
+/// The [`RfbError`] of the step that failed.
+pub async fn offer<S>(
+    mut stream: S,
+    vencrypt: Option<(&TargetTrust, ServerName<'static>)>,
+) -> Result<Offer, RfbError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send,
+{
+    let version = parse_version(&read::<S, 12>(&mut stream).await?)?;
+    write(&mut stream, version.wire()).await?;
+    let types = if version == Version::V3_3 {
+        let ty = u32_of(&mut stream).await?;
+        if ty == 0 {
+            return Err(RfbError::Refused(reason(&mut stream).await?));
+        }
+        vec![u8::try_from(ty).map_err(|_| RfbError::NoSecurity(ty.to_string()))?]
+    } else {
+        let count = read::<S, 1>(&mut stream).await?[0];
+        if count == 0 {
+            return Err(RfbError::Refused(reason(&mut stream).await?));
+        }
+        read_vec(&mut stream, usize::from(count)).await?
+    };
+    let Some((trust, name)) = vencrypt else {
+        return Ok(Offer {
+            types,
+            certificate: None,
+        });
+    };
+    if !types.contains(&security_type::VENCRYPT) {
+        let list: Vec<String> = types.iter().map(u8::to_string).collect();
+        return Err(RfbError::NoSecurity(list.join(",")));
+    }
+    if version != Version::V3_3 {
+        write(&mut stream, &[security_type::VENCRYPT]).await?;
+    }
+    let subtypes = vencrypt_subtypes(&mut stream).await?;
+    let wanted = [
+        vencrypt::X509_NONE,
+        vencrypt::X509_VNC,
+        vencrypt::X509_PLAIN,
+    ]
+    .into_iter()
+    .find(|t| subtypes.contains(t))
+    .ok_or_else(|| no_subtype(&subtypes))?;
+    write(&mut stream, &wanted.to_be_bytes()).await?;
+    if read::<S, 1>(&mut stream).await?[0] != 1 {
+        return Err(RfbError::Refused("sous-type VeNCrypt refusé".into()));
+    }
+    let (tls, check) = vnc_client_config(trust).map_err(|e| RfbError::Tls(e.to_string()))?;
+    let shaken = TlsConnector::from(tls).connect(name, stream).await;
+    match (check.presented(), shaken) {
+        (None, Err(e)) => Err(RfbError::Tls(e.to_string())),
+        (certificate, _) => Ok(Offer { types, certificate }),
+    }
+}
+
 /// The security type to select among `offered`, by the rules of the
 /// module.
 ///
@@ -563,6 +637,34 @@ where
     write(stream, &out).await
 }
 
+/// The version of `VeNCrypt` agreed (0.2), the subtypes the target offers.
+async fn vencrypt_subtypes<S>(stream: &mut S) -> Result<Vec<u32>, RfbError>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let [major, minor] = read::<S, 2>(stream).await?;
+    if (major, minor) < (0, 2) || major != 0 {
+        return Err(RfbError::protocol(format!("VeNCrypt {major}.{minor}")));
+    }
+    write(stream, &[0, 2]).await?;
+    if read::<S, 1>(stream).await?[0] != 0 {
+        return Err(RfbError::Refused("version VeNCrypt refusée".into()));
+    }
+    let count = usize::from(read::<S, 1>(stream).await?[0]);
+    let raw = read_vec(stream, count * 4).await?;
+    Ok(raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .map(|b| u32::from_be_bytes(*b))
+        .collect())
+}
+
+fn no_subtype(subtypes: &[u32]) -> RfbError {
+    let list: Vec<String> = subtypes.iter().map(u32::to_string).collect();
+    RfbError::NoSecurity(format!("VeNCrypt {}", list.join(",")))
+}
+
 /// VeNCrypt 0.2: version, subtype, TLS for the X.509 subtypes, then the
 /// authentication inside.
 async fn vencrypt<S>(
@@ -572,22 +674,7 @@ async fn vencrypt<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send,
 {
-    let [major, minor] = read::<S, 2>(&mut stream).await?;
-    if (major, minor) < (0, 2) || major != 0 {
-        return Err(RfbError::protocol(format!("VeNCrypt {major}.{minor}")));
-    }
-    write(&mut stream, &[0, 2]).await?;
-    if read::<S, 1>(&mut stream).await?[0] != 0 {
-        return Err(RfbError::Refused("version VeNCrypt refusée".into()));
-    }
-    let count = usize::from(read::<S, 1>(&mut stream).await?[0]);
-    let raw = read_vec(&mut stream, count * 4).await?;
-    let subtypes: Vec<u32> = raw
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|b| u32::from_be_bytes(*b))
-        .collect();
+    let subtypes = vencrypt_subtypes(&mut stream).await?;
     let (wanted, security) = match (&config.vencrypt, &config.credentials) {
         (Some(_), Credentials::Account { .. }) => (vencrypt::X509_PLAIN, Security::X509Plain),
         (Some(_), Credentials::Password(_)) => (vencrypt::X509_VNC, Security::X509Vnc),
@@ -595,8 +682,7 @@ where
         (None, _) => (vencrypt::PLAIN, Security::Plain),
     };
     if !subtypes.contains(&wanted) {
-        let list: Vec<String> = subtypes.iter().map(u32::to_string).collect();
-        return Err(RfbError::NoSecurity(format!("VeNCrypt {}", list.join(","))));
+        return Err(no_subtype(&subtypes));
     }
     write(&mut stream, &wanted.to_be_bytes()).await?;
     let Some(trust) = &config.vencrypt else {

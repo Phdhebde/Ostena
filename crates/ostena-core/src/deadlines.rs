@@ -55,7 +55,8 @@ pub struct OpenSession {
     pub agent: Option<Uuid>,
     /// The user of its grant.
     pub user: Uuid,
-    /// The account on the target; `None` when it no longer exists.
+    /// The account on the target; `None` when it no longer exists or is
+    /// disabled, itself or with its resource.
     pub account: Option<Uuid>,
     /// The protocol of its grant (`None`: unknown, refused).
     pub protocol: Option<Protocol>,
@@ -202,7 +203,9 @@ pub async fn open_sessions(pool: &PgPool, now: u64) -> Result<Vec<OpenSession>, 
            FROM access_session s
            JOIN access_grant g ON g.jti = s.jti
            JOIN login_session l ON l.id = g.login_session_id
-           LEFT JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account
+           LEFT JOIN resource r ON r.id = g.resource_id AND r.disabled_at IS NULL
+           LEFT JOIN target_account a ON a.resource_id = r.id AND a.name = g.account
+                                     AND a.disabled_at IS NULL
            WHERE s.closed_at IS NULL AND s.opened_at > $1"#,
         i64_of(now.saturating_sub(OLDEST_SECS)),
     )

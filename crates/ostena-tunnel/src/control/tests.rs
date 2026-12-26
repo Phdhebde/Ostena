@@ -313,7 +313,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 9);
+    assert_eq!(MESSAGES_VERSION, 10);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -341,6 +341,7 @@ fn the_messages_of_this_version_are_frozen() {
             "session_observed: session_id observers",
             "report_ack: report_id",
             "notice: banner",
+            "target_probe: request_id probe",
         ]
     );
     assert_eq!(
@@ -360,6 +361,7 @@ fn the_messages_of_this_version_are_frozen() {
             "rdp_listener_key: p256_public proof names",
             "vault_request: request_id request",
             "assertion_request: request_id session_id post parameters",
+            "probe_report: request_id report",
         ]
     );
     // The tolerant reading of the first message keeps every field we know.
@@ -1436,4 +1438,99 @@ fn native_rdp_messages_round_trip_and_are_checked() {
     ] {
         assert!(key(names).validate().is_err());
     }
+}
+
+fn ssh_probe() -> Probe {
+    Probe {
+        protocol: SessionProtocol::Ssh,
+        host: "srv.example.test".into(),
+        port: 22,
+        tls_name: None,
+        expected: Some(point()),
+        account: Some("root".into()),
+        tls12: false,
+        vencrypt: false,
+    }
+}
+
+#[test]
+fn the_tests_of_a_destination_are_checked() {
+    let sent = |edit: fn(&mut Probe)| {
+        let mut probe = ssh_probe();
+        edit(&mut probe);
+        let message = CoreMessage::TargetProbe {
+            request_id: 1,
+            probe,
+        };
+        assert_eq!(message.since(), PROBES_SINCE);
+        let frame = encode(&message).unwrap();
+        decode::<CoreMessage>(&frame[4..]).map(|back| assert_eq!(back, message))
+    };
+    assert!(sent(|_| {}).is_ok());
+    assert!(
+        sent(|p| {
+            p.account = None;
+            p.expected = None;
+        })
+        .is_ok()
+    );
+    let refused: [fn(&mut Probe); 8] = [
+        |p| p.port = 0,
+        |p| p.host = "a b".into(),
+        |p| p.tls_name = Some("-x".into()),
+        |p| p.expected = Some("a".repeat(64)),
+        // An account is only tried on the expected target.
+        |p| p.expected = None,
+        |p| p.account = Some(" root".into()),
+        |p| {
+            p.protocol = SessionProtocol::Rdp;
+            p.expected = Some("a".repeat(64));
+        },
+        |p| {
+            p.protocol = SessionProtocol::Web;
+            p.account = None;
+        },
+    ];
+    for (i, edit) in refused.into_iter().enumerate() {
+        assert!(sent(edit).is_err(), "{i}");
+    }
+    assert!(
+        sent(|p| {
+            p.protocol = SessionProtocol::Web;
+            p.account = None;
+            p.expected = Some("a".repeat(64));
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn the_reports_of_a_test_are_checked() {
+    let told = |edit: fn(&mut ProbeReport)| {
+        let mut report = ProbeReport::stopped(ProbeStep::Connect, "refus\u{1b}[31m");
+        edit(&mut report);
+        let message = AgentMessage::ProbeReport {
+            request_id: 1,
+            report,
+        };
+        assert_eq!(message.since(), PROBES_SINCE);
+        let frame = encode(&message).unwrap();
+        decode::<AgentMessage>(&frame[4..]).map(|back| assert_eq!(back, message))
+    };
+    assert!(told(|r| assert_eq!(r.detail, "refus[31m")).is_ok());
+    assert!(told(|r| r.presented = Some("0".repeat(64))).is_ok());
+    assert!(
+        told(|r| {
+            r.presented = Some(point());
+            r.agent_key = Some(point());
+        })
+        .is_ok()
+    );
+    assert!(told(|r| r.detail = "a\nb".into()).is_err());
+    assert!(told(|r| r.detail = "x".repeat(MAX_PROBE_DETAIL + 1)).is_err());
+    assert!(told(|r| r.presented = Some("<b>".into())).is_err());
+    assert!(told(|r| r.agent_key = Some("0".repeat(64))).is_err());
+    // Cut on a character, whatever the target answered.
+    let long = ProbeReport::stopped(ProbeStep::Protocol, &"é".repeat(400));
+    assert_eq!(long.detail.len(), MAX_PROBE_DETAIL);
 }

@@ -55,6 +55,7 @@ pub use rules::{
     revoke_rule,
 };
 pub(crate) use rules::{put_rule, revoke_by};
+pub(crate) use schedules::check_zone;
 pub use schedules::{
     NewSchedule, ScheduleRow, create_schedule, create_schedule_by, list_schedules,
     set_resource_time_zone,
@@ -245,7 +246,7 @@ pub async fn create_group(
     Ok(id)
 }
 
-async fn group_id(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
+pub(crate) async fn group_id(tx: &mut Tx<'_>, name: &str) -> Result<Uuid, CoreError> {
     let id = sqlx::query_scalar!(
         r#"SELECT id::text AS "id!" FROM gateway_group WHERE name = $1 FOR UPDATE"#,
         name
@@ -934,7 +935,7 @@ impl VncSettings {
     }
 
     /// The names of the legacy types, as stored.
-    fn legacy_names(&self) -> Vec<String> {
+    pub(crate) fn legacy_names(&self) -> Vec<String> {
         self.legacy.iter().map(|l| l.as_str().to_owned()).collect()
     }
 
@@ -1131,7 +1132,7 @@ fn sha256_of_hex(hex: &str) -> Option<[u8; 32]> {
 }
 
 /// Lower-case hexadecimal of a SHA-256.
-fn hex_of(bytes: &[u8]) -> String {
+pub(crate) fn hex_of(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
     bytes.iter().fold(String::with_capacity(64), |mut out, b| {
         let _ = write!(out, "{b:02x}");
@@ -1194,8 +1195,8 @@ pub async fn add_resource(
 }
 
 /// Adds the RDP, web and VNC settings of a resource to `event`
-/// (`resource.created`).
-fn settings_fields(
+/// (`resource.created`, `resource.changed`).
+pub(crate) fn settings_fields(
     mut event: Event,
     rdp: Option<&RdpSettings>,
     web: Option<&WebSettings>,
@@ -1246,6 +1247,39 @@ pub async fn add_resource_by(
     by: Admin,
     target: &NewTarget<'_>,
 ) -> Result<Uuid, CoreError> {
+    let mut tx = pool.begin().await?;
+    let actor = by.actor(&mut tx).await?;
+    let (id, event) = insert_resource(&mut tx, by, actor, target).await?;
+    commit_granting(tx, event).await?;
+    log_created(id, target);
+    Ok(id)
+}
+
+/// Logs that `target` was created as `id`, once committed.
+pub(crate) fn log_created(id: Uuid, target: &NewTarget<'_>) {
+    tracing::info!(
+        event = "resource.created",
+        resource = %id,
+        name = target.name,
+        rdp = target.rdp.is_some(),
+        vnc = target.vnc.is_some(),
+        web = target.web.is_some(),
+        web_tls12 = target.web.is_some_and(|w| w.tls12)
+    );
+}
+
+/// Inserts `target` in `tx` for `actor`; the record is the caller's to
+/// append (it grants).
+///
+/// # Errors
+///
+/// As [`add_resource_by`].
+pub(crate) async fn insert_resource(
+    tx: &mut Tx<'_>,
+    by: Admin,
+    actor: String,
+    target: &NewTarget<'_>,
+) -> Result<(Uuid, Event), CoreError> {
     let NewTarget {
         name,
         host,
@@ -1271,9 +1305,7 @@ pub async fn add_resource_by(
         ));
     }
     let id = new_id()?;
-    let mut tx = pool.begin().await?;
-    let actor = by.actor(&mut tx).await?;
-    let group_id = group_id(&mut tx, group).await?;
+    let group_id = group_id(tx, group).await?;
     let pins: Option<Vec<Vec<u8>>> = web
         .and_then(|w| w.spki_sha256.as_ref())
         .map(|pins| pins.iter().map(|p| p.to_vec()).collect());
@@ -1310,7 +1342,7 @@ pub async fn add_resource_by(
         web.map_or("none", |w| w.auth.kind()),
         &web.map(|w| w.auth.params()).unwrap_or_default(),
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(unique("cette ressource"))?;
     let mut event = by
@@ -1327,17 +1359,7 @@ pub async fn add_resource_by(
         );
     }
     event = settings_fields(event, rdp, web, vnc);
-    commit_granting(tx, event).await?;
-    tracing::info!(
-        event = "resource.created",
-        resource = %id,
-        name,
-        rdp = rdp.is_some(),
-        vnc = vnc.is_some(),
-        web = web.is_some(),
-        web_tls12 = web.is_some_and(|w| w.tls12)
-    );
-    Ok(id)
+    Ok((id, event))
 }
 
 /// Adds, in `tx`, the resource of an application that trusts Ostena
@@ -1482,23 +1504,36 @@ pub async fn add_account_by(
         )));
     }
     let resource_id = row.id;
+    let event = insert_account(&mut tx, by, actor, id, uuid(&resource_id)?, account).await?;
+    commit_granting(tx, event).await?;
+    Ok(id)
+}
+
+/// Inserts the account `account` of `resource` in `tx` as `id`; the record
+/// is the caller's to append (it grants).
+pub(crate) async fn insert_account(
+    tx: &mut Tx<'_>,
+    by: Admin,
+    actor: String,
+    id: Uuid,
+    resource: Uuid,
+    account: &str,
+) -> Result<Event, CoreError> {
     sqlx::query!(
         "INSERT INTO target_account (id, resource_id, name)
          VALUES ($1::text::uuid, $2::text::uuid, $3)",
         id.to_string(),
-        resource_id,
+        resource.to_string(),
         account,
     )
-    .execute(&mut *tx)
+    .execute(&mut **tx)
     .await
     .map_err(unique("ce compte"))?;
-    let event = by
+    Ok(by
         .event(EventKind::TargetAccountCreated, actor)
         .uuid(field::ACCOUNT_ID, id.to_bytes())
-        .uuid(field::RESOURCE_ID, uuid(&resource_id)?.to_bytes())
-        .text(field::ACCOUNT, truncate(account));
-    commit_granting(tx, event).await?;
-    Ok(id)
+        .uuid(field::RESOURCE_ID, resource.to_bytes())
+        .text(field::ACCOUNT, truncate(account)))
 }
 
 /// Who keeps the password of a target account.
@@ -1571,7 +1606,7 @@ pub fn entra_refusal(
 }
 
 /// `account` is written as Entra ID names a user, `name@domain`.
-fn is_entra_account(account: &str) -> bool {
+pub(crate) fn is_entra_account(account: &str) -> bool {
     account.split_once('@').is_some_and(|(name, domain)| {
         !name.is_empty() && !domain.is_empty() && !domain.contains('@')
     }) && !account.contains(['\\', ' '])

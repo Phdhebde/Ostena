@@ -102,7 +102,10 @@
         <Icon name="search" />
         <input id="rights-search" type="search" maxlength="64" placeholder={t("rights.searchHint")} bind:value={search} />
       </div>
-      <a class="button secondary" href="#rights/check">{t("rights.check")}</a>
+      <div class="actions">
+        {#if session.roles.includes("admin")}<a class="button link" href="#suspended">{t("title.suspended")}</a>{/if}
+        <a class="button secondary" href="#rights/check">{t("rights.check")}</a>
+      </div>
     </div>
     <Segmented
       legend={t("people.show")}

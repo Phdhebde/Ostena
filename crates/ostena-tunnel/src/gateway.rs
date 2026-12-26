@@ -32,7 +32,9 @@ use serde::Serialize;
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
 
-use crate::control::{AgentMessage, CoreMessage, GrantKey, SessionProtocol, p256_point};
+use crate::control::{
+    AgentMessage, CoreMessage, GrantKey, Probe, ProbeReport, SessionProtocol, p256_point,
+};
 use crate::error::TunnelError;
 use crate::ids::Uuid;
 use crate::link::{AgentLink, KeyWriter};
@@ -475,6 +477,10 @@ pub enum Door {
     Other,
 }
 
+/// Tests of a destination waiting to be started: the agent runs a few at a
+/// time and refuses the others at once.
+const PROBES: usize = 16;
+
 /// Why a session cannot open. Each variant has a stable code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SessionError {
@@ -723,6 +729,7 @@ pub struct Gateway {
     rdp: RdpPushes,
     deadlines: broadcast::Sender<SessionDeadline>,
     orders: broadcast::Sender<SupervisorOrder>,
+    probes: broadcast::Sender<(u64, Probe)>,
     reports: Option<Arc<ReportQueue>>,
     holds: Arc<crate::held::Holds>,
     task: JoinHandle<()>,
@@ -780,6 +787,7 @@ impl Gateway {
         };
         let (deadlines, _) = broadcast::channel(256);
         let (orders, _) = broadcast::channel(256);
+        let (probes, _) = broadcast::channel(PROBES);
         let task = tokio::spawn(dispatch(
             pushes,
             state.clone(),
@@ -788,6 +796,7 @@ impl Gateway {
                 revocations: revocations.clone(),
                 deadlines: deadlines.clone(),
                 orders: orders.clone(),
+                probes: probes.clone(),
                 rdp: rdp.clone(),
             },
             reports.clone(),
@@ -804,6 +813,7 @@ impl Gateway {
             rdp,
             deadlines,
             orders,
+            probes,
             reports,
             holds: Arc::default(),
             task,
@@ -848,6 +858,22 @@ impl Gateway {
     /// until the session ends, never the messages to the user.
     pub fn subscribe_supervisor_orders(&self) -> broadcast::Receiver<SupervisorOrder> {
         self.orders.subscribe()
+    }
+
+    /// The tests of a destination the core asks for (ADR-0054), each to be
+    /// answered with [`Self::report_probe`]. A lagging receiver loses some:
+    /// the core stops waiting for them.
+    pub fn subscribe_probes(&self) -> broadcast::Receiver<(u64, Probe)> {
+        self.probes.subscribe()
+    }
+
+    /// Answers the test `request_id`; lost with the link, like the core
+    /// that waits for it.
+    pub async fn report_probe(&self, request_id: u64, report: ProbeReport) {
+        let message = AgentMessage::ProbeReport { request_id, report };
+        if let Err(e) = self.link.send(&message).await {
+            tracing::debug!(event = "agent.probe_report_lost", code = e.code(), "{e}");
+        }
     }
 
     /// Sends the message built for a fresh request id and waits for the
@@ -1330,6 +1356,7 @@ struct Told {
     revocations: broadcast::Sender<Uuid>,
     deadlines: broadcast::Sender<SessionDeadline>,
     orders: broadcast::Sender<SupervisorOrder>,
+    probes: broadcast::Sender<(u64, Probe)>,
     rdp: RdpPushes,
 }
 
@@ -1459,6 +1486,9 @@ async fn dispatch(
             | CoreMessage::SessionCut { .. }
             | CoreMessage::SessionMessage { .. }
             | CoreMessage::SessionObserved { .. } => told.of_session(&message),
+            CoreMessage::TargetProbe { request_id, probe } => {
+                let _ = told.probes.send((request_id, probe));
+            }
             message @ (CoreMessage::RdpDirectGrant { .. }
             | CoreMessage::RdpListenerCertificate { .. }) => told.rdp.apply(message),
             CoreMessage::SessionParams { request_id, .. }

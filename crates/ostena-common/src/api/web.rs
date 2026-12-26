@@ -1007,6 +1007,7 @@ pub fn fuzz(data: &[u8]) {
     super::people::fuzz(data);
     super::rights::fuzz(data);
     super::gateways::fuzz(data);
+    super::destinations::fuzz(data);
 }
 
 #[cfg(test)]

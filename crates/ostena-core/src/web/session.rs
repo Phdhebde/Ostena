@@ -46,6 +46,7 @@ use ostena_common::api::search::{SearchAnswer, SearchRequest};
 use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 
 use super::WebError;
+use super::destinations::{DestinationsAnswer, DestinationsRequest};
 use super::gateway::{GatewayStream, Relayed};
 use super::gateways::{GatewaysAnswer, GatewaysRequest};
 use super::people::{PeopleAnswer, PeopleRequest};
@@ -584,6 +585,18 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
         request: RightsRequest,
     ) -> impl Future<Output = Result<RightsAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads, changes or tests the destinations as the holder of the role
+    /// `admin` of `session` (ADR-0054). A store without inventory refuses
+    /// (`503`).
+    fn destinations(
+        &self,
+        session: &SessionRecord,
+        request: DestinationsRequest,
+    ) -> impl Future<Output = Result<DestinationsAnswer, WebError>> + Send {
         let _ = (session, request);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }

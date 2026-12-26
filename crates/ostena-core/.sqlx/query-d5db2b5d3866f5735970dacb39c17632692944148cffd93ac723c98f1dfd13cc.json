@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT s.id::text AS \"session!\", s.agent_id::text AS \"agent?\",\n                  l.user_id::text AS \"user!\", a.id::text AS \"account?\",\n                  g.protocol, g.rights, g.max_file_mib,\n                  coalesce(g.right_id, g.rule_id)::text AS \"rule?\",\n                  s.deadline_at, s.deadline_refused\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           LEFT JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account\n           WHERE s.closed_at IS NULL AND s.opened_at > $1",
+  "query": "SELECT s.id::text AS \"session!\", s.agent_id::text AS \"agent?\",\n                  l.user_id::text AS \"user!\", a.id::text AS \"account?\",\n                  g.protocol, g.rights, g.max_file_mib,\n                  coalesce(g.right_id, g.rule_id)::text AS \"rule?\",\n                  s.deadline_at, s.deadline_refused\n           FROM access_session s\n           JOIN access_grant g ON g.jti = s.jti\n           JOIN login_session l ON l.id = g.login_session_id\n           LEFT JOIN resource r ON r.id = g.resource_id AND r.disabled_at IS NULL\n           LEFT JOIN target_account a ON a.resource_id = r.id AND a.name = g.account\n                                     AND a.disabled_at IS NULL\n           WHERE s.closed_at IS NULL AND s.opened_at > $1",
   "describe": {
     "columns": [
       {
@@ -107,5 +107,5 @@
       false
     ]
   },
-  "hash": "6dcc57664f161cfda3f312f20064ab35997729cc1aa839e05e5f74585756ddfb"
+  "hash": "d5db2b5d3866f5735970dacb39c17632692944148cffd93ac723c98f1dfd13cc"
 }

@@ -27,7 +27,7 @@ use ostena_rdp::RdpError;
 use ostena_rdp::connect::{ConnectParams, Established, Logon, establish};
 use ostena_rdp::credssp::{Authentication, Kdcs, Mechanism};
 use ostena_rdp::entra;
-use ostena_rdp::guard::allowed_early_capabilities;
+use ostena_rdp::guard::{Required, allowed_early_capabilities};
 use ostena_rdp::profile::{TargetProfile, to_hex};
 use ostena_rdp::session::{SessionEnd, SessionLoop};
 use support::{Misbehave, Options, PASSWORD, Script, Target, USER};
@@ -526,5 +526,35 @@ async fn reg_perf_01_profile_is_remembered_and_changes_detected() {
     let third = connect(&target, p).await.unwrap();
     assert_eq!(third.report.profile_changed, ["rdp_version"]);
     drop(run_session(third).await);
+    drop(target.join());
+}
+
+/// The test of a destination (ADR-0054): the certificate is read whether it
+/// is trusted or not, and nothing follows it.
+#[tokio::test]
+async fn the_certificate_of_a_target_is_read_and_nothing_more() {
+    let read = async |target: &Target, trust: TargetTrust, required| {
+        let name = "target.example.test";
+        ostena_rdp::connect::certificate(target.addr, name, &trust, required).await
+    };
+    let target = Target::start(Options::default());
+    let seen = read(&target, pinned(&target), Required::Nla).await.unwrap();
+    assert!(seen.verified);
+    assert_eq!(seen.fingerprint, target.fingerprint());
+    assert_eq!(target.join().credssp_bytes, 0);
+
+    let target = Target::start(Options::default());
+    let other = TargetTrust::Pinned([0; 32]);
+    let seen = read(&target, other, Required::Nla).await.unwrap();
+    assert!(!seen.verified);
+    assert_eq!(seen.fingerprint, target.fingerprint());
+    assert_eq!(target.join().credssp_bytes, 0);
+
+    let target = Target::start(Options {
+        misbehave: Misbehave::NoNla,
+        ..Options::default()
+    });
+    let error = read(&target, pinned(&target), Required::Nla).await;
+    assert_eq!(error, Err(RdpError::NoNla));
     drop(target.join());
 }

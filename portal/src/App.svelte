@@ -173,7 +173,9 @@
   ]);
   const inAdmin = (v: View) => v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "gateways" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
   /** The pages of the administration this person may open. */
-  const band = $derived((["people", "rights", "admin", "gateways", "groups", "campaigns", "suspended", "vault"] as const).filter(allowed));
+  const band = $derived((["people", "rights", "campaigns", "admin", "gateways", "vault"] as const).filter(allowed));
+  /** The entry of the administration a view belongs to. */
+  const bandOf = (v: View): View => (v === "teams" ? "people" : v === "groups" ? "admin" : v === "suspended" ? "rights" : v);
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(
     shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,
@@ -765,7 +767,7 @@
         <Ring /><span class="admin-title">{t("title.admin")}</span>
         <nav aria-label={t("title.admin")}>
           {#each band as v (v)}
-            <a href={`#${v}`} aria-current={shown === v || (v === "people" && shown === "teams") ? "page" : undefined}
+            <a href={`#${v}`} aria-current={bandOf(shown) === v ? "page" : undefined}
               >{t(v === "admin" ? "admin.resources" : (`title.${v}` as Key))}</a
             >
           {/each}

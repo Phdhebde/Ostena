@@ -221,6 +221,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
         policies: policies.clone(),
         agents: agents.clone(),
         relays: Arc::default(),
+        probes: Arc::default(),
         rdp_files: None,
     };
     let pki = TestPki::new("web-pg").unwrap();
@@ -2885,6 +2886,183 @@ fn gateways_are_administered_from_the_portal() {
         assert_eq!(
             post(&format!("{machine}/name"), "{}").await.status,
             StatusCode::NOT_FOUND
+        );
+        f.end().await;
+    });
+}
+
+/// The administration of the destinations in the portal (ADR-0054).
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey, in order")]
+fn destinations_are_administered_from_the_portal() {
+    use ostena_common::api::destinations::{DestinationList, TestReport};
+    block_on(async {
+        let Some(f) = fixture("web_pg_destinations").await else {
+            return;
+        };
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let post = async |path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(&root), body))
+                .await
+        };
+        let base = "/api/v1/admin/destinations";
+        let read = async |cookie: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", base, Some(cookie)))
+                .await
+        };
+        assert_eq!(read(&alice).await.code(), "WEB-E004");
+        let find = async |name: &str| {
+            serde_json::from_slice::<DestinationList>(&read(&root).await.body)
+                .unwrap()
+                .destinations
+                .into_iter()
+                .find(|d| d.name == name)
+        };
+        let field = |reply: &web_stub::Reply| {
+            serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()["field"].clone()
+        };
+        let key =
+            ostena_ssh::keys::public_line(&SigningKey::generate().unwrap().0.verifying_key(), "");
+
+        // Created whole, or not at all, the field at fault named.
+        let body = |name: &str, group: &str, account: &str| {
+            format!(
+                r#"{{"name":"{name}","accounts":["{account}","backup"],"settings":{{"host":"10.20.0.7","port":2222,"group":"{group}","display_name":"Sauvegarde","ssh_host_key":"{key}","rdp":{{"port":3389,"target_name":"bak.example","mode":"restricted_admin"}},"remote_app":{{"program":"||calc"}},"time_zone":"Europe/Paris"}}}}"#
+            )
+        };
+        let nowhere = post(base, &body("bak01", "nowhere", "admin")).await;
+        assert_eq!(
+            (nowhere.code(), field(&nowhere)),
+            ("CORE-E012".into(), "group".into())
+        );
+        let zone = body("bak01", "lab", "admin").replace("Europe/Paris", "Europe/Nowhere");
+        assert_eq!(field(&post(base, &zone).await), "time_zone");
+        assert!(find("bak01").await.is_none());
+        let reply = post(base, &body("bak01", "lab", "admin")).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let id = Created::parse(&reply.body).unwrap().id;
+        assert_eq!(
+            field(&post(base, &body("bak01", "lab", "admin")).await),
+            "name"
+        );
+        let made = find("bak01").await.unwrap();
+        assert_eq!((made.id.as_str(), made.accounts.len()), (id.as_str(), 2));
+        assert_eq!(made.settings.ssh_host_key.as_deref(), Some(key.as_str()));
+        assert_eq!(made.settings.display_name.as_deref(), Some("Sauvegarde"));
+        let created = last_record(&f.pool, "resource.created").await;
+        assert!(created.actor.starts_with("user:"));
+
+        // Changed whole: what goes with RDP goes with it.
+        let one = format!("{base}/{id}");
+        let mut settings = made.settings.clone();
+        settings.host = "10.20.0.8".into();
+        settings.rdp = None;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(field(&post(&one, &text).await), "remote_app");
+        settings.remote_app = None;
+        let text = serde_json::to_string(&settings).unwrap();
+        for _ in 0..2 {
+            let reply = post(&one, &text).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        assert_eq!(find("bak01").await.unwrap().settings, settings);
+        let changed = last_record(&f.pool, "resource.changed").await;
+        assert_eq!(
+            changed.field("changed_settings"),
+            Some(&Value::Text("host rdp remote_app".into()))
+        );
+        let written: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM audit_record WHERE event = 'resource.changed'",
+        )
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert_eq!(written, 1, "the second change changes nothing");
+        settings.ssh_host_key = None;
+        let text = serde_json::to_string(&settings).unwrap();
+        assert_eq!(field(&post(&one, &text).await), "ssh_host_key");
+
+        // Its accounts, then itself: disabled, enabled again.
+        let state = format!("{one}/accounts/state");
+        for (body, status) in [
+            (
+                r#"{"account":"backup","enabled":false}"#,
+                StatusCode::NO_CONTENT,
+            ),
+            (
+                r#"{"account":"nobody","enabled":false}"#,
+                StatusCode::NOT_FOUND,
+            ),
+        ] {
+            assert_eq!(post(&state, body).await.status, status, "{body}");
+        }
+        let now = find("bak01").await.unwrap();
+        assert!(
+            now.accounts
+                .iter()
+                .any(|a| a.name == "backup" && a.disabled)
+        );
+        last_record(&f.pool, "target_account.disabled").await;
+        for (verb, disabled) in [("disable", true), ("enable", false)] {
+            let reply = post(&format!("{one}/{verb}"), "").await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+            let now = find("bak01").await.unwrap();
+            assert_eq!(now.disabled_at.is_some(), disabled);
+            last_record(&f.pool, &format!("resource.{verb}d")).await;
+        }
+
+        // Deleted: only what never served and that nothing names.
+        assert_eq!(
+            post(&format!("{one}/delete"), "").await.status,
+            StatusCode::NO_CONTENT
+        );
+        assert!(find("bak01").await.is_none());
+        last_record(&f.pool, "resource.deleted").await;
+        assert_eq!(
+            post(&format!("{one}/delete"), "").await.status,
+            StatusCode::NOT_FOUND
+        );
+        let list = serde_json::from_slice::<DestinationList>(&read(&root).await.body).unwrap();
+        let served = &list.destinations[0];
+        let reply = post(&format!("{base}/{}/delete", served.id), "").await;
+        assert_eq!(
+            (reply.status, field(&reply)),
+            (StatusCode::CONFLICT, "used".into())
+        );
+        assert!(find(&served.name).await.is_some());
+
+        // A test without a connected machine says so; it is written.
+        f.agents.0.store(false, Ordering::Relaxed);
+        let trial = r#"{"group":"lab","protocol":"ssh","host":"10.20.0.8","port":22}"#;
+        let reply = post(&format!("{base}/test"), trial).await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let report = serde_json::from_slice::<TestReport>(&reply.body).unwrap();
+        assert_eq!(report.machines, []);
+        last_record(&f.pool, "resource.tested").await;
+        for _ in 0..20 {
+            post(&format!("{base}/test"), trial).await;
+        }
+        assert_eq!(
+            post(&format!("{base}/test"), trial).await.status,
+            StatusCode::TOO_MANY_REQUESTS
+        );
+
+        // What changes where people go asks for a recent authentication;
+        // closing a door does not.
+        sqlx::query("UPDATE web_session SET authenticated_at = authenticated_at - 600")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        let served = format!("{base}/{}", served.id);
+        assert_eq!(post(&served, "{}").await.code(), "WEB-E007");
+        assert_eq!(
+            post(&format!("{served}/disable"), "").await.status,
+            StatusCode::NO_CONTENT
         );
         f.end().await;
     });

@@ -27,6 +27,7 @@
 //! the lockout is the account's, in the database.
 
 pub mod apps;
+pub mod destinations;
 mod federation;
 pub mod gateway;
 pub mod gateways;
@@ -1474,6 +1475,7 @@ async fn run<B: WebBackend>(
         Handler::AcceptInvitation => people::accept(&c, body).await,
         Handler::People(route) => people::respond(route, &c, body).await,
         Handler::Rights(route) => rights::respond(route, &c, body).await,
+        Handler::Destinations(route) => destinations::respond(route, &c, body).await,
         Handler::Gateways(route) => gateways::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,

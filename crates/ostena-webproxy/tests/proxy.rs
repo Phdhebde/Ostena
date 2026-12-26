@@ -1685,3 +1685,25 @@ fn the_assertion_never_reaches_the_browser() {
         assert!(!f.journal.lines().concat().contains("c1"));
     });
 }
+
+/// The test of a destination (ADR-0054): the key is read whether it is
+/// trusted or not, and no request is made.
+#[test]
+fn the_key_of_an_application_is_read_without_any_request() {
+    rt().block_on(async {
+        let (port, pin, seen) = start_app().await;
+        let addr = [SocketAddr::from((APP_IP, port))];
+        for (trust, verified) in [(pin, true), ([0; 32], false)] {
+            let trust = WebTrust::SpkiPin(trust);
+            let key = ostena_webproxy::presented_key(&addr, APP, &trust, WebTls::Tls13)
+                .await
+                .unwrap();
+            assert_eq!((key.spki_sha256, key.verified), (pin, verified));
+        }
+        assert_eq!(seen.requests.load(Ordering::SeqCst), 0);
+        let closed = [SocketAddr::from((APP_IP, 1))];
+        let trust = WebTrust::SpkiPin(pin);
+        let refused = ostena_webproxy::presented_key(&closed, APP, &trust, WebTls::Tls13).await;
+        assert!(refused.is_err());
+    });
+}

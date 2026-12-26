@@ -174,6 +174,23 @@ event_kinds! {
     UserUnlocked => "user.unlocked",
     /// A resource was added to the inventory.
     ResourceCreated => "resource.created",
+    /// The settings of a resource were replaced (ADR-0054): granting, the
+    /// next sessions go where they say.
+    ResourceChanged => "resource.changed",
+    /// A resource was disabled: nobody opens it, its sessions end.
+    ResourceDisabled => "resource.disabled",
+    /// A disabled resource serves again.
+    ResourceEnabled => "resource.enabled",
+    /// A resource that never served was deleted, with its accounts.
+    ResourceDeleted => "resource.deleted",
+    /// An administrator had the gateways of a group try to reach a target
+    /// (ADR-0054); no session was opened.
+    ResourceTested => "resource.tested",
+    /// An account of a resource was disabled: nobody opens it, its sessions
+    /// end.
+    TargetAccountDisabled => "target_account.disabled",
+    /// A disabled account of a resource serves again.
+    TargetAccountEnabled => "target_account.enabled",
     /// A target account was added to a resource.
     TargetAccountCreated => "target_account.created",
     /// The password of a target account is now kept by the vault, or by the
@@ -1260,8 +1277,13 @@ pub mod field {
     /// Whether it must prove that it made the request (PKCE).
     pub const PKCE_REQUIRED: &str = "pkce_required";
 
+    /// The settings of a resource that changed (`resource.changed`), space
+    /// separated.
+    pub const CHANGED_SETTINGS: &str = "changed_settings";
+
     /// Every name above.
     pub const ALL: &[&str] = &[
+        CHANGED_SETTINGS,
         FEDERATION_CLIENT,
         FEDERATION_CHANGE,
         REDIRECT_URIS,
@@ -1675,7 +1697,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 237);
+        assert_eq!(names.len(), 244);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

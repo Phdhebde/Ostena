@@ -2,11 +2,15 @@
   // The pages of the administration, in a file of their own: the login page
   // and the people who only connect never load it (budget, ADR-0020).
   import "./locales/admin";
-  import AdminView from "./AdminView.svelte";
+  import AccountGroupsView from "./AccountGroupsView.svelte";
   import AddMachineView from "./AddMachineView.svelte";
+  import DestinationView from "./DestinationView.svelte";
+  import DestinationsView from "./DestinationsView.svelte";
   import GatewayView from "./GatewayView.svelte";
   import GatewaysView from "./GatewaysView.svelte";
+  import ImportView from "./ImportView.svelte";
   import InviteView from "./InviteView.svelte";
+  import NewDestinationView from "./NewDestinationView.svelte";
   import NewGatewayView from "./NewGatewayView.svelte";
   import PeopleView from "./PeopleView.svelte";
   import PersonView from "./PersonView.svelte";
@@ -31,7 +35,7 @@
     onSession: (s: SessionInfo) => void;
     onFailure: (e: unknown) => string | null;
   } = $props();
-  /** What was just done to a right, told on the list. */
+  /** What was just done, told on the page that follows. */
   let said = $state("");
 </script>
 
@@ -69,6 +73,18 @@
   {#key shown}
     <ReviewsAdmin {session} suspended={shown === "suspended"} {onFailure} />
   {/key}
+{:else if shown === "groups"}
+  <AccountGroupsView {session} {onFailure} />
 {:else}
-  <AdminView {session} groups={shown === "groups"} {onFailure} />
+  {#key page}
+    {#if page === ""}
+      <DestinationsView {said} onSaid={(text) => (said = text)} {onFailure} />
+    {:else if page === "new"}
+      <NewDestinationView {session} onSaid={(text) => (said = text)} {onFailure} />
+    {:else if page === "import"}
+      <ImportView {session} {onFailure} />
+    {:else}
+      <DestinationView id={page} {session} {said} onSaid={(text) => (said = text)} {onFailure} />
+    {/if}
+  {/key}
 {/if}

@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE resource SET time_zone = $2\n         WHERE id = $1::text::uuid AND time_zone IS DISTINCT FROM $2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c118c7919ec93ff74df6acf28618f52a043da43b142f70134d21d3524240140"
+}

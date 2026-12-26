@@ -2352,11 +2352,24 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
         inventory::add_resource(&pool, "srv-lab01", "10.20.0.5", 22, "lab", &target)
             .await
             .unwrap();
-        for account in ["root", "backup"] {
+        for account in ["root", "backup", "db"] {
             inventory::add_account(&pool, "srv-lab01", account)
                 .await
                 .unwrap();
         }
+        // db: a right that stays, on an account disabled below.
+        inventory::grant_right(
+            &pool,
+            "alice",
+            "srv-lab01",
+            "db",
+            now() + 86_400,
+            1800,
+            Functions::NONE,
+            None,
+        )
+        .await
+        .unwrap();
         // root: a right of 30 min, revoked below.
         let right = inventory::grant_right(
             &pool,
@@ -2493,6 +2506,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
         // Bounded by the end of the window: 2 to 4 minutes.
         assert!((60..=240).contains(&backup_secs), "{backup_secs}");
         let backup_opened = Instant::now();
+        let (db_id, _, db_session, _db_recording) = open("db").await;
 
         // The right of root is revoked: the policy is installed again, the
         // session decided again and refused.
@@ -2549,6 +2563,30 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
         })
         .await;
 
+        // An account disabled (ADR-0054) ends its sessions the same way.
+        let destination = ostena_core::destinations::id_of(&pool, "srv-lab01")
+            .await
+            .unwrap();
+        ostena_core::destinations::set_account_enabled(
+            &pool,
+            inventory::Admin::Database,
+            destination,
+            "db",
+            false,
+        )
+        .await
+        .unwrap();
+        until("échéance de la session db", || {
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(s, after, code)| *s == db_id && after.is_none() && *code == "POL-E001")
+        })
+        .await;
+        assert_eq!(db_session.deadline().reason, Cut::Revoked);
+        assert_eq!(backup.deadline().reason, Cut::Expired);
+
         // From here, the clock of the sessions is paused and moved forward.
         tokio::time::pause();
         assert!(matches!(
@@ -2571,12 +2609,14 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
         tokio::time::resume();
 
         // The end reported, the deadline is no longer repeated.
-        drop((root, backup));
-        assert!(gateway.queue_closed(root_id, "révoquée", 0, 0, None));
-        until("bilan acquitté", || {
-            gateway.reports().unwrap().pending() == 0
-        })
-        .await;
+        drop((root, backup, db_session));
+        for ended in [root_id, db_id] {
+            assert!(gateway.queue_closed(ended, "révoquée", 0, 0, None));
+            until("bilan acquitté", || {
+                gateway.reports().unwrap().pending() == 0
+            })
+            .await;
+        }
         let pending = ostena_core::deadlines::pending(&pool, None, now(), |_| {
             ostena_tunnel::control::MESSAGES_VERSION
         })
