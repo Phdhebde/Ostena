@@ -339,13 +339,20 @@ fn rights_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the journal (ADR-0055).
 fn journal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::journal::{
-        JournalActor, JournalAnswer, JournalEntry, JournalField, JournalRequest, JournalTopic,
+        JournalActor, JournalAnswer, JournalBucket, JournalCount, JournalCounts, JournalEntry,
+        JournalFacet, JournalField, JournalFilter, JournalRequest, JournalSummary, JournalTopic,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
     }
     Some(match name {
         "JournalTopic" => strict::<JournalTopic>(bytes),
+        "JournalFacet" => strict::<JournalFacet>(bytes),
+        "JournalFilter" => strict::<JournalFilter>(bytes),
+        "JournalBucket" => strict::<JournalBucket>(bytes),
+        "JournalCount" => strict::<JournalCount>(bytes),
+        "JournalCounts" => strict::<JournalCounts>(bytes),
+        "JournalSummary" => strict::<JournalSummary>(bytes),
         "JournalActor" => strict::<JournalActor>(bytes),
         "JournalField" => strict::<JournalField>(bytes),
         "JournalEntry" => strict::<JournalEntry>(bytes),

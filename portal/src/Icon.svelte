@@ -9,6 +9,7 @@
     down: "M12 4v11M7 11l5 5 5-5M5 20h14",
     copy: "M9 9h11v11H9zM15 9V4H4v11h5",
     plus: "M12 5v14M5 12h14",
+    minus: "M5 12h14",
     play: "M8 5l11 7-11 7z",
     pause: "M9 5v14M15 5v14",
     out: "M7 17L17 7M9 7h8v8",
