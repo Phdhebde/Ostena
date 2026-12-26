@@ -274,10 +274,12 @@ export async function requestNativeRdp(
   return (await response.json()) as AccessGrant;
 }
 
-/** Saves `text` as the file `name` (`application/x-rdp`): nothing is
- *  kept in the page once saved. */
-export function saveRdpFile(name: string, text: string): void {
-  const url = URL.createObjectURL(new Blob([text], { type: "application/x-rdp" }));
+/** Saves `text` as the file `name`: nothing is kept in the page once
+ *  saved. */
+export const saveRdpFile = (name: string, text: string): void => saveFile(name, text, "application/x-rdp");
+
+export function saveFile(name: string, text: string, type: string): void {
+  const url = URL.createObjectURL(new Blob([text], { type }));
   const link = document.createElement("a");
   link.href = url;
   link.download = name;
@@ -1033,6 +1035,75 @@ export const rights = {
     create<AccessAnswer>(`${RIGHTS}/check`, { user, resource, ...(at === undefined ? {} : { at }) }),
   schedules: async () => (await read<{ schedules: ScheduleItem[] }>(SCHEDULES)).schedules,
   addSchedule: (schedule: ScheduleItem) => change("POST", SCHEDULES, schedule),
+};
+
+/** Networks a gateway may reach, or never reaches. */
+export interface AllowedNetworks {
+  label?: string;
+  networks: string[];
+  ports: string[];
+}
+export interface RefusedNetworks {
+  label?: string;
+  networks: string[];
+}
+
+/** One machine of a gateway (ADR-0053). Dates in Unix seconds. */
+export interface GatewayMachine {
+  id: string;
+  display_name?: string;
+  enrolled_at: number;
+  version?: string;
+  address?: string;
+  last_seen_at?: number;
+  /** Absent: not connected now. */
+  link?: { transport: "quic" | "tcp"; rtt_ms: number; channels: number };
+}
+
+/** One gateway: a group of machines that reach the same networks. */
+export interface GatewayGroup {
+  id: string;
+  name: string;
+  ssh_names: string[];
+  scope_version?: number;
+  allow: AllowedNetworks[];
+  deny: RefusedNetworks[];
+  destinations: number;
+  machines: GatewayMachine[];
+}
+
+/** What the command of a new machine is made of: nothing secret. */
+export interface GatewaySetup {
+  version: string;
+  root_certificate: string;
+  root_fingerprint: string;
+  names: string[];
+  core_port: number;
+  enrollment_port: number;
+}
+
+const GATEWAYS = "/api/v1/admin/gateways";
+const MACHINES = "/api/v1/admin/gateway-machines";
+const gateway = (id: string) => `${GATEWAYS}/${encodeURIComponent(id)}`;
+
+/** The gateways (role admin): each change is audited by the core. */
+export const gateways = {
+  list: (background = false) => read<{ version: string; groups: GatewayGroup[] }>(GATEWAYS, background),
+  setup: () => read<GatewaySetup>(`${GATEWAYS}/setup`),
+  add: (name: string, allow: AllowedNetworks[]) => create<{ id: string }>(GATEWAYS, { name, allow }),
+  rename: (id: string, name: string, ssh_names: string[]) => change("POST", `${gateway(id)}/names`, { name, ssh_names }),
+  setScope: (g: GatewayGroup, allow: AllowedNetworks[], deny: RefusedNetworks[]) =>
+    change("POST", `${gateway(g.id)}/scope`, {
+      ...(g.scope_version === undefined ? {} : { from_version: g.scope_version }),
+      allow,
+      deny,
+    }),
+  /** The secret of one new machine, given once. */
+  token: (id: string, minutes: number) =>
+    create<{ token: string; expires_at: number }>(`${gateway(id)}/tokens`, { minutes }),
+  nameMachine: (id: string, name: string) =>
+    change("POST", `${MACHINES}/${encodeURIComponent(id)}/name`, name === "" ? {} : { display_name: name }),
+  revokeMachine: (id: string) => change("POST", `${MACHINES}/${encodeURIComponent(id)}/revoke`, {}),
 };
 
 /** What the holder of a link reads: who it is for, and the secret of the

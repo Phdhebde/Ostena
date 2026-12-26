@@ -30,6 +30,7 @@ export const fr = {
   "title.device": "Autoriser un ordinateur",
   "title.admin": "Administration",
   "title.people": "Utilisateurs",
+  "title.gateways": "Passerelles",
   "title.rights": "Droits",
   "title.teams": "Groupes",
   "title.groups": "Groupes de comptes",

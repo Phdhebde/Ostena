@@ -3,7 +3,11 @@
   // and the people who only connect never load it (budget, ADR-0020).
   import "./locales/admin";
   import AdminView from "./AdminView.svelte";
+  import AddMachineView from "./AddMachineView.svelte";
+  import GatewayView from "./GatewayView.svelte";
+  import GatewaysView from "./GatewaysView.svelte";
   import InviteView from "./InviteView.svelte";
+  import NewGatewayView from "./NewGatewayView.svelte";
   import PeopleView from "./PeopleView.svelte";
   import PersonView from "./PersonView.svelte";
   import RightsView from "./RightsView.svelte";
@@ -47,6 +51,18 @@
   {/key}
 {:else if shown === "teams"}
   {#key page}<TeamsView id={page} {session} {onFailure} />{/key}
+{:else if shown === "gateways"}
+  {#key page}
+    {#if page === ""}
+      <GatewaysView {onFailure} />
+    {:else if page === "new"}
+      <NewGatewayView {session} {onFailure} />
+    {:else if page.startsWith("add:")}
+      <AddMachineView id={page.slice(4)} {session} {onFailure} />
+    {:else}
+      <GatewayView id={page} {session} {onFailure} />
+    {/if}
+  {/key}
 {:else if shown === "vault"}
   <VaultView {onFailure} />
 {:else if shown === "campaigns" || shown === "suspended"}

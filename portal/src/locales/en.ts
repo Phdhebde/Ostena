@@ -30,6 +30,7 @@ export const en: Record<Key, string> = {
   "title.device": "Authorise a computer",
   "title.admin": "Administration",
   "title.people": "Users",
+  "title.gateways": "Gateways",
   "title.rights": "Rights",
   "title.teams": "Groups",
   "title.groups": "Groups of accounts",
