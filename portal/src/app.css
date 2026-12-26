@@ -1537,7 +1537,7 @@ th {
   max-width: none;
 }
 
-.more {
+fieldset.more {
   display: grid;
   gap: 0.25rem;
   width: 100%;
@@ -1547,7 +1547,7 @@ th {
   border: 0;
 }
 
-.more legend {
+fieldset.more legend {
   margin-bottom: 0.5rem;
   padding: 0;
   color: var(--muted);
@@ -2544,6 +2544,7 @@ a.line {
 form.inline {
   display: flex;
   flex: 1;
+  flex-direction: row;
   flex-wrap: wrap;
   align-items: flex-end;
   gap: 1rem;

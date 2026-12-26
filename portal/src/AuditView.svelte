@@ -182,7 +182,7 @@
                   <time class="muted" datetime={new Date(e.at * 1000).toISOString()}>{formatTime(e.at)}</time>
                   <span class="row-text">
                     <strong>{titleOf(e)}</strong>
-                    <span class="muted small">{[...aboutOf(e), t("journal.by", { name: actorOf(e) })].join(" · ")}</span>
+                    <span class="muted small">{[...aboutOf(e, valueOf), t("journal.by", { name: actorOf(e) })].join(" · ")}</span>
                   </span>
                   {#if e.outcome !== "success"}<span class="chip bad">{t(`journal.outcome.${e.outcome}`)}</span>{/if}
                 </summary>

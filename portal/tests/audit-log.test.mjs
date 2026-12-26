@@ -44,6 +44,9 @@ test("an entry says who and what it is about, once each", () => {
   );
   // A right that already names the account.
   assert.deepEqual(aboutOf(entry([{ name: "right_id", value: "alice, root@srv" }, { name: "account_id", value: "root@srv" }])), ["alice, root@srv"]);
+  // A role, in words; a trial, by the address tried.
+  assert.deepEqual(aboutOf(entry([{ name: "role", value: "audit" }]), (f) => `<${f.value}>`), ["<audit>"]);
+  assert.deepEqual(aboutOf(entry([{ name: "group_id", value: "paris", id: ID }, { name: "host", value: "10.0.0.7" }])), ["10.0.0.7", "paris"]);
   // Someone who acts on themselves is named once, as the one who did it.
   assert.deepEqual(aboutOf(entry([{ name: "user_id", value: "alice", id: "a" }], { kind: "user", name: "alice", id: "a" })), []);
   // Without an identifier on either side, nothing is taken for the actor.

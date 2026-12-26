@@ -76,6 +76,7 @@ const ABOUT = [
   "resource",
   "account_group",
   "account_group_id",
+  "host",
   "group_id",
   "agent_id",
   "schedule",
@@ -86,8 +87,8 @@ const ABOUT = [
 ];
 
 /** Who and what an entry is about, to read next to its title: names, never
- *  identifiers, each once, without who did it. */
-export function aboutOf(entry: JournalEntry): string[] {
+ *  identifiers, each once, without who did it; `say` puts a value in words. */
+export function aboutOf(entry: JournalEntry, say = (f: JournalField) => f.value ?? ""): string[] {
   const found: string[] = [];
   for (const name of ABOUT) {
     const field = entry.fields.find((f) => f.name === name);
@@ -97,7 +98,7 @@ export function aboutOf(entry: JournalEntry): string[] {
     }
     // `root@srv-lab01` says `root` and `srv-lab01` already.
     if (!found.some((f) => f.split(/, |@/).includes(value) || f.split(", ").includes(value))) {
-      found.push(value);
+      found.push(field === undefined ? value : say(field));
     }
   }
   return found.slice(0, 3);
