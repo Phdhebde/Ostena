@@ -1,0 +1,161 @@
+# Ostena, complete test environment: PostgreSQL, the core with its portal, a
+# Linux gateway agent and an SSH server to connect to. Tests only (ADR-0027):
+# never for production, never with real secrets.
+#
+#   docker compose up -d --build                     # everything
+#   docker compose run --rm lab user <name>          # first administrator
+#   https://localhost:8446/                          # the portal
+#   docker compose down -v                           # erase everything
+#
+# Guide: docs/exploitation/docker.md. Settings, in a file .env beside this
+# one: OSTENA_HOST, the name by which browsers and other machines reach this
+# one (default localhost), and the ports below. RDP needs an agent on a
+# Windows Server: docker compose run --rm lab windows-agent <name> <network>.
+name: ostena-test
+
+x-core-image: &core-image ${OSTENA_CORE_IMAGE:-ghcr.io/phdhebde/ostena-core:main}
+
+x-lab: &lab
+  image: ostena/test-lab:local
+  build:
+    context: packaging/docker/test
+    args:
+      OSTENA_CORE_IMAGE: *core-image
+      BASE_IMAGE: ${OSTENA_TEST_BASE_IMAGE:-docker.io/library/ubuntu:24.04}
+  environment: &settings
+    OSTENA_HOST: ${OSTENA_HOST:-localhost}
+    OSTENA_WEB_PORT: ${OSTENA_WEB_PORT:-8446}
+    OSTENA_SSH_PORT: ${OSTENA_SSH_PORT:-2222}
+    OSTENA_TUNNEL_PORT: ${OSTENA_TUNNEL_PORT:-8443}
+    OSTENA_ENROLL_PORT: ${OSTENA_ENROLL_PORT:-8444}
+
+services:
+  # Root, keys, certificates and configuration.
+  setup:
+    <<: *lab
+    command: ["setup"]
+    network_mode: none
+    volumes:
+      - config:/etc/ostena
+      - ceremony:/ceremony
+      - lab:/lab
+      - ./ostena-test:/out
+
+  # On its Unix socket only, without any network.
+  postgres:
+    image: ${OSTENA_POSTGRES_IMAGE:-ghcr.io/phdhebde/ostena-postgres:16-main}
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    volumes:
+      - pg-data:/var/lib/postgresql/data
+      - pg-socket:/var/run/postgresql
+    healthcheck:
+      test: ["CMD", "pg_isready", "-q", "-h", "/var/run/postgresql", "-U", "postgres"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+    restart: unless-stopped
+
+  db-init:
+    image: *core-image
+    network_mode: none
+    user: "70:10000"
+    command: ["core", "db", "init", "--superuser", "postgres", "--config", "/etc/ostena/ostena.toml"]
+    volumes:
+      - config:/etc/ostena:ro
+      - pg-socket:/var/run/postgresql
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      postgres: { condition: service_healthy }
+
+  migrate:
+    image: *core-image
+    network_mode: none
+    user: "10002:10000"
+    command: ["core", "migrate", "--config", "/etc/ostena/ostena.toml"]
+    volumes:
+      - config:/etc/ostena:ro
+      - pg-socket:/var/run/postgresql
+    depends_on:
+      db-init: { condition: service_completed_successfully }
+
+  core:
+    image: *core-image
+    # Created again when a setting changes, to read its new configuration.
+    environment: *settings
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs: ["/tmp"]
+    volumes:
+      - config:/etc/ostena:ro
+      - state:/var/lib/ostena
+      - pg-socket:/var/run/postgresql
+    ports:
+      - "${OSTENA_TUNNEL_PORT:-8443}:8443/udp"   # agents
+      - "${OSTENA_TUNNEL_PORT:-8443}:8443/tcp"   # agents, fallback
+      - "${OSTENA_ENROLL_PORT:-8444}:8444/udp"   # enrolment of the agents
+      - "${OSTENA_LOGIN_PORT:-8445}:8445/tcp"    # ostena login
+      - "${OSTENA_WEB_PORT:-8446}:8446/tcp"      # portal and API
+    depends_on:
+      migrate: { condition: service_completed_successfully }
+    stop_grace_period: 30s
+    restart: unless-stopped
+
+  # The gateway group, the test server in the inventory, the token of the agent.
+  provision:
+    <<: *lab
+    command: ["provision"]
+    volumes: &admin-volumes
+      - config:/etc/ostena:ro
+      - pg-socket:/var/run/postgresql
+      - lab:/lab
+      - ./ostena-test:/out
+    depends_on:
+      core: { condition: service_started }
+      srv-test: { condition: service_started }
+
+  agent:
+    <<: *lab
+    command: ["agent"]
+    init: true
+    volumes:
+      - agent:/var/lib/ostena-agent
+      - lab:/lab
+    ports:
+      - "${OSTENA_SSH_PORT:-2222}:2222/tcp"      # native SSH
+    depends_on:
+      provision: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # The server to connect to, as testeur, with the key of the agent only.
+  srv-test:
+    <<: *lab
+    command: ["target"]
+    hostname: srv-test
+    networks:
+      default:
+        # The scope control of the agent refuses short names (SCP-E014).
+        aliases: [srv-test.ostena.test]
+    init: true
+    volumes:
+      - lab:/lab
+    restart: unless-stopped
+
+  # docker compose run --rm lab user <name> | windows-agent <name> <network>
+  lab:
+    <<: *lab
+    profiles: [tools]
+    volumes: *admin-volumes
+
+volumes:
+  config:
+  ceremony:
+  lab:
+  pg-data:
+  pg-socket:
+  state:
+  agent:

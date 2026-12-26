@@ -1669,8 +1669,19 @@ jobs:
             cat "$RUNNER_TEMP/siem-ocsf.json" packaging/docker/run/siem-report.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+      # The test environment of the README (compose.yaml), with the images of
+      # this run: started, a first administrator, a real SSH session.
+      - name: Test environment, as its guide says
+        env:
+          OSTENA_CORE_IMAGE: ostena/core:0.0.0
+          OSTENA_POSTGRES_IMAGE: ostena/postgres:16
+        run: |
+          packaging/docker/lab.sh destroy
+          tests/docker/test-env.py bin/ostena
       - if: failure()
-        run: docker compose -f packaging/docker/compose.yaml --profile siem logs --tail 80 || true
+        run: |
+          docker compose -f packaging/docker/compose.yaml --profile siem logs --tail 80 || true
+          docker compose logs --tail 80 || true
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-images-test-signed
