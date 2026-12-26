@@ -81,8 +81,8 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await expect(page.getByRole("img", { name: /^Activité, de/ })).toBeVisible();
   await everywhere(page);
 
-  // A facet keeps, its other button excludes, the filter goes by its name.
-  await facets.getByRole("button", { name: new RegExp(`^${custody}`) }).click();
+  // Only this event, then all but this one; the filter goes by its name.
+  await table.getByRole("button", { name: "Seulement cet événement" }).click();
   await expect(row("Compte ajouté à une destination")).toHaveCount(0);
   await expect(kept).toBeVisible();
   await facets.getByRole("button", { name: `Exclure ${custody}` }).click();
@@ -124,8 +124,8 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   // Followed live: what someone else does shows without a click.
   await page.getByLabel("Rechercher", { exact: true }).fill("");
   await page.getByRole("button", { name: "Tout", exact: true }).click();
-  await page.getByRole("button", { name: "Suivre en direct" }).click();
-  await expect(page.getByRole("button", { name: "En direct" })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Suivre en direct", exact: true }).click();
+  await expect(page.getByRole("button", { name: "En direct", exact: true })).toHaveAttribute("aria-pressed", "true");
   const other = await browser.newContext();
   const stranger = await other.newPage();
   await stranger.goto("/");
@@ -134,7 +134,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await other.close();
   await expect(page.getByRole("status").filter({ hasText: /nouve/ })).toBeAttached({ timeout: 20_000 });
   await expect(row("Connexion à Ostena refusée").first()).toBeVisible();
-  await page.getByRole("button", { name: "En direct" }).click();
+  await page.getByRole("button", { name: "En direct", exact: true }).click();
 
   // Dates the wrong way round, then a period without anything.
   await page.getByLabel("Période", { exact: true }).selectOption({ label: "Dates choisies" });

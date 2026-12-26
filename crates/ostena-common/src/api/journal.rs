@@ -18,7 +18,7 @@ pub const MAX_FILTERS: usize = 16;
 /// Longest value of a filter, in characters.
 pub const MAX_FILTER_VALUE: usize = 256;
 /// Most values of a facet in an answer.
-pub const MAX_FACET_VALUES: usize = 12;
+pub const MAX_FACET_VALUES: usize = 50;
 
 /// What an event is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

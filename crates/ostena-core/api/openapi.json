@@ -15126,7 +15126,7 @@
               "$ref": "#/components/schemas/JournalCount"
             },
             "description": "Les valeurs les plus fréquentes d'abord.",
-            "maxItems": 12
+            "maxItems": 50
           },
           "others": {
             "type": "integer",

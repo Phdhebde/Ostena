@@ -1564,6 +1564,12 @@ li.line > .line-go {
   font-weight: 600;
 }
 
+.siem-facets .siem-more {
+  padding: 0.125rem 0.5rem;
+  color: var(--accent);
+  text-decoration: underline;
+}
+
 .siem-facets .siem-not {
   flex: none;
   width: 1.75rem;

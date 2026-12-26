@@ -16,7 +16,7 @@ Tout ce qui se fait dans Ostena est écrit dans la chaîne d'audit, mais elle ne
 La page « Journal » (rôle `audit`) montre les enregistrements de la chaîne, les derniers d'abord, une ligne chacun : l'heure, une phrase, qui l'a fait, sur quelle destination, depuis quelle adresse, et le détail à la demande.
 
 - Elle se cherche comme un SIEM : une période (24 heures par défaut), un texte, et des filtres sur six facettes (résultat, thème, événement, auteur, destination, adresse), gardés ou exclus. Deux valeurs d'une même facette s'ajoutent, deux facettes se cumulent. Des recherches prêtes posent les filtres courants : refus et échecs, événements sensibles, connexions, changements.
-- Une frise montre l'activité de la période et ce qui a été refusé ou a échoué ; un glissement y choisit un moment. Les valeurs de chaque facette sont comptées, 12 au plus, les plus fréquentes d'abord.
+- Une frise montre l'activité de la période et ce qui a été refusé ou a échoué ; un glissement y choisit un moment. Les valeurs de chaque facette sont comptées, 50 au plus, les plus fréquentes d'abord ; la page en montre 8, et les autres à la demande : dans un journal, le rare compte autant que le fréquent.
 - « Suivre en direct » demande toutes les 10 secondes ce qui est arrivé depuis, tant que la page est visible.
 - L'export CSV est fait par le navigateur, des seules lignes affichées, donc déjà consignées. Une cellule qu'un tableur prendrait pour une formule est rendue en texte.
 

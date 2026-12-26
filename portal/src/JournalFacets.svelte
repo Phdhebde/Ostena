@@ -15,6 +15,10 @@
   }
   let { summary, filters, onFilter }: Props = $props();
 
+  /** Values shown at first, of each facet. */
+  const FEW = 8;
+  let whole = $state<Partial<Record<JournalFacet, boolean>>>({});
+
   const isOn = (on: JournalFacet, value: string) => filters.some((f) => f.on === on && f.value === value && !f.not);
   const shown = $derived(
     FACETS.flatMap((on) => summary.facets.filter((f) => f.on === on && f.values.length > 0)).map((facet) => ({
@@ -25,10 +29,11 @@
 </script>
 
 {#each shown as facet (facet.on)}
+  {@const more = facet.values.length - FEW}
   <section aria-labelledby={`facette-${facet.on}`}>
     <h2 id={`facette-${facet.on}`}>{t(`journal.facet.${facet.on}`)}</h2>
     <ul>
-      {#each facet.values as one (one.value)}
+      {#each facet.values.filter((one, i) => i < FEW || whole[facet.on] || isOn(facet.on, one.value)) as one (one.value)}
         {@const name = nameOf(facet.on, one)}
         {@const filter = { on: facet.on, value: one.value, ...(one.label === undefined ? {} : { label: one.label }) }}
         <li>
@@ -51,6 +56,11 @@
         </li>
       {/each}
     </ul>
-    {#if facet.others !== undefined}<p class="muted small">{counted("journal.others", facet.others)}</p>{/if}
+    {#if more > 0}
+      <button type="button" class="siem-more" aria-expanded={whole[facet.on] === true} onclick={() => (whole[facet.on] = !whole[facet.on])}>
+        {whole[facet.on] ? t("journal.fewer") : counted("journal.more", more)}
+      </button>
+    {/if}
+    {#if (more <= 0 || whole[facet.on]) && facet.others !== undefined}<p class="muted small">{counted("journal.others", facet.others)}</p>{/if}
   </section>
 {/each}
