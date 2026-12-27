@@ -64,6 +64,23 @@ Le mot « droit » est réservé, à terme, aux droits d'administration. Les tex
 
 Une question par onglet : ce qu'elle peut ouvrir, ce qu'elle administre, ses groupes et sa connexion, ce qu'elle a fait en dernier (rôle audit, lu dans le journal et audité comme lui). Chaque rôle a un nom (Administrateur, Gestionnaire des accès, Auditeur, Superviseur) et dit ce qu'il permet.
 
+### 8. Donner plusieurs accès en une action
+
+- La page a trois colonnes : **qui** (personnes et groupes), **où** (comptes et groupes de comptes), **comment**. Une barre dit à tout moment ce qui sera fait : « 3 personnes × 4 destinations = 12 accès ». Elle remplace la phrase à trous de l'ADR-0052, faite pour un seul accès.
+- Comme à la section 6, chaque accès est une requête et une ligne d'audit. Aucune route groupée.
+- Un accès déjà en place pour la même personne et la même destination n'est pas doublé : il est laissé tel quel, sauf si l'on choisit de le remplacer.
+- Une destination ne reçoit que les moyens qu'elle accepte.
+- Ce qu'une session permet se choisit d'un mot (le minimum, courant, étendu, tout), et la page dit ce que ce mot contient. Le réglage permission par permission reste là.
+- « Tout annuler » reprend les accès que l'on vient de donner. Il n'est pas proposé quand l'un d'eux en a remplacé un autre, qu'il ne saurait pas remettre.
+- L'accès sans fin et le compte très privilégié sans accord restent déconseillés, jamais refusés (ADR-0052).
+
+### 9. La carte et la liste
+
+- « Qui va où » se montre en carte sur un grand écran : les personnes à gauche, les destinations à droite, un trait par accès. Une personne choisie allume les siens. La carte montre huit personnes et huit destinations à la fois, les plus partagées d'abord, et dit combien d'autres existent.
+- Le dessin est caché aux lecteurs d'écran : les accès de la personne choisie sont écrits dessous, et la liste dit tout.
+- La liste permet de retirer plusieurs accès, ou de changer leur fin. Une règle qui ne fait que retirer des permissions n'a pas de fin à changer.
+- « Vérifier un accès » devient « Tester un accès », pour ne pas le confondre avec les « Accès à vérifier ».
+
 ## Conséquences
 
 - Les adresses des pages (`#rights`, `#reviews`…) ne changent pas.
