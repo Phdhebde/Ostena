@@ -15,7 +15,11 @@ use super::web::{self, MAX_BODY, MAX_REASON, Role, WireError, is_clean_text};
 use crate::secret::SecretString;
 
 /// Most people in one list.
-pub const MAX_LISTED_PEOPLE: usize = 200;
+pub const MAX_LISTED_PEOPLE: u32 = 200;
+/// The furthest a list of people starts.
+pub const MAX_PEOPLE_OFFSET: u32 = 1_000_000;
+/// Days without a login after which an active account is inactive.
+pub const INACTIVE_DAYS: u32 = 90;
 /// Most groups in one list, and most groups of a person.
 pub const MAX_LISTED_GROUPS: usize = 500;
 /// Most members in the page of a group.
@@ -54,59 +58,111 @@ pub enum PeopleFilter {
     Roles,
     /// Those whose invitation is open.
     Invited,
+    /// Those who may log in, and have not for [`INACTIVE_DAYS`].
+    Inactive,
     /// The disabled accounts.
     Disabled,
 }
 
-/// The query of `GET /api/v1/admin/users`: `q` (1 to
-/// [`MAX_PEOPLE_SEARCH`] characters, matched without case against the name,
-/// the login name and the groups) and `state` (`roles`, `invited` or
-/// `disabled`), each at most once.
-///
-/// # Errors
-///
-/// [`WireError::Field`].
-pub fn people_query(query: Option<&str>) -> Result<(Option<String>, PeopleFilter), WireError> {
-    let (mut search, mut filter) = (None, None);
-    for pair in query.unwrap_or_default().split('&') {
-        if pair.is_empty() {
-            continue;
-        }
-        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        match name {
-            "q" if search.is_none() => {
-                let text =
-                    percent_decode(value).ok_or(WireError::Field("q", "encodage invalide"))?;
-                if !text.is_empty() && !is_clean_text(&text, MAX_PEOPLE_SEARCH) {
-                    return Err(WireError::Field(
-                        "q",
-                        "1 à 64 caractères, sans caractère de contrôle",
-                    ));
-                }
-                search = Some(text);
-            }
-            "state" if filter.is_none() => {
-                filter = Some(match value {
-                    "roles" => PeopleFilter::Roles,
-                    "invited" => PeopleFilter::Invited,
-                    "disabled" => PeopleFilter::Disabled,
-                    _ => {
-                        return Err(WireError::Field(
-                            "state",
-                            "roles, invited ou disabled attendu",
-                        ));
-                    }
-                });
-            }
-            _ => {
-                return Err(WireError::Field(
-                    "q",
-                    "seuls les paramètres q et state, une fois chacun",
-                ));
-            }
+/// The query of `GET /api/v1/admin/users`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PeopleQuery {
+    /// Part of a name, of a login name or of a group, without case.
+    pub search: Option<String>,
+    /// Which people.
+    pub filter: PeopleFilter,
+    /// People to pass over, at most [`MAX_PEOPLE_OFFSET`].
+    pub offset: u32,
+    /// People to list, 1 to [`MAX_LISTED_PEOPLE`], which is the default.
+    pub limit: u32,
+}
+
+impl Default for PeopleQuery {
+    fn default() -> Self {
+        Self {
+            search: None,
+            filter: PeopleFilter::All,
+            offset: 0,
+            limit: MAX_LISTED_PEOPLE,
         }
     }
-    Ok((search.filter(|s| !s.is_empty()), filter.unwrap_or_default()))
+}
+
+impl PeopleQuery {
+    /// Reads `q` (1 to [`MAX_PEOPLE_SEARCH`] characters), `state` (`roles`,
+    /// `invited`, `inactive` or `disabled`), `offset` and `limit`, each at
+    /// most once.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn parse(query: Option<&str>) -> Result<Self, WireError> {
+        let (mut search, mut filter, mut offset, mut limit) = (None, None, None, None);
+        for pair in query.unwrap_or_default().split('&') {
+            if pair.is_empty() {
+                continue;
+            }
+            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+            match name {
+                "q" if search.is_none() => {
+                    let text =
+                        percent_decode(value).ok_or(WireError::Field("q", "encodage invalide"))?;
+                    if !text.is_empty() && !is_clean_text(&text, MAX_PEOPLE_SEARCH) {
+                        return Err(WireError::Field(
+                            "q",
+                            "1 à 64 caractères, sans caractère de contrôle",
+                        ));
+                    }
+                    search = Some(text);
+                }
+                "state" if filter.is_none() => {
+                    filter = Some(match value {
+                        "roles" => PeopleFilter::Roles,
+                        "invited" => PeopleFilter::Invited,
+                        "inactive" => PeopleFilter::Inactive,
+                        "disabled" => PeopleFilter::Disabled,
+                        _ => {
+                            return Err(WireError::Field(
+                                "state",
+                                "roles, invited, inactive ou disabled attendu",
+                            ));
+                        }
+                    });
+                }
+                "offset" if offset.is_none() => {
+                    offset = Some(number_in(value, 0, MAX_PEOPLE_OFFSET).ok_or(
+                        WireError::Field("offset", "nombre de 0 à 1 000 000 attendu"),
+                    )?);
+                }
+                "limit" if limit.is_none() => {
+                    limit = Some(
+                        number_in(value, 1, MAX_LISTED_PEOPLE)
+                            .ok_or(WireError::Field("limit", "nombre de 1 à 200 attendu"))?,
+                    );
+                }
+                _ => {
+                    return Err(WireError::Field(
+                        "q",
+                        "seuls les paramètres q, state, offset et limit, une fois chacun",
+                    ));
+                }
+            }
+        }
+        Ok(Self {
+            search: search.filter(|s| !s.is_empty()),
+            filter: filter.unwrap_or_default(),
+            offset: offset.unwrap_or(0),
+            limit: limit.unwrap_or(MAX_LISTED_PEOPLE),
+        })
+    }
+}
+
+/// A decimal number from `least` to `most`: digits only, no sign.
+fn number_in(value: &str, least: u32, most: u32) -> Option<u32> {
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    value.parse().ok().filter(|n| (least..=most).contains(n))
 }
 
 /// Whether an account may log in.
@@ -157,7 +213,9 @@ pub struct PersonItem {
 pub struct PersonList {
     /// At most [`MAX_LISTED_PEOPLE`], by name to read.
     pub people: Vec<PersonItem>,
-    /// More people match.
+    /// How many match, on every page.
+    pub total: u64,
+    /// More people match, after these.
     pub truncated: bool,
 }
 
@@ -616,7 +674,7 @@ pub fn fuzz(data: &[u8]) {
         assert!(again.is_some_and(|b| InvitationAcceptance::parse(&b).is_ok()));
     }
     if let Ok(query) = std::str::from_utf8(data) {
-        let _ = people_query(Some(query));
+        let _ = PeopleQuery::parse(Some(query));
     }
 }
 
@@ -641,8 +699,12 @@ mod tests {
                 out
             });
             prop_assert_eq!(
-                people_query(Some(&format!("q={encoded}&state=disabled"))),
-                Ok((Some(text), PeopleFilter::Disabled))
+                PeopleQuery::parse(Some(&format!("q={encoded}&state=disabled"))),
+                Ok(PeopleQuery {
+                    search: Some(text),
+                    filter: PeopleFilter::Disabled,
+                    ..PeopleQuery::default()
+                })
             );
         }
     }
@@ -651,22 +713,35 @@ mod tests {
 
     #[test]
     fn the_query_is_strict() {
-        assert_eq!(people_query(None), Ok((None, PeopleFilter::All)));
-        assert_eq!(people_query(Some("q=")), Ok((None, PeopleFilter::All)));
+        assert_eq!(PeopleQuery::parse(None), Ok(PeopleQuery::default()));
+        assert_eq!(PeopleQuery::parse(Some("q=")), Ok(PeopleQuery::default()));
         assert_eq!(
-            people_query(Some("q=l%C3%A9a%20m&state=roles")),
-            Ok((Some("léa m".into()), PeopleFilter::Roles))
+            PeopleQuery::parse(Some("q=l%C3%A9a%20m&state=roles&offset=50&limit=25")),
+            Ok(PeopleQuery {
+                search: Some("léa m".into()),
+                filter: PeopleFilter::Roles,
+                offset: 50,
+                limit: 25,
+            })
         );
         for bad in [
             "q=a&q=b",
             "state=all",
             "state=roles&state=roles",
             "x=1",
+            "limit=0",
+            "limit=201",
+            "limit=",
+            "limit=5&limit=5",
+            "offset=+1",
+            "offset=-1",
+            "offset=1000001",
+            "offset=99999999999999999999",
             "q=%0a",
             "q=%zz",
             &format!("q={}", "a".repeat(MAX_PEOPLE_SEARCH + 1)),
         ] {
-            assert!(people_query(Some(bad)).is_err(), "{bad}");
+            assert!(PeopleQuery::parse(Some(bad)).is_err(), "{bad}");
         }
     }
 

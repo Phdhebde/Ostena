@@ -6,6 +6,7 @@
   import AuditView from "./AuditView.svelte";
   import AccountGroupsView from "./AccountGroupsView.svelte";
   import AddMachineView from "./AddMachineView.svelte";
+  import CampaignsView from "./CampaignsView.svelte";
   import DestinationView from "./DestinationView.svelte";
   import DestinationsView from "./DestinationsView.svelte";
   import EmergenciesView from "./EmergenciesView.svelte";
@@ -15,14 +16,15 @@
   import InviteView from "./InviteView.svelte";
   import NewDestinationView from "./NewDestinationView.svelte";
   import NewGatewayView from "./NewGatewayView.svelte";
+  import NewReviewView from "./NewReviewView.svelte";
   import OverviewView from "./OverviewView.svelte";
   import PeopleView from "./PeopleView.svelte";
   import PersonView from "./PersonView.svelte";
   import RightsView from "./RightsView.svelte";
-  import ReviewsAdmin from "./ReviewsAdmin.svelte";
   import ReviewsView from "./ReviewsView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import SupervisionView from "./SupervisionView.svelte";
+  import SuspendedView from "./SuspendedView.svelte";
   import TeamsView from "./TeamsView.svelte";
   import VaultView from "./VaultView.svelte";
   import type { SessionInfo } from "./api";
@@ -56,11 +58,12 @@
 {:else if shown === "people"}
   {#key page}
     {#if page === ""}
-      <PeopleView {onFailure} />
+      <PeopleView {session} {onFailure} />
     {:else if page === "new"}
       <InviteView {session} {onFailure} />
     {:else}
-      <PersonView id={page} {session} {onSession} {onFailure} />
+      {@const [id = "", part = ""] = page.split(":")}
+      <PersonView {id} {part} {session} {onSession} {onFailure} />
     {/if}
   {/key}
 {:else if shown === "rights"}
@@ -83,10 +86,16 @@
   {/key}
 {:else if shown === "vault"}
   <VaultView {onFailure} />
-{:else if shown === "campaigns" || shown === "suspended"}
-  {#key shown}
-    <ReviewsAdmin {session} suspended={shown === "suspended"} {onFailure} />
+{:else if shown === "campaigns"}
+  {#key page}
+    {#if page === "new"}
+      <NewReviewView {session} onSaid={(text) => (said = text)} {onFailure} />
+    {:else}
+      <CampaignsView {session} {said} onSaid={(text) => (said = text)} {onFailure} />
+    {/if}
   {/key}
+{:else if shown === "suspended"}
+  <SuspendedView {session} {onFailure} />
 {:else if shown === "approvals"}
   <ApprovalsView {session} {onFailure} {onChange} />
 {:else if shown === "reviews"}

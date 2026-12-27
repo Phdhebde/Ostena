@@ -11,7 +11,7 @@ use ostena_tunnel::Uuid;
 use super::{PgWebBackend, broken};
 use crate::error::CoreError;
 use crate::inventory::Admin;
-use crate::review::{self, Held, Opener, ReviewCode, ReviewError, Scope};
+use crate::review::{self, Choices, Held, ReviewCode, ReviewError, Scope};
 use crate::store::{unix_now, uuid};
 use crate::web::WebError;
 use crate::web::session::SessionRecord;
@@ -108,12 +108,13 @@ impl PgWebBackend {
         };
         let (pool, admin) = (self.auth.pool(), Admin::Portal(session.user));
         let (days, reviewers, now) = (new.duration_days, &new.reviewers, unix_now());
-        let opened = if new.despite_advice {
-            review::open_despite_advice(pool, admin, scope, days, reviewers, now).await
-        } else {
-            review::open(pool, Opener::Admin(admin), scope, days, reviewers, now).await
-        }
-        .map_err(|e| review_refused(&e))?;
+        let choices = Choices {
+            despite_advice: new.despite_advice,
+            keep_unanswered: new.keep_unanswered,
+        };
+        let opened = review::open_chosen(pool, admin, scope, days, (reviewers, choices), now)
+            .await
+            .map_err(|e| review_refused(&e))?;
         Ok(Created {
             id: opened.id.to_string(),
         })

@@ -1,61 +1,64 @@
 <script lang="ts">
-  // The rights to review, for the role policy (ADR-0040, section 10): who
-  // still needs an access. The user's own rights are never here. A
-  // confirmation asks for an authentication of less than five minutes; a
-  // withdrawal does not, but it ends the open sessions: it is asked once
-  // more. What nobody answers is suspended at the deadline.
+  // The accesses to check, for the role policy (ADR-0040, section 10;
+  // ADR-0056, section 10): is each one still of use? One answers line by
+  // line, changes their mind, then saves. The person's own accesses are
+  // never here, unless nobody else can answer.
   import { onMount, tick } from "svelte";
-  import { SvelteSet } from "svelte/reactivity";
+  import { SvelteMap } from "svelte/reactivity";
   import { REVIEW_RIGHTS_MAX, decideRights, needsFreshAuthentication, reviews, rightsToReview } from "./api";
   import type { ReviewItem, ReviewedRight, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
+  import Icon from "./Icon.svelte";
+  import Paged from "./Paged.svelte";
   import ReauthDialog from "./ReauthDialog.svelte";
   import Ring from "./Ring.svelte";
+  import Segmented from "./Segmented.svelte";
   import { keepTitle } from "./focus";
-  import { formatDate, formatWhen, t } from "./i18n.svelte";
+  import { counted, formatDate, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { batches, byPerson, daysLeft, keyOf, refOf } from "./reviews";
-  import { NO_END } from "./rights";
+  import { initialsOf } from "./people";
+  import { batches, inOrder, keyOf, refOf, usedLately } from "./reviews";
+  import type { Answer } from "./reviews";
+  import { scopeOf } from "./reviews-words";
 
   interface Props {
     session: SessionInfo;
     onFailure: (e: unknown) => string | null;
-    /** Rights were decided on. */
+    /** Accesses were decided on. */
     onChange: () => void;
   }
   let { session, onFailure, onChange }: Props = $props();
 
+  const SHOWN = ["all", "unused"] as const;
+  const now = Date.now() / 1000;
   let campaigns = $state<ReviewItem[] | null>(null);
   let current = $state<string | null>(null);
-  let rights = $state<ReviewedRight[] | null>(null);
+  let rights = $state.raw<ReviewedRight[]>([]);
   let next = $state<string | null>(null);
-  const chosen = new SvelteSet<string>();
+  let filter = $state<(typeof SHOWN)[number]>("all");
+  const answers = new SvelteMap<string, Answer>();
   let busy = $state(false);
   let error = $state<string | null>(null);
   let done = $state("");
-  // The confirmation waiting for a recent authentication.
-  let pending = $state<ReviewedRight[] | null>(null);
-  let withdrawing = $state<HTMLDialogElement | null>(null);
+  /** The answers wait for a recent authentication. */
+  let pending = $state(false);
 
-  let campaign = $derived(campaigns?.find((c) => c.id === current) ?? campaigns?.[0] ?? null);
-  let people = $derived(byPerson(rights ?? []));
-  let selection = $derived((rights ?? []).filter((r) => chosen.has(keyOf(r))));
+  const campaign = $derived(campaigns?.find((c) => c.id === current) ?? campaigns?.[0] ?? null);
+  const lately = $derived(rights.filter((r) => usedLately(r, now)));
+  const listed = $derived(inOrder(rights).filter((r) => filter === "all" || !usedLately(r, now)));
+  const keeping = $derived(rights.filter((r) => answers.get(keyOf(r)) === "keep"));
+  const taking = $derived(rights.filter((r) => answers.get(keyOf(r)) === "take"));
 
-  function scopeOf(c: ReviewItem): string {
-    if (c.account_group !== null) {
-      return t("reviews.scopeAccounts", { name: c.account_group });
-    }
-    return c.user_group === null ? t("reviews.scopeAll") : t("reviews.scopeUsers", { name: c.user_group });
-  }
-
-  /** What a right allows beyond the bare access, and its window. */
+  /** What an access allows beyond the session, and its window. */
   function detailsOf(r: ReviewedRight): string {
     return [
       r.protocols.map((p) => t(`protocol.${p}` as Key)).join(", "),
       ...r.functions.map((f) => t(`function.${f}` as Key)),
       ...(r.schedule === null ? [] : [t("reviews.window", { name: r.schedule })]),
-    ].join(" · ");
+      r.user_group === null ? t("reviews.direct") : t("reviews.through", { name: r.user_group }),
+    ].join(", ");
   }
+  const targetOf = (r: ReviewedRight) => (r.target_group ? t("reviews.group", { name: r.target }) : r.target);
 
   async function load() {
     try {
@@ -67,7 +70,7 @@
         current = first?.id ?? null;
         rights = page?.rights ?? [];
         next = page?.next ?? null;
-        chosen.clear();
+        answers.clear();
       });
     } catch (e) {
       error = onFailure(e);
@@ -91,7 +94,7 @@
     error = null;
     try {
       const page = await rightsToReview(campaign.id, next);
-      rights = [...(rights ?? []), ...page.rights];
+      rights = [...rights, ...page.rights];
       next = page.next;
     } catch (e) {
       error = onFailure(e);
@@ -100,39 +103,60 @@
     }
   }
 
-  function toggle(keys: string[], on: boolean) {
-    for (const key of keys) {
-      if (on) {
-        chosen.add(key);
-      } else {
-        chosen.delete(key);
-      }
+  function answer(some: readonly ReviewedRight[], what: Answer) {
+    done = "";
+    for (const r of some) {
+      answers.set(keyOf(r), what);
+    }
+  }
+  /** Pressed again: no answer any more. */
+  function toggle(r: ReviewedRight, what: Answer) {
+    if (answers.get(keyOf(r)) === what) {
+      answers.delete(keyOf(r));
+    } else {
+      answer([r], what);
     }
   }
 
-  async function decide(decision: "confirm" | "withdraw", what: ReviewedRight[]) {
-    if (campaign === null || what.length === 0 || busy) {
+  async function save() {
+    if (campaign === null || busy) {
       return;
     }
     busy = true;
     error = null;
+    const parts = [
+      ["confirm", keeping],
+      ["withdraw", taking],
+    ] as const;
+    let saved = 0;
     try {
-      for (const batch of batches(what, REVIEW_RIGHTS_MAX)) {
-        await decideRights(campaign.id, decision, batch.map(refOf));
+      // To keep first: it is what asks for a recent authentication, and
+      // nothing is done yet when it does.
+      for (const [decision, some] of parts) {
+        for (const batch of batches(some, REVIEW_RIGHTS_MAX)) {
+          await decideRights(campaign.id, decision, batch.map(refOf));
+          saved += batch.length;
+          for (const r of batch) {
+            answers.delete(keyOf(r));
+          }
+          const gone = new Set(batch.map(keyOf));
+          rights = rights.filter((r) => !gone.has(keyOf(r)));
+        }
       }
-      done = t(decision === "confirm" ? "reviews.confirmed" : "reviews.withdrawn", { count: what.length });
+      done = counted("reviews.saved", saved);
       await load();
       onChange();
       await tick();
       document.getElementById("titre-reviews")?.focus();
     } catch (e) {
       if (needsFreshAuthentication(e)) {
-        pending = what;
+        pending = true;
         return;
       }
       const code = onFailure(e);
-      // Someone else decided meanwhile, or the campaign ended: read again.
+      // Someone else decided meanwhile, or the review ended: read again.
       await load();
+      onChange();
       error = code;
     } finally {
       busy = false;
@@ -140,124 +164,125 @@
   }
 
   async function authenticated() {
-    const waiting = pending;
-    pending = null;
-    if (waiting !== null) {
-      await decide("confirm", waiting);
-    }
+    pending = false;
+    await save();
   }
 </script>
 
 <p id="reviews-result" class="visually-hidden" role="status">{done}</p>
 {#if pending}
-  <ReauthDialog {session} onDone={authenticated} onCancel={() => (pending = null)} {onFailure} />
+  <ReauthDialog {session} onDone={authenticated} onCancel={() => (pending = false)} {onFailure} />
 {/if}
 
 {#if campaigns === null}
   <h1 id="titre-reviews" tabindex="-1">{t("title.reviews")}</h1>
-  {#if error}<ErrorNote code={error} />{:else}<p class="muted">{t("reviews.loading")}</p>{/if}
+  {#if error}<ErrorNote code={error} />{:else}<p class="muted">{t("app.loading")}</p>{/if}
 {:else if campaign === null}
   <div class="centre">
     <Ring kind="drawn" />
     <h1 id="titre-reviews" tabindex="-1">{t("reviews.empty")}</h1>
     <p class="lead">{done === "" ? t("reviews.emptyHint") : done}</p>
     {#if error}<ErrorNote code={error} />{/if}
-    <a class="button secondary" href="#home">{t("passage.home")}</a>
+    <div class="actions">
+      {#if session.roles.includes("admin")}<a class="button" href="#campaigns/new">{t("campaigns.start")}</a>{/if}
+      <a class="button secondary" href="#rights">{t("title.rights")}</a>
+    </div>
   </div>
 {:else}
   {@const c = campaign}
-  {@const days = daysLeft(c.deadline_at, Date.now() / 1000)}
-  {#if campaigns.length > 1}
-    <div class="people" role="group" aria-label={t("reviews.campaigns")}>
-      {#each campaigns as x (x.id)}
-        <button type="button" class="person" aria-pressed={x.id === c.id} onclick={() => void choose(x.id)}>
-          {scopeOf(x)}
-        </button>
-      {/each}
+  {@const day = formatDate(c.deadline_at)}
+  <section class="stack" aria-labelledby="titre-reviews">
+    <div class="heading">
+      <div>
+        <h1 id="titre-reviews" tabindex="-1">{t("reviews.title")}</h1>
+        <p class="lead">{counted("reviews.left", c.undecided, { when: day })}</p>
+      </div>
+      {#if session.roles.includes("admin")}<a class="button secondary" href="#campaigns">{t("campaigns.manage")}</a>{/if}
     </div>
-  {/if}
-  <h1 id="titre-reviews" tabindex="-1">{t("reviews.title")}</h1>
-  <p class="lead">
-    {scopeOf(c)}, {t("reviews.asOf", { when: formatDate(c.opened_at) })}
-    {t("reviews.left", { count: c.undecided })}
-  </p>
-  <p>
-    <span class={`chip ${days < 7 ? "bad" : "wait"}`}>{t("reviews.deadline", { when: formatWhen(c.deadline_at) })}</span>
-  </p>
-  <p>{t(c.postponed ? "reviews.lastCall" : "reviews.rule")}</p>
-  {#if done !== ""}<p class="good" aria-hidden="true">{done}</p>{/if}
-  {#if error}<ErrorNote code={error} />{/if}
-  <div class="review-people">
-    {#each people as p (p.id)}
-      {@const keys = p.rights.map(keyOf)}
-      <fieldset class="card review-person">
-        <legend>{p.name} <span class="mono muted">{p.login}</span></legend>
-        <ul class="rows">
-          {#each p.rights as r (keyOf(r))}
-            <li>
-              <label class="review-right">
-                <input
-                  type="checkbox"
-                  checked={chosen.has(keyOf(r))}
-                  disabled={busy}
-                  onchange={(e) => toggle([keyOf(r)], e.currentTarget.checked)}
-                />
-                <span class="review-text">
-                  <span class="mono">{r.target_group ? t("reviews.group", { name: r.target }) : r.target}</span>
-                  <span class="muted">{detailsOf(r)}</span>
-                  <span class="muted">
-                    {r.user_group === null ? t("reviews.direct") : t("reviews.through", { name: r.user_group })}
-                    {r.valid_until >= NO_END ? `${t("rights.endless")}.` : t("reviews.until", { when: formatDate(r.valid_until) })}
-                  </span>
-                  <span class={r.dormant ? "review-unused" : "muted"}>
-                    {r.last_used_at === null
-                      ? t(r.dormant ? "reviews.unusedNever" : "reviews.neverUsed")
-                      : t(r.dormant ? "reviews.unusedSince" : "reviews.lastUsed", { when: formatDate(r.last_used_at) })}
+    {#if campaigns.length > 1}
+      <div class="people" role="group" aria-label={t("reviews.campaigns")}>
+        {#each campaigns as x (x.id)}
+          <button type="button" class="person" aria-pressed={x.id === c.id} onclick={() => void choose(x.id)}>
+            {scopeOf(x)}
+          </button>
+        {/each}
+      </div>
+    {/if}
+    {#if done !== ""}<p class="outcome" aria-hidden="true">{done}</p>{/if}
+    {#if error}<ErrorNote code={error} />{/if}
+    <dl class="why">
+      <div>
+        <dt>{t("reviews.why")}</dt>
+        <dd>{t("reviews.whyText")}</dd>
+      </div>
+      <div>
+        <dt>{t("reviews.what")}</dt>
+        <dd>{t("reviews.whatText")}</dd>
+      </div>
+      <div>
+        <dt>{t("reviews.silence")}</dt>
+        <dd>{t(c.keep_unanswered === true ? "reviews.silenceKept" : "reviews.silencePaused", { when: day })}</dd>
+      </div>
+    </dl>
+    <div class="list-bar">
+      <Segmented
+        legend={t("people.show")}
+        name="reviews-filter"
+        value={filter}
+        options={SHOWN.map((f) => ({ value: f, label: t(`reviews.filter.${f}`) }))}
+        onChange={(f) => (filter = f)}
+      />
+      {#if lately.length > 0}
+        <button type="button" class="secondary" disabled={busy} onclick={() => answer(lately, "keep")}>
+          <Icon name="check" />{counted("reviews.keepUsed", lately.length)}
+        </button>
+      {/if}
+    </div>
+    {#if listed.length === 0}
+      <p class="lead">{t("reviews.allUsed")}</p>
+    {:else}
+      <Paged items={listed} label={t("reviews.pages")}>
+        {#snippet children(part)}
+          <ul class="card asks">
+            {#each part as r (keyOf(r))}
+              {@const what = answers.get(keyOf(r))}
+              {@const names = { name: r.display_name, target: targetOf(r) }}
+              <li>
+                <span class="face" aria-hidden="true">{initialsOf(r.display_name)}</span>
+                <span class="ask-text">
+                  <span class="ask-line"><strong>{r.display_name}</strong> {t("reviews.goesTo")} <strong>{targetOf(r)}</strong></span>
+                  <span class="muted">{detailsOf(r)}.</span>
+                  <span class={usedLately(r, now) ? "good" : "review-unused"}>
+                    {r.last_used_at === null ? t("reviews.neverUsed") : t("reviews.lastUsed", { when: formatDate(r.last_used_at) })}
                   </span>
                 </span>
-              </label>
-            </li>
-          {/each}
-        </ul>
-        {#if p.rights.length > 1}
-          {@const all = keys.every((k) => chosen.has(k))}
-          <button
-            type="button"
-            class="link"
-            disabled={busy}
-            aria-label={t(all ? "reviews.noneOf" : "reviews.allOf", { name: p.name })}
-            onclick={() => toggle(keys, !all)}>{t(all ? "reviews.none" : "reviews.all")}</button
-          >
-        {/if}
-      </fieldset>
-    {/each}
-  </div>
-  {#if next !== null}
-    <button type="button" class="secondary" disabled={busy} onclick={() => void more()}>{t("reviews.more")}</button>
-  {/if}
-  <div class="card review-bar" role="group" aria-label={t("reviews.decision")}>
-    <span role="status">{t("reviews.selected", { count: selection.length })}</span>
-    <button type="button" disabled={busy || selection.length === 0} onclick={() => void decide("confirm", selection)}>
-      {t("reviews.confirm")}
-    </button>
-    <button
-      type="button"
-      class="secondary"
-      disabled={busy || selection.length === 0}
-      onclick={() => withdrawing?.showModal()}>{t("reviews.withdraw")}</button
-    >
-  </div>
-  <dialog class="confirm" bind:this={withdrawing} aria-labelledby="titre-withdraw">
-    <h2 id="titre-withdraw">{t("reviews.withdrawTitle", { count: selection.length })}</h2>
-    <p>{t("reviews.withdrawIntro")}</p>
-    <button
-      type="button"
-      class="wide"
-      onclick={() => {
-        withdrawing?.close();
-        void decide("withdraw", selection);
-      }}>{t("reviews.withdraw")}</button
-    >
-    <button type="button" class="link wide" onclick={() => withdrawing?.close()}>{t("common.cancel")}</button>
-  </dialog>
+                <span class="actions" role="group" aria-label={t("reviews.answerFor", names)}>
+                  <button type="button" class="secondary answer" aria-pressed={what === "keep"} disabled={busy} onclick={() => toggle(r, "keep")}
+                    ><Icon name="check" />{t("reviews.keep")}</button
+                  >
+                  <button type="button" class="secondary answer" aria-pressed={what === "take"} disabled={busy} onclick={() => toggle(r, "take")}
+                    ><Icon name="close" />{t("reviews.take")}</button
+                  >
+                </span>
+              </li>
+            {/each}
+          </ul>
+        {/snippet}
+      </Paged>
+    {/if}
+    {#if next !== null}
+      <button type="button" class="secondary" disabled={busy} onclick={() => void more()}>{t("reviews.more")}</button>
+    {/if}
+    {#if answers.size > 0}
+      <div class="sum" role="group" aria-label={t("reviews.answers")}>
+        <div class="sum-words">
+          <p class="sum-line" role="status">
+            {counted("reviews.keeping", keeping.length)}, {counted("reviews.taking", taking.length)}
+          </p>
+          <p>{t(taking.length > 0 ? "reviews.takingHint" : "reviews.laterHint")}</p>
+        </div>
+        <button type="button" disabled={busy} onclick={() => void save()}>{counted("reviews.save", answers.size)}</button>
+      </div>
+    {/if}
+  </section>
 {/if}

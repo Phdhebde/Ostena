@@ -1,6 +1,6 @@
-// The rights end to end (ADR-0052, section 5): an administrator takes the
-// role, gives an access in one sentence, asks "may they?", makes it on
-// request, takes it back; the person sees each change. Axe on every page,
+// The rights end to end (ADR-0052, ADR-0056): an administrator takes the
+// role, gives an access to several people at once, reads the map and the
+// list, asks "may they?", makes it on request, takes it back; the person sees each change. Axe on every page,
 // in both themes; zero request elsewhere, zero CSP violation.
 import { expect, test, type Page } from "@playwright/test";
 import { axe, clean, home, login, userFor, watch } from "./common";
@@ -55,42 +55,74 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
   await page.setViewportSize(size ?? { width: 1280, height: 720 });
 
-  // One sentence, with hours of its own and no end: advised against, done.
-  await page.getByRole("link", { name: "Donner un accès" }).click();
-  await expect(heading("Donner un accès")).toBeFocused();
+  // Two people to one destination in one action, with hours of their own
+  // and no end: advised against, done.
+  const second = `E2E ${info.project.name} 46`;
+  const pick = (part: string, name: string) =>
+    page.getByRole("region", { name: part, exact: true }).getByRole("checkbox", { name: new RegExp(`^${name}`) });
+  await page.getByRole("link", { name: "Donner des accès" }).click();
+  await expect(heading("Donner des accès")).toBeFocused();
   await bothThemes(page);
-  await page.getByLabel("Qui", { exact: true }).selectOption({ label: person });
-  await page.getByLabel("Où", { exact: true }).selectOption({ label: resource });
-  await expect(page.getByLabel("Comment", { exact: true })).toHaveValue("ssh");
-  await page.getByLabel("Quand", { exact: true }).selectOption({ label: "à d'autres heures…" });
+  for (const name of [person, second]) {
+    await page.getByLabel("Une personne ou un groupe").fill(name);
+    await pick("Qui", name).check();
+  }
+  await page.getByLabel("Une destination ou un groupe de comptes").fill(resource);
+  await pick("Où", resource).first().check();
+  await expect(page.locator(".sum-line")).toHaveText("2 personnes × 1 destination = 2 accès");
+  await page.getByRole("radio", { name: "D'autres heures…" }).check();
   for (const day of ["samedi", "dimanche"]) {
     await page.getByText(day, { exact: true }).click();
   }
   await page.getByLabel("De", { exact: true }).fill("00:00");
   await page.getByLabel("À", { exact: true }).fill("23:59");
-  await page.getByLabel("Jusqu'à quand").selectOption({ label: "sans fin" });
-  await expect(page.getByText("Un accès sans fin")).toBeVisible();
-  await page.getByText("Plus de réglages").click();
+  await page.getByRole("radio", { name: "Sans fin" }).check();
+  await page.getByText("Régler permission par permission").click();
   await bothThemes(page);
+  await page.getByRole("button", { name: "Donner les 2 accès" }).click();
+  await expect(page.getByText("C'est fait : 2 accès en place.")).toBeVisible();
+  await bothThemes(page);
+
+  // Undone at once, then given to the one person only.
+  await page.getByRole("button", { name: "Tout annuler" }).click();
+  await expect(page.getByText("2 accès repris.")).toBeVisible();
+  await page.getByLabel("Une personne ou un groupe").fill(second);
+  await pick("Qui", second).uncheck();
   await page.getByRole("button", { name: "Donner l'accès" }).click();
-  await expect(page.getByText(`Accès donné à ${person}.`)).toBeVisible();
+  await expect(page.getByText("C'est fait : 1 accès en place.")).toBeVisible();
+  await page.getByRole("link", { name: "Voir qui va où" }).click();
   await expect(heading("Qui va où")).toBeFocused();
-  await page.getByLabel("Chercher un droit").fill(person);
-  const line = page.getByRole("listitem").filter({ hasText: person });
+
+  // Drawn, then listed.
+  await page.getByLabel("Chercher un accès").fill(person);
+  await expect(page.getByRole("button", { name: new RegExp(`^${person}`) })).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("heading", { name: `${person} : 1 accès` })).toBeVisible();
+  await bothThemes(page);
+  await page.getByRole("radio", { name: "Liste" }).check();
+  const line = page.getByRole("row").filter({ hasText: person });
   await expect(line).toHaveCount(1);
   await expect(line).toContainText("Sans fin");
   await expect(line).toContainText("tous les jours, de 0 h à 23 h 59");
   await bothThemes(page);
+
+  // Another end, for those chosen in the list.
+  await line.getByRole("checkbox").check();
+  await page.getByRole("button", { name: "Changer la fin" }).click();
+  await page.getByRole("dialog").getByLabel("Jusqu'à quand").selectOption("30");
+  await axe(page);
+  await page.getByRole("dialog").getByRole("button", { name: "Enregistrer" }).click();
+  await expect(page.getByText("Fin changée pour 1 accès.")).toBeVisible();
+  await expect(line).toContainText("Jusqu'au");
   await own.reload();
   await expect(tile.first()).toBeVisible();
 
   // "May they?", and why.
   const check = async (verdict: string) => {
-    await page.getByRole("link", { name: "Vérifier un accès" }).click();
-    await expect(heading("Vérifier un accès")).toBeFocused();
+    await page.getByRole("link", { name: "Tester un accès" }).click();
+    await expect(heading("Tester un accès")).toBeFocused();
     await page.getByLabel("Qui", { exact: true }).selectOption({ label: person });
     await page.getByLabel("Où", { exact: true }).selectOption({ label: resource });
-    await page.getByRole("button", { name: "Vérifier" }).click();
+    await page.getByRole("button", { name: "Tester" }).click();
     await expect(page.getByRole("heading", { name: verdict, exact: true, level: 2 })).toBeFocused();
     await bothThemes(page);
   };
@@ -98,25 +130,25 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await expect(page.getByText("Une passerelle connectée rejoint cette destination.")).toBeVisible();
 
   // The same right, on request from now on.
-  await page.getByRole("link", { name: "Modifier ce droit" }).click();
+  await page.getByRole("link", { name: "Modifier cet accès" }).click();
   await expect(heading("Modifier un accès")).toBeFocused();
-  await expect(page.getByLabel("Jusqu'à quand")).toHaveValue("none");
-  await page.getByLabel("Demander l'accord d'une personne à chaque fois").check();
+  await page.getByRole("radio", { name: "Avec un accord à chaque fois" }).check();
+  await bothThemes(page);
   await page.getByRole("button", { name: "Enregistrer" }).click();
-  await expect(page.getByText(`Droit de ${person} modifié.`)).toBeVisible();
-  await page.getByLabel("Chercher un droit").fill(person);
+  await expect(page.getByText(`Accès de ${person} modifié.`)).toBeVisible();
+  await page.getByLabel("Chercher un accès").fill(person);
   await expect(line).toHaveCount(1);
-  await expect(line).toContainText("Sur demande");
+  await expect(line).toContainText("Avec un accord à chaque fois");
   await check("Oui, si quelqu'un accepte");
 
   // Taken back: nothing leads there any more.
-  await page.getByRole("link", { name: "Modifier ce droit" }).click();
-  await page.getByRole("button", { name: "Retirer ce droit" }).click();
-  await expect(page.getByRole("heading", { name: "Retirer ce droit ?" })).toBeVisible();
+  await page.getByRole("link", { name: "Modifier cet accès" }).click();
+  await page.getByRole("button", { name: "Retirer cet accès" }).click();
+  await expect(page.getByRole("heading", { name: "Retirer cet accès ?" })).toBeVisible();
   await axe(page);
-  await page.getByRole("dialog").getByRole("button", { name: "Retirer ce droit" }).click();
-  await expect(page.getByText(`Droit de ${person} retiré.`)).toBeVisible();
-  await check("Non, aucun droit n'y mène");
+  await page.getByRole("dialog").getByRole("button", { name: "Retirer cet accès" }).click();
+  await expect(page.getByText(`Accès de ${person} retiré.`)).toBeVisible();
+  await check("Non, aucun accès n'y mène");
 
   await clean(page, [/409/]);
   await clean(own, [/401/]);

@@ -12,7 +12,7 @@ const HOME_OF = {
   suspended: "rights",
   approvals: "approvals",
   reviews: "reviews",
-  campaigns: "campaigns",
+  campaigns: "reviews",
   admin: "admin",
   groups: "admin",
   gateways: "gateways",
@@ -26,8 +26,11 @@ export type AdminView = keyof typeof HOME_OF;
 
 export const ADMIN_VIEWS: ReadonlySet<string> = new Set(Object.keys(HOME_OF));
 
-/** The entry of the menu a page belongs to. */
-export const entryOf = (view: string): string => HOME_OF[view as AdminView] ?? view;
+/** The entry of the menu a page belongs to, among `entries`. */
+export function entryOf(view: string, entries: readonly { view: string }[]): string {
+  const home = HOME_OF[view as AdminView] ?? view;
+  return entries.some((e) => e.view === home) ? home : view;
+}
 
 export type Part = "people" | "access" | "machines" | "follow";
 export interface Entry {
@@ -44,7 +47,6 @@ const ENTRIES: readonly Entry[] = [
   { view: "rights", icon: "path", part: "access" },
   { view: "approvals", icon: "inbox", part: "access" },
   { view: "reviews", icon: "check", part: "access" },
-  { view: "campaigns", icon: "clock", part: "access" },
   { view: "admin", icon: "server", part: "machines" },
   { view: "gateways", icon: "gate", part: "machines" },
   { view: "vault", icon: "lock", part: "machines" },
@@ -54,5 +56,9 @@ const ENTRIES: readonly Entry[] = [
   { view: "journal", icon: "list", part: "follow" },
 ];
 
-/** The entries this person may open. */
-export const entriesOf = (allowed: (view: AdminView) => boolean): Entry[] => ENTRIES.filter((e) => allowed(e.view));
+/** The entries this person may open. Who starts the reviews without
+ *  answering them goes straight to where they are started. */
+export const entriesOf = (allowed: (view: AdminView) => boolean): Entry[] =>
+  ENTRIES.map((e) => (e.view === "reviews" && !allowed("reviews") ? { ...e, view: "campaigns" as const } : e)).filter((e) =>
+    allowed(e.view),
+  );

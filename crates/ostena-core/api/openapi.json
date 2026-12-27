@@ -5134,7 +5134,7 @@
       "get": {
         "operationId": "adminListUsers",
         "summary": "Les personnes.",
-        "description": "200 au plus, par nom à lire ; au-delà, `truncated`. Les comptes effacés n'y sont pas.",
+        "description": "Par nom à lire et par pages : `limit` personnes à partir de `offset`, et leur nombre en tout (`total`). Les comptes effacés n'y sont pas.",
         "x-ostena-role": "admin",
         "parameters": [
           {
@@ -5151,14 +5151,39 @@
             "name": "state",
             "in": "query",
             "required": false,
-            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, ou désactivées.",
+            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, actives mais sans connexion depuis 90 jours, ou désactivées.",
             "schema": {
               "type": "string",
               "enum": [
                 "roles",
                 "invited",
+                "inactive",
                 "disabled"
               ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Personnes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Personnes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
             }
           }
         ],
@@ -10448,6 +10473,10 @@
           "despite_advice": {
             "type": "boolean",
             "description": "Ouvrir bien que le seul relecteur relise aussi ses propres droits (RVW-E005)."
+          },
+          "keep_unanswered": {
+            "type": "boolean",
+            "description": "À l'échéance, garder les droits restés sans réponse au lieu de les suspendre."
           }
         },
         "examples": [
@@ -10468,13 +10497,19 @@
               "bob"
             ],
             "despite_advice": true
+          },
+          {
+            "user_group": "prestataires",
+            "duration_days": 30,
+            "keep_unanswered": true
           }
         ],
         "x-ostena-optional": [
           "account_group",
           "user_group",
           "reviewers",
-          "despite_advice"
+          "despite_advice",
+          "keep_unanswered"
         ]
       },
       "ReviewExtension": {
@@ -10581,7 +10616,8 @@
           "undecided",
           "confirmed",
           "withdrawn",
-          "expired"
+          "expired",
+          "kept"
         ],
         "properties": {
           "id": {
@@ -10619,7 +10655,7 @@
           "deadline_at": {
             "type": "integer",
             "minimum": 0,
-            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, secondes Unix."
+            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, sauf keep_unanswered ; secondes Unix."
           },
           "postponed": {
             "type": "boolean",
@@ -10669,6 +10705,15 @@
           "self_review": {
             "type": "boolean",
             "description": "Le seul relecteur relit aussi ses propres droits, malgré le conseil."
+          },
+          "kept": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sans réponse à l'échéance, gardés comme choisi à l'ouverture."
+          },
+          "keep_unanswered": {
+            "type": "boolean",
+            "description": "À l'échéance, les droits sans réponse sont gardés."
           }
         },
         "examples": [
@@ -10687,11 +10732,13 @@
             "undecided": 12,
             "confirmed": 28,
             "withdrawn": 2,
-            "expired": 0
+            "expired": 0,
+            "kept": 0
           }
         ],
         "x-ostena-optional": [
-          "self_review"
+          "self_review",
+          "keep_unanswered"
         ]
       },
       "ReviewList": {
@@ -10727,7 +10774,8 @@
                 "undecided": 12,
                 "confirmed": 28,
                 "withdrawn": 2,
-                "expired": 0
+                "expired": 0,
+                "kept": 0
               }
             ]
           },
@@ -11724,6 +11772,7 @@
         "description": "Des personnes.",
         "required": [
           "people",
+          "total",
           "truncated"
         ],
         "properties": {
@@ -11735,9 +11784,14 @@
             },
             "description": "Par nom à lire."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -11760,6 +11814,7 @@
                 "last_login_at": 1800000000
               }
             ],
+            "total": 1,
             "truncated": false
           }
         ]

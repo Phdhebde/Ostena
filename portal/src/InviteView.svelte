@@ -101,7 +101,7 @@
         <legend>{t("people.roleOptional")}</legend>
         <p class="hint">{t("people.roleHint")}</p>
         {#each ROLES as r (r)}
-          <label><input type="checkbox" value={r} bind:group={roles} /><span>{t(`role.${r}` as Key)}</span></label>
+          <label><input type="checkbox" value={r} bind:group={roles} /><span><strong>{t(`role.${r}.name` as Key)}</strong><br />{t(`role.${r}` as Key)}</span></label>
         {/each}
       </fieldset>
       <ChangeNotes {changes} {session} {onFailure} />

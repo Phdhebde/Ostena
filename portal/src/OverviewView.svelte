@@ -41,10 +41,11 @@
       }
     }
     const policy = session.roles.includes("policy");
-    const [g, d, p, r, v, c, s] = await Promise.all([
+    const [g, d, p, held, r, v, c, s] = await Promise.all([
       list(gateways.list()),
       list(destinations.list()),
       list(people.list("", "all")),
+      list(people.list("", "roles")),
       policy ? list(rights.list()) : null,
       list(vault.accounts()),
       list(adminReviews.list()),
@@ -54,7 +55,8 @@
     known = {
       gateways: g,
       destinations: d?.destinations ?? null,
-      people: p?.people ?? null,
+      // Those who hold a role, however long the list.
+      people: p === null || held === null ? null : [...p.people, ...held.people.filter((h) => !p.people.some((x) => x.id === h.id))],
       rights: r?.rights ?? null,
       vault: v,
       reviews: c,
@@ -101,7 +103,7 @@
           {/each}
         </ol>
         {#if !session.roles.includes("policy")}
-          <p class="hint">{t("overview.rightsElsewhere")} <a href={`#people/${session.user}`}>{t("overview.ownPage")}</a></p>
+          <p class="hint">{t("overview.rightsElsewhere")} <a href={`#people/${session.user}:roles`}>{t("overview.ownPage")}</a></p>
         {/if}
       </section>
     {/if}
@@ -161,7 +163,7 @@
         {/if}
       </ul>
       {#if !session.roles.includes("audit")}
-        <p class="hint">{t("overview.journalElsewhere")} <a href={`#people/${session.user}`}>{t("overview.ownPage")}</a></p>
+        <p class="hint">{t("overview.journalElsewhere")} <a href={`#people/${session.user}:roles`}>{t("overview.ownPage")}</a></p>
       {/if}
     </section>
   {/if}

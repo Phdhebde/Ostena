@@ -46,6 +46,48 @@ L'accueil s'ouvre sur la question « où allez-vous ? », la recherche et les tr
 
 Le mot « droit » est réservé, à terme, aux droits d'administration. Les textes des pages suivent au fil de leur refonte. Les commandes, les codes, les routes de l'API et les événements d'audit ne changent pas.
 
+### 5. Les longues listes se lisent par pages
+
+- Les utilisateurs sont servis par pages : `GET /api/v1/admin/users` prend `offset` et `limit` (200 au plus) et rend `total`. Au-delà de 200 personnes, la page n'en montrait qu'une partie. Les groupes, leurs membres, les destinations et les accès d'une personne arrivent entiers et se montrent par pages.
+- Le filtre `inactive` retient les comptes actifs sans connexion depuis 90 jours. Un compte créé depuis moins longtemps n'y est pas.
+
+### 6. Changer plusieurs personnes à la fois
+
+- Une ligne se choisit par sa case, une page par la case du haut, et tout le résultat d'une recherche par « Choisir les N ». Le choix tient d'une page et d'une recherche à l'autre.
+- Les actions sont : ajouter à un groupe, retirer d'un groupe, désactiver. Le nombre de personnes changées est dit avant de confirmer.
+- **Aucune route groupée** n'est ajoutée. Le portail envoie une requête par personne : le core décide et écrit dans l'audit chacune d'elles, comme pour une seule. Une identité à confirmer (WEB-E007) l'est une fois, puis la suite reprend.
+- Un refus n'arrête pas les autres. À la fin, la page nomme chaque personne refusée, avec la raison ; elles restent choisies. « Arrêter » laisse la suite en l'état.
+- Un ajout ou un retrait s'annule d'un clic, pour les seules personnes changées. Une désactivation ne s'annule pas ainsi : elle efface les facteurs (ADR-0033), et le dialogue le dit.
+- Son propre compte n'est jamais désactivé avec les autres. Le dernier compte qui administre non plus : ce conseil (`ADV-E001`) se lit et s'accepte depuis sa fiche.
+
+### 7. La fiche d'une personne
+
+Une question par onglet : ce qu'elle peut ouvrir, ce qu'elle administre, ses groupes et sa connexion, ce qu'elle a fait en dernier (rôle audit, lu dans le journal et audité comme lui). Chaque rôle a un nom (Administrateur, Gestionnaire des accès, Auditeur, Superviseur) et dit ce qu'il permet.
+
+### 8. Donner plusieurs accès en une action
+
+- La page a trois colonnes : **qui** (personnes et groupes), **où** (comptes et groupes de comptes), **comment**. Une barre dit à tout moment ce qui sera fait : « 3 personnes × 4 destinations = 12 accès ». Elle remplace la phrase à trous de l'ADR-0052, faite pour un seul accès.
+- Comme à la section 6, chaque accès est une requête et une ligne d'audit. Aucune route groupée.
+- Un accès déjà en place pour la même personne et la même destination n'est pas doublé : il est laissé tel quel, sauf si l'on choisit de le remplacer.
+- Une destination ne reçoit que les moyens qu'elle accepte.
+- Ce qu'une session permet se choisit d'un mot (le minimum, courant, étendu, tout), et la page dit ce que ce mot contient. Le réglage permission par permission reste là.
+- « Tout annuler » reprend les accès que l'on vient de donner. Il n'est pas proposé quand l'un d'eux en a remplacé un autre, qu'il ne saurait pas remettre.
+- L'accès sans fin et le compte très privilégié sans accord restent déconseillés, jamais refusés (ADR-0052).
+
+### 9. La carte et la liste
+
+- « Qui va où » se montre en carte sur un grand écran : les personnes à gauche, les destinations à droite, un trait par accès. Une personne choisie allume les siens. La carte montre huit personnes et huit destinations à la fois, les plus partagées d'abord, et dit combien d'autres existent.
+- Le dessin est caché aux lecteurs d'écran : les accès de la personne choisie sont écrits dessous, et la liste dit tout.
+- La liste permet de retirer plusieurs accès, ou de changer leur fin. Une règle qui ne fait que retirer des permissions n'a pas de fin à changer.
+- « Vérifier un accès » devient « Tester un accès », pour ne pas le confondre avec les « Accès à vérifier ».
+
+### 10. Vérifier les accès
+
+- La revue des droits devient une question : **« Ces accès servent-ils encore ? »**. La page dit pourquoi on la pose, quoi faire, et ce qui arrive sans réponse. Elle montre d'abord les accès dont personne ne se sert.
+- Chaque ligne se répond par « Garder » ou « Retirer ». Rien n'est envoyé avant « Enregistrer » : la réponse, définitive pour le core, se relit avant.
+- **Sans réponse**, l'administrateur choisit au lancement : mettre en pause (conseillé, par défaut) ou garder et signaler. C'est la règle de l'ADR-0052 : ce qui est conseillé n'est pas imposé. L'ADR-0040, section 10, en donne l'effet exact.
+- « Accès à vérifier » et « Campagnes » ne font plus qu'une entrée du menu. Qui lance les vérifications sans y répondre arrive sur leur liste.
+
 ## Conséquences
 
 - Les adresses des pages (`#rights`, `#reviews`…) ne changent pas.

@@ -3,8 +3,8 @@
 
 use ostena_common::api::people::{
     Disabling, InvitationAcceptance, InvitationLink, InvitationToken, MemberChange, NewPerson,
-    NewUserGroup, PeopleFilter, PersonDetail, PersonList, RoleChange, UserGroupDetail,
-    UserGroupList, people_query,
+    NewUserGroup, PeopleQuery, PersonDetail, PersonList, RoleChange, UserGroupDetail,
+    UserGroupList,
 };
 use ostena_common::api::portal::Created;
 use ostena_common::api::web::WireError;
@@ -23,7 +23,7 @@ use crate::people::invitations::Issued;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeopleRequest {
     /// Those that match.
-    List(Option<String>, PeopleFilter),
+    List(PeopleQuery),
     /// One of them.
     Page(Uuid),
     /// A new account.
@@ -80,8 +80,8 @@ fn parse<B>(
     };
     Ok(match route {
         PeopleRoute::List => {
-            let (search, filter) = people_query(c.query.as_deref()).map_err(bad)?;
-            PeopleRequest::List(search, filter)
+            let query = PeopleQuery::parse(c.query.as_deref()).map_err(bad)?;
+            PeopleRequest::List(query)
         }
         PeopleRoute::Page => PeopleRequest::Page(id()?),
         PeopleRoute::Invite => PeopleRequest::Invite(NewPerson::parse(body).map_err(bad)?),

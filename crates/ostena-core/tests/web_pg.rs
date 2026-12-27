@@ -2380,6 +2380,41 @@ fn people_are_administered_from_the_portal() {
         assert!(everyone[0].ready && everyone[0].last_login_at.is_some());
         assert_eq!(list("?state=roles").await[0].roles, [Role::Admin]);
         assert_eq!(list("?q=PAU").await.len(), 1);
+        // By pages, with the total of them all, past the last one too.
+        let part = async |query: &str| {
+            let reply = get(&root, &format!("{users}{query}")).await;
+            let list: PersonList = serde_json::from_slice(&reply.body).unwrap();
+            let names: Vec<_> = list.people.into_iter().map(|p| p.name).collect();
+            (names, list.total, list.truncated)
+        };
+        assert_eq!(
+            part("?limit=2").await,
+            (vec!["alice".into(), "paul".into()], 3, true)
+        );
+        assert_eq!(
+            part("?limit=2&offset=2").await,
+            (vec!["root".into()], 3, false)
+        );
+        assert_eq!(part("?limit=2&offset=4").await, (vec![], 3, false));
+        assert_eq!(
+            get(&root, &format!("{users}?limit=0")).await.code(),
+            "WEB-E006"
+        );
+        // Away for three months: only from accounts old enough.
+        assert_eq!(list("?state=inactive").await.len(), 0);
+        // The service cannot write the past: the owner of the base does.
+        let owner = f.db.owner_pool().await;
+        sqlx::query("UPDATE app_user SET created_at = now() - interval '91 days'")
+            .execute(&owner)
+            .await
+            .unwrap();
+        owner.close().await;
+        let away = list("?state=inactive").await;
+        assert_eq!(
+            away.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["paul"],
+            "alice and root logged in"
+        );
 
         // A group, then a person in it, with two roles advised against.
         let reply = post(Some(&root), groups, r#"{"display_name":"Équipe systèmes"}"#).await;

@@ -46,11 +46,12 @@ async fn list(
     let rows = sqlx::query!(
         r#"SELECT c.id::text AS "id!", c.schedule, ag.name AS "account_group?",
                   ug.name AS "user_group?", c.state, c.opened_at, c.deadline_at, c.postponed,
-                  c.closed_at, c.self_review,
+                  c.closed_at, c.self_review, c.keep_unanswered,
                   ARRAY(SELECT u.name FROM review_reviewer w JOIN app_user u ON u.id = w.user_id
                          WHERE w.campaign_id = c.id ORDER BY u.name) AS "reviewers!",
                   n.rights AS "rights!", n.undecided AS "undecided!", n.confirmed AS "confirmed!",
-                  n.withdrawn AS "withdrawn!", n.expired AS "expired!"
+                  n.withdrawn AS "withdrawn!", n.expired AS "expired!",
+                  n.kept AS "kept!"
            FROM review_campaign c
            LEFT JOIN account_group ag ON ag.id = c.account_group_id
            LEFT JOIN user_group ug ON ug.id = c.user_group_id
@@ -61,7 +62,8 @@ async fn list(
                                               $1::text::uuid)) AS undecided,
                       count(*) FILTER (WHERE i.decision = 'confirmed') AS confirmed,
                       count(*) FILTER (WHERE i.decision = 'withdrawn') AS withdrawn,
-                      count(*) FILTER (WHERE i.decision = 'expired') AS expired
+                      count(*) FILTER (WHERE i.decision = 'expired') AS expired,
+                      count(*) FILTER (WHERE i.decision = 'kept') AS kept
                  FROM review_item i WHERE i.campaign_id = c.id) n
            WHERE $1::text IS NULL
               OR (c.state = 'open' AND c.deadline_at > $2
@@ -89,6 +91,7 @@ async fn list(
                 deadline_at: count(r.deadline_at),
                 postponed: r.postponed,
                 self_review: r.self_review,
+                keep_unanswered: r.keep_unanswered,
                 closed_at: r.closed_at.map(count),
                 reviewers: r.reviewers,
                 rights: count(r.rights),
@@ -96,6 +99,7 @@ async fn list(
                 confirmed: count(r.confirmed),
                 withdrawn: count(r.withdrawn),
                 expired: count(r.expired),
+                kept: count(r.kept),
             })
         })
         .collect()
@@ -235,7 +239,8 @@ pub async fn reviewed_rights(
 pub struct Line {
     /// The right, as it is now.
     pub right: ReviewedRight,
-    /// `confirmed`, `withdrawn`, `expired`, `gone`, `covered` or `spared`;
+    /// `confirmed`, `withdrawn`, `expired`, `gone`, `covered`,
+    /// `spared` or `kept`;
     /// `None`: not decided.
     pub decision: Option<String>,
     /// The reviewer, by name; `None`: the core, or nobody yet.

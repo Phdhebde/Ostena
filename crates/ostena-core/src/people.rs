@@ -12,8 +12,8 @@
 use hyper::StatusCode;
 use ostena_audit::{EventKind, field};
 use ostena_common::api::people::{
-    MAX_LISTED_GROUPS, MAX_LISTED_PEOPLE, PeopleFilter, PersonGroup, PersonItem, PersonState,
-    RoleChange, SignIn,
+    INACTIVE_DAYS, MAX_LISTED_GROUPS, PeopleFilter, PeopleQuery, PersonGroup, PersonItem,
+    PersonState, RoleChange, SignIn,
 };
 use ostena_common::api::web::Role;
 use ostena_policy::roles::Separation;
@@ -188,21 +188,20 @@ const fn filter_name(filter: PeopleFilter) -> &'static str {
         PeopleFilter::All => "all",
         PeopleFilter::Roles => "roles",
         PeopleFilter::Invited => "invited",
+        PeopleFilter::Inactive => "inactive",
         PeopleFilter::Disabled => "disabled",
     }
 }
 
-/// The people that match `search` (their names or a group, without case)
-/// and `filter`, or the only one of UUID `only`; at most
-/// [`MAX_LISTED_PEOPLE`], and whether there are more. The destinations are
-/// left at zero: the caller has the policy.
+/// The people that match `query`, or the only one of UUID `only`, and how
+/// many match in all (zero past the last one). The destinations are left at
+/// zero: the caller has the policy.
 async fn read(
     pool: &PgPool,
-    search: Option<&str>,
-    filter: PeopleFilter,
+    query: &PeopleQuery,
     only: Option<Uuid>,
     now: u64,
-) -> Result<(Vec<PersonItem>, bool), CoreError> {
+) -> Result<(Vec<PersonItem>, u64), CoreError> {
     let rows = sqlx::query!(
         r#"SELECT u.id::text AS "id!", u.name, u.display_name, u.source,
                   u.state = 'active' AS "active!",
@@ -221,7 +220,8 @@ async fn read(
                   (SELECT i.expires_at FROM user_invitation i
                    WHERE i.user_id = u.id AND i.expires_at > $3) AS invited_until,
                   (SELECT max(l.started_at) FROM login_session l
-                   WHERE l.user_id = u.id) AS last_login_at
+                   WHERE l.user_id = u.id) AS last_login_at,
+                  count(*) OVER () AS "total!"
            FROM app_user u
            WHERE u.erased_at IS NULL
              AND ($4::text IS NULL OR u.id = $4::text::uuid)
@@ -237,23 +237,31 @@ async fn read(
                  WHEN 'roles' THEN EXISTS (SELECT 1 FROM user_role r WHERE r.user_id = u.id)
                  WHEN 'invited' THEN EXISTS (SELECT 1 FROM user_invitation i
                                              WHERE i.user_id = u.id AND i.expires_at > $3)
+                 WHEN 'inactive' THEN u.state = 'active' AND GREATEST(
+                          extract(epoch FROM u.created_at)::bigint,
+                          (SELECT max(l.started_at) FROM login_session l
+                           WHERE l.user_id = u.id)) < $7
                  WHEN 'disabled' THEN u.state = 'disabled'
                  ELSE true END
            ORDER BY lower(u.display_name), u.name
-           LIMIT $5"#,
-        search,
-        filter_name(filter),
+           LIMIT $5 OFFSET $6"#,
+        query.search.as_deref(),
+        filter_name(query.filter),
         i64_of(now),
         only.map(|id| id.to_string()),
-        i64_of(MAX_LISTED_PEOPLE as u64 + 1),
+        i64::from(query.limit),
+        i64::from(query.offset),
+        i64_of(now.saturating_sub(u64::from(INACTIVE_DAYS) * 86_400)),
     )
     .fetch_all(pool)
     .await?;
-    let more = rows.len() > MAX_LISTED_PEOPLE;
+    let total = rows
+        .first()
+        .and_then(|r| u64::try_from(r.total).ok())
+        .unwrap_or(0);
     let secs = |t: Option<i64>| t.and_then(|t| u64::try_from(t).ok());
     let people = rows
         .into_iter()
-        .take(MAX_LISTED_PEOPLE)
         .map(|r| PersonItem {
             id: r.id,
             name: r.name,
@@ -272,22 +280,31 @@ async fn read(
             last_login_at: secs(r.last_login_at),
         })
         .collect();
-    Ok((people, more))
+    Ok((people, total))
 }
 
-/// The people that match `search` and `filter`, and whether there are more
-/// than [`MAX_LISTED_PEOPLE`]. Their destinations are left at zero.
+/// The people that match `query`, and how many match in all. Their
+/// destinations are left at zero.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
 pub async fn list(
     pool: &PgPool,
-    search: Option<&str>,
-    filter: PeopleFilter,
+    query: &PeopleQuery,
     now: u64,
-) -> Result<(Vec<PersonItem>, bool), CoreError> {
-    read(pool, search, filter, None, now).await
+) -> Result<(Vec<PersonItem>, u64), CoreError> {
+    let (people, total) = read(pool, query, None, now).await?;
+    if people.is_empty() && query.offset > 0 {
+        // Past the last one: the total is on the rows.
+        let first = PeopleQuery {
+            offset: 0,
+            limit: 1,
+            ..query.clone()
+        };
+        return Ok((people, read(pool, &first, None, now).await?.1));
+    }
+    Ok((people, total))
 }
 
 /// The page of a person, but for where they may go.
@@ -315,7 +332,7 @@ pub struct Page {
 ///
 /// [`CoreError::NotFound`], [`CoreError::Database`].
 pub async fn page(pool: &PgPool, id: Uuid, now: u64) -> Result<Page, CoreError> {
-    let (mut people, _) = read(pool, None, PeopleFilter::All, Some(id), now).await?;
+    let (mut people, _) = read(pool, &PeopleQuery::default(), Some(id), now).await?;
     let person = people
         .pop()
         .ok_or_else(|| CoreError::NotFound(format!("utilisateur {id}")))?;

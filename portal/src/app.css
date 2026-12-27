@@ -2074,6 +2074,64 @@ li.line > .line-go {
   }
 }
 
+@media (max-width: 63.9375rem) {
+  .list-table .wide-only {
+    display: none;
+  }
+
+  .did-when {
+    flex-basis: 100%;
+  }
+
+  .list-table .last .button {
+    padding-inline: 1rem;
+  }
+
+  .list-bar {
+    position: static;
+  }
+
+  /* The bar would hide the lists: it closes the page. */
+  .sum {
+    position: static;
+    padding: 1.5rem;
+  }
+
+  .map-columns {
+    grid-template-columns: minmax(0, 1fr) 3rem minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 40rem) {
+  .list-card {
+    padding-inline: 0.75rem;
+  }
+
+  .list-table th,
+  .list-table td {
+    padding-right: 0.5rem;
+  }
+
+  .list-go .face {
+    display: none;
+  }
+
+  .list-card {
+    overflow-x: auto;
+  }
+
+  .list-table .last .button {
+    padding: 0;
+    border-color: transparent;
+    text-decoration: underline;
+  }
+
+  .picked {
+    padding: 0.875rem 1rem;
+    border-radius: 1.25rem;
+  }
+}
+
 @media (max-width: 47.9375rem) {
   .siem-table .siem-actor,
   .siem-table .siem-target,
@@ -3073,6 +3131,376 @@ kbd {
   margin-top: 1.875rem;
 }
 
+/* ---- Long lists, their pages, several at once (ADR-0056) ---- */
+
+.list-card {
+  padding: 0.25rem 1.25rem;
+}
+
+.list-table th,
+.list-table td {
+  vertical-align: middle;
+}
+
+.list-table tbody th {
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 400;
+}
+
+.list-table tbody tr {
+  position: relative;
+}
+
+.list-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.list-table tbody tr:hover {
+  background: linear-gradient(var(--bg), var(--bg)) no-repeat center / calc(100% + 1.5rem) 100%;
+}
+
+.list-table .picked-row,
+.list-table .picked-row:hover {
+  background: var(--soft);
+}
+
+@media (min-width: 64rem) {
+  .people-table td:not(.pick) {
+    white-space: nowrap;
+  }
+}
+
+.view-people .search {
+  max-width: none;
+}
+
+.list-table .pick {
+  width: 3.25rem;
+  padding: 0;
+}
+
+/* The whole cell answers, above the link of the row. */
+.pick label {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center start;
+  min-height: 3.5rem;
+  padding-left: 0.5rem;
+  cursor: pointer;
+}
+
+.pick input {
+  width: 1.25rem;
+  min-height: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.list-go {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* The row opens the page, wherever it is clicked. */
+.list-go::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.list-go:focus-visible {
+  outline: 0;
+}
+
+.list-go:focus-visible::after {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.list-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.625rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+tr:hover .list-name strong {
+  text-decoration: underline;
+}
+
+.list-table .last {
+  padding-right: 0;
+  text-align: right;
+}
+
+.visit::first-letter {
+  text-transform: uppercase;
+}
+
+/* The filters, or what can be done to those chosen: the same room, so that
+   nothing moves under the pointer. */
+.list-bar {
+  position: sticky;
+  top: 0.5rem;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  min-height: 3.875rem;
+}
+
+.list-bar .segmented legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
+.picked {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.5rem 0.5rem 0.5rem 1.25rem;
+  border-radius: 1.875rem;
+  background: var(--pill);
+  color: var(--pill-text);
+  animation: rise 0.2s both;
+  --focus: var(--rose);
+}
+
+.picked button {
+  min-height: 2.75rem;
+  border-color: var(--pill-line);
+  background: transparent;
+  color: inherit;
+}
+
+.picked button:hover {
+  background: var(--pill-line);
+}
+
+.picked .picked-all {
+  margin-right: auto;
+  border-color: transparent;
+  color: #f0a3ba;
+}
+
+.picked-count {
+  margin-right: auto;
+  font-weight: 600;
+}
+
+.picked-count:has(+ .picked-all) {
+  margin-right: 0;
+}
+
+.picked progress {
+  flex: 1 1 12rem;
+  height: 0.5rem;
+  accent-color: #f0a3ba;
+}
+
+.outcome {
+  padding: 1rem 1.25rem;
+  border-radius: 1.25rem;
+  background: var(--good-bg);
+  color: var(--text);
+}
+
+.outcome p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.625rem;
+}
+
+.outcome .icon {
+  color: var(--good);
+}
+
+.outcome ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.pages ol {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pages ol > li > * {
+  display: grid;
+  place-items: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0 0.5rem;
+}
+
+.page-number {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+
+.page-number:hover {
+  background: var(--sand);
+}
+
+.page-number[aria-current] {
+  background: var(--pill);
+  color: var(--pill-text);
+}
+
+.pages li:last-child .icon,
+.pages li:first-child .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.pages-size {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.pages-size select {
+  width: auto;
+  min-height: 2.75rem;
+  margin: 0;
+}
+
+/* ---- The page of a person, by tabs ---- */
+
+.who p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.risky {
+  color: var(--error);
+}
+
+.risky:not(:disabled) {
+  border-color: currentcolor;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.25rem 1.75rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs button {
+  flex: none;
+  min-height: 3rem;
+  padding: 0 0.125rem;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button:focus-visible {
+  outline-offset: -3px;
+}
+
+.tabs [aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.tab-count {
+  margin-left: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.role-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role-cards > li {
+  justify-content: space-between;
+}
+
+.role-cards .held {
+  border-color: var(--accent);
+}
+
+.role-cards h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 1.25rem;
+}
+
+.can {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.can li {
+  display: flex;
+  gap: 0.625rem;
+  padding: 0.375rem 0;
+}
+
+.can .icon {
+  flex: none;
+  width: 1.125rem;
+  height: 1.5em;
+  color: var(--muted);
+}
+
+.held .can .icon {
+  color: var(--good);
+}
+
+.did-when {
+  flex: 0 0 11rem;
+}
+
 /* ---- The people (ADR-0052) ---- */
 
 .view-people .heading,
@@ -3131,10 +3559,6 @@ kbd {
 
 .who h1 {
   overflow-wrap: anywhere;
-}
-
-.people-list .line-text {
-  flex: 1 1 11rem;
 }
 
 a.line {
@@ -3437,24 +3861,458 @@ form.inline .field {
   fill: #1a1214;
 }
 
-/* ---- The rights, in sentences (ADR-0052) ---- */
+/* ---- Many accesses in one action (ADR-0056) ---- */
 
-.rights-search {
-  flex: 1 1 22rem;
+.give-columns {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  gap: 1rem;
+  align-items: start;
 }
 
-.rights-list .line {
-  padding: 1rem 0.5rem;
+.picker {
+  gap: 1rem;
+  min-width: 0;
 }
 
-.rights-list .line-text {
-  flex: 1 1 11rem;
+.picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2.75rem;
 }
 
-.rights-list .to {
+.picker-search {
+  position: relative;
+}
+
+.picker-search .icon {
+  position: absolute;
+  top: 50%;
+  left: 1rem;
+  color: var(--muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.picker-search input {
+  padding-left: 3rem;
+}
+
+.picks {
+  display: flex;
+  max-height: 27rem;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0 -0.5rem;
+  padding: 0.25rem 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.pick-one {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3.75rem;
+  padding: 0.5rem 0.875rem 0.5rem 0.625rem;
+  border: 1.5px solid var(--line);
+  border-radius: 1rem;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
+}
+
+.pick-one:hover {
+  border-color: var(--border);
+}
+
+.pick-one:has(:checked) {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.pick-one:has(:checked) .face:not(.thing) {
+  background: var(--surface);
+}
+
+.pick-one:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.pick-one input {
+  flex: none;
+  width: 1.375rem;
+  min-height: 1.375rem;
+  height: 1.375rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.pick-one input:focus-visible {
+  outline: 0;
+}
+
+.pick-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.pick-text .muted {
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.face.thing {
+  border-radius: 0.75rem;
+  background: var(--pill);
+  color: var(--pill-text);
+}
+
+.face .icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.terms {
+  gap: 1rem;
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.options legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 0.25rem;
+  padding: 0;
+  font-weight: 600;
+}
+
+.options + .options {
+  margin-top: 0.5rem;
+}
+
+.option {
+  position: relative;
+  cursor: pointer;
+}
+
+.option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.option span {
+  display: grid;
+  min-height: 2.75rem;
+  align-items: center;
+  padding: 0.25rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 1.375rem;
+  font-weight: 500;
+}
+
+.option:hover span {
+  background: var(--sand);
+}
+
+.option input:checked + span {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.option input[type="checkbox"]:checked + span::before {
+  content: "✓";
+}
+
+.option input[type="checkbox"]:checked + span {
+  grid-template-columns: auto 1fr;
+  gap: 0.5rem;
+}
+
+.option input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.fine summary {
+  min-height: 2.75rem;
   color: var(--accent);
-  transform: rotate(180deg);
+  font-weight: 600;
+  cursor: pointer;
 }
+
+.fine-one {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.fine-one input {
+  flex: none;
+  width: 1.25rem;
+  min-height: 1.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.fine-one span::first-letter {
+  text-transform: uppercase;
+}
+
+/* The sum of what is chosen, always in sight, and never over what has the
+   focus. */
+.give-columns :is(input, summary, select) {
+  scroll-margin-bottom: 9rem;
+}
+
+.sum {
+  position: sticky;
+  align-self: stretch;
+  bottom: 1rem;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  padding: 1.25rem 1.25rem 1.25rem 2rem;
+  border-radius: 1.75rem;
+  background: radial-gradient(40rem 22rem at 80% 120%, #a3264e 0%, #6b1431 45%, #240713 100%);
+  color: #ffffff;
+  box-shadow: 0 16px 40px rgba(20, 8, 12, 0.28);
+  --focus: #ffffff;
+}
+
+.sum-words {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+.sum-line {
+  font-size: clamp(1.125rem, 2vw, 1.75rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.sum .sign {
+  color: #f0a3ba;
+}
+
+.sum ul {
+  max-height: 10rem;
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+  overflow-y: auto;
+}
+
+.sum progress {
+  width: 100%;
+  height: 0.5rem;
+  accent-color: #f0a3ba;
+}
+
+.sum-there {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.sum-there input {
+  flex: none;
+  width: 1.25rem;
+  min-height: 1.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: #f0a3ba;
+}
+
+.sum button,
+.sum .button {
+  min-height: 3.5rem;
+  padding-inline: 1.75rem;
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #6b1431;
+  font-size: 1.0625rem;
+}
+
+.sum button:disabled {
+  border-color: rgba(255, 255, 255, 0.4);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.75);
+  opacity: 1;
+}
+
+.sum .ghost {
+  background: transparent;
+  color: #ffffff;
+}
+
+/* ---- Who goes where, drawn ---- */
+
+.map {
+  gap: 0.75rem;
+  padding: 1rem;
+}
+
+.map-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 20rem) minmax(4rem, 1fr) minmax(0, 24rem);
+}
+
+.map-side {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The drawing counts on this height: 76 units a row. */
+.map-side li {
+  display: flex;
+  height: 76px;
+  align-items: center;
+}
+
+.map-node {
+  display: flex;
+  width: 100%;
+  height: 64px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.75rem;
+  padding: 0 1rem 0 0.75rem;
+  border: 1.5px solid transparent;
+  border-radius: 1.125rem;
+  background: transparent;
+  color: var(--text);
+}
+
+button.map-node:hover {
+  background: var(--sand);
+}
+
+.map-node[aria-pressed="true"],
+.map-node.reached {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.map-node[aria-pressed="true"] .face {
+  background: var(--surface);
+}
+
+.map-node strong,
+.map-node .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-lines {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.map-lines path {
+  fill: none;
+  stroke: var(--brick);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.map-lines .partial {
+  stroke-dasharray: 2 7;
+  stroke-linecap: round;
+}
+
+.map-lines .deny {
+  stroke: var(--error);
+}
+
+.map-lines .own {
+  stroke: var(--accent);
+  stroke-width: 4;
+  animation: appear 0.35s both;
+}
+
+.map-lines .own.partial {
+  stroke-dasharray: 1 9;
+}
+
+.map-lines .own.deny {
+  stroke: var(--error);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.map-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  padding: 0.75rem 0.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.map-one {
+  padding: 1rem 0 0.5rem;
+}
+
+.ends {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.875rem;
+  font-size: 1.25rem;
+}
+
+.ends > .icon {
+  color: var(--accent);
+}
+
+.edit-access .terms {
+  max-width: 56rem;
+}
+
+/* ---- The rights, in sentences (ADR-0052) ---- */
 
 .give,
 .give > form {
@@ -3475,68 +4333,26 @@ form.inline .field {
   line-height: 1.6;
 }
 
-.give .card,
-.give .advice,
-.give .hours {
+.give .card {
   width: 100%;
 }
 
-.during,
 .hours {
   gap: 0;
   min-width: 0;
   margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.during legend,
 .hours legend {
   float: left;
   padding: 0 0 0.75rem;
-  font-size: 1.1875rem;
   font-weight: 600;
 }
 
-.during legend + *,
 .hours legend + * {
   clear: both;
-}
-
-.during .review-right {
-  padding: 0.875rem 0;
-  border-top: 1px solid var(--line);
-}
-
-.during details strong {
-  display: inline-block;
-}
-
-.during details strong::first-letter {
-  text-transform: uppercase;
-}
-
-.during details > .field {
-  margin-top: 0.875rem;
-}
-
-.give > form + .card {
-  margin-top: 0.5rem;
-}
-
-.during details {
-  padding-top: 0.875rem;
-  border-top: 1px solid var(--line);
-}
-
-.during summary {
-  min-height: 2.75rem;
-  color: var(--accent);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.hours {
-  padding: 0;
-  border: 0;
 }
 
 .days {
@@ -3580,70 +4396,138 @@ form.inline .field {
 
 /* ---- Reviewing the rights ---- */
 
-.review-people {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-.review-person {
-  gap: 0.5rem;
-  min-width: 0;
+.why {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem 2rem;
   margin: 0;
+  padding: 1.25rem 1.5rem;
+  border-radius: 1.25rem;
+  background: var(--sand);
 }
 
-.review-person legend {
-  padding: 0 0.5rem;
-  font-size: 1.1875rem;
+.why dt {
   font-weight: 600;
 }
 
-.review-person .rows > li:first-child {
-  border-top: 0;
-}
-
-.review-right {
-  display: flex;
-  flex: 1;
-  align-items: flex-start;
-  gap: 1rem;
-  min-width: 0;
-  cursor: pointer;
-}
-
-.review-right input {
-  flex: none;
-  width: 1.5rem;
-  min-height: 1.5rem;
+.why dd {
+  max-width: 45ch;
   margin: 0.125rem 0 0;
-  padding: 0;
-  accent-color: var(--accent);
 }
 
-.review-text {
+.asks {
+  gap: 0;
+  margin: 0;
+  padding: 0.25rem 1.5rem;
+  list-style: none;
+}
+
+.asks li {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 1rem 0;
+}
+
+.asks li + li {
+  border-top: 1px solid var(--line);
+}
+
+.ask-text {
+  display: flex;
+  flex: 1 1 16rem;
   flex-direction: column;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.review-unused {
-  color: var(--wait);
+.ask-line {
+  font-size: 1.0625rem;
+}
+
+.answer[aria-pressed="true"],
+.answer[aria-pressed="true"]:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.campaign {
+  gap: 1.25rem;
+}
+
+.campaign progress {
+  display: block;
+  width: 100%;
+  height: 0.625rem;
+  margin-top: 0.5rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0.3125rem;
+  background: var(--sand);
+  appearance: none;
+}
+
+.campaign progress::-webkit-progress-bar {
+  background: var(--sand);
+}
+
+.campaign progress::-webkit-progress-value {
+  background: var(--accent);
+}
+
+.campaign progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 1rem 2rem;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.new-review {
+  max-width: 60rem;
+}
+
+.silence {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0.5rem 0;
+  padding: 0;
+  border: 0;
+}
+
+.silence legend {
+  margin-bottom: 0.5rem;
+  padding: 0;
   font-weight: 600;
 }
 
-/* Within reach however long the list. */
-.review-bar {
-  position: sticky;
-  bottom: 1rem;
-  flex-flow: row wrap;
-  align-items: center;
-  gap: 0.75rem 1rem;
+.silence .pick-one {
   padding: 1rem 1.25rem;
 }
 
-.review-bar [role="status"] {
-  flex: 1 1 8rem;
+.list-bar > .segmented {
+  flex: none;
+  max-width: 100%;
+}
+
+.review-unused {
+  color: var(--wait);
+  font-weight: 600;
 }
 
 /* ---- A replay ---- */

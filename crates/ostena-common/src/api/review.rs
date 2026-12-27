@@ -53,6 +53,10 @@ pub struct NewReview {
     /// The users who decide; none: every holder of the role `policy`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reviewers: Vec<String>,
+    /// Keeps, at the deadline, the rights nobody answered about, instead of
+    /// suspending them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_unanswered: bool,
     /// Goes on although the only reviewer reviews their own rights
     /// (`RVW-E005`, ADR-0052).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -251,7 +255,8 @@ pub struct ReviewItem {
     pub state: ReviewState,
     /// The instant whose accesses are reviewed, Unix seconds.
     pub opened_at: u64,
-    /// Its deadline, Unix seconds: what is not confirmed then is suspended.
+    /// Its deadline, Unix seconds: what is not confirmed then is suspended,
+    /// unless `keep_unanswered`.
     pub deadline_at: u64,
     /// Whether the deadline was put off for want of answers.
     pub postponed: bool,
@@ -259,6 +264,10 @@ pub struct ReviewItem {
     /// Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub self_review: bool,
+    /// At the deadline, the rights nobody answered about are kept. Absent
+    /// when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_unanswered: bool,
     /// The end, Unix seconds.
     pub closed_at: Option<u64>,
     /// The named reviewers; empty: every holder of the role `policy`.
@@ -273,6 +282,8 @@ pub struct ReviewItem {
     pub withdrawn: u64,
     /// Not confirmed at the deadline: suspended.
     pub expired: u64,
+    /// Not answered at the deadline, and kept as chosen at the opening.
+    pub kept: u64,
 }
 
 /// Core → browser: `GET /api/v1/reviews` (those the caller may decide) and
@@ -458,6 +469,12 @@ mod tests {
         assert_eq!((ok.reviewers.len(), ok.account_group), (0, None));
         NewReview::parse(br#"{"user_group":"ops","duration_days":90,"reviewers":["ana"]}"#)
             .unwrap();
+        assert!(!ok.keep_unanswered);
+        assert!(
+            NewReview::parse(br#"{"duration_days":7,"keep_unanswered":true}"#)
+                .unwrap()
+                .keep_unanswered
+        );
         for body in [
             "{}",
             r#"{"duration_days":6}"#,

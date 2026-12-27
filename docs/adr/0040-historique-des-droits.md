@@ -166,6 +166,8 @@ Un droit donné reste : la personne change d'équipe, le projet finit, la règle
 | plus aucun administrateur ne peut entrer | si plus aucun compte actif du rôle `admin` ne gardait un droit, ceux des administrateurs concernés sont épargnés, et l'enregistrement le dit (`spared`) |
 | la coupure était une erreur | `ostena core suspended-right restore --campaign` rend d'un coup ce que l'échéance a suspendu ; ce qu'un relecteur a retiré le reste |
 
+**Garder faute de réponse** (2026-12-27, [ADR-0056](0056-parcours-de-bout-en-bout.md), section 10). L'administrateur qui ouvre une campagne peut choisir que l'échéance ne suspende rien : les droits sans réponse restent en vigueur, avec la décision `kept`, et leur nombre est écrit dans `recertification.closed`. La campagne finit alors à sa première échéance, sans report. Le choix est celui de l'ouverture : le service n'a pas le droit de le changer ensuite. Suspendre reste le choix par défaut, et le seul des campagnes de la configuration.
+
 Une seconde échéance sans réponse suspend : sans cela, ne rien faire suffirait à tout garder. Un droit confirmé entre-temps dans une autre campagne n'est pas suspendu. Une campagne entièrement décidée finit avant son échéance.
 
 **Coupure des sessions.** Rien de nouveau : la suspension change la version de la politique, le core redécide les sessions ouvertes et l'agent coupe après l'avertissement (ADR-0031).

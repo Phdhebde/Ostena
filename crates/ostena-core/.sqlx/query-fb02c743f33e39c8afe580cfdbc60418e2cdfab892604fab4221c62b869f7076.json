@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT opened_at, deadline_at, postponed, notice FROM review_campaign\n         WHERE id = $1::text::uuid AND state = 'open' AND deadline_at <= $2 FOR UPDATE",
+  "query": "SELECT opened_at, deadline_at, notice, keep_unanswered FROM review_campaign\n         WHERE id = $1::text::uuid AND state = 'open' FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -27,17 +27,6 @@
       },
       {
         "ordinal": 2,
-        "name": "postponed",
-        "type_info": "Bool",
-        "origin": {
-          "Table": {
-            "table": "review_campaign",
-            "name": "postponed"
-          }
-        }
-      },
-      {
-        "ordinal": 3,
         "name": "notice",
         "type_info": "Int2",
         "origin": {
@@ -46,12 +35,22 @@
             "name": "notice"
           }
         }
+      },
+      {
+        "ordinal": 3,
+        "name": "keep_unanswered",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "review_campaign",
+            "name": "keep_unanswered"
+          }
+        }
       }
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Int8"
+        "Text"
       ]
     },
     "nullable": [
@@ -61,5 +60,5 @@
       false
     ]
   },
-  "hash": "fa5b543038f08dbbddccad5322d7766f284eade8971a0e4d74e1b67484e5a46f"
+  "hash": "fb02c743f33e39c8afe580cfdbc60418e2cdfab892604fab4221c62b869f7076"
 }
