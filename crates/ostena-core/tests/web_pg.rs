@@ -898,6 +898,25 @@ fn cumulated_roles_are_refused_or_recorded_at_each_use() {
         assert_eq!(f.get(&root, "127.0.0.1").await.status, StatusCode::OK);
         f.flushed().await;
         assert_eq!(audit_count(&f.pool, "admin.role_cumulation_used").await, 1);
+        // The same reading again, as a page left open does: nothing more.
+        let again = f
+            .connect("127.0.0.1")
+            .await
+            .send(bare("GET", "/api/v1/login-sessions", Some(&root)))
+            .await;
+        assert_eq!(again.status, StatusCode::OK);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "admin.role_cumulation_used").await, 1);
+        // Another login session: recorded again.
+        let (other, _) = f.login("root", "127.0.0.2").await;
+        let reply = f
+            .connect("127.0.0.2")
+            .await
+            .send(bare("GET", "/api/v1/login-sessions", Some(&other)))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK);
+        f.flushed().await;
+        assert_eq!(audit_count(&f.pool, "admin.role_cumulation_used").await, 2);
         f.end().await;
     });
 }
@@ -1317,10 +1336,11 @@ fn the_audit_role_lists_the_sessions_of_every_user() {
             (StatusCode::BAD_REQUEST, "WEB-E006".into())
         );
         f.flushed().await;
-        // Each call is a use of the audit role cumulated with admin.
+        // Five readings under the audit role cumulated with admin: one
+        // record for the login session, not one a call.
         assert_eq!(
             audit_count(&f.pool, "admin.role_cumulation_used").await,
-            before + 5
+            before + 1
         );
         f.end().await;
     });
