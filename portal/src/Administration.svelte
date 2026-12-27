@@ -5,6 +5,9 @@
   import ApprovalsView from "./ApprovalsView.svelte";
   import AuditView from "./AuditView.svelte";
   import AccountGroupsView from "./AccountGroupsView.svelte";
+  import AdministerView from "./AdministerView.svelte";
+  import AdministratorNew from "./AdministratorNew.svelte";
+  import AdministratorsView from "./AdministratorsView.svelte";
   import AddMachineView from "./AddMachineView.svelte";
   import CampaignsView from "./CampaignsView.svelte";
   import DestinationView from "./DestinationView.svelte";
@@ -14,6 +17,7 @@
   import GatewaysView from "./GatewaysView.svelte";
   import ImportView from "./ImportView.svelte";
   import InviteView from "./InviteView.svelte";
+  import MissingView from "./MissingView.svelte";
   import NewDestinationView from "./NewDestinationView.svelte";
   import NewGatewayView from "./NewGatewayView.svelte";
   import NewReviewView from "./NewReviewView.svelte";
@@ -27,7 +31,12 @@
   import SuspendedView from "./SuspendedView.svelte";
   import TeamsView from "./TeamsView.svelte";
   import VaultView from "./VaultView.svelte";
+  import { keyOf, opens } from "./admin-nav";
+  import type { AdminView } from "./admin-nav";
+  import { isPreset } from "./administration";
   import type { SessionInfo } from "./api";
+  import { t } from "./i18n.svelte";
+  import type { Key } from "./i18n.svelte";
 
   let {
     shown,
@@ -37,11 +46,11 @@
     onChange,
     onFailure,
   }: {
-    shown: string;
+    shown: AdminView;
     /** What follows the view in the address: a person, a group. */
     page: string;
     session: SessionInfo;
-    /** The roles of the session changed. */
+    /** What the session may do changed. */
     onSession: (s: SessionInfo) => void;
     /** Something that waited was answered: the counts are read again. */
     onChange: () => void;
@@ -51,7 +60,30 @@
   let said = $state("");
 </script>
 
-{#if shown === "overview"}
+{#if !opens(session, shown)}
+  {#key shown}
+    <MissingView
+      title={t((shown === "admin" ? "admin.resources" : `title.${shown}`) as Key)}
+      name={shown}
+      permission={keyOf(shown)}
+      {session}
+      {onSession}
+      {onFailure}
+    />
+  {/key}
+{:else if shown === "administrators"}
+  {#key page}
+    {@const [id = "", ready = ""] = page.split(":")}
+    {@const preset = isPreset(ready) ? ready : null}
+    {#if page === ""}
+      <AdministratorsView {said} onSaid={(text) => (said = text)} {onFailure} />
+    {:else if id === "new"}
+      <AdministratorNew {preset} {onFailure} />
+    {:else}
+      <AdministerView {id} {preset} {session} {onSession} onSaid={(text) => (said = text)} {onFailure} />
+    {/if}
+  {/key}
+{:else if shown === "overview"}
   <OverviewView {session} {onFailure} />
 {:else if shown === "journal"}
   {#key page}<AuditView about={page} {onFailure} />{/key}
@@ -63,12 +95,12 @@
       <InviteView {session} {onFailure} />
     {:else}
       {@const [id = "", part = ""] = page.split(":")}
-      <PersonView {id} {part} {session} {onSession} {onFailure} />
+      <PersonView {id} {part} {session} {onFailure} />
     {/if}
   {/key}
 {:else if shown === "rights"}
   {#key page}
-    <RightsView {page} {session} {said} onSaid={(text) => (said = text)} {onSession} {onFailure} />
+    <RightsView {page} {session} {said} onSaid={(text) => (said = text)} {onFailure} />
   {/key}
 {:else if shown === "teams"}
   {#key page}<TeamsView id={page} {session} {onFailure} />{/key}
@@ -103,7 +135,7 @@
 {:else if shown === "emergencies"}
   <EmergenciesView {session} {onFailure} {onChange} />
 {:else if shown === "live"}
-  <SupervisionView {onFailure} />
+  <SupervisionView me={session} {onFailure} />
 {:else if shown === "audit"}
   {#key page}<SessionsView audit about={page} me={session.username} {onFailure} />{/key}
 {:else if shown === "groups"}
@@ -111,7 +143,7 @@
 {:else}
   {#key page}
     {#if page === ""}
-      <DestinationsView {said} onSaid={(text) => (said = text)} {onFailure} />
+      <DestinationsView {session} {said} onSaid={(text) => (said = text)} {onFailure} />
     {:else if page === "new"}
       <NewDestinationView {session} onSaid={(text) => (said = text)} {onFailure} />
     {:else if page === "import"}

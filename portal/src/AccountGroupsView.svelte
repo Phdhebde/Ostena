@@ -1,7 +1,8 @@
 <script lang="ts">
-  // The groups of accounts (ADR-0020), for the role admin: a right is given
+  // The groups of accounts (ADR-0020), for who may see the machines: a right is given
   // to the whole group. The core audits every change.
   import { onMount, tick } from "svelte";
+  import { may } from "./admin-nav";
   import { admin, inventory } from "./api";
   import type { AccountGroupMember, InventoryView, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
@@ -16,6 +17,7 @@
     onFailure: (e: unknown) => string | null;
   }
   let { session, onFailure }: Props = $props();
+  const keeps = $derived(may(session, "machines.accounts"));
   const changes = new Changes((e) => onFailure(e));
 
   let view = $state.raw<InventoryView | null>(null);
@@ -114,6 +116,7 @@
           {/each}
         </ul>
       {/if}
+      {#if keeps}
       <form class="inline-form" aria-label={t("admin.addGroup")} onsubmit={addGroup}>
         <div class="field">
           <label for="group-name">{t("admin.addGroup")}</label>
@@ -132,6 +135,7 @@
         </div>
         <button type="submit" class="secondary" disabled={changes.busy}><Icon name="plus" />{t("admin.create")}</button>
       </form>
+      {/if}
     {/if}
   </section>
 
@@ -151,7 +155,7 @@
               <button
                 type="button"
                 class="secondary"
-                disabled={changes.busy}
+                disabled={changes.busy || !keeps}
                 aria-label={t("admin.removeLabel", { account: m.account, resource: m.resource, group: g.name })}
                 onclick={() => void run(true, () => admin.removeMember({ group: g.name, ...m }), "admin.done.removed")}
                 >{t("admin.remove")}</button
@@ -160,6 +164,7 @@
           {/each}
         </ul>
       {/if}
+      {#if keeps}
       <form aria-label={t("admin.addMember")} onsubmit={addMember}>
         <div class="field">
           <label for="member-account">{t("admin.addMember")}</label>
@@ -172,6 +177,7 @@
         </div>
         <button type="submit" disabled={changes.busy}><Icon name="plus" />{t("admin.addMemberAction")}</button>
       </form>
+      {/if}
     </section>
   {/if}
 </div>

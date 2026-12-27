@@ -12,7 +12,12 @@ export interface SessionInfo {
   user: string;
   username: string;
   display_name: string;
-  roles: string[];
+  roles: AdminRole[];
+  /** What the person may do in the administration (ADR-0057). */
+  permissions: Permission[];
+  /** Those that hold on a group only, and the names of these groups. */
+  limited?: Permission[];
+  scopes?: string[];
   authenticated_at: number;
   expires_at: number;
   idle_expires_at: number;
@@ -804,6 +809,52 @@ export const admin = {
 /** An administration role. */
 export type AdminRole = "admin" | "policy" | "audit" | "supervisor";
 
+/** One kind of action of the administration (ADR-0057). */
+export type Permission =
+  | "people.view"
+  | "people.invite"
+  | "people.unlock"
+  | "people.disable"
+  | "groups.change"
+  | "roles.give"
+  | "machines.view"
+  | "machines.change"
+  | "machines.accounts"
+  | "gateways.manage"
+  | "vault.view"
+  | "reviews.launch"
+  | "accesses.view"
+  | "accesses.give"
+  | "accesses.withdraw"
+  | "requests.answer"
+  | "passwords.approve"
+  | "emergency.review"
+  | "reviews.answer"
+  | "journal.read"
+  | "sessions.replay"
+  | "sessions.view"
+  | "sessions.observe"
+  | "sessions.message"
+  | "sessions.cut";
+
+/** A role held whole, or in part. */
+export interface AdminGrant {
+  role: AdminRole;
+  /** Absent: the whole role. */
+  permissions?: Permission[];
+  /** Unix seconds; absent: no end. */
+  valid_until?: number;
+  /** The group it is limited to, and its name (read only). */
+  scope?: string;
+  scope_name?: string;
+}
+
+/** The groups that may limit a grant, by name. */
+export interface ScopeChoices {
+  people: { id: string; name: string }[];
+  machines: { id: string; name: string }[];
+}
+
 export type PeopleFilter = "all" | "roles" | "invited" | "inactive" | "disabled";
 
 /** One person of the list (ADR-0052). Dates in Unix seconds. */
@@ -814,7 +865,8 @@ export interface PersonItem {
   /** Their identity source; absent for an account created in Ostena. */
   source?: string;
   state: "active" | "disabled";
-  roles: AdminRole[];
+  /** Absent for who administers nothing. */
+  administration?: AdminGrant[];
   groups: string[];
   destinations: number;
   ready: boolean;
@@ -861,7 +913,7 @@ export interface NewPerson {
   name: string;
   display_name: string;
   groups: string[];
-  roles: AdminRole[];
+  administration: AdminGrant[];
 }
 
 /** A link to hand to a person, given once. */
@@ -908,7 +960,7 @@ const USER_GROUPS = "/api/v1/admin/user-groups";
 /** The person was told, and goes on. */
 const gone = (despite: boolean) => (despite ? { despite_advice: true } : {});
 
-/** The people, their roles and their groups (role admin, ADR-0052): each
+/** The people, what they administer and their groups (ADR-0052, ADR-0057): each
  *  change is audited by the core. */
 export const people = {
   /** `limit` people (200 at most) after `offset`, and how many match. */
@@ -933,8 +985,11 @@ export const people = {
     }),
   /** Back, with a link to choose new factors. */
   enable: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/enable`, {}),
-  setRole: (id: string, role: AdminRole, granted: boolean, despite: boolean) =>
-    change("POST", `${USERS}/${encodeURIComponent(id)}/roles`, { role, granted, ...gone(despite) }),
+  /** All that the person may administer from now on. */
+  administer: (id: string, administration: AdminGrant[], despite: boolean) =>
+    change("POST", `${USERS}/${encodeURIComponent(id)}/administration`, { administration, ...gone(despite) }),
+  /** What may limit it. */
+  scopes: () => read<ScopeChoices>("/api/v1/admin/scopes"),
   groups: () => read<{ groups: UserGroupItem[]; truncated: boolean }>(USER_GROUPS),
   group: (id: string) => read<UserGroupDetail>(`${USER_GROUPS}/${encodeURIComponent(id)}`),
   addGroup: (display_name: string) => create<{ id: string }>(USER_GROUPS, { display_name }),

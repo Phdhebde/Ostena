@@ -2,6 +2,7 @@
   // Asks whether the accesses are still of use (ADR-0040, section 10;
   // ADR-0056, section 10): which ones, who answers, by when, and what
   // becomes of those nobody answers about.
+  import { choiceOf } from "./administration";
   import { onMount } from "svelte";
   import { adminReviews, inventory, people } from "./api";
   import type { NewReview, PersonItem, SessionInfo } from "./api";
@@ -38,7 +39,7 @@
     const [accounts, groups, roles] = await Promise.allSettled([inventory(), people.groups(), people.list("", "roles")]);
     accountGroups = accounts.status === "fulfilled" ? accounts.value.account_groups.map((g) => g.name) : [];
     userGroups = groups.status === "fulfilled" ? groups.value.groups : [];
-    able = roles.status === "fulfilled" ? roles.value.people.filter((p) => p.roles.includes("policy") && p.state === "active") : [];
+    able = roles.status === "fulfilled" ? roles.value.people.filter((p) => choiceOf(p.administration ?? []).held.has("reviews.answer") && p.state === "active") : [];
   });
   const usable = $derived({ all: true, accounts: accountGroups.length > 0, users: userGroups.length > 0 });
 

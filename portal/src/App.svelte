@@ -16,9 +16,10 @@
     supervision,
     vault,
   } from "./api";
-  import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
+  import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Permission, Protocol, Provider, RequestState, SessionInfo } from "./api";
   import AccountView from "./AccountView.svelte";
-  import { ADMIN_VIEWS, entriesOf } from "./admin-nav";
+  import { ADMIN_VIEWS, entriesOf, may, opens } from "./admin-nav";
+  import type { AdminView } from "./admin-nav";
   import AdminNav from "./AdminNav.svelte";
   import Bell from "./Bell.svelte";
   import type { News } from "./Bell.svelte";
@@ -71,6 +72,7 @@
     "journal",
     "people",
     "teams",
+    "administrators",
     "rights",
     "admin",
     "gateways",
@@ -104,37 +106,12 @@
   /** The link of an invitation (ADR-0052), before any session. */
   let invited = $state<string | null>(invitationOf(window.location.hash));
 
-  // The views of a role only: the core refuses them anyway (WEB-E004,
-  // APR-E011).
-  const has = (role: string) => session?.roles.includes(role) ?? false;
-  function allowed(v: View): boolean {
-    switch (v) {
-      case "overview":
-      case "people":
-      case "teams":
-      case "admin":
-      case "gateways":
-      case "groups":
-      case "campaigns":
-      case "suspended":
-      case "vault":
-        return has("admin");
-      // An administrator without the role is told how to take it.
-      case "rights":
-        return has("admin") || has("policy");
-      case "approvals":
-      case "reviews":
-      case "emergencies":
-        return has("policy");
-      case "live":
-        return has("supervisor");
-      case "audit":
-      case "journal":
-        return has("audit");
-      default:
-        return true;
-    }
-  }
+  // The pages of the administration open with a permission; who may give
+  // permissions reaches them all, and is told what is missing (ADR-0057).
+  // The core refuses the others anyway (WEB-E004).
+  const inAdmin = (v: View): v is View & AdminView => ADMIN_VIEWS.has(v);
+  const has = (permission: Permission) => may(session, permission);
+  const allowed = (v: View): boolean => !inAdmin(v) || has("roles.give") || opens(session, v);
   let shown = $derived<View>(allowed(view) ? view : "home");
   /** The pages of the administration, loaded with the first one shown. */
   let Administration = $state.raw<typeof import("./Administration.svelte").default | null>(null);
@@ -165,14 +142,13 @@
   let asked = $state(0);
   /** What the user can do for themselves; the rest is one entry, the
    *  administration, with its own menu. */
-  const admin = $derived(entriesOf(allowed));
+  const admin = $derived(entriesOf(session));
   let nav = $derived<View[]>([
     "home",
     ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
     "requests",
     "sessions",
   ]);
-  const inAdmin = (v: View) => ADMIN_VIEWS.has(v);
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(
     shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,
@@ -327,8 +303,12 @@
       return;
     }
     try {
-      if ((await currentSession()) === null && open) {
+      const now = await currentSession();
+      if (now === null && open) {
         await ended();
+      } else if (now !== null && String(now.permissions) !== String(session?.permissions)) {
+        // Given meanwhile, or over: the menu follows.
+        session = now;
       }
     } catch {
       // Unreachable: the next action will say it.
@@ -360,14 +340,18 @@
       if (message !== null && shown !== "requests") {
         answers = [message, ...answers].slice(0, 5);
       }
-      if (has("policy")) {
+      if (has("requests.answer")) {
         const count = (await approvals(true)).length;
         if (count > waiting && previous !== null && message === null) {
           message = t("notice.waiting", { count });
         }
         waiting = count;
+      }
+      if (has("reviews.answer")) {
         // A check has weeks to be answered: the bell is enough.
         reviewing = remaining(await reviews(true));
+      }
+      if (has("emergency.review")) {
         const opened = toReview(await emergencyReviews(true)).length;
         if (opened > urgent && previous !== null && shown !== "emergencies") {
           // Before any other notice: someone went in without approver.
@@ -376,7 +360,7 @@
         urgent = opened;
       }
       message = (await pollPasswords()) ?? message;
-      if (has("supervisor")) {
+      if (has("sessions.view")) {
         const count = (await supervision.live("", true)).sessions.filter(
           (s) => s.waiting === true && !s.cut && s.user !== session?.username,
         ).length;
@@ -413,7 +397,7 @@
       message = t("notice.password", { target: nameOf(fresh) });
       decisions += 1;
     }
-    if (has("policy")) {
+    if (has("passwords.approve")) {
       const count = (await vault.toApprove(true)).checkouts.length;
       if (count > asked && before !== null && shown !== "passwords") {
         message = t("notice.passwordAsked", { count });
@@ -842,7 +826,7 @@
       {:else if shown === "sessions"}
         <SessionsView onFailure={failed} />
       {:else if shown === "search"}
-        <SearchView audit={has("audit")} me={session.username} onFailure={failed} />
+        <SearchView audit={has("sessions.replay")} me={session.username} onFailure={failed} />
       {:else if shown === "help"}
         <HelpView onFailure={failed} />
       {:else if shown === "device"}
@@ -857,8 +841,8 @@
           />
         {/key}
       {:else if shown === "account"}
-        <AccountView {session} admin={has("admin")} audit={has("audit")} onSignOut={signOut} onFailure={failed} />
-      {:else if Administration !== null}
+        <AccountView {session} admin={has("people.view")} audit={has("sessions.replay")} onSignOut={signOut} onFailure={failed} />
+      {:else if Administration !== null && inAdmin(shown)}
         <Administration
           {shown}
           {page}

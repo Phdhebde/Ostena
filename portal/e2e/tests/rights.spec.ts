@@ -44,10 +44,10 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(heading("Utilisateurs")).toBeFocused();
   await page.getByRole("link", { name: "Qui va où", exact: true }).click();
-  await expect(heading("Qui va où")).toBeFocused();
+  await expect(heading("Il vous manque un droit")).toBeFocused();
   await bothThemes(page);
-  await page.getByRole("button", { name: "Prendre ce rôle" }).click();
-  await expect(heading("Qui va où")).toBeVisible();
+  await page.getByRole("button", { name: "L'ajouter et continuer" }).click();
+  await expect(heading("Qui va où")).toBeFocused();
   await bothThemes(page);
   // Nothing is wider than a phone.
   const size = page.viewportSize();

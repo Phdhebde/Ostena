@@ -1,18 +1,5 @@
 // What the pages of the people compute (ADR-0052): apart from them, so that
 // it is tested without a browser.
-import type { AdminRole } from "./api";
-
-/** The administration roles, in the order of the pages. */
-export const ROLES: readonly AdminRole[] = ["admin", "policy", "audit", "supervisor"];
-
-/** What each role lets someone do, in words: the texts `can.*`. */
-export const ABILITIES = {
-  admin: ["people", "machines", "roles"],
-  policy: ["give", "answer", "check"],
-  audit: ["journal", "replay"],
-  supervisor: ["watch", "cut"],
-} as const satisfies Record<AdminRole, readonly string[]>;
-
 /** What the core advises against, and does once told to go on. */
 const ADVICE = new Set(["POL-E006", "ADV-E001", "RVW-E005"]);
 export const isAdvice = (code: string): boolean => ADVICE.has(code);
