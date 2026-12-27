@@ -81,6 +81,13 @@ Une question par onglet : ce qu'elle peut ouvrir, ce qu'elle administre, ses gro
 - La liste permet de retirer plusieurs accès, ou de changer leur fin. Une règle qui ne fait que retirer des permissions n'a pas de fin à changer.
 - « Vérifier un accès » devient « Tester un accès », pour ne pas le confondre avec les « Accès à vérifier ».
 
+### 10. Vérifier les accès
+
+- La revue des droits devient une question : **« Ces accès servent-ils encore ? »**. La page dit pourquoi on la pose, quoi faire, et ce qui arrive sans réponse. Elle montre d'abord les accès dont personne ne se sert.
+- Chaque ligne se répond par « Garder » ou « Retirer ». Rien n'est envoyé avant « Enregistrer » : la réponse, définitive pour le core, se relit avant.
+- **Sans réponse**, l'administrateur choisit au lancement : mettre en pause (conseillé, par défaut) ou garder et signaler. C'est la règle de l'ADR-0052 : ce qui est conseillé n'est pas imposé. L'ADR-0040, section 10, en donne l'effet exact.
+- « Accès à vérifier » et « Campagnes » ne font plus qu'une entrée du menu. Qui lance les vérifications sans y répondre arrive sur leur liste.
+
 ## Conséquences
 
 - Les adresses des pages (`#rights`, `#reviews`…) ne changent pas.
