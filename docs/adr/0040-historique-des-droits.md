@@ -80,7 +80,7 @@ ostena audit access-at --at 2027-03-03T13:00:00Z --user corp/jdupont --json
 
 Comme `ostena audit user-export` : requête signée par la clé de la session d'`ostena login` (`POST /v1/audit/access-at`), rôle `audit` seulement, vérifié avant le calcul puis dans la transaction de l'enregistrement. `access_history.read` (accordant) est écrit **avant** l'envoi : auditeur, question, nombre d'accès, empreinte et taille du document. Le décalage horaire est obligatoire. Code de sortie 2 pour un instant inconnu, distinct de « personne » (0).
 
-**Pas d'écran ni de route dans le portail** : l'ADR-0037 y met les gestes courants, et la recertification (PR 17) apporte les écrans d'audit des droits où cette question aura sa place.
+**Depuis l'[ADR-0060](0060-page-securite-et-tableau-de-bord-vivant.md)**, la page Sécurité du portail pose la même question. À l'origine, **pas d'écran ni de route dans le portail** : l'ADR-0037 y met les gestes courants, et la recertification (PR 17) apporte les écrans d'audit des droits où cette question aura sa place.
 
 ### 6. Bornes
 

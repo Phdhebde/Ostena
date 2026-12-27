@@ -37,13 +37,14 @@
 
   interface Props {
     /** Those whose invitation is over, as the address asks. */
-    expired: boolean;
+    first: PeopleFilter | null;
     session: SessionInfo;
     onFailure: (e: unknown) => string | null;
   }
-  let { expired, session, onFailure }: Props = $props();
-  if (untrack(() => expired)) {
-    Object.assign(kept, { search: "", filter: "expired", page: 1 });
+  let { first, session, onFailure }: Props = $props();
+  const opening = untrack(() => first);
+  if (opening !== null) {
+    Object.assign(kept, { search: "", filter: opening, page: 1 });
   }
 
   const FILTERS: readonly PeopleFilter[] = ["all", "roles", "invited", "expired", "inactive", "disabled"];

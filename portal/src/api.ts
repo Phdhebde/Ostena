@@ -1097,7 +1097,7 @@ export interface ScheduleItem {
 const RIGHTS = "/api/v1/admin/rights";
 const SCHEDULES = "/api/v1/admin/schedules";
 
-export type RightsFilter = "all" | "soon" | "single" | "unused";
+export type RightsFilter = "all" | "soon" | "single" | "unused" | "powerful";
 
 /** Which rights: what the list and the map have in common. */
 export interface RightsAsked {
@@ -1963,3 +1963,56 @@ async function guide<T>(name: string): Promise<T> {
 
 export const guides = () => guide<Entry[]>("summary");
 export const guidePage = (name: string) => guide<Block[]>(name);
+
+/** How things stand, in numbers that name nobody (ADR-0060). */
+export interface SecurityState {
+  at: number;
+  administrators: { full: number; total: number };
+  people: { active: number; inactive: number };
+  accesses: { total: number; unused: number; powerful: number };
+  reviews: { waiting: number; last_closed_at?: number };
+  emergencies: { opened: number; waiting: number };
+  sessions: { ended: number; recorded: number };
+  vault: { configured: boolean; answered: boolean; total: number; attention: number };
+  journal: { signed_at?: number; timestamped_at?: number; unsigned: number; incidents: number };
+}
+/** A person or a destination, the disabled ones too. */
+export interface PastChoice {
+  id: string;
+  name: string;
+  display_name: string;
+  disabled: boolean;
+}
+export type StateAt = "absent" | "active" | "disabled";
+export interface PastEntry {
+  person: string;
+  person_name: string;
+  place: string;
+  place_name?: string;
+  account: string;
+  protocols: Protocol[];
+  /** The group it came from; absent: given to the person. */
+  group?: string;
+  until?: number;
+  taken_back_at?: number;
+  approvers: string[];
+  emergency: boolean;
+}
+export interface PastAccess {
+  known_since: number;
+  /** The core knows nothing before `known_since`. */
+  known: boolean;
+  erased_since?: number;
+  person?: StateAt;
+  place?: StateAt;
+  entries: PastEntry[];
+  truncated: boolean;
+}
+const SECURITY = "/api/v1/security";
+export type PastSide = "people" | "places";
+/** For who may read the journal; a question about the past is audited. */
+export const security = {
+  state: () => read<SecurityState>(SECURITY),
+  choices: (of: PastSide, part?: Part) => read<{ choices: PastChoice[]; truncated: boolean }>(paged(`${SECURITY}/choices`, part, { of })),
+  past: (at: number, ends: { person?: string; place?: string }) => create<PastAccess>(`${SECURITY}/access-at`, { at, ...ends }),
+};

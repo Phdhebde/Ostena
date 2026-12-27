@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM listed_rights($1, $1, '{}', 'all',\n                                                    NULL, NULL, NULL, NULL)\n                    WHERE effect = 'allow') AS \"total!\",\n                  (SELECT count(*) FROM listed_rights($1, $1, '{}', 'unused',\n                                                    NULL, NULL, NULL, NULL)) AS \"unused!\",\n                  (SELECT count(*) FROM listed_rights($1, $1, '{}', 'powerful',\n                                                    NULL, NULL, NULL, NULL)) AS \"powerful!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "unused!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "powerful!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3472b0fc5a2b7914639f2c55421e1fdbc9cebc3be1a42e331b925a23ee667f51"
+}

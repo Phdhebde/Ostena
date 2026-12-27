@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"ended!\", count(*) FILTER (WHERE t.state = 'sealed') AS \"recorded!\"\n             FROM access_session s\n             JOIN access_grant g ON g.jti = s.jti AND g.channel <> 'federation'\n             LEFT JOIN session_transcript t ON t.session_id = s.id\n            WHERE s.closed_at >= $1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "ended!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "recorded!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "7884051ec1ac765e90999fddd32119ede0024e2779636d24fc7c1e941443a4ae"
+}

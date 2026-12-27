@@ -19,6 +19,7 @@ pub mod review;
 pub mod rights;
 pub mod scim;
 pub mod search;
+pub mod security;
 pub mod supervision;
 pub mod vault;
 pub mod web;

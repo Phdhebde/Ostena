@@ -2138,6 +2138,161 @@
         }
       }
     },
+    "/api/v1/security": {
+      "get": {
+        "operationId": "securityState",
+        "summary": "Où en est la sécurité, en nombres (ADR-0060).",
+        "description": "Des nombres seulement, qui ne nomment personne et ne jugent pas : la page dit ce qui mérite un regard. Chacun est celui de la liste à laquelle il mène. Les sessions, les accès d'urgence et les incidents du journal remontent à 30 jours. L'état des comptes du coffre est un relevé de 30 s au plus.",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les nombres.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityState"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/security/choices": {
+      "get": {
+        "operationId": "listPastChoices",
+        "summary": "Les personnes ou les destinations sur lesquelles remonter dans le temps.",
+        "description": "Celles qui sont désactivées aujourd'hui aussi. Une personne effacée n'y est plus.",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
+        "parameters": [
+          {
+            "name": "of",
+            "in": "query",
+            "required": true,
+            "description": "`people` : les personnes ; `places` : les destinations.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "people",
+                "places"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans le nom, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Entrées à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Entrées à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PastChoices"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/security/access-at": {
+      "post": {
+        "operationId": "readPastAccess",
+        "summary": "Qui avait accès à quoi à un instant passé (ADR-0040).",
+        "description": "La politique de l'instant est reconstruite puis décidée par le décideur qui ouvre les sessions ; seuls les accès ouverts à cet instant sont donnés, 500 au plus. Avec `known` à `false`, le core ne sait pas répondre pour cet instant. Rien n'est rendu sans l'événement `access_history.read`.",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PastQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La réponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PastAccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/search": {
       "post": {
         "operationId": "searchHistory",
@@ -5247,13 +5402,14 @@
             "name": "state",
             "in": "query",
             "required": false,
-            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé.",
+            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé ; `powerful` : ouvre un compte très puissant (`root`, `administrator`…) sans accord à chaque fois.",
             "schema": {
               "type": "string",
               "enum": [
                 "soon",
                 "single",
-                "unused"
+                "unused",
+                "powerful"
               ]
             }
           },
@@ -5356,13 +5512,14 @@
             "name": "state",
             "in": "query",
             "required": false,
-            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé.",
+            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé ; `powerful` : ouvre un compte très puissant (`root`, `administrator`…) sans accord à chaque fois.",
             "schema": {
               "type": "string",
               "enum": [
                 "soon",
                 "single",
-                "unused"
+                "unused",
+                "powerful"
               ]
             }
           },
@@ -17561,6 +17718,622 @@
               }
             ],
             "total": 1,
+            "truncated": false
+          }
+        ]
+      },
+      "AdministratorCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "full",
+          "total"
+        ],
+        "properties": {
+          "full": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Peuvent donner des droits d'administration, à elles-mêmes aussi."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Administrent quelque chose."
+          }
+        },
+        "examples": [
+          {
+            "full": 2,
+            "total": 7
+          }
+        ]
+      },
+      "PeopleCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "active",
+          "inactive"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes actifs."
+          },
+          "inactive": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sans connexion depuis 90 jours."
+          }
+        },
+        "examples": [
+          {
+            "active": 138,
+            "inactive": 9
+          }
+        ]
+      },
+      "AccessCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "total",
+          "unused",
+          "powerful"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Accès en vigueur."
+          },
+          "unused": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Jamais utilisés."
+          },
+          "powerful": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Vers un compte très puissant, sans accord à chaque fois."
+          }
+        },
+        "examples": [
+          {
+            "total": 61,
+            "unused": 7,
+            "powerful": 3
+          }
+        ]
+      },
+      "ReviewCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "waiting"
+        ],
+        "x-ostena-optional": [
+          "last_closed_at"
+        ],
+        "properties": {
+          "waiting": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Accès qui attendent une réponse."
+          },
+          "last_closed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin de la dernière vérification, en secondes Unix ; absent : jamais."
+          }
+        },
+        "examples": [
+          {
+            "waiting": 12,
+            "last_closed_at": 1790000000
+          },
+          {
+            "waiting": 0
+          }
+        ]
+      },
+      "EmergencyCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "opened",
+          "waiting"
+        ],
+        "properties": {
+          "opened": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Ouverts depuis 30 jours."
+          },
+          "waiting": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pas encore relus."
+          }
+        },
+        "examples": [
+          {
+            "opened": 1,
+            "waiting": 1
+          }
+        ]
+      },
+      "SessionCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ended",
+          "recorded"
+        ],
+        "properties": {
+          "ended": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Finies depuis 30 jours, hors accès directs de la fédération."
+          },
+          "recorded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Avec un enregistrement entier et scellé."
+          }
+        },
+        "examples": [
+          {
+            "ended": 214,
+            "recorded": 214
+          }
+        ]
+      },
+      "VaultCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "configured",
+          "answered",
+          "total",
+          "attention"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Ce core a un coffre."
+          },
+          "answered": {
+            "type": "boolean",
+            "description": "Le coffre a répondu."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes au coffre."
+          },
+          "attention": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Demandent quelqu'un."
+          }
+        },
+        "examples": [
+          {
+            "configured": true,
+            "answered": true,
+            "total": 42,
+            "attention": 1
+          }
+        ]
+      },
+      "JournalSeal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unsigned",
+          "incidents"
+        ],
+        "x-ostena-optional": [
+          "signed_at",
+          "timestamped_at"
+        ],
+        "properties": {
+          "signed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernière signature, en secondes Unix ; absent : aucune."
+          },
+          "timestamped_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernier horodatage par une autorité extérieure, en secondes Unix."
+          },
+          "unsigned": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Enregistrements écrits depuis plus d'une heure et pas signés."
+          },
+          "incidents": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Ruptures reconnues et pertes depuis 30 jours."
+          }
+        },
+        "examples": [
+          {
+            "signed_at": 1798300000,
+            "timestamped_at": 1798290000,
+            "unsigned": 0,
+            "incidents": 0
+          }
+        ]
+      },
+      "SecurityState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "administrators",
+          "people",
+          "accesses",
+          "reviews",
+          "emergencies",
+          "sessions",
+          "vault",
+          "journal"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instant de la lecture, en secondes Unix."
+          },
+          "administrators": {
+            "$ref": "#/components/schemas/AdministratorCounts"
+          },
+          "people": {
+            "$ref": "#/components/schemas/PeopleCounts"
+          },
+          "accesses": {
+            "$ref": "#/components/schemas/AccessCounts"
+          },
+          "reviews": {
+            "$ref": "#/components/schemas/ReviewCounts"
+          },
+          "emergencies": {
+            "$ref": "#/components/schemas/EmergencyCounts"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/SessionCounts"
+          },
+          "vault": {
+            "$ref": "#/components/schemas/VaultCounts"
+          },
+          "journal": {
+            "$ref": "#/components/schemas/JournalSeal"
+          }
+        },
+        "examples": [
+          {
+            "at": 1798300100,
+            "administrators": {
+              "full": 2,
+              "total": 7
+            },
+            "people": {
+              "active": 138,
+              "inactive": 9
+            },
+            "accesses": {
+              "total": 61,
+              "unused": 7,
+              "powerful": 3
+            },
+            "reviews": {
+              "waiting": 12,
+              "last_closed_at": 1790000000
+            },
+            "emergencies": {
+              "opened": 1,
+              "waiting": 1
+            },
+            "sessions": {
+              "ended": 214,
+              "recorded": 214
+            },
+            "vault": {
+              "configured": true,
+              "answered": true,
+              "total": 42,
+              "attention": 1
+            },
+            "journal": {
+              "signed_at": 1798300000,
+              "timestamped_at": 1798290000,
+              "unsigned": 0,
+              "incidents": 0
+            }
+          }
+        ]
+      },
+      "PastChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "display_name",
+          "disabled"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Identifiant de la personne, ou nom de la destination."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Nom à lire."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Désactivée aujourd'hui."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "name": "srv-paie01",
+            "display_name": "Serveur de paie",
+            "disabled": false
+          }
+        ]
+      },
+      "PastChoices": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "choices",
+          "truncated"
+        ],
+        "properties": {
+          "choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PastChoice"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "D'autres répondent à la recherche."
+          }
+        },
+        "examples": [
+          {
+            "choices": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "name": "alice",
+                "display_name": "Alice Martin",
+                "disabled": true
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "PastQuestion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at"
+        ],
+        "x-ostena-optional": [
+          "person",
+          "place"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "L'instant, en secondes Unix."
+          },
+          "person": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "place": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "at": 1794700800,
+            "place": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+          },
+          {
+            "at": 1794700800,
+            "person": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+          }
+        ]
+      },
+      "StateAt": {
+        "type": "string",
+        "enum": [
+          "absent",
+          "active",
+          "disabled"
+        ],
+        "description": "À l'instant : n'existait pas, en service, désactivé.",
+        "examples": [
+          "active"
+        ]
+      },
+      "PastEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "person",
+          "person_name",
+          "place",
+          "account",
+          "protocols",
+          "approvers",
+          "emergency"
+        ],
+        "x-ostena-optional": [
+          "place_name",
+          "group",
+          "until",
+          "taken_back_at"
+        ],
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "Identifiant, aujourd'hui."
+          },
+          "person_name": {
+            "type": "string",
+            "description": "Nom à lire, aujourd'hui."
+          },
+          "place": {
+            "type": "string",
+            "description": "Nom de la destination."
+          },
+          "place_name": {
+            "type": "string",
+            "description": "Son nom à lire, aujourd'hui."
+          },
+          "account": {
+            "type": "string",
+            "description": "Le compte."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ssh",
+                "rdp",
+                "vnc",
+                "web"
+              ]
+            }
+          },
+          "group": {
+            "type": "string",
+            "description": "Le groupe de personnes d'où venait l'accès ; absent : donné à la personne."
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin prévue, en secondes Unix ; absent : aucune."
+          },
+          "taken_back_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Repris depuis, en secondes Unix."
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Qui a accepté la demande d'où il venait."
+          },
+          "emergency": {
+            "type": "boolean",
+            "description": "C'était un accès d'urgence."
+          }
+        },
+        "examples": [
+          {
+            "person": "alice",
+            "person_name": "Alice Martin",
+            "place": "srv-paie01",
+            "place_name": "Serveur de paie",
+            "account": "svc-paie",
+            "protocols": [
+              "ssh"
+            ],
+            "group": "Équipe paie",
+            "until": 1799000000,
+            "approvers": [],
+            "emergency": false
+          }
+        ]
+      },
+      "PastAccess": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "known_since",
+          "known",
+          "entries",
+          "truncated"
+        ],
+        "x-ostena-optional": [
+          "erased_since",
+          "person",
+          "place"
+        ],
+        "properties": {
+          "known_since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Depuis quand le core connaît l'historique, en secondes Unix."
+          },
+          "known": {
+            "type": "boolean",
+            "description": "`false` : l'instant est avant, le core ne sait pas."
+          },
+          "erased_since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Un compte a été effacé depuis, en secondes Unix : il peut manquer des personnes."
+          },
+          "person": {
+            "$ref": "#/components/schemas/StateAt"
+          },
+          "place": {
+            "$ref": "#/components/schemas/StateAt"
+          },
+          "entries": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/PastEntry"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "D'autres accès ne sont pas donnés."
+          }
+        },
+        "examples": [
+          {
+            "known_since": 1790000000,
+            "known": true,
+            "place": "active",
+            "entries": [
+              {
+                "person": "alice",
+                "person_name": "Alice Martin",
+                "place": "srv-paie01",
+                "place_name": "Serveur de paie",
+                "account": "svc-paie",
+                "protocols": [
+                  "ssh"
+                ],
+                "group": "Équipe paie",
+                "until": 1799000000,
+                "approvers": [],
+                "emergency": false
+              }
+            ],
             "truncated": false
           }
         ]

@@ -3408,6 +3408,114 @@ fn destinations_are_administered_from_the_portal() {
     });
 }
 
+/// How things stand, and who had access to what (ADR-0060).
+#[test]
+fn the_security_page_counts_and_goes_back_in_time() {
+    use ostena_common::api::history::StateAt;
+    use ostena_common::api::security::{PastAccess, PastChoices, SecurityState};
+    block_on(async {
+        let Some(f) = fixture("web_pg_security").await else {
+            return;
+        };
+        assert!(
+            inventory::grant_role(&f.pool, "paul", Role::Audit, Separation::Strict)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let call = async |cookie: &str, verb: &str, path: &str, body: &str| {
+            let request = if body.is_empty() {
+                bare(verb, path, Some(cookie))
+            } else {
+                request(verb, path, Some(cookie), body)
+            };
+            f.connect("127.0.0.1").await.send(request).await
+        };
+        let state = "/api/v1/security";
+        assert_eq!(call(&root, "GET", state, "").await.code(), "WEB-E004");
+        let read = async || {
+            let reply = call(&paul, "GET", state, "").await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<SecurityState>(&reply.body).unwrap()
+        };
+        let now_is = read().await;
+        assert_eq!(
+            (now_is.administrators.full, now_is.administrators.total),
+            (1, 2)
+        );
+        assert_eq!((now_is.people.active, now_is.people.inactive), (3, 0));
+        // Alice goes to root@srv-lab01, without an approval, and never went.
+        let accesses = &now_is.accesses;
+        assert_eq!(
+            (accesses.total, accesses.unused, accesses.powerful),
+            (1, 1, 1)
+        );
+        assert_eq!(now_is.sessions.ended, 0);
+        assert!(!now_is.vault.configured && !now_is.vault.answered);
+        assert_eq!(now_is.journal.incidents, 0);
+        // The names of the database and those of the advice are the same.
+        for name in [
+            "root",
+            "CORP\\Administrator",
+            "sa@corp",
+            "lea",
+            "rooted",
+            "",
+        ] {
+            let known: bool = sqlx::query_scalar("SELECT privileged_account($1)")
+                .bind(name)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+            assert_eq!(known, ostena_core::rights::is_privileged(name), "{name}");
+        }
+
+        // Who had access to the server, now that the right is there.
+        let choices = async |query: &str| {
+            let reply = call(&paul, "GET", &format!("{state}/choices?{query}"), "").await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<PastChoices>(&reply.body).unwrap()
+        };
+        let place = choices("of=places&q=LAB01").await.choices.remove(0);
+        assert_eq!((place.name.as_str(), place.disabled), ("srv-lab01", false));
+        assert!(choices("of=people&limit=2").await.truncated);
+        let person = choices("of=people&q=alice").await.choices.remove(0);
+        let past = format!("{state}/access-at");
+        // A change made in the second of the instant is not in the answer.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let ask = async |body: String| call(&paul, "POST", &past, &body).await;
+        for asked in [
+            format!(r#"{{"at":{},"place":"{}"}}"#, now(), place.id),
+            format!(r#"{{"at":{},"person":"{}"}}"#, now(), person.id),
+        ] {
+            let reply = ask(asked).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            let answer: PastAccess = serde_json::from_slice(&reply.body).unwrap();
+            assert!(answer.known && !answer.truncated);
+            assert_eq!(answer.entries.len(), 1);
+            let one = &answer.entries[0];
+            assert_eq!((&*one.person, &*one.account), ("alice", "root"));
+            assert_eq!(one.protocols, ["ssh"]);
+            assert!(one.group.is_none() && one.until.is_some() && !one.emergency);
+        }
+        let record = last_record(&f.pool, "access_history.read").await;
+        assert_eq!(record.outcome, ostena_audit::Outcome::Success);
+        assert_eq!(audit_count(&f.pool, "access_history.read").await, 2);
+        // Before the history: not known, rather than nobody.
+        let long_ago = ask(format!(r#"{{"at":1000,"place":"{}"}}"#, place.id)).await;
+        let long_ago: PastAccess = serde_json::from_slice(&long_ago.body).unwrap();
+        assert!(!long_ago.known && long_ago.entries.is_empty());
+        assert_ne!(long_ago.place, Some(StateAt::Active));
+        let later = format!(r#"{{"at":{},"place":"{}"}}"#, now() + 3_600, place.id);
+        assert_eq!(ask(later).await.status, StatusCode::BAD_REQUEST);
+        let nobody = "00000000-0000-4000-8000-000000000000";
+        let nobody = format!(r#"{{"at":{},"person":"{nobody}"}}"#, now());
+        assert_eq!(ask(nobody).await.status, StatusCode::NOT_FOUND);
+        f.end().await;
+    });
+}
+
 /// The journal, and an account handed to the vault (ADR-0055).
 #[test]
 #[allow(clippy::too_many_lines, reason = "one journey, in order")]
@@ -3868,6 +3976,7 @@ const PAGES: &[(&str, &str)] = &[
     ("root", "/api/v1/admin/rights?limit=50&q=equipe%2012"),
     ("root", "/api/v1/admin/rights?limit=50&state=unused"),
     ("root", "/api/v1/admin/rights?limit=1&state=soon"),
+    ("root", "/api/v1/admin/rights?limit=50&state=powerful"),
     ("root", "/api/v1/admin/rights/map"),
     ("root", "/api/v1/admin/rights/choices?of=who&limit=50"),
     (
@@ -3876,5 +3985,10 @@ const PAGES: &[(&str, &str)] = &[
     ),
     ("root", "/api/v1/admin/inventory"),
     ("root", "/api/v1/admin/gateways"),
+    ("root", "/api/v1/security"),
+    (
+        "root",
+        "/api/v1/security/choices?of=places&limit=40&q=serveur%201234",
+    ),
     ("alice", "/api/v1/catalog"),
 ];

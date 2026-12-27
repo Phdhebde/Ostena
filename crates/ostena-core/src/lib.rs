@@ -54,6 +54,7 @@ pub mod roles;
 pub mod schema;
 pub mod scim;
 pub mod search;
+pub mod security;
 pub mod server;
 pub mod ssh_ca;
 pub mod store;

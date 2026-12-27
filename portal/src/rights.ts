@@ -11,7 +11,7 @@ const SOON = 14 * DAY;
 /** The end the core reserves for what has none, where it is sent. */
 export const NO_END = 253_402_300_799;
 
-export const FILTERS: readonly RightsFilter[] = ["all", "soon", "single", "unused"];
+export const FILTERS: readonly RightsFilter[] = ["all", "soon", "single", "unused", "powerful"];
 
 export const endsSoon = (r: RightItem, now: number): boolean =>
   r.effect === "allow" && r.valid_until !== undefined && r.valid_until <= now + SOON;

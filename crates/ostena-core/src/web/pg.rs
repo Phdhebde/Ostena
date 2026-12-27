@@ -17,6 +17,7 @@ mod review;
 mod rights;
 mod saml;
 mod search;
+mod security;
 mod sso;
 mod supervision;
 mod views;
@@ -86,6 +87,7 @@ use crate::transcripts::Transcripts;
 use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
 use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
+use crate::web::security::{SecurityAnswer, SecurityRequest};
 use crate::web::vault::{VaultAnswer, VaultRequest};
 
 /// The agents connected to the core, as the web listener sees them; the
@@ -1633,6 +1635,15 @@ impl WebBackend for PgWebBackend {
         request: VaultRequest,
     ) -> Result<VaultAnswer, WebError> {
         self.vault_of(session, request).await
+    }
+
+    async fn security(
+        &self,
+        session: &SessionRecord,
+        request: SecurityRequest,
+        peer: SocketAddr,
+    ) -> Result<SecurityAnswer, WebError> {
+        self.security_of(session, request, peer).await
     }
 
     async fn requestable(&self, session: &SessionRecord) -> Result<RequestableList, WebError> {
