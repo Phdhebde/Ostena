@@ -38,3 +38,6 @@ Thumbs.db
 # Files given by the test environment (compose.yaml)
 /ostena-test/
 /.env
+
+# Python bytecode of the test scripts
+__pycache__/
