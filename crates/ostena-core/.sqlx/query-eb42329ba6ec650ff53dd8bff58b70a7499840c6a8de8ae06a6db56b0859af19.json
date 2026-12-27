@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  extract(epoch FROM r.disabled_at)::bigint AS disabled_at,\n                  r.ssh_host_p256_public, r.display_name, r.time_zone,\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.rdp_remote_app, r.rdp_remote_app_arguments, r.rdp_target_ends_sessions,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.web_auth, r.web_auth_params,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials,\n                  (SELECT count(*) FROM rdp_farm_member m WHERE m.resource_id = r.id) AS \"farm!\",\n                  EXISTS (SELECT 1 FROM federation_client f\n                          WHERE f.resource_id = r.id) AS \"federated!\",\n                  ARRAY(SELECT a.name FROM target_account a WHERE a.resource_id = r.id\n                        ORDER BY a.name) AS \"accounts!\",\n                  ARRAY(SELECT a.secret_source FROM target_account a WHERE a.resource_id = r.id\n                        ORDER BY a.name) AS \"custodies!\",\n                  ARRAY(SELECT a.disabled_at IS NOT NULL FROM target_account a\n                        WHERE a.resource_id = r.id ORDER BY a.name) AS \"disabled!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           WHERE $1::text IS NULL OR r.id = $1::text::uuid\n           ORDER BY r.name LIMIT $2",
+  "query": "SELECT r.id::text AS \"id!\", r.name, r.host, r.port, g.name AS \"group!\",\n                  extract(epoch FROM r.disabled_at)::bigint AS disabled_at,\n                  r.ssh_host_p256_public, r.display_name, r.time_zone,\n                  r.rdp_port, r.rdp_target_name, r.rdp_certificate_sha256, r.rdp_mode,\n                  r.rdp_remote_app, r.rdp_remote_app_arguments, r.rdp_target_ends_sessions,\n                  r.web_origins, r.web_spki_sha256, r.web_mode, r.web_tls12, r.web_paths,\n                  r.web_auth, r.web_auth_params,\n                  r.vnc_port, r.vnc_security, r.vnc_target_name, r.vnc_certificate_sha256,\n                  r.vnc_legacy, r.vnc_credentials,\n                  (SELECT count(*) FROM rdp_farm_member m WHERE m.resource_id = r.id) AS \"farm!\",\n                  EXISTS (SELECT 1 FROM federation_client f\n                          WHERE f.resource_id = r.id) AS \"federated!\",\n                  ARRAY(SELECT a.name FROM target_account a WHERE a.resource_id = r.id\n                        ORDER BY a.name) AS \"accounts!\",\n                  ARRAY(SELECT a.secret_source FROM target_account a WHERE a.resource_id = r.id\n                        ORDER BY a.name) AS \"custodies!\",\n                  ARRAY(SELECT a.disabled_at IS NOT NULL FROM target_account a\n                        WHERE a.resource_id = r.id ORDER BY a.name) AS \"disabled!\"\n           FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n           WHERE r.id = ANY ($1::text[]::uuid[])\n           ORDER BY r.name",
   "describe": {
     "columns": [
       {
@@ -345,8 +345,7 @@
     ],
     "parameters": {
       "Left": [
-        "Text",
-        "Int8"
+        "TextArray"
       ]
     },
     "nullable": [
@@ -386,5 +385,5 @@
       null
     ]
   },
-  "hash": "d0da88bccea5ed1ebdb339d39ff835429bd88faec85db14ba059a3825d10ea68"
+  "hash": "eb42329ba6ec650ff53dd8bff58b70a7499840c6a8de8ae06a6db56b0859af19"
 }

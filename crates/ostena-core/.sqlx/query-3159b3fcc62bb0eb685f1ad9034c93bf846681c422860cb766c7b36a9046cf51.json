@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"id!\", count(*) OVER () AS \"total!\"\n             FROM resource r JOIN gateway_group g ON g.id = r.gateway_group\n            WHERE ($1::text IS NULL OR r.id = $1::text::uuid)\n              AND CASE $3::text\n                  WHEN 'on' THEN r.disabled_at IS NULL\n                  WHEN 'off' THEN r.disabled_at IS NOT NULL\n                  WHEN 'bare' THEN r.disabled_at IS NULL AND NOT EXISTS (\n                           SELECT 1 FROM target_account a\n                            WHERE a.resource_id = r.id AND a.disabled_at IS NULL)\n                  WHEN 'vault' THEN r.disabled_at IS NULL AND EXISTS (\n                           SELECT 1 FROM target_account a\n                            WHERE a.resource_id = r.id AND a.disabled_at IS NULL\n                              AND a.secret_source = 'vault')\n                  ELSE true END\n              AND plain_text(concat_ws(' ', r.name, r.display_name, r.host, g.name,\n                                       array_to_string(r.web_origins, ' '))) LIKE ALL ($4)\n            ORDER BY r.name LIMIT $2 OFFSET $5",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text",
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "3159b3fcc62bb0eb685f1ad9034c93bf846681c422860cb766c7b36a9046cf51"
+}

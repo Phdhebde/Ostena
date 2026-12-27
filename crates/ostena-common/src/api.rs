@@ -11,6 +11,7 @@ pub mod federation;
 pub mod gateways;
 pub mod history;
 pub mod journal;
+pub mod listing;
 pub mod login;
 pub mod people;
 pub mod portal;

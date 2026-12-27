@@ -1,0 +1,62 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.name AS resource, r.display_name, a.name AS account,\n                  count(*) OVER () AS \"total!\"\n             FROM account_group_member m JOIN target_account a ON a.id = m.account_id\n             JOIN resource r ON r.id = a.resource_id\n            WHERE m.group_id = $1::text::uuid\n              AND plain_text(concat_ws(' ', r.name, r.display_name, a.name)) LIKE ALL ($2)\n            ORDER BY lower(COALESCE(r.display_name, r.name)), r.name, a.name LIMIT $3 OFFSET $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      null
+    ]
+  },
+  "hash": "d9e847dd52a6663ed2534911d5596e820b57319ac771e38fc2a0da936cf859bf"
+}

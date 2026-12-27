@@ -2,9 +2,11 @@
 //! (ADR-0052): from the routes to the store.
 
 use ostena_common::api::administration::{AdministrationChange, ScopeChoices};
+use ostena_common::api::listing::Part;
 use ostena_common::api::people::{
     Disabling, InvitationAcceptance, InvitationLink, InvitationToken, MemberChange, NewPerson,
-    NewUserGroup, PeopleQuery, PersonDetail, PersonList, UserGroupDetail, UserGroupList,
+    NewUserGroup, PeopleQuery, PersonAccessList, PersonDetail, PersonList, UserGroupDetail,
+    UserGroupList, UserGroupsQuery,
 };
 use ostena_common::api::portal::Created;
 use ostena_common::api::web::WireError;
@@ -26,6 +28,8 @@ pub enum PeopleRequest {
     List(PeopleQuery),
     /// One of them.
     Page(Uuid),
+    /// Where they may go.
+    Accesses(Uuid, Part),
     /// A new account.
     Invite(NewPerson),
     /// A new link.
@@ -38,10 +42,10 @@ pub enum PeopleRequest {
     Administration(Uuid, AdministrationChange),
     /// What may limit it.
     Scopes,
-    /// The groups.
-    Groups,
-    /// One of them.
-    Group(Uuid),
+    /// The groups that match.
+    Groups(UserGroupsQuery),
+    /// One of them, and some of its members.
+    Group(Uuid, Part),
     /// A new group.
     NewGroup(NewUserGroup),
     /// Into the group.
@@ -56,6 +60,8 @@ pub enum PeopleAnswer {
     People(PersonList),
     /// The page of a person.
     Person(Box<PersonDetail>),
+    /// Where a person may go.
+    Accesses(PersonAccessList),
     /// A link to hand over.
     Link(Issued),
     /// What may limit an administration.
@@ -77,17 +83,17 @@ fn parse<B>(
     body: &[u8],
 ) -> Result<PeopleRequest, WebError> {
     let bad = |e: WireError| WebError::body(&e);
+    let query = c.query.as_deref();
+    let part = || Part::parse(query, []).map(|(part, [])| part).map_err(bad);
     let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
     let member = || {
         let change = MemberChange::parse(body).map_err(bad)?;
         Uuid::parse(&change.user).ok_or_else(|| WebError::from(WebCode::NotFound))
     };
     Ok(match route {
-        PeopleRoute::List => {
-            let query = PeopleQuery::parse(c.query.as_deref()).map_err(bad)?;
-            PeopleRequest::List(query)
-        }
+        PeopleRoute::List => PeopleRequest::List(PeopleQuery::parse(query).map_err(bad)?),
         PeopleRoute::Page => PeopleRequest::Page(id()?),
+        PeopleRoute::Accesses => PeopleRequest::Accesses(id()?, part()?),
         PeopleRoute::Invite => PeopleRequest::Invite(NewPerson::parse(body).map_err(bad)?),
         PeopleRoute::Renew => PeopleRequest::Renew(id()?),
         PeopleRoute::Disable => PeopleRequest::Disable(id()?, Disabling::parse(body).map_err(bad)?),
@@ -96,8 +102,8 @@ fn parse<B>(
             PeopleRequest::Administration(id()?, AdministrationChange::parse(body).map_err(bad)?)
         }
         PeopleRoute::Scopes => PeopleRequest::Scopes,
-        PeopleRoute::Groups => PeopleRequest::Groups,
-        PeopleRoute::Group => PeopleRequest::Group(id()?),
+        PeopleRoute::Groups => PeopleRequest::Groups(UserGroupsQuery::parse(query).map_err(bad)?),
+        PeopleRoute::Group => PeopleRequest::Group(id()?, part()?),
         PeopleRoute::NewGroup => PeopleRequest::NewGroup(NewUserGroup::parse(body).map_err(bad)?),
         PeopleRoute::AddMember => PeopleRequest::AddMember(id()?, member()?),
         PeopleRoute::RemoveMember => PeopleRequest::RemoveMember(id()?, member()?),
@@ -125,6 +131,7 @@ pub(super) async fn respond<B: WebBackend>(
     Ok(match answer {
         PeopleAnswer::People(list) => json(StatusCode::OK, &list),
         PeopleAnswer::Person(person) => json(StatusCode::OK, &person),
+        PeopleAnswer::Accesses(list) => json(StatusCode::OK, &list),
         PeopleAnswer::Scopes(choices) => json(StatusCode::OK, &choices),
         PeopleAnswer::Groups(list) => json(StatusCode::OK, &list),
         PeopleAnswer::Group(group) => json(StatusCode::OK, &group),

@@ -68,6 +68,8 @@ pub enum PeopleRoute {
     List,
     /// A person.
     Page,
+    /// Where they may go.
+    Accesses,
     /// Invites a person: a new account and its link.
     Invite,
     /// A new link for a person.
@@ -97,6 +99,10 @@ pub enum PeopleRoute {
 pub enum RightsRoute {
     /// Who may go where.
     List,
+    /// The same, gathered.
+    Map,
+    /// Those in place between some people and some accounts.
+    InPlace,
     /// What a right may be made of.
     Choices,
     /// Gives a right, or puts it in the place of another one.
@@ -112,6 +118,14 @@ pub enum RightsRoute {
 pub enum DestinationsRoute {
     /// The destinations, the disabled ones included.
     List,
+    /// One of them, and what changes it.
+    Page,
+    /// Which names are taken.
+    Known,
+    /// The groups of accounts.
+    Groups,
+    /// One of them, and some of its accounts.
+    Group,
     /// Creates one, with its accounts.
     Create,
     /// Has the gateways of a group try a target.
@@ -962,6 +976,12 @@ pub static ROUTES: &[Route] = &[
     },
     route(
         Verb::Get,
+        "/api/v1/admin/users/{id}/accesses",
+        Access::May(&[Permission::PeopleView]),
+        Handler::People(PeopleRoute::Accesses),
+    ),
+    route(
+        Verb::Get,
         "/api/v1/admin/scopes",
         Access::May(&[Permission::RolesGive]),
         Handler::People(PeopleRoute::Scopes),
@@ -1012,6 +1032,18 @@ pub static ROUTES: &[Route] = &[
     ),
     route(
         Verb::Get,
+        "/api/v1/admin/rights/map",
+        Access::May(&[Permission::AccessesView]),
+        Handler::Rights(RightsRoute::Map),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/rights/in-place",
+        Access::May(&[Permission::AccessesView]),
+        Handler::Rights(RightsRoute::InPlace),
+    ),
+    route(
+        Verb::Get,
         "/api/v1/admin/rights/choices",
         Access::May(&[Permission::AccessesView]),
         Handler::Rights(RightsRoute::Choices),
@@ -1044,6 +1076,30 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/admin/destinations",
         Access::May(&[Permission::MachinesView]),
         Handler::Destinations(DestinationsRoute::List),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/destinations/{id}",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Page),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/destinations/known",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Known),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/account-groups",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Groups),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/account-groups/{id}",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Group),
     ),
     Route {
         fresh: true,

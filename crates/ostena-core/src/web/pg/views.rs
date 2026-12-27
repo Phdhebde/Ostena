@@ -36,7 +36,7 @@ use crate::transcripts::{Cursor, Format, Transcripts, Unreadable, WindowRead};
 use crate::web::session::{InventoryChange, RecordingFile, SessionRecord};
 use crate::web::{WebCode, WebError, recording_unknown};
 
-const fn protocol_of(p: PolicyProtocol) -> Protocol {
+pub(super) const fn protocol_of(p: PolicyProtocol) -> Protocol {
     match p {
         PolicyProtocol::Ssh => Protocol::Ssh,
         PolicyProtocol::Rdp => Protocol::Rdp,

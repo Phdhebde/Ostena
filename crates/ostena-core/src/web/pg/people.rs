@@ -1,19 +1,22 @@
 //! The people in the PostgreSQL store (ADR-0052): the portal side of
 //! [`crate::people`].
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::SocketAddr;
 
 use hyper::StatusCode;
 use ostena_common::api::administration::Permission;
+use ostena_common::api::listing::Part;
 use ostena_common::api::people::{
-    InvitationAcceptance, InvitationToken, InvitationView, MAX_LISTED_ACCESSES, PersonAccess,
+    InvitationAcceptance, InvitationToken, InvitationView, PersonAccess, PersonAccessList,
     PersonDetail, PersonItem, PersonList,
 };
-use ostena_common::api::portal::{CatalogItem, Created};
+use ostena_common::api::portal::Created;
 use ostena_common::api::web::SessionRequest;
+use ostena_policy::CatalogEntry;
 use ostena_tunnel::Uuid;
 
+use super::views::protocol_of;
 use super::{PgWebBackend, broken};
 use crate::credential::MIN_PASSWORD_CHARS;
 use crate::error::CoreError;
@@ -62,22 +65,6 @@ fn people_refused(e: &PeopleError) -> WebError {
     WebError::refused(status, code, message).about(field)
 }
 
-fn access_of(item: CatalogItem) -> PersonAccess {
-    PersonAccess {
-        protocols: item.accesses.iter().map(|a| a.protocol).collect(),
-        valid_until: item
-            .accesses
-            .iter()
-            .map(|a| a.valid_until)
-            .max()
-            .unwrap_or(0),
-        on_request: item.accesses.iter().all(|a| a.window_closed),
-        resource: item.resource,
-        display_name: item.display_name,
-        account: item.account,
-    }
-}
-
 impl PgWebBackend {
     /// Fills in how many destinations each of `people` may open or ask for.
     async fn count_destinations(&self, people: &mut [PersonItem]) -> Result<(), CoreError> {
@@ -124,14 +111,6 @@ impl PgWebBackend {
         let page = people::page(self.auth.pool(), id, unix_now())
             .await
             .map_err(|e| people_refused(&e.into()))?;
-        let mut accesses: Vec<PersonAccess> = self
-            .catalog_of(id, None)
-            .await?
-            .items
-            .into_iter()
-            .map(access_of)
-            .collect();
-        accesses.truncate(MAX_LISTED_ACCESSES);
         let mut person = [page.person];
         self.count_destinations(&mut person)
             .await
@@ -140,13 +119,78 @@ impl PgWebBackend {
         Ok(PersonDetail {
             person,
             groups: page.groups,
-            accesses,
             sign_in: page.sign_in,
             open_logins: page.open_logins,
             last_admin: page.last_admin,
             own: by == id,
             disabled_at: page.disabled_at,
             disabled_reason: page.disabled_reason,
+        })
+    }
+
+    /// `GET /api/v1/admin/users/{id}/accesses`: what they may open or ask
+    /// for, by destination.
+    async fn accesses(&self, id: Uuid, part: &Part) -> Result<PersonAccessList, WebError> {
+        let failed = |e: CoreError| WebError::from(broken(&e));
+        sqlx::query!(
+            r#"SELECT 1 AS "one!" FROM app_user
+               WHERE id = $1::text::uuid AND erased_at IS NULL"#,
+            id.to_string(),
+        )
+        .fetch_optional(self.auth.pool())
+        .await
+        .map_err(|e| failed(e.into()))?
+        .ok_or_else(|| people_refused(&CoreError::NotFound("personne inconnue".into()).into()))?;
+        let entries = match &self.access {
+            Some(web) => web.policies.catalog(id, unix_now()),
+            None => None,
+        };
+        let mut by_account: BTreeMap<u128, Vec<CatalogEntry>> = BTreeMap::new();
+        for entry in entries.map(|(_, entries)| entries).unwrap_or_default() {
+            by_account.entry(entry.account.0).or_default().push(entry);
+        }
+        let ids: Vec<String> = by_account
+            .keys()
+            .map(|&a| policy::uuid_of(a).to_string())
+            .collect();
+        let rows = sqlx::query!(
+            r#"SELECT a.id::text AS "id!", a.name AS account, r.name AS resource, r.display_name,
+                      count(*) OVER () AS "total!"
+               FROM target_account a JOIN resource r ON r.id = a.resource_id
+               WHERE a.id = ANY($1::text[]::uuid[])
+                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL
+                 AND plain_text(concat_ws(' ', r.name, r.display_name, a.name)) LIKE ALL ($2)
+               ORDER BY lower(COALESCE(r.display_name, r.name)), r.name, a.name
+               LIMIT $3 OFFSET $4"#,
+            &ids,
+            &part.patterns(),
+            i64::from(part.limit),
+            i64::from(part.offset),
+        )
+        .fetch_all(self.auth.pool())
+        .await
+        .map_err(|e| failed(e.into()))?;
+        let total = rows
+            .first()
+            .and_then(|r| u64::try_from(r.total).ok())
+            .unwrap_or(0);
+        let mut accesses = Vec::with_capacity(rows.len());
+        for row in rows {
+            let account = policy::id128(uuid(&row.id).map_err(failed)?);
+            let entries = by_account.remove(&account).unwrap_or_default();
+            accesses.push(PersonAccess {
+                protocols: entries.iter().map(|e| protocol_of(e.protocol)).collect(),
+                valid_until: entries.iter().map(|e| e.valid_until).max().unwrap_or(0),
+                on_request: entries.iter().all(|e| e.window_closed),
+                resource: row.resource,
+                display_name: row.display_name,
+                account: row.account,
+            });
+        }
+        Ok(PersonAccessList {
+            truncated: part.goes_on(accesses.len(), total),
+            accesses,
+            total,
         })
     }
 
@@ -161,6 +205,9 @@ impl PgWebBackend {
         if let PeopleRequest::Page(id) = request {
             let person = self.person(session.user, id).await?;
             return Ok(PeopleAnswer::Person(Box::new(person)));
+        }
+        if let PeopleRequest::Accesses(id, part) = &request {
+            return Ok(PeopleAnswer::Accesses(self.accesses(*id, part).await?));
         }
         let within = session.limit(Permission::PeopleView);
         self.change_people(Admin::Portal(session.user), request, within)
@@ -198,7 +245,7 @@ impl PgWebBackend {
             return Ok(request);
         }
         let (user, changes) = match &request {
-            PeopleRequest::Page(id) => (*id, false),
+            PeopleRequest::Page(id) | PeopleRequest::Accesses(id, _) => (*id, false),
             PeopleRequest::Renew(id)
             | PeopleRequest::Disable(id, _)
             | PeopleRequest::Enable(id) => (*id, true),
@@ -239,15 +286,14 @@ impl PgWebBackend {
             PeopleRequest::List(query) => {
                 let (mut people, total) = people::list(pool, &query, within, now).await?;
                 self.count_destinations(&mut people).await?;
-                let after = u64::from(query.offset) + people.len() as u64;
                 return Ok(PeopleAnswer::People(PersonList {
-                    truncated: !people.is_empty() && after < total,
+                    truncated: query.part.goes_on(people.len(), total),
                     people,
                     total,
                 }));
             }
             // Answered by the caller.
-            PeopleRequest::Page(_) => {}
+            PeopleRequest::Page(_) | PeopleRequest::Accesses(..) => {}
             PeopleRequest::Invite(person) => {
                 return link(
                     invitations::invite(pool, admin, &person, self.separation, factors, now)
@@ -273,11 +319,13 @@ impl PgWebBackend {
             PeopleRequest::Scopes => {
                 return Ok(PeopleAnswer::Scopes(administration::scopes(pool).await?));
             }
-            PeopleRequest::Groups => {
-                return Ok(PeopleAnswer::Groups(groups::list(pool, now).await?));
+            PeopleRequest::Groups(query) => {
+                let list = groups::list(pool, &query, now).await?;
+                return Ok(PeopleAnswer::Groups(list));
             }
-            PeopleRequest::Group(id) => {
-                return Ok(PeopleAnswer::Group(groups::page(pool, id, now).await?));
+            PeopleRequest::Group(id, part) => {
+                let group = groups::page(pool, id, &part, now).await?;
+                return Ok(PeopleAnswer::Group(group));
             }
             PeopleRequest::NewGroup(group) => {
                 let id = groups::create(pool, admin, &group.display_name).await?;

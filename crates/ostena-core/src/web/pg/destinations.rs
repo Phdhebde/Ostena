@@ -1,11 +1,12 @@
 //! The destinations in the PostgreSQL store (ADR-0054): the portal side of
 //! [`crate::destinations`].
 
-use std::num::NonZeroU32;
 use std::time::Instant;
 
 use hyper::StatusCode;
-use ostena_common::api::destinations::{DestinationList, DestinationTest, MAX_DESTINATIONS};
+use ostena_common::api::destinations::{
+    DestinationDetail, DestinationList, DestinationNames, DestinationTest, DestinationsQuery,
+};
 use ostena_common::api::portal::Created;
 
 use super::{PgWebBackend, broken};
@@ -57,7 +58,34 @@ impl PgWebBackend {
         let (pool, admin) = (self.auth.pool(), Admin::Portal(session.user));
         let refused = |e: DestinationError| refused(&e);
         match request {
-            DestinationsRequest::List => return self.destination_list().await,
+            DestinationsRequest::List(query) => return self.destination_list(&query).await,
+            DestinationsRequest::Page(id) => {
+                let (destination, memberships) =
+                    destinations::page(pool, id).await.map_err(refused)?;
+                return Ok(DestinationsAnswer::Page(Box::new(DestinationDetail {
+                    destination,
+                    groups: self.gateway_names().await?,
+                    memberships,
+                })));
+            }
+            DestinationsRequest::Known(names) => {
+                let names = destinations::taken(pool, &names.names)
+                    .await
+                    .map_err(|e| refused(e.into()))?;
+                return Ok(DestinationsAnswer::Known(DestinationNames { names }));
+            }
+            DestinationsRequest::Groups(part) => {
+                let list = destinations::groups::list(pool, &part)
+                    .await
+                    .map_err(|e| refused(e.into()))?;
+                return Ok(DestinationsAnswer::Groups(list));
+            }
+            DestinationsRequest::Group(id, part) => {
+                let group = destinations::groups::page(pool, id, &part)
+                    .await
+                    .map_err(|e| refused(e.into()))?;
+                return Ok(DestinationsAnswer::Group(group));
+            }
             DestinationsRequest::Create(new) => {
                 let id = destinations::create(pool, admin, &new)
                     .await
@@ -96,22 +124,25 @@ impl PgWebBackend {
         Ok(DestinationsAnswer::Done)
     }
 
-    async fn destination_list(&self) -> Result<DestinationsAnswer, WebError> {
-        let pool = self.auth.pool();
-        let fail = |e: CoreError| WebError::from(broken(&e));
-        // One more than shown, to know whether there are.
-        let limit = u32::try_from(MAX_DESTINATIONS + 1)
-            .ok()
-            .and_then(NonZeroU32::new)
-            .unwrap_or(NonZeroU32::MIN);
-        let mut destinations = destinations::list(pool, limit).await.map_err(fail)?;
-        let truncated = destinations.len() > MAX_DESTINATIONS;
-        destinations.truncate(MAX_DESTINATIONS);
-        let groups = inventory::list_groups(pool).await.map_err(fail)?;
+    async fn gateway_names(&self) -> Result<Vec<String>, WebError> {
+        let groups = inventory::list_groups(self.auth.pool())
+            .await
+            .map_err(|e| WebError::from(broken(&e)))?;
+        Ok(groups.into_iter().map(|g| g.name).collect())
+    }
+
+    async fn destination_list(
+        &self,
+        query: &DestinationsQuery,
+    ) -> Result<DestinationsAnswer, WebError> {
+        let (destinations, total) = destinations::list(self.auth.pool(), query)
+            .await
+            .map_err(|e| WebError::from(broken(&e)))?;
         Ok(DestinationsAnswer::List(Box::new(DestinationList {
-            groups: groups.into_iter().map(|g| g.name).collect(),
+            groups: self.gateway_names().await?,
+            truncated: query.part.goes_on(destinations.len(), total),
             destinations,
-            truncated,
+            total,
         })))
     }
 

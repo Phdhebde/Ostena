@@ -1,0 +1,69 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id::text AS \"id!\", a.name AS account, r.name AS resource, r.display_name,\n                      count(*) OVER () AS \"total!\"\n               FROM target_account a JOIN resource r ON r.id = a.resource_id\n               WHERE a.id = ANY($1::text[]::uuid[])\n                 AND a.disabled_at IS NULL AND r.disabled_at IS NULL\n                 AND plain_text(concat_ws(' ', r.name, r.display_name, a.name)) LIKE ALL ($2)\n               ORDER BY lower(COALESCE(r.display_name, r.name)), r.name, a.name\n               LIMIT $3 OFFSET $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "account",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "target_account",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "display_name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "resource",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      true,
+      null
+    ]
+  },
+  "hash": "9f4f6dd2784c1a5815123790f525c501e0e049b8a9ad87609354bd265e50b3bf"
+}

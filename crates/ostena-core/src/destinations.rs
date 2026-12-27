@@ -7,14 +7,13 @@
 //! them again ([`crate::deadlines`]). What served is never deleted, the
 //! journal names it.
 
+pub mod groups;
 mod probes;
-
-use std::num::NonZeroU32;
 
 use ostena_audit::{Event, EventKind, field};
 use ostena_common::api::destinations::{
-    AccountCustody, CustodyChange, Destination, DestinationAccount, DestinationSettings,
-    NewDestination, RemoteApplication,
+    AccountCustody, AccountMembership, CustodyChange, Destination, DestinationAccount,
+    DestinationSettings, DestinationsQuery, NewDestination, RemoteApplication,
 };
 use ostena_common::api::portal::{RdpMode, ResourceRdp};
 use ostena_crypto::p256::VerifyingKey;
@@ -620,8 +619,9 @@ async fn locked(tx: &mut Tx<'_>, id: Uuid) -> Result<Destination, DestinationErr
     .fetch_optional(&mut **tx)
     .await?
     .ok_or_else(|| unknown(id))?;
-    load(tx, Some(id), NonZeroU32::MIN)
+    load(tx, Some(id), &DestinationsQuery::default())
         .await?
+        .0
         .pop()
         .ok_or_else(|| unknown(id))
 }
@@ -643,14 +643,59 @@ pub async fn id_of(pool: &PgPool, name: &str) -> Result<Uuid, CoreError> {
     uuid(&id)
 }
 
-/// The destinations, by name, the disabled ones included, at most `limit`.
+/// The destinations that `query` asks for, by name, and how many match in
+/// all (zero past the last one).
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
-pub async fn list(pool: &PgPool, limit: NonZeroU32) -> Result<Vec<Destination>, CoreError> {
+pub async fn list(
+    pool: &PgPool,
+    query: &DestinationsQuery,
+) -> Result<(Vec<Destination>, u64), CoreError> {
     let mut connection = pool.acquire().await?;
-    load(&mut connection, None, limit).await
+    load(&mut connection, None, query).await
+}
+
+/// The destination `id`, and the groups of accounts that hold its accounts.
+///
+/// # Errors
+///
+/// [`DestinationError::Core`].
+pub async fn page(
+    pool: &PgPool,
+    id: Uuid,
+) -> Result<(Destination, Vec<AccountMembership>), DestinationError> {
+    let mut connection = pool.acquire().await?;
+    let destination = load(&mut connection, Some(id), &DestinationsQuery::default())
+        .await?
+        .0
+        .pop()
+        .ok_or_else(|| unknown(id))?;
+    let memberships = sqlx::query_as!(
+        AccountMembership,
+        r#"SELECT g.id::text AS "id!", g.name, array_agg(a.name ORDER BY a.name) AS "accounts!"
+             FROM target_account a JOIN account_group_member m ON m.account_id = a.id
+             JOIN account_group g ON g.id = m.group_id
+            WHERE a.resource_id = $1::text::uuid GROUP BY g.id, g.name ORDER BY g.name"#,
+        id.to_string(),
+    )
+    .fetch_all(&mut *connection)
+    .await?;
+    Ok((destination, memberships))
+}
+
+/// Those of `names` that a destination bears.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn taken(pool: &PgPool, names: &[String]) -> Result<Vec<String>, CoreError> {
+    Ok(
+        sqlx::query_scalar!("SELECT name FROM resource WHERE name = ANY($1)", names)
+            .fetch_all(pool)
+            .await?,
+    )
 }
 
 fn custody(source: &str) -> AccountCustody {
@@ -661,11 +706,51 @@ fn custody(source: &str) -> AccountCustody {
     }
 }
 
+/// Which destinations are on the page, and how many there are in all.
+async fn part_of(
+    connection: &mut PgConnection,
+    only: Option<Uuid>,
+    query: &DestinationsQuery,
+) -> Result<(Vec<String>, u64), CoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT r.id::text AS "id!", count(*) OVER () AS "total!"
+             FROM resource r JOIN gateway_group g ON g.id = r.gateway_group
+            WHERE ($1::text IS NULL OR r.id = $1::text::uuid)
+              AND CASE $3::text
+                  WHEN 'on' THEN r.disabled_at IS NULL
+                  WHEN 'off' THEN r.disabled_at IS NOT NULL
+                  WHEN 'bare' THEN r.disabled_at IS NULL AND NOT EXISTS (
+                           SELECT 1 FROM target_account a
+                            WHERE a.resource_id = r.id AND a.disabled_at IS NULL)
+                  WHEN 'vault' THEN r.disabled_at IS NULL AND EXISTS (
+                           SELECT 1 FROM target_account a
+                            WHERE a.resource_id = r.id AND a.disabled_at IS NULL
+                              AND a.secret_source = 'vault')
+                  ELSE true END
+              AND plain_text(concat_ws(' ', r.name, r.display_name, r.host, g.name,
+                                       array_to_string(r.web_origins, ' '))) LIKE ALL ($4)
+            ORDER BY r.name LIMIT $2 OFFSET $5"#,
+        only.map(|id| id.to_string()),
+        i64::from(query.part.limit),
+        query.filter.as_str(),
+        &query.part.patterns(),
+        i64::from(query.part.offset),
+    )
+    .fetch_all(connection)
+    .await?;
+    let total = rows
+        .first()
+        .and_then(|r| u64::try_from(r.total).ok())
+        .unwrap_or(0);
+    Ok((rows.into_iter().map(|r| r.id).collect(), total))
+}
+
 async fn load(
     connection: &mut PgConnection,
     only: Option<Uuid>,
-    limit: NonZeroU32,
-) -> Result<Vec<Destination>, CoreError> {
+    query: &DestinationsQuery,
+) -> Result<(Vec<Destination>, u64), CoreError> {
+    let (ids, total) = part_of(connection, only, query).await?;
     let rows = sqlx::query!(
         r#"SELECT r.id::text AS "id!", r.name, r.host, r.port, g.name AS "group!",
                   extract(epoch FROM r.disabled_at)::bigint AS disabled_at,
@@ -686,15 +771,14 @@ async fn load(
                   ARRAY(SELECT a.disabled_at IS NOT NULL FROM target_account a
                         WHERE a.resource_id = r.id ORDER BY a.name) AS "disabled!"
            FROM resource r JOIN gateway_group g ON g.id = r.gateway_group
-           WHERE $1::text IS NULL OR r.id = $1::text::uuid
-           ORDER BY r.name LIMIT $2"#,
-        only.map(|id| id.to_string()),
-        i64::from(limit.get()),
+           WHERE r.id = ANY ($1::text[]::uuid[])
+           ORDER BY r.name"#,
+        &ids,
     )
     .fetch_all(connection)
     .await?;
     let port = |p: i32| u16::try_from(p).unwrap_or(0);
-    Ok(rows
+    let destinations = rows
         .into_iter()
         .map(|r| Destination {
             id: r.id,
@@ -754,5 +838,6 @@ async fn load(
             farm_hosts: u32::try_from(r.farm).unwrap_or(u32::MAX),
             federated: r.federated,
         })
-        .collect())
+        .collect();
+    Ok((destinations, total))
 }
