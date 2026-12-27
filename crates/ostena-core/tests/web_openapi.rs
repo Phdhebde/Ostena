@@ -495,8 +495,11 @@ fn supervision_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 fn vault_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::checkout::{
         CheckoutItem, CheckoutList, CheckoutState, NewCheckout, RequestableAccount,
-        RequestableList, ShowCheckout, ShownPassword, VaultAccount, VaultAccountList,
-        VaultAccountState, VaultAccountStatus,
+        RequestableList, ShowCheckout, ShownPassword,
+    };
+    use ostena_common::api::vault::{
+        ChangeOrder, ChangeOutcome, ChangeReport, ChangeResult, SeenPassword, VaultAccount,
+        VaultAccountDetail, VaultAccountList, VaultAccountState, VaultAccountStatus, VaultSummary,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
@@ -517,9 +520,14 @@ fn vault_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             serde_json::to_value(item).unwrap()
         }
         "RequestableList" => serde_json::to_value(RequestableList::parse(bytes).unwrap()).unwrap(),
-        "VaultAccountList" => {
-            serde_json::to_value(VaultAccountList::parse(bytes).unwrap()).unwrap()
-        }
+        "ChangeOrder" => serde_json::to_value(ChangeOrder::parse(bytes).unwrap()).unwrap(),
+        "ChangeOutcome" => strict::<ChangeOutcome>(bytes),
+        "ChangeReport" => strict::<ChangeReport>(bytes),
+        "ChangeResult" => strict::<ChangeResult>(bytes),
+        "SeenPassword" => strict::<SeenPassword>(bytes),
+        "VaultAccountList" => strict::<VaultAccountList>(bytes),
+        "VaultAccountDetail" => strict::<VaultAccountDetail>(bytes),
+        "VaultSummary" => strict::<VaultSummary>(bytes),
         "CheckoutState" => strict::<CheckoutState>(bytes),
         "RequestableAccount" => strict::<RequestableAccount>(bytes),
         "VaultAccount" => strict::<VaultAccount>(bytes),

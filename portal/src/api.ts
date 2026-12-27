@@ -1857,6 +1857,7 @@ export interface VaultAccountState {
 }
 
 export interface VaultAccount {
+  id: string;
   resource: string;
   display_name?: string;
   account: string;
@@ -1868,7 +1869,44 @@ export interface VaultAccountList {
   /** Why the vault did not answer. */
   unavailable?: string;
   accounts: VaultAccount[];
+  total: number;
   truncated: boolean;
+}
+
+/** `attention`: needs someone; `seen`: until it changes; `manual`: the vault
+ *  does not change it by itself. */
+export type VaultFilter = "all" | "attention" | "seen" | "manual";
+
+export interface VaultSummary {
+  configured: boolean;
+  unavailable?: string;
+  total: number;
+  /** How many of them the numbers below are about. */
+  counted: number;
+  attention: number;
+  changing: number;
+  seen: number;
+  manual: number;
+}
+
+export interface SeenPassword {
+  person: string;
+  approvers: string[];
+  shown_at: number;
+  rotates_at?: number;
+}
+
+export interface VaultAccountDetail {
+  account: VaultAccount;
+  unavailable?: string;
+  /** The last ones who saw it. */
+  seen: SeenPassword[];
+}
+
+export type ChangeOutcome = "ordered" | "underway" | "no_rotation" | "absent" | "blocked";
+
+export interface ChangeReport {
+  results: { id: string; outcome: ChangeOutcome }[];
 }
 
 const checkout = (id: string, action: string) => `/api/v1/vault/checkouts/${encodeURIComponent(id)}/${action}`;
@@ -1876,7 +1914,13 @@ const checkout = (id: string, action: string) => `/api/v1/vault/checkouts/${enco
 /** The vault in the portal (ADR-0038, section 13). */
 export const vault = {
   /** The accounts kept there and where they stand (role admin). */
-  accounts: () => read<VaultAccountList>("/api/v1/vault/accounts"),
+  accounts: (part?: Part, filter: VaultFilter = "all") =>
+    read<VaultAccountList>(paged("/api/v1/vault/accounts", part, { state: filter === "all" ? undefined : filter })),
+  summary: () => read<VaultSummary>("/api/v1/vault/summary"),
+  account: (id: string) => read<VaultAccountDetail>(`/api/v1/vault/accounts/${encodeURIComponent(id)}`),
+  /** Changed as soon as no session uses them; 100 at once at most (a recent
+   *  authentication, WEB-E007). */
+  change: (accounts: string[]) => create<ChangeReport>("/api/v1/vault/accounts/change", { accounts }),
   requestable: () => read<RequestableList>("/api/v1/vault/requestable"),
   /** The requests of the user. */
   mine: (background = false) => read<CheckoutList>("/api/v1/vault/checkouts", background),

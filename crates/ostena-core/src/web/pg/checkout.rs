@@ -5,9 +5,10 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_common::api::approval::RequestDecision;
 use ostena_common::api::checkout::{
-    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword,
 };
 use ostena_common::api::portal::Created;
+use ostena_common::api::vault::{VaultAccountList, VaultSummary};
 use ostena_tunnel::Uuid;
 
 use super::{PgWebBackend, broken};
@@ -16,8 +17,9 @@ use crate::checkout::{CheckoutCode, CheckoutError, Checkouts};
 use crate::error::CoreError;
 use crate::rate;
 use crate::store::unix_now;
-use crate::web::WebError;
 use crate::web::session::SessionRecord;
+use crate::web::vault::{VaultAnswer, VaultRequest};
+use crate::web::{WebCode, WebError};
 
 /// The answer to a refusal: the stable code and message of the core or of
 /// the vault; a failure of the store is `503`.
@@ -83,17 +85,39 @@ impl PgWebBackend {
         .into())
     }
 
-    /// `GET /api/v1/vault/accounts`.
-    pub(super) async fn accounts_of_vault(&self) -> Result<VaultAccountList, WebError> {
-        match &self.checkouts {
-            Some(checkouts) => checkouts.accounts().await.map_err(|e| store(&e)),
-            None => Ok(VaultAccountList {
-                configured: false,
-                unavailable: None,
-                accounts: vec![],
-                truncated: false,
-            }),
-        }
+    /// `/api/v1/vault/accounts…` and `/api/v1/vault/summary` (ADR-0059).
+    pub(super) async fn vault_of(
+        &self,
+        session: &SessionRecord,
+        request: VaultRequest,
+    ) -> Result<VaultAnswer, WebError> {
+        let Some(checkouts) = &self.checkouts else {
+            return match request {
+                VaultRequest::List(_) => Ok(VaultAnswer::Accounts(VaultAccountList::default())),
+                VaultRequest::Summary => Ok(VaultAnswer::Summary(VaultSummary::default())),
+                VaultRequest::Account(_) | VaultRequest::Change(_) => Err(WebCode::NotFound.into()),
+            };
+        };
+        Ok(match request {
+            VaultRequest::List(query) => {
+                VaultAnswer::Accounts(checkouts.accounts(&query).await.map_err(|e| store(&e))?)
+            }
+            VaultRequest::Summary => {
+                VaultAnswer::Summary(checkouts.summary().await.map_err(|e| store(&e))?)
+            }
+            VaultRequest::Account(id) => {
+                VaultAnswer::Account(checkouts.account(id).await.map_err(|e| match e {
+                    CoreError::NotFound(_) => WebCode::NotFound.into(),
+                    e => store(&e),
+                })?)
+            }
+            VaultRequest::Change(order) => VaultAnswer::Changes(
+                checkouts
+                    .change(session.user, &order)
+                    .await
+                    .map_err(|e| checkout_refused(&e))?,
+            ),
+        })
     }
 
     /// `GET /api/v1/vault/requestable`.

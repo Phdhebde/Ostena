@@ -180,8 +180,10 @@ test("every event of the core has a name, in both languages", () => {
   const source = readFileSync(new URL("../../crates/ostena-audit/src/event.rs", import.meta.url), "utf8");
   const names = [...source.matchAll(/^ {4}\w+ => "([a-z0-9_.]+)",$/gm)].map((m) => m[1]);
   assert.ok(names.length > 200);
-  // Those of the vault are in its own chain.
-  const own = names.filter((n) => !/^(vault|secret)\./.test(n)).map((n) => `event.${n}`);
+  // Those of the vault are in its own chain, but for the order to change a
+  // password, which the core writes too.
+  const both = ["vault.rotation_ordered"];
+  const own = names.filter((n) => both.includes(n) || !/^(vault|secret)\./.test(n)).map((n) => `event.${n}`);
   for (const texts of [eventsFr, eventsEn]) {
     assert.deepEqual(own.filter((n) => !texts[n]), []);
     assert.deepEqual(Object.keys(texts).filter((n) => !own.includes(n)), []);

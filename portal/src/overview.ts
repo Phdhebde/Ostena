@@ -2,8 +2,7 @@
 // lists of the other pages, what asks for someone. Apart from the page, so
 // that it is tested without a browser.
 import { choiceOf } from "./administration.ts";
-import type { Destination, GatewayGroup, PersonItem, ReviewItem, RightItem, SuspendedRights, VaultAccountList } from "./api";
-import { toHandle } from "./checkouts.ts";
+import type { Destination, GatewayGroup, PersonItem, ReviewItem, RightItem, SuspendedRights, VaultSummary } from "./api";
 
 const DAY = 86_400;
 /** A review that ends within this many days is announced. */
@@ -36,7 +35,7 @@ export interface Known {
   /** The person who reads may give what is missing (`roles.give`). */
   gives: boolean;
   rights: { total: number; soon: Found<RightItem> } | null;
-  vault: VaultAccountList | null;
+  vault: VaultSummary | null;
   reviews: ReviewItem[] | null;
   suspended: SuspendedRights | null;
 }
@@ -124,9 +123,9 @@ export function tasksOf(k: Known, now: number): Task[] {
     } else if (k.vault.unavailable !== undefined) {
       tasks.push({ kind: "vaultDown", tone: "bad", count: 1, names: [], href: "#vault" });
     } else {
-      const count = toHandle(k.vault.accounts);
+      const count = k.vault.attention;
       if (count > 0) {
-        tasks.push({ kind: "vaultAccounts", tone: "bad", count, names: [], href: "#vault" });
+        tasks.push({ kind: "vaultAccounts", tone: "bad", count, names: [], href: "#vault/attention" });
       }
     }
   }

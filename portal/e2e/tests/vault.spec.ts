@@ -70,45 +70,82 @@ test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
 });
 
-test("coffre : sans coffre, rien n'est proposé", async ({ page }, info) => {
+const ACCOUNT = "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f7";
+
+test("coffre : sans coffre, rien n'est proposé ; avec, on change et on suit", async ({ page }, info) => {
   await page.goto("/");
   await login(page, userFor(info, 33));
   await expect(home(page)).toBeVisible();
   await expect(page.getByRole("link", { name: "Mots de passe" })).toHaveCount(0);
   await page.goto("/#vault");
-  await expect(page.getByText("Ce bastion n'a pas de coffre")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Aucun coffre n'est relié" })).toBeVisible();
+  await axe(page);
+  await page.getByRole("link", { name: "Relier un coffre" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Relier un coffre" })).toBeVisible();
+  await expect(page.getByText("sudo ostena vault peer token --role core")).toBeVisible();
+  await axe(page);
+  await shot(page, "coffre-relier-clair");
   await page.goto("/#passwords");
   await expect(page.getByText("n'est pas activé sur ce bastion")).toBeVisible();
 
-  // Then with one: what needs someone comes first.
+  // Then with one: counted, filtered, several changed at once.
   const state = { status: "ready", certificate: false, rotation: true, failures: 0, changed_at: now() - 864_000 };
-  await page.route("**/api/v1/vault/accounts", (route) =>
-    route.fulfill(
-      json({
-        configured: true,
-        truncated: false,
-        accounts: [
-          { resource: "bdd01", display_name: "Base clients", account: "postgres", state: { ...state, every_days: 30 } },
-          { resource: "srv-paie01", display_name: "Serveur de paie", account: "svc-paie", state: { ...state, every_days: 30, shown_for_mins: 15, rotates_at: now() + 600 } },
-          { resource: "srv-web02", account: "deploy", state: { status: "ready", certificate: true, rotation: false, failures: 0 } },
-          { resource: "win-ad01", display_name: "Contrôleur de domaine", account: "adm", state: { ...state, status: "incident", failures: 4 } },
-          { resource: "win-files", display_name: "Fichiers", account: "adm", state: { ...state, failures: 2, every_days: 7 } },
-        ],
-      }),
-    ),
+  const accounts = [
+    { id: `${ACCOUNT}1`, resource: "bdd01", display_name: "Base clients", account: "postgres", state: { ...state, every_days: 30 } },
+    { id: `${ACCOUNT}2`, resource: "srv-paie01", display_name: "Serveur de paie", account: "svc-paie", state: { ...state, every_days: 30, shown_for_mins: 15, rotates_at: now() + 600 } },
+    { id: `${ACCOUNT}3`, resource: "srv-web02", account: "deploy", state: { status: "ready", certificate: true, rotation: false, failures: 0 } },
+    { id: `${ACCOUNT}4`, resource: "win-ad01", display_name: "Contrôleur de domaine", account: "adm", state: { ...state, status: "incident", failures: 4 } },
+    { id: `${ACCOUNT}5`, resource: "win-files", display_name: "Fichiers", account: "adm", state: { ...state, failures: 2, every_days: 7 } },
+  ];
+  const ordered: string[][] = [];
+  await page.route("**/api/v1/vault/summary", (route) =>
+    route.fulfill(json({ configured: true, total: 5, counted: 5, attention: 2, changing: 0, seen: 1, manual: 0 })),
+  );
+  await page.route(/\/api\/v1\/vault\/accounts\?/, (route) => {
+    const asked = new URL(route.request().url()).searchParams;
+    const found = accounts.filter(
+      (a) => (asked.get("state") !== "attention" || a.state.failures > 0) && (a.display_name ?? a.resource).toLowerCase().includes((asked.get("q") ?? "").toLowerCase()),
+    );
+    return route.fulfill(json({ configured: true, accounts: found, total: found.length, truncated: false }));
+  });
+  await page.route("**/api/v1/vault/accounts/change", (route) => {
+    const ids = (route.request().postDataJSON() as { accounts: string[] }).accounts;
+    ordered.push(ids);
+    return route.fulfill(json({ results: ids.map((id) => ({ id, outcome: id.endsWith("4") ? "blocked" : "ordered" })) }));
+  });
+  await page.route(`**/api/v1/vault/accounts/${ACCOUNT}5`, (route) =>
+    route.fulfill(json({ account: accounts[4], seen: [{ person: "Alice Martin", approvers: ["Paul Durand"], shown_at: now() - 1_728_000 }] })),
   );
   await page.goto("/#vault");
-  await page.getByRole("button", { name: "Actualiser" }).click();
-  const lines = page.locator("main li");
-  await expect(lines.first()).toContainText("Contrôleur de domaine");
-  await expect(lines.first()).toContainText("Incident");
-  await expect(page.getByText("Comptes à traiter sur le coffre : 1.")).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "5 secrets que personne n'a à connaître" })).toBeVisible();
+  const lines = page.locator("tbody tr");
+  await expect(lines).toHaveCount(5);
+  await expect(lines.filter({ hasText: "Contrôleur de domaine" })).toContainText("Bloqué");
   await axe(page);
   await shot(page, "coffre-comptes-clair");
-  await page.getByLabel("Nom, machine ou compte").fill("clients");
+  await page.getByRole("radio", { name: "À régler" }).check();
+  await expect(lines).toHaveCount(2);
+  await page.getByRole("checkbox", { name: "Choisir toute la page" }).check();
+  await expect(page.getByText("2 comptes choisis")).toBeVisible();
+  await axe(page);
+  await page.getByRole("button", { name: "Changer maintenant" }).click();
+  await expect(page.locator("#vault-result")).toBeFocused();
+  await expect(page.locator("#vault-result")).toContainText("Le mot de passe change dès qu'aucune session ne s'en sert.");
+  await expect(page.locator("#vault-result")).toContainText("Seul l'administrateur du coffre peut débloquer ce compte.");
+  expect(ordered).toEqual([[`${ACCOUNT}4`, `${ACCOUNT}5`]]);
+
+  await page.getByLabel("Un compte ou une machine").fill("fichiers");
   await expect(lines).toHaveCount(1);
-  await page.getByRole("link", { name: "Accueil", exact: true }).click();
-  await expect(home(page)).toBeVisible();
+  await page.getByRole("link", { name: /Fichiers/ }).click();
+  await expect(page.getByRole("heading", { name: "adm sur Fichiers" })).toBeVisible();
+  await expect(page.getByText("Vu par Alice Martin, accord de Paul Durand")).toBeVisible();
+  await axe(page);
+  await shot(page, "coffre-compte-clair");
+  await page.getByRole("button", { name: "Réessayer maintenant" }).click();
+  await expect(page.locator("#vault-result")).toBeFocused();
+  expect(ordered).toHaveLength(2);
+
   await page.goto("/#account");
   await setThemeHere(page, "Sombre");
   await page.goto("/#vault");
@@ -164,7 +201,8 @@ test("mot de passe : demandé, accordé, affiché une fois, puis effacé", async
   await entry.focus();
   await page.keyboard.press("Enter");
   await expect(page.locator("#titre-passwords")).toBeFocused();
-  await page.getByLabel("Compte", { exact: true }).selectOption({ label: "Serveur de paie, svc-paie" });
+  await page.getByRole("button", { name: "Demander le mot de passe de Serveur de paie" }).focus();
+  await page.keyboard.press("Enter");
   await expect(page.locator("#password-cost")).toContainText("15 min après l'affichage");
   await page.getByLabel("Raison").focus();
   await page.keyboard.type("Console du boîtier, hors du bastion");
@@ -174,7 +212,7 @@ test("mot de passe : demandé, accordé, affiché une fois, puis effacé", async
   await page.keyboard.press("Enter");
   await expect(page.locator("#passwords-result")).toBeFocused();
   expect(sent).toEqual({ resource: "srv-paie01", account: "svc-paie", reason: "Console du boîtier, hors du bastion" });
-  await expect(page.locator("main section").filter({ hasText: "En attente" })).toBeVisible();
+  await expect(page.locator("main li").filter({ hasText: "En attente d'un accord" })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Afficher/ })).toHaveCount(0);
 
   state = "approved";
@@ -210,7 +248,7 @@ test("mot de passe : demandé, accordé, affiché une fois, puis effacé", async
   expect(await page.content()).not.toContain(PASSWORD);
   await expect(page.locator("#titre-passwords")).toBeFocused();
   await expect(show).toHaveCount(0);
-  await expect(page.locator("main li").filter({ hasText: "Affiché" })).toContainText("changement prévu");
+  await expect(page.locator("main li").filter({ hasText: "Affiché" })).toContainText("Changement prévu");
   expect(keys).toHaveLength(1);
 
   // In the dark theme, and in English.

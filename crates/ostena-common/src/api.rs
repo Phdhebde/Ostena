@@ -20,5 +20,6 @@ pub mod rights;
 pub mod scim;
 pub mod search;
 pub mod supervision;
+pub mod vault;
 pub mod web;
 pub mod webauthn;

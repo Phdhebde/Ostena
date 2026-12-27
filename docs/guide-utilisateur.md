@@ -159,7 +159,7 @@ Le coffre change ce mot de passe à l'heure affichée, même si vous l'utilisez 
 
 Si vous avez le rôle `policy`, les demandes des autres sont en haut de cet écran. Avant d'accepter, demandez-vous si une session ordinaire ne suffirait pas : avec un mot de passe, rien n'est enregistré.
 
-**Coffre** (rôle `admin`, dans l'administration) montre les comptes gardés au coffre : **En service**, **Vu**, **À surveiller** ou **Incident**. Un incident se traite sur le coffre.
+**Coffre**, dans l'administration, montre les comptes dont le coffre garde le mot de passe, et ceux qui demandent un geste d'abord. La fiche d'un compte raconte son histoire et permet de **changer le mot de passe maintenant**. Un incident se traite sur le coffre.
 
 ### 2.9 Historique et relecture
 

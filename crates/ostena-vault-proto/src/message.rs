@@ -15,7 +15,7 @@ use ostena_crypto::sha256;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::checkout::{self, AccountRef, AccountState, CheckoutOrder, MAX_ACCOUNTS};
+use crate::checkout::{self, AccountRef, AccountState, ChangeOutcome, CheckoutOrder, MAX_ACCOUNTS};
 use crate::destination::Destination;
 use crate::frame::MAX_MESSAGE;
 use crate::id::Id;
@@ -439,6 +439,12 @@ pub enum PeerRequest {
         /// Those of the core, by their names there.
         accounts: Vec<AccountRef>,
     },
+    /// Change their passwords without waiting for the date, but never under
+    /// a session; the same cores only (ADR-0059).
+    Change {
+        /// Those of the core, by their names there.
+        accounts: Vec<AccountRef>,
+    },
 }
 
 /// Role of a paired client.
@@ -545,6 +551,11 @@ pub enum Answer {
         /// One each.
         states: Vec<AccountState>,
     },
+    /// What became of the changes ordered, in the same order.
+    Changes {
+        /// One each.
+        outcomes: Vec<ChangeOutcome>,
+    },
     /// Done, nothing to say.
     Done {},
     /// Refused; the connection goes on unless the vault closes it.
@@ -605,7 +616,9 @@ impl Message for PeerRequest {
             Self::Release { request } => request.check(),
             Self::Relay { carried } => carried.check(),
             Self::Checkout { order } => order.check(),
-            Self::Accounts { accounts } => checkout::check_accounts(accounts),
+            Self::Accounts { accounts } | Self::Change { accounts } => {
+                checkout::check_accounts(accounts)
+            }
         }
     }
 }
@@ -654,7 +667,8 @@ impl Message for Answer {
             } => release::check_released(envelope, destinations),
             Self::Shown { envelope, .. } => checkout::check_shown(envelope),
             Self::Accounts { states } if (1..=MAX_ACCOUNTS).contains(&states.len()) => Ok(()),
-            Self::Accounts { .. } => Err("de 1 à 16 comptes admis"),
+            Self::Changes { outcomes } if (1..=MAX_ACCOUNTS).contains(&outcomes.len()) => Ok(()),
+            Self::Accounts { .. } | Self::Changes { .. } => Err("de 1 à 16 comptes admis"),
             Self::Refused { code, message } => {
                 let digits = code
                     .strip_prefix("VLT-E")
