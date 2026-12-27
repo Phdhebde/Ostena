@@ -62,3 +62,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0056](0056-parcours-de-bout-en-bout.md) | Un parcours du portail compris sans aide, de l'accueil à l'administration | Accepté |
 | [0057](0057-droits-d-administration-en-detail.md) | Droits d'administration en détail : par action, par groupe, pour un temps | Accepté |
 | [0058](0058-longues-listes.md) | Longues listes : le core cherche, filtre et découpe | Accepté |
+| [0059](0059-coffre-dans-le-portail.md) | Le coffre dans le portail : suivre les comptes, changer un mot de passe maintenant | Accepté |
