@@ -41,6 +41,7 @@ pub mod session;
 pub mod sso;
 pub mod webauthn;
 
+use std::collections::HashSet;
 use std::convert::Infallible;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -422,6 +423,31 @@ struct Shared<B> {
     csp_logs: LogBudget,
     /// The web application sessions open (ADR-0030).
     apps: Arc<apps::AppSessions>,
+    /// The readings under cumulated roles already recorded.
+    cumulated: CumulatedReadings,
+}
+
+/// The login sessions whose reading under a cumulated role is recorded, by
+/// role: the pages of the portal read again every few seconds, and one record
+/// a turn would bury the others (ADR-0022, amended on 2026-12-27).
+#[derive(Debug, Default)]
+struct CumulatedReadings(Mutex<HashSet<(ostena_tunnel::Uuid, &'static str)>>);
+
+impl CumulatedReadings {
+    /// Past it, everything is forgotten, and recorded once more.
+    const MAX: usize = 4_096;
+
+    /// Whether this is the first reading of `session` under `role`.
+    fn first(&self, session: ostena_tunnel::Uuid, role: &'static str) -> bool {
+        let mut seen = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if seen.len() >= Self::MAX && !seen.contains(&(session, role)) {
+            seen.clear();
+        }
+        seen.insert((session, role))
+    }
 }
 
 /// The bound web listener. Dropping it does not stop it: call
@@ -461,6 +487,7 @@ impl WebListener {
             csrf_logs: LogBudget::default(),
             csp_logs: LogBudget::default(),
             apps: Arc::default(),
+            cumulated: CumulatedReadings::default(),
         });
         let sweeper = tokio::spawn(sweep(shared.clone()));
         let task = tokio::spawn(accept(listener, TlsAcceptor::from(tls), shared));
@@ -661,9 +688,16 @@ async fn dispatch<B: WebBackend>(
             .map(|body| body.map_err(|never| match never {}).boxed_unsync()),
         apps::Destination::Misdirected => apps::refusal(apps::AppCode::Misdirected),
         apps::Destination::App(label, index) => {
+            let page = apps::navigates(request.method(), request.headers());
             serve_app(request, peer, &label, index, shared, upgrades)
                 .await
-                .unwrap_or_else(apps::refusal)
+                .unwrap_or_else(|code| {
+                    if page {
+                        apps::refusal_page(code, &shared.settings.origin)
+                    } else {
+                        apps::refusal(code)
+                    }
+                })
         }
     }
 }
@@ -689,6 +723,7 @@ async fn serve_app<B: WebBackend>(
     let app = match shared.apps.find(label) {
         Some(app) if index < app.hosts => app,
         Some(_) if !launching => return Err(apps::AppCode::NoSession),
+        None if shared.apps.was_refused(label) => return Err(apps::AppCode::Refused),
         None if !launching && !path.starts_with(apps::RESERVED_PREFIX) => {
             // Another core opened it, or its agent was away.
             match resume_app(request.headers(), peer, label, index, shared).await {
@@ -718,7 +753,10 @@ async fn serve_app<B: WebBackend>(
     if !apps::admitted(&app, index, request.headers(), peer.ip(), bind) {
         return Err(apps::AppCode::NoSession);
     }
-    apps::relay(&app, request, upgrades).await
+    match apps::relay(&app, request, upgrades).await {
+        Err(apps::AppCode::Agent) => Err(apps::AppSessions::unanswered(&app).await),
+        answered => answered,
+    }
 }
 
 /// The application of `label`, that this core does not know, from what the
@@ -1006,8 +1044,11 @@ async fn handle<B: WebBackend>(
         if !s.roles.contains(&role) {
             return Err(WebCode::Role.into());
         }
-        // Every use of a cumulated role is recorded (ADR-0022).
-        if cumulates(&s.roles) {
+        // The use of a cumulated role is recorded (ADR-0022): every change,
+        // and the first reading of a login session under each role.
+        if cumulates(&s.roles)
+            && (!reads(route) || shared.cumulated.first(s.login_session, role.as_str()))
+        {
             let used = format!("{} {}", route.method.method(), route.path);
             shared.backend.role_cumulation_used(s, role, &used, peer);
         }
@@ -2254,6 +2295,12 @@ fn csp_report<B>(c: &Context<'_, B>, body: &[u8]) -> Result<Response<Full<Bytes>
         );
     }
     Ok(empty(StatusCode::NO_CONTENT))
+}
+
+/// Whether a call of `route` only reads. The search of the journal is a
+/// `POST` that changes nothing, and has a record of its own.
+fn reads(route: &Route) -> bool {
+    route.method == routes::Verb::Get || route.handler == Handler::Journal
 }
 
 /// Whether `roles` hold incompatible administration roles (ADR-0022): the

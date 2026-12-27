@@ -1,7 +1,7 @@
 // The web applications of the test environment (compose.yaml), in a real
 // browser: each one opened from the portal, as the accounts of
-// ostena-test/comptes.html; then a supervised session, and a request that
-// another account accepts. For a new environment: Emma gets a right. Started
+// ostena-test/comptes.html; the accounts kept by the vault; then a supervised
+// session, and a request that another account accepts. For a new environment: Emma gets a right. Started
 // by tests/docker/test-env.py.
 //
 //   node tests/docker/web-apps.mjs [folder of the screenshots]
@@ -10,6 +10,7 @@
 // that has it in its node_modules).
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { mkdirSync } from "node:fs";
 
@@ -69,6 +70,10 @@ async function tab({ context, page }, text, check, shot) {
 
 /** Opens a tile shown in the portal, as pictures: a picture came. */
 async function isolated({ page }, text, shot) {
+  await onScreen(page, text, shot);
+  console.log(`ok: ${text}`);
+}
+async function onScreen(page, text, shot) {
   await page.goto(PORTAL);
   await tile(page, text).locator("[data-go]").click();
   await page.getByText("Enregistré").waitFor();
@@ -87,7 +92,6 @@ async function isolated({ page }, text, shot) {
     await page.screenshot({ path: `${shots}/${shot}.png` });
   }
   await page.getByRole("button", { name: "Quitter" }).click();
-  console.log(`ok: ${text}`);
 }
 /** What the test bench found: { id: text }. */
 async function found(app) {
@@ -125,6 +129,56 @@ try {
   await isolated(chloe, "Node-RED (navigateur isolé)", "node-red-isole");
   await isolated(chloe, "Console ancienne", "console-ancienne");
 
+  // The accounts of the vault: a desktop, then the web console of a server
+  // whose password changes once the session is over.
+  await isolated(chloe, "Bureau Linux", "bureau-vnc");
+  const changed = async () => {
+    let when = "";
+    await tab(chloe, "Console de srv-test", async (app) => {
+      await app.locator("#compte").getByText("operateur").waitFor({ timeout: 30_000 });
+      when = await app.locator("#change").textContent();
+    }, "console-coffre");
+    return when;
+  };
+  const before = await changed();
+
+  // Chloé signs out, her web sessions end: the vault changes the password.
+  const rotation = () =>
+    execFileSync("docker", ["compose", "exec", "-T", "vault", "ostena", "vault", "rotation", "status"], { cwd: repo, encoding: "utf8" });
+  const last = /en service depuis (\S+)/.exec(rotation())[1];
+  await chloe.page.locator("a.avatar").click();
+  await chloe.page.getByRole("button", { name: "Se déconnecter" }).click();
+  await chloe.page.getByLabel("Identifiant").waitFor();
+  // The core tells the vault within a minute. Without a session meanwhile:
+  // the vault would wait for its end.
+  for (let left = 30; !/ stable /.test(rotation()) || rotation().includes(last); left--) {
+    assert.ok(left > 0, "the vault did not change the password");
+    await chloe.page.waitForTimeout(3000);
+  }
+  await chloe.context.close();
+  Object.assign(chloe, await person("chloe"));
+  assert.notEqual(await changed(), before);
+  console.log("ok: the vault changed the password after the session");
+
+  // Chloé asks to see this password, Paul accepts, she sees it once.
+  const guard = await person("paul");
+  await chloe.page.goto(`${PORTAL}#passwords`);
+  await chloe.page.locator("#password-account").selectOption({ label: "Console de srv-test (mot de passe du coffre), operateur" });
+  await chloe.page.locator("#password-reason").fill("Essai de l'affichage d'un mot de passe");
+  await chloe.page.getByRole("button", { name: "Envoyer" }).click();
+  await chloe.page.getByText("Demande envoyée.").waitFor();
+  await guard.page.goto(`${PORTAL}#passwords`);
+  await guard.page.getByRole("button", { name: /^Accepter que chloe voie le mot de passe de / }).click();
+  await guard.page.getByText("Demande acceptée.").waitFor();
+  await guard.context.close();
+  await chloe.page.reload();
+  await chloe.page.getByRole("button", { name: /^Afficher le mot de passe de / }).click();
+  const password = await chloe.page.locator("#mot-de-passe").textContent();
+  assert.ok(password.length >= 24, "the password drawn by the vault");
+  if (shots) await chloe.page.screenshot({ path: `${shots}/mot-de-passe.png`, mask: [chloe.page.locator("#mot-de-passe")] });
+  await chloe.page.getByRole("button", { name: "Masquer maintenant" }).click();
+  console.log("ok: Chloé asks for a password of the vault, Paul accepts");
+
   // Sam must watch before Chloé can act.
   await chloe.page.goto(PORTAL);
   await tile(chloe.page, "sous surveillance").locator("[data-go]").click();
@@ -145,8 +199,8 @@ try {
   await sam.page.getByRole("button", { name: "Arrêter d'observer" }).click();
   await banner.getByText("En attente d'un superviseur.").waitFor();
   await sam.context.close();
-  await chloe.context.close();
   console.log("ok: Sam supervises Chloé");
+  await chloe.context.close();
 
   // Read-only: the same page, what writes is refused.
   const david = await person("david");
@@ -158,6 +212,11 @@ try {
     assert.match(tests.websocket, /^✗/);
   }, "banc-lecture-seule");
   await david.context.close();
+
+  // Léa: an account of the LDAPS directory, whose group gives the right.
+  const lea = await person("lea@ostena.test");
+  await tab(lea, "Banc d'essai (proxy)", async (app) => assert.match((await found(app)).ecriture, /^✓/), "banc-annuaire");
+  await lea.context.close();
 
   // No right at all: Emma asks, Paul accepts.
   const emma = await person("emma");

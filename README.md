@@ -24,7 +24,7 @@ git clone https://github.com/Phdhebde/Ostena.git && cd Ostena
 docker compose up -d --build
 ```
 
-Ouvrez ensuite `ostena-test/comptes.html`, qui donne les mots de passe et les codes de sept comptes de test, puis <https://ostena.localhost:8446/>. Acceptez le certificat de test, connectez-vous avec `chloe` et ouvrez **Serveur de test** : la session SSH passe par le bastion et elle est enregistrée. `docker compose down -v` efface tout.
+Ouvrez ensuite `ostena-test/comptes.html`, qui donne les mots de passe et les codes de huit comptes de test, puis <https://ostena.localhost:8446/>. Acceptez le certificat de test, connectez-vous avec `chloe` et ouvrez **Serveur de test** : la session SSH passe par le bastion et elle est enregistrée. `docker compose down -v` efface tout.
 
 Cet environnement contient le core, son portail, PostgreSQL, un agent Linux, un serveur SSH et des applications web (Grafana, Gitea, Node-RED, banc d'essai) pour chaque mode : proxy, navigateur isolé, connexion par Ostena. Le [guide](docs/exploitation/docker.md#essai-en-une-commande) dit quoi essayer avec chaque compte. **RDP n'y est pas** : il demande un agent sur une machine Windows, à [raccorder à cet environnement](docs/exploitation/docker.md#installer-un-agent-sur-son-poste). Il ne sert qu'aux essais : pour une installation réelle, suivez le [guide d'installation](docs/guide-installation.md).
 
