@@ -2,11 +2,13 @@
   // The pages of the administration, in a file of their own: the login page
   // and the people who only connect never load it (budget, ADR-0020).
   import "./locales/admin";
+  import ApprovalsView from "./ApprovalsView.svelte";
   import AuditView from "./AuditView.svelte";
   import AccountGroupsView from "./AccountGroupsView.svelte";
   import AddMachineView from "./AddMachineView.svelte";
   import DestinationView from "./DestinationView.svelte";
   import DestinationsView from "./DestinationsView.svelte";
+  import EmergenciesView from "./EmergenciesView.svelte";
   import GatewayView from "./GatewayView.svelte";
   import GatewaysView from "./GatewaysView.svelte";
   import ImportView from "./ImportView.svelte";
@@ -18,6 +20,9 @@
   import PersonView from "./PersonView.svelte";
   import RightsView from "./RightsView.svelte";
   import ReviewsAdmin from "./ReviewsAdmin.svelte";
+  import ReviewsView from "./ReviewsView.svelte";
+  import SessionsView from "./SessionsView.svelte";
+  import SupervisionView from "./SupervisionView.svelte";
   import TeamsView from "./TeamsView.svelte";
   import VaultView from "./VaultView.svelte";
   import type { SessionInfo } from "./api";
@@ -27,6 +32,7 @@
     page,
     session,
     onSession,
+    onChange,
     onFailure,
   }: {
     shown: string;
@@ -35,6 +41,8 @@
     session: SessionInfo;
     /** The roles of the session changed. */
     onSession: (s: SessionInfo) => void;
+    /** Something that waited was answered: the counts are read again. */
+    onChange: () => void;
     onFailure: (e: unknown) => string | null;
   } = $props();
   /** What was just done, told on the page that follows. */
@@ -79,6 +87,16 @@
   {#key shown}
     <ReviewsAdmin {session} suspended={shown === "suspended"} {onFailure} />
   {/key}
+{:else if shown === "approvals"}
+  <ApprovalsView {session} {onFailure} {onChange} />
+{:else if shown === "reviews"}
+  <ReviewsView {session} {onFailure} {onChange} />
+{:else if shown === "emergencies"}
+  <EmergenciesView {session} {onFailure} {onChange} />
+{:else if shown === "live"}
+  <SupervisionView {onFailure} />
+{:else if shown === "audit"}
+  {#key page}<SessionsView audit about={page} me={session.username} {onFailure} />{/key}
 {:else if shown === "groups"}
   <AccountGroupsView {session} {onFailure} />
 {:else}

@@ -130,6 +130,16 @@
       {/if}
     </section>
 
+    <section aria-labelledby="titre-raccourcis">
+      <h2 id="titre-raccourcis">{t("overview.quick")}</h2>
+      <ul class="quick">
+        <li><a href="#people/new"><Icon name="user" />{t("people.invite")}</a></li>
+        <li><a href="#rights/new"><Icon name="path" />{t("rights.give")}</a></li>
+        <li><a href="#admin/new"><Icon name="server" />{t("overview.addMachine")}</a></li>
+        <li><a href="#gateways/new"><Icon name="gate" />{t("overview.addGateway")}</a></li>
+      </ul>
+    </section>
+
     <section aria-labelledby="titre-etat">
       <h2 id="titre-etat">{t("overview.state")}</h2>
       <ul class="tallies">
@@ -137,7 +147,7 @@
           <li><a href="#people"><strong>{known.people.length}</strong>{t("title.people")}</a></li>
         {/if}
         {#if known.rights !== null}
-          <li><a href="#rights"><strong>{known.rights.length}</strong>{t("title.rights")}</a></li>
+          <li><a href="#rights"><strong>{known.rights.length}</strong>{t("overview.accesses")}</a></li>
         {/if}
         {#if known.destinations !== null}
           <li><a href="#admin"><strong>{known.destinations.length}</strong>{t("admin.resources")}</a></li>

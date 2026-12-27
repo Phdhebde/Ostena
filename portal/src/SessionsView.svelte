@@ -156,7 +156,6 @@
   {:else if replaying !== null}
     <ReplayView session={replaying} {reason} onLeave={leaveReplay} {onFailure} />
   {/if}
-  {#if audit}<a class="back" href="#account"><Icon name="back" />{t("title.account")}</a>{/if}
   <div class="heading">
     <h1 id={audit ? "titre-audit" : "titre-sessions"} tabindex="-1">{t(audit ? "audit.title" : "sessions.title")}</h1>
     <a class="button secondary" href="#search">{t("sessions.searchIn")}</a>

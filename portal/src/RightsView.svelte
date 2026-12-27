@@ -92,7 +92,7 @@
 {:else}
   <section class="stack" aria-labelledby="titre-rights">
     <div class="heading">
-      <h1 id="titre-rights" tabindex="-1">{t("rights.title")}</h1>
+      <h1 id="titre-rights" tabindex="-1">{t("title.rights")}</h1>
       <a class="button" href="#rights/new"><Icon name="plus" />{t("rights.give")}</a>
     </div>
     <p class={said === "" ? "visually-hidden" : "good"} role="status">{said}</p>
