@@ -46,6 +46,24 @@ L'accueil s'ouvre sur la question « où allez-vous ? », la recherche et les tr
 
 Le mot « droit » est réservé, à terme, aux droits d'administration. Les textes des pages suivent au fil de leur refonte. Les commandes, les codes, les routes de l'API et les événements d'audit ne changent pas.
 
+### 5. Les longues listes se lisent par pages
+
+- Les utilisateurs sont servis par pages : `GET /api/v1/admin/users` prend `offset` et `limit` (200 au plus) et rend `total`. Au-delà de 200 personnes, la page n'en montrait qu'une partie. Les groupes, leurs membres, les destinations et les accès d'une personne arrivent entiers et se montrent par pages.
+- Le filtre `inactive` retient les comptes actifs sans connexion depuis 90 jours. Un compte créé depuis moins longtemps n'y est pas.
+
+### 6. Changer plusieurs personnes à la fois
+
+- Une ligne se choisit par sa case, une page par la case du haut, et tout le résultat d'une recherche par « Choisir les N ». Le choix tient d'une page et d'une recherche à l'autre.
+- Les actions sont : ajouter à un groupe, retirer d'un groupe, désactiver. Le nombre de personnes changées est dit avant de confirmer.
+- **Aucune route groupée** n'est ajoutée. Le portail envoie une requête par personne : le core décide et écrit dans l'audit chacune d'elles, comme pour une seule. Une identité à confirmer (WEB-E007) l'est une fois, puis la suite reprend.
+- Un refus n'arrête pas les autres. À la fin, la page nomme chaque personne refusée, avec la raison ; elles restent choisies. « Arrêter » laisse la suite en l'état.
+- Un ajout ou un retrait s'annule d'un clic, pour les seules personnes changées. Une désactivation ne s'annule pas ainsi : elle efface les facteurs (ADR-0033), et le dialogue le dit.
+- Son propre compte n'est jamais désactivé avec les autres. Le dernier compte qui administre non plus : ce conseil (`ADV-E001`) se lit et s'accepte depuis sa fiche.
+
+### 7. La fiche d'une personne
+
+Une question par onglet : ce qu'elle peut ouvrir, ce qu'elle administre, ses groupes et sa connexion, ce qu'elle a fait en dernier (rôle audit, lu dans le journal et audité comme lui). Chaque rôle a un nom (Administrateur, Gestionnaire des accès, Auditeur, Superviseur) et dit ce qu'il permet.
+
 ## Conséquences
 
 - Les adresses des pages (`#rights`, `#reviews`…) ne changent pas.
