@@ -5,7 +5,7 @@ docs/exploitation/docker.md, "Essai en une commande": starts it, opens every
 web application in a browser with the test accounts (web-apps.mjs), creates an
 administrator at the terminal (password, TOTP), then opens a real SSH session
 to the test server with `ostena login` and OpenSSH, and checks that it was
-recorded. Then: an agent of this machine, outside Docker, joins the core;
+recorded; another with a certificate of the vault, sealed then opened. Then: an agent of this machine, outside Docker, joins the core;
 started again; renamed.
 
     tests/docker/test-env.py <static ostena binary> [folder of the screenshots]
@@ -103,6 +103,7 @@ def main():
         sys.exit("an environment ostena-test exists: docker compose down -v first")
     run(*DC, "up", "-d", "--build")
     wait_for("agent ready", lambda: "agent.ssh_identity_ready" in logs("agent"))
+    wait_for("vault ready", lambda: "Coffre prêt" in logs("provision-vault"))
 
     run("node", "tests/docker/web-apps.mjs", *sys.argv[2:])
 
@@ -123,6 +124,14 @@ def main():
         # OpenSSH reads the home of the account, not HOME.
         ssh = ["ssh", "-n", "-F", f"{home}/.ssh/config", "testeur@srv-test@127.0.0.1"]
         assert output(*ssh, "id -un; hostname", env=env).split() == ["testeur", "srv-test"]
+        # The same server with a certificate of the vault, sealed then opened.
+        by_vault = [*ssh[:-1], "exploit@srv-test@127.0.0.1", "id -un"]
+        assert output(*by_vault, env=env).strip() == "exploit"
+        run(*DC, "exec", "-T", "vault", "ostena", "vault", "seal")
+        assert subprocess.run(by_vault, cwd=REPO, env=env, check=False).returncode != 0
+        run(*DC, "exec", "-T", "vault", "test-lab", "unseal")
+        wait_for("session once the vault is open",
+                 lambda: subprocess.run(by_vault, cwd=REPO, env=env, check=False).returncode == 0)
         wait_for("recording sealed", lambda: "transcript.sealed" in logs("core"))
 
         outside_agent(binary, Path(home))
@@ -133,6 +142,8 @@ def main():
         wait_for("agent back", lambda: "agent.ssh_identity_ready" in logs("agent"))
         wait_for("session after a restart",
                  lambda: subprocess.run([*ssh, "true"], cwd=REPO, env=env, check=False).returncode == 0)
+        wait_for("session by the vault after a restart",
+                 lambda: subprocess.run(by_vault, cwd=REPO, env=env, check=False).returncode == 0)
 
     # Another name: the certificate follows, the data stay.
     named = {**os.environ, "OSTENA_HOST": "essai.lan"}

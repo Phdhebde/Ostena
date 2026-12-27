@@ -31,7 +31,9 @@
 //!   fails: the bastion never plays a request twice.
 //! - A session ends with its login session (revocation, logout, idle), at
 //!   its maximum length, or when the agent closes its lifeline; its
-//!   cookies then open nothing.
+//!   cookies then open nothing. The launch URL is given before the agent
+//!   has accepted the session: one it ends before serving anything answers
+//!   `APP-E007`, without the cause, which is in its journal.
 //!
 //! Every answer of the core on a public host carries a strict CSP, no
 //! cache and no referrer; the answers of the application carry the headers
@@ -39,11 +41,12 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::header::{CONNECTION, COOKIE, HOST, HeaderMap, HeaderValue, SET_COOKIE, UPGRADE};
@@ -65,6 +68,13 @@ pub const LAUNCH_PATH: &str = "/.ostena/launch";
 pub const RESERVED_PREFIX: &str = "/.ostena/";
 /// Validity of a launch code, seconds.
 pub const CODE_SECS: u64 = 60;
+/// How long a session refused by its agent is remembered, seconds: longer
+/// than its launch code.
+const REFUSED_SECS: u64 = 300;
+/// Longest wait for the end of a session whose agent did not answer.
+const END_GRACE: Duration = Duration::from_secs(1);
+/// Most refused sessions remembered; beyond, the answer is less precise.
+const MAX_REFUSED: usize = 4096;
 /// Length of the label of a public origin.
 pub const LABEL_LEN: usize = 26;
 /// Buffer of the byte stream of one relayed connection, each direction.
@@ -106,6 +116,9 @@ pub enum AppCode {
     /// `APP-E006`: the session is being taken up again, its agent is not
     /// there yet.
     Resuming,
+    /// `APP-E007`: the agent ended the session before it served anything (it
+    /// refused the application, or a limit was reached).
+    Refused,
     /// `APP-E005`: host or server name outside the domain of the web
     /// applications, or the other way round.
     Misdirected,
@@ -113,13 +126,14 @@ pub enum AppCode {
 
 impl AppCode {
     /// Every code.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::NoSession,
         Self::Launch,
         Self::Reserved,
         Self::Agent,
         Self::Misdirected,
         Self::Resuming,
+        Self::Refused,
     ];
 
     /// The code, e.g. `APP-E001`.
@@ -131,6 +145,7 @@ impl AppCode {
             Self::Agent => "APP-E004",
             Self::Misdirected => "APP-E005",
             Self::Resuming => "APP-E006",
+            Self::Refused => "APP-E007",
         }
     }
 
@@ -140,7 +155,7 @@ impl AppCode {
             Self::NoSession => StatusCode::UNAUTHORIZED,
             Self::Launch => StatusCode::FORBIDDEN,
             Self::Reserved => StatusCode::NOT_FOUND,
-            Self::Agent => StatusCode::BAD_GATEWAY,
+            Self::Agent | Self::Refused => StatusCode::BAD_GATEWAY,
             Self::Misdirected => StatusCode::MISDIRECTED_REQUEST,
             Self::Resuming => StatusCode::SERVICE_UNAVAILABLE,
         }
@@ -159,6 +174,12 @@ impl AppCode {
             Self::Agent => "agent de la session injoignable",
             Self::Misdirected => "hôte hors du domaine attendu",
             Self::Resuming => "reconnexion à l'application en cours : réessayez",
+            Self::Refused => {
+                "la passerelle n'a pas pu ouvrir cette application : fermez les applications \
+                 ouvertes dont vous n'avez plus besoin et réessayez ; si cela continue, \
+                 donnez ce code à votre administrateur, la cause est dans le journal de la \
+                 passerelle"
+            }
         }
     }
 }
@@ -346,6 +367,10 @@ pub struct AppSession {
     tunnel: Arc<CoreTunnel>,
     state: Hosts,
     ended: watch::Sender<bool>,
+    /// Whether the agent answered a request.
+    served: AtomicBool,
+    /// Whether the agent ended it before that; set before `ended`.
+    refused: AtomicBool,
 }
 
 impl AppSession {
@@ -360,6 +385,19 @@ impl AppSession {
         *self.ended.borrow()
     }
 
+    /// The agent closed the lifeline: a session that never served anything
+    /// was refused.
+    fn ended_by_agent(&self) {
+        if !self.served.load(Ordering::Relaxed) {
+            self.refused.store(true, Ordering::Release);
+        }
+    }
+
+    /// Whether the agent ended the session before it served anything.
+    fn is_refused(&self) -> bool {
+        self.refused.load(Ordering::Acquire)
+    }
+
     /// Turns `true` when the session ends.
     pub fn ended(&self) -> watch::Receiver<bool> {
         self.ended.subscribe()
@@ -372,6 +410,9 @@ pub struct AppSessions {
     open: Mutex<HashMap<String, Arc<AppSession>>>,
     /// The labels being taken up again, one request at a time.
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// The labels whose agent ended the session before it served anything,
+    /// until when they are remembered (Unix seconds).
+    refused: Mutex<HashMap<String, u64>>,
 }
 
 /// What opens a session in the registry.
@@ -443,6 +484,8 @@ impl AppSessions {
             tunnel: stream.tunnel.clone(),
             state,
             ended: watch::channel(false).0,
+            served: AtomicBool::new(true),
+            refused: AtomicBool::new(false),
         });
         let mut map = self.lock();
         map.retain(|_, s| !s.is_ended());
@@ -472,6 +515,8 @@ impl AppSessions {
             tunnel: app.tunnel,
             state: Hosts::new(hosts),
             ended: watch::channel(false).0,
+            served: AtomicBool::new(false),
+            refused: AtomicBool::new(false),
         });
         let code = session.state.new_code(0, unix_now())?;
         let mut map = self.lock();
@@ -494,11 +539,51 @@ impl AppSessions {
         self.lock().get(label).filter(|s| !s.is_ended()).cloned()
     }
 
-    /// Ends and forgets the session of `label`.
+    /// Ends and forgets the session of `label`. If its agent refused it,
+    /// the label is remembered for [`REFUSED_SECS`]: the launch URL is
+    /// already in the browser, which must not read that its code is wrong.
     pub fn close(&self, label: &str) {
-        if let Some(s) = self.lock().remove(label) {
-            s.end();
+        let mut open = self.lock();
+        let Some(s) = open.remove(label) else {
+            return;
+        };
+        s.end();
+        if s.is_refused() {
+            let now = unix_now();
+            let mut refused = self.refused.lock().unwrap_or_else(PoisonError::into_inner);
+            refused.retain(|_, until| *until > now);
+            if refused.len() < MAX_REFUSED {
+                refused.insert(s.label.clone(), now.saturating_add(REFUSED_SECS));
+            }
         }
+    }
+
+    /// Why the agent of `app` did not answer a request: it may be ending the
+    /// session at this very moment, which its lifeline tells just after.
+    pub async fn unanswered(app: &AppSession) -> AppCode {
+        if !app.served.load(Ordering::Relaxed) {
+            let mut ended = app.ended();
+            let _ = tokio::time::timeout(END_GRACE, ended.wait_for(|e| *e)).await;
+        }
+        if app.is_refused() {
+            AppCode::Refused
+        } else {
+            AppCode::Agent
+        }
+    }
+
+    /// Whether the agent of `label` ended it before it served anything.
+    pub fn was_refused(&self, label: &str) -> bool {
+        // Ended, and not closed yet.
+        let open = self.lock();
+        if let Some(app) = open.get(label) {
+            return app.is_refused();
+        }
+        self.refused
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(label)
+            .is_some_and(|until| *until > unix_now())
     }
 
     /// Sessions open.
@@ -564,15 +649,59 @@ pub fn refusal(code: AppCode) -> Response<AppBody> {
     )
 }
 
+/// Whether the request is a page the browser goes to, which a person reads.
+pub fn navigates(method: &Method, headers: &HeaderMap) -> bool {
+    method == Method::GET
+        && headers
+            .get("sec-fetch-mode")
+            .is_some_and(|m| m.as_bytes() == b"navigate")
+}
+
+/// The style of [`refusal_page`], admitted by its digest.
+const PAGE_STYLE: &str = "body{margin:0;min-height:100vh;display:grid;place-items:center;\
+    font:16px/1.5 system-ui,sans-serif;background:#faf7f5;color:#1a1214}\
+    main{max-width:34rem;padding:2rem}h1{font-size:1.5rem;margin:0 0 .75rem}\
+    p{margin:0 0 1.25rem}code{color:#6f6468}\
+    a{display:inline-block;padding:.6rem 1.1rem;border-radius:.5rem;\
+    background:#8c1d40;color:#fff;text-decoration:none}\
+    @media(prefers-color-scheme:dark){body{background:#150d10;color:#faf7f5}\
+    code{color:#b3a6aa}a{background:#e0688c;color:#150d10}}";
+
+/// The refusal `code` as a page, with the way back to the portal at
+/// `portal` (its origin, from the validated configuration).
+pub fn refusal_page(code: AppCode, portal: &str) -> Response<AppBody> {
+    let message = code.message();
+    let mut letters = message.chars();
+    let first = letters.next().map(|c| c.to_uppercase().to_string());
+    let body = format!(
+        "<!doctype html><html lang=\"fr\"><head><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width\">\
+         <title>Application non ouverte · Ostena</title><style>{PAGE_STYLE}</style></head>\
+         <body><main><h1>L'application ne s'est pas ouverte</h1><p>{}{}.</p>\
+         <p><code>{}</code></p><a href=\"{portal}/\">Revenir au portail</a></main></body></html>\n",
+        first.unwrap_or_default(),
+        letters.as_str(),
+        code.as_str(),
+    );
+    let mut response = answer(code.status(), Bytes::from(body), "text/html; charset=utf-8");
+    let digest = STANDARD.encode(ostena_crypto::sha256::digest(PAGE_STYLE.as_bytes()));
+    let policy = format!(
+        "default-src 'none'; style-src 'sha256-{digest}'; base-uri 'none'; \
+         form-action 'none'; frame-ancestors 'none'"
+    );
+    if let Ok(policy) = HeaderValue::from_str(&policy) {
+        response
+            .headers_mut()
+            .insert(hyper::header::CONTENT_SECURITY_POLICY, policy);
+    }
+    response
+}
+
 /// The answer while the agent of the session is not back: a page tries again
 /// by itself, a script reads `Retry-After`. Nothing was relayed.
 pub fn resuming(method: &Method, headers: &HeaderMap) -> Response<AppBody> {
     let code = AppCode::Resuming;
-    let page = method == Method::GET
-        && headers
-            .get("sec-fetch-mode")
-            .is_some_and(|m| m.as_bytes() == b"navigate");
-    let mut response = if page {
+    let mut response = if navigates(method, headers) {
         answer(
             code.status(),
             Bytes::from_static(
@@ -761,6 +890,7 @@ pub async fn relay(
             tracing::warn!(event = "web_app.relay_failed", session = %app.session, "{e}");
             AppCode::Agent
         })?;
+    app.served.store(true, Ordering::Relaxed);
     if response.status() == StatusCode::SWITCHING_PROTOCOLS
         && let Some(browser) = browser_upgrade
     {
@@ -813,6 +943,7 @@ pub async fn watch_until_end(
         } => if lost && holds {
             ("ligne de vie perdue, session gardée par l'agent", false)
         } else {
+            app.ended_by_agent();
             ("session terminée par l'agent", true)
         },
     };
@@ -864,6 +995,30 @@ mod tests {
             "ui", "/a\"b", "/a<b", "/a&b", "/a'b", "/../x", "/a%2e", "/a?b",
         ] {
             assert_eq!(entry_path(Some(odd)), "/", "{odd}");
+        }
+    }
+
+    #[test]
+    fn a_page_refused_tells_its_code_and_leads_back() {
+        use http_body_util::BodyExt as _;
+        for code in AppCode::ALL {
+            let response = refusal_page(code, "https://bastion.example:8446");
+            assert_eq!(response.status(), code.status());
+            let policy = response.headers()[hyper::header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap()
+                .to_owned();
+            assert!(policy.starts_with("default-src 'none'; style-src 'sha256-"));
+            assert!(!policy.contains("unsafe"));
+            let body = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap()
+                .block_on(response.into_body().collect())
+                .unwrap()
+                .to_bytes();
+            let body = std::str::from_utf8(&body).unwrap();
+            assert!(body.contains(code.as_str()), "{body}");
+            assert!(body.contains("<a href=\"https://bastion.example:8446/\">"));
         }
     }
 

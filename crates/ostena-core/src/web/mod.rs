@@ -688,9 +688,16 @@ async fn dispatch<B: WebBackend>(
             .map(|body| body.map_err(|never| match never {}).boxed_unsync()),
         apps::Destination::Misdirected => apps::refusal(apps::AppCode::Misdirected),
         apps::Destination::App(label, index) => {
+            let page = apps::navigates(request.method(), request.headers());
             serve_app(request, peer, &label, index, shared, upgrades)
                 .await
-                .unwrap_or_else(apps::refusal)
+                .unwrap_or_else(|code| {
+                    if page {
+                        apps::refusal_page(code, &shared.settings.origin)
+                    } else {
+                        apps::refusal(code)
+                    }
+                })
         }
     }
 }
@@ -716,6 +723,7 @@ async fn serve_app<B: WebBackend>(
     let app = match shared.apps.find(label) {
         Some(app) if index < app.hosts => app,
         Some(_) if !launching => return Err(apps::AppCode::NoSession),
+        None if shared.apps.was_refused(label) => return Err(apps::AppCode::Refused),
         None if !launching && !path.starts_with(apps::RESERVED_PREFIX) => {
             // Another core opened it, or its agent was away.
             match resume_app(request.headers(), peer, label, index, shared).await {
@@ -745,7 +753,10 @@ async fn serve_app<B: WebBackend>(
     if !apps::admitted(&app, index, request.headers(), peer.ip(), bind) {
         return Err(apps::AppCode::NoSession);
     }
-    apps::relay(&app, request, upgrades).await
+    match apps::relay(&app, request, upgrades).await {
+        Err(apps::AppCode::Agent) => Err(apps::AppSessions::unanswered(&app).await),
+        answered => answered,
+    }
 }
 
 /// The application of `label`, that this core does not know, from what the

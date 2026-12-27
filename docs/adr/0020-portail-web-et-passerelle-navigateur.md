@@ -343,6 +343,7 @@ Les codes sont réservés ici ; leur texte exact est fixé par la PR qui les int
 | `GTW-E010` | — | reprise impossible pour l'instant, la page réessaie (fermeture 4005) |
 | `GTW-E011` | — | l'agent a refusé d'ouvrir la session, pour une cause que seuls l'audit et son journal donnent (fermeture 4004) |
 | `APP-E006` | 503 | application web : la session change de core, réessayer (`Retry-After: 2`) |
+| `APP-E007` | 502 | application web : l'agent a fermé la session avant d'avoir rien servi, pour une cause que seuls l'audit et son journal donnent |
 
 **Événements** :
 - connexion : `login.succeeded`, `login.refused` et `login.locked`, avec le champ `channel` (`cli` ou `web`) ;
