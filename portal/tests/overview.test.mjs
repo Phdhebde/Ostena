@@ -8,12 +8,12 @@ import { stepsOf, tasksOf } from "../src/overview.ts";
 
 const NOW = 1_798_300_000;
 const DAY = 86_400;
-const nothing = { gateways: null, destinations: null, people: null, rights: null, vault: null, reviews: null, suspended: null };
+const nothing = { gateways: null, destinations: null, people: null, gives: true, rights: null, vault: null, reviews: null, suspended: null };
 const link = { transport: "quic", rtt_ms: 1, channels: 0 };
 const machine = (over) => ({ id: "m", enrolled_at: 1, version: "1.0", link, ...over });
 const group = (name, machines, destinations = 1) => ({ id: name, name, ssh_names: [], allow: [], deny: [], destinations, machines });
 const destination = (name, over) => ({ id: name, name, settings: { host: "h", port: 22, group: "paris" }, accounts: [{ name: "root", custody: "local" }], ...over });
-const person = (name, over) => ({ id: name, name, display_name: name, state: "active", roles: ["admin", "policy", "audit"], groups: [], destinations: 0, ready: true, ...over });
+const person = (name, over) => ({ id: name, name, display_name: name, state: "active", administration: [{ role: "admin" }, { role: "policy" }, { role: "audit" }], groups: [], destinations: 0, ready: true, ...over });
 const kinds = (known) => tasksOf({ ...nothing, ...known }, NOW).map((x) => [x.kind, x.count, x.href]);
 
 test("the first steps, until each was taken once", () => {
@@ -74,7 +74,7 @@ test("destinations, vault, people, rights", () => {
     person("gone", { ready: false, state: "disabled" }),
   ];
   assert.deepEqual(kinds({ people }), [["invitationOver", 1, "#people/late"]]);
-  assert.deepEqual(kinds({ people: [person("root", { roles: ["admin"] })] }).map((k) => k[0]), ["noPolicy", "noAudit"]);
+  assert.deepEqual(kinds({ people: [person("root", { administration: [{ role: "admin" }] })] }).map((k) => k[0]), ["noPolicy", "noAudit"]);
 
   const right = (valid_until, effect = "allow") => ({ effect, valid_until, subject: { display_name: "Alice" } });
   const rights = [right(NOW + DAY), right(NOW + 30 * DAY), right(NOW - 1), right(undefined), right(NOW + DAY, "deny")];
@@ -86,7 +86,7 @@ test("destinations, vault, people, rights", () => {
 
 test("every task has its texts", () => {
   const source = readFileSync(new URL("../src/overview.ts", import.meta.url), "utf8");
-  const named = [...source.matchAll(/(?:add\(\s*|kind: |"policy", |"audit", )"(\w+)"/g)].map((m) => m[1]).filter((k) => !["gateway", "destination", "person", "right"].includes(k));
+  const named = [...source.matchAll(/(?:add\(\s*|kind: |"accesses.give", |"journal.read", )"(\w+)"/g)].map((m) => m[1]).filter((k) => !["gateway", "destination", "person", "right"].includes(k));
   assert.ok(named.length >= 13, String(named));
   for (const file of ["admin.fr.ts", "admin.en.ts"]) {
     const texts = readFileSync(new URL(`../src/locales/${file}`, import.meta.url), "utf8");

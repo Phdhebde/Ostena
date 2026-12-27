@@ -1,6 +1,7 @@
 // What the home page of the administration computes (ADR-0055): from the
 // lists of the other pages, what asks for someone. Apart from the page, so
 // that it is tested without a browser.
+import { choiceOf } from "./administration.ts";
 import type { Destination, GatewayGroup, PersonItem, ReviewItem, RightItem, SuspendedRights, VaultAccountList } from "./api";
 import { toHandle } from "./checkouts.ts";
 
@@ -14,6 +15,8 @@ export interface Known {
   gateways: { version: string; groups: GatewayGroup[] } | null;
   destinations: Destination[] | null;
   people: PersonItem[] | null;
+  /** The person who reads may give what is missing (`roles.give`). */
+  gives: boolean;
   rights: RightItem[] | null;
   vault: VaultAccountList | null;
   reviews: ReviewItem[] | null;
@@ -133,13 +136,14 @@ export function tasksOf(k: Known, now: number): Task[] {
     "#people",
     pageOfPerson,
   );
-  if (k.people !== null) {
-    for (const [role, kind] of [
-      ["policy", "noPolicy"],
-      ["audit", "noAudit"],
+  // Told to who can do something about it.
+  if (k.people !== null && k.gives) {
+    for (const [permission, kind, preset] of [
+      ["accesses.give", "noPolicy", "accesses"],
+      ["journal.read", "noAudit", "auditor"],
     ] as const) {
-      if (!active.some((p) => p.roles.includes(role))) {
-        tasks.push({ kind, tone: "wait", count: 1, names: [], href: "#people" });
+      if (!active.some((p) => choiceOf(p.administration ?? []).held.has(permission))) {
+        tasks.push({ kind, tone: "wait", count: 1, names: [], href: `#administrators/new:${preset}` });
       }
     }
   }

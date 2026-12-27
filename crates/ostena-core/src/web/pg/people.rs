@@ -5,6 +5,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::net::SocketAddr;
 
 use hyper::StatusCode;
+use ostena_common::api::administration::Permission;
 use ostena_common::api::people::{
     InvitationAcceptance, InvitationToken, InvitationView, MAX_LISTED_ACCESSES, PersonAccess,
     PersonDetail, PersonItem, PersonList,
@@ -17,12 +18,12 @@ use super::{PgWebBackend, broken};
 use crate::credential::MIN_PASSWORD_CHARS;
 use crate::error::CoreError;
 use crate::inventory::Admin;
-use crate::people::{self, PeopleError, groups, invitations};
+use crate::people::{self, PeopleCode, PeopleError, administration, groups, invitations};
 use crate::policy;
 use crate::store::{unix_now, uuid};
-use crate::web::WebError;
 use crate::web::people::{PeopleAnswer, PeopleRequest};
 use crate::web::session::SessionRecord;
+use crate::web::{WebCode, WebError};
 
 /// The answer to a refusal: its code, the field to correct if there is one.
 fn people_refused(e: &PeopleError) -> WebError {
@@ -41,6 +42,12 @@ fn people_refused(e: &PeopleError) -> WebError {
                 e.code(),
                 "personne ou groupe inconnu",
                 None,
+            ),
+            CoreError::Invalid(_) => (
+                StatusCode::BAD_REQUEST,
+                e.code(),
+                "fin dans le futur, ou aucune",
+                Some("administration"),
             ),
             CoreError::AuditWrite(_) => (
                 StatusCode::SERVICE_UNAVAILABLE,
@@ -150,26 +157,87 @@ impl PgWebBackend {
         session: &SessionRecord,
         request: PeopleRequest,
     ) -> Result<PeopleAnswer, WebError> {
+        let request = self.within_reach(session, request).await?;
         if let PeopleRequest::Page(id) = request {
             let person = self.person(session.user, id).await?;
             return Ok(PeopleAnswer::Person(Box::new(person)));
         }
-        self.change_people(Admin::Portal(session.user), request)
+        let within = session.limit(Permission::PeopleView);
+        self.change_people(Admin::Portal(session.user), request, within)
             .await
             .map_err(|e| people_refused(&e))
+    }
+
+    /// `request`, if `session` may make it of this person (ADR-0057,
+    /// section 4):
+    ///
+    /// - limited to a group, they only see its members, and whoever they
+    ///   invite joins it;
+    /// - without the permission to give permissions, they change nobody who
+    ///   administers: a new link would be the account of that person.
+    async fn within_reach(
+        &self,
+        session: &SessionRecord,
+        mut request: PeopleRequest,
+    ) -> Result<PeopleRequest, WebError> {
+        let pool = self.auth.pool();
+        let failed = |e: CoreError| WebError::from(broken(&e));
+        let gives = session.may(Permission::RolesGive);
+        let within = session.limit(Permission::PeopleView);
+        if let PeopleRequest::Invite(person) = &mut request {
+            if !(person.administration.is_empty() || gives) {
+                return Err(WebCode::Role.into());
+            }
+            match within {
+                Some(group) if person.groups.iter().all(|g| g == group) => {
+                    person.groups = vec![group.to_owned()];
+                }
+                None if person.groups.is_empty() || session.may(Permission::GroupsChange) => {}
+                _ => return Err(WebCode::Role.into()),
+            }
+            return Ok(request);
+        }
+        let (user, changes) = match &request {
+            PeopleRequest::Page(id) => (*id, false),
+            PeopleRequest::Renew(id)
+            | PeopleRequest::Disable(id, _)
+            | PeopleRequest::Enable(id) => (*id, true),
+            _ => return Ok(request),
+        };
+        if let Some(group) = within
+            && !administration::is_member(pool, group, user)
+                .await
+                .map_err(failed)?
+        {
+            return Err(people_refused(
+                &CoreError::NotFound("personne hors du périmètre".into()).into(),
+            ));
+        }
+        if changes
+            && !gives
+            && administration::administers(pool, user)
+                .await
+                .map_err(failed)?
+        {
+            return Err(people_refused(&PeopleError::Refused(
+                PeopleCode::Administrator,
+            )));
+        }
+        Ok(request)
     }
 
     async fn change_people(
         &self,
         admin: Admin,
         request: PeopleRequest,
+        within: Option<&str>,
     ) -> Result<PeopleAnswer, PeopleError> {
         let (pool, now) = (self.auth.pool(), unix_now());
         let factors = self.auth.factors();
         let link = |issued| Ok(PeopleAnswer::Link(issued));
         match request {
             PeopleRequest::List(query) => {
-                let (mut people, total) = people::list(pool, &query, now).await?;
+                let (mut people, total) = people::list(pool, &query, within, now).await?;
                 self.count_destinations(&mut people).await?;
                 let after = u64::from(query.offset) + people.len() as u64;
                 return Ok(PeopleAnswer::People(PersonList {
@@ -199,8 +267,11 @@ impl PgWebBackend {
                     return link(invitations::renew(pool, admin, id, factors, now).await?);
                 }
             }
-            PeopleRequest::Role(id, change) => {
-                people::change_role(pool, admin, id, change, self.separation).await?;
+            PeopleRequest::Administration(id, change) => {
+                administration::change(pool, admin, id, &change, self.separation, now).await?;
+            }
+            PeopleRequest::Scopes => {
+                return Ok(PeopleAnswer::Scopes(administration::scopes(pool).await?));
             }
             PeopleRequest::Groups => {
                 return Ok(PeopleAnswer::Groups(groups::list(pool, now).await?));

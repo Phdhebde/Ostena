@@ -88,6 +88,7 @@ const PLAIN: &[&str] = &[
     field::OPTION,
     field::ORIGIN,
     field::PATH,
+    field::PERMISSIONS,
     field::POLICY,
     field::PROTOCOL,
     field::PROTOCOLS,

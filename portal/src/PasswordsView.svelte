@@ -3,6 +3,7 @@
   // ask for one with a reason, have it approved by someone else, see it
   // once. The holders of the role policy decide here on the requests of the
   // others. Asking, approving and showing need a recent authentication.
+  import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
   import { REASON_MAX, REASON_MIN, needsFreshAuthentication, showPassword, vault } from "./api";
   import type { CheckoutItem, CheckoutState, RequestableList, SessionInfo } from "./api";
@@ -25,7 +26,7 @@
   }
   let { session, decisions, onFailure, onChange }: Props = $props();
 
-  const policy = $derived(session.roles.includes("policy"));
+  const policy = $derived(may(session, "passwords.approve"));
   let enabled = $state(true);
   let mine = $state<CheckoutItem[] | null>(null);
   let others = $state<CheckoutItem[]>([]);

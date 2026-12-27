@@ -20,6 +20,7 @@ use http_body_util::{BodyExt, Full};
 use hyper::body::{Bytes, Incoming};
 use hyper::{HeaderMap, Request, Response, StatusCode};
 use hyper_util::rt::TokioIo;
+use ostena_common::api::administration::AdminGrant;
 use ostena_common::api::web::{
     Channel, LoginSessionItem, LoginSessionList, NegotiateRequest, ReauthenticateRequest, Role,
     SessionRequest,
@@ -96,7 +97,7 @@ impl Stub {
             user,
             username: name.into(),
             display_name: name.to_uppercase(),
-            roles,
+            administration: roles.into_iter().map(AdminGrant::whole).collect(),
             source: "127.0.0.1".parse().unwrap(),
             expires_at: now + 3600,
             authenticated_at: now,

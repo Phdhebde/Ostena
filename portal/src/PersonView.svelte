@@ -3,8 +3,11 @@
   // they may open, what they administer, their groups and how they sign in,
   // what they did; a new link, disable, enable.
   import { onMount, tick } from "svelte";
-  import { currentSession, people } from "./api";
-  import type { AdminRole, InvitationLink, PersonDetail, SessionInfo, UserGroupItem } from "./api";
+  import { may } from "./admin-nav";
+  import { AREAS, choiceOf, presetsOf, spoken } from "./administration";
+  import { namesOf, permissionName, placesOf, untilOf } from "./administration-words";
+  import { people } from "./api";
+  import type { InvitationLink, PersonDetail, SessionInfo, UserGroupItem } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
@@ -15,7 +18,7 @@
   import { keepTitle } from "./focus";
   import { counted, formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { ABILITIES, ROLES, initialsOf } from "./people";
+  import { initialsOf } from "./people";
   import { endOf } from "./rights-words";
 
   interface Props {
@@ -23,11 +26,9 @@
     /** The tab to open: `roles`, `login`, `activity`; the accesses otherwise. */
     part: string;
     session: SessionInfo;
-    /** The roles of the session changed. */
-    onSession: (s: SessionInfo) => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { id, part, session, onSession, onFailure }: Props = $props();
+  let { id, part, session, onFailure }: Props = $props();
   const changes = new Changes((e) => onFailure(e));
 
   let detail = $state.raw<PersonDetail | null>(null);
@@ -40,13 +41,19 @@
   let dialog = $state<HTMLDialogElement | null>(null);
   /** What they did is for who reads the journal. */
   type Tab = "access" | "roles" | "login" | "activity";
-  const TABS = $derived<readonly Tab[]>(["access", "roles", "login", ...(session.roles.includes("audit") ? (["activity"] as const) : [])]);
+  const TABS = $derived<readonly Tab[]>(["access", "roles", "login", ...(may(session, "journal.read") ? (["activity"] as const) : [])]);
   // svelte-ignore state_referenced_locally
   let tab = $state<Tab>(TABS.find((x) => x === part) ?? "access");
   /** Which part a change belongs to: its refusal is shown there. */
   let place = $state<"head" | "roles" | "groups">("head");
 
   let person = $derived(detail?.person ?? null);
+  const grants = $derived(person?.administration ?? []);
+  const held = $derived(choiceOf(grants).held);
+  const gives = $derived(may(session, "roles.give"));
+  /** A new link, or a disabling, is out of reach of who could not give what
+   *  the person administers (PPL-E007). */
+  const reachable = $derived(gives || grants.length === 0);
   let others = $derived(groups.filter((g) => g.local && !(detail?.groups ?? []).some((own) => own.id === g.id)));
 
   async function load() {
@@ -61,7 +68,9 @@
   }
   onMount(async () => {
     await load();
-    groups = (await people.groups().catch(() => null))?.groups ?? [];
+    if (may(session, "groups.change")) {
+      groups = (await people.groups().catch(() => null))?.groups ?? [];
+    }
   });
 
   /** A change, then the page as it is now; `message` is announced. */
@@ -76,19 +85,8 @@
     });
   }
 
-  function setRole(role: AdminRole, granted: boolean) {
-    void run(
-      "roles",
-      async (d) => {
-        await people.setRole(id, role, granted, d);
-        // One's own: the pages it opens or closes follow at once.
-        const own = id === session.user ? await currentSession() : null;
-        if (own !== null) {
-          onSession(own);
-        }
-      },
-      granted ? "people.roleGiven" : "people.roleTaken",
-    );
+  function withdraw() {
+    void run("roles", (d) => people.administer(id, [], d), "people.roleTaken");
   }
 
   function show(which: Tab) {
@@ -179,15 +177,17 @@
         </div>
         <div class="actions">
           {#if active}
-            {#if p.source === undefined}
+            {#if p.source === undefined && reachable && may(session, "people.unlock")}
               <button type="button" class="secondary" disabled={changes.busy} onclick={() => link("head", () => people.renew(id))}
                 ><Icon name="key" />{t("people.newLink")}</button
               >
             {/if}
-            <button type="button" class="secondary risky" disabled={changes.busy} onclick={() => void askDisable()}
-              >{t("people.disable")}</button
-            >
-          {:else if p.source === undefined}
+            {#if reachable && may(session, "people.disable")}
+              <button type="button" class="secondary risky" disabled={changes.busy} onclick={() => void askDisable()}
+                >{t("people.disable")}</button
+              >
+            {/if}
+          {:else if p.source === undefined && reachable && may(session, "people.disable")}
             <button type="button" disabled={changes.busy} onclick={() => link("head", () => people.enable(id))}
               >{t("people.enable")}</button
             >
@@ -206,7 +206,7 @@
 
       <div class="tabs" role="tablist" aria-label={t("people.parts", { name: p.display_name })}>
         {#each TABS as x (x)}
-          {@const count = x === "access" ? d.accesses.length : x === "roles" ? p.roles.length : null}
+          {@const count = x === "access" ? d.accesses.length : null}
           <button
             type="button"
             role="tab"
@@ -229,7 +229,7 @@
                 ? t("people.opensNothing", { name: p.display_name })
                 : t("people.opens", { name: p.display_name, what: counted("people.destinations", p.destinations) })}
             </p>
-            {#if active}
+            {#if active && may(session, "accesses.give")}
               <a class="button" href={`#rights/new:user:${id}`}><Icon name="plus" />{t("rights.give")}</a>
             {/if}
           </div>
@@ -259,7 +259,7 @@
                             {#if a.on_request}<span class="chip wait"><Icon name="inbox" />{t("people.onRequest")}</span>{/if}
                           </td>
                           <td class="last">
-                            {#if active}
+                            {#if active && may(session, "accesses.view")}
                               <a
                                 class="button secondary"
                                 href={`#rights/check:${id}:${a.resource}`}
@@ -276,28 +276,42 @@
             </Paged>
           {/if}
         {:else if tab === "roles"}
-          <p class="lead">{t(p.roles.length === 0 ? "people.administersNothing" : "people.administers", { name: p.display_name })}</p>
           {@render notes("roles")}
-          <ul class="role-cards">
-            {#each ROLES as r (r)}
-              {@const held = p.roles.includes(r)}
-              <li class={`card ${held ? "held" : ""}`}>
-                <h2>{t(`role.${r}.name`)}{#if held}<span class="chip good"><Icon name="check" />{t("people.roleHeld")}</span>{/if}</h2>
-                <ul class="can">
-                  {#each ABILITIES[r] as can (can)}
-                    <li><Icon name={held ? "check" : "minus"} />{t(`can.${can}`)}</li>
-                  {/each}
-                </ul>
-                <button
-                  type="button"
-                  class={held ? "secondary risky" : "secondary"}
-                  disabled={changes.busy || !active}
-                  aria-label={t(held ? "people.roleTakeLabel" : "people.roleGiveLabel", { role: t(`role.${r}.name`), name: p.display_name })}
-                  onclick={() => setRole(r, !held)}>{t(held ? "admin.remove" : "people.roleGive")}</button
-                >
-              </li>
-            {/each}
-          </ul>
+          {#if grants.length === 0}
+            <p class="lead">{t("people.administersNothing", { name: p.display_name })}</p>
+            {#if gives && active}
+              <a class="button" href={`#administrators/${id}`}><Icon name="plus" />{t("administer.give")}</a>
+            {/if}
+          {:else}
+            <div class="card role-held">
+              <Icon name="shield" />
+              <div class="titled">
+                <h2>{presetsOf(held).length === 0 ? t("administer.custom") : namesOf(grants)}</h2>
+                <p class="muted">{placesOf(grants)}. {untilOf(grants)}.</p>
+              </div>
+              {#if gives}
+                <div class="actions">
+                  <a class="button secondary" href={`#administrators/${id}`}>{t("administer.edit")}</a>
+                  <button type="button" class="secondary risky" disabled={changes.busy} onclick={withdraw}>{t("admin.remove")}</button>
+                </div>
+              {/if}
+            </div>
+            <div class="areas">
+              {#each AREAS as { area, permissions } (area)}
+                {@const able = spoken(held).filter((x) => permissions.includes(x))}
+                <section class="card area" aria-labelledby={`area-${area}`}>
+                  <h3 id={`area-${area}`}>{t(`area.${area}`)}</h3>
+                  {#if able.length === 0}
+                    <p class="muted">{t("people.canNothing")}</p>
+                  {:else}
+                    <ul class="can">
+                      {#each able as x (x)}<li><Icon name="check" />{permissionName(x)}</li>{/each}
+                    </ul>
+                  {/if}
+                </section>
+              {/each}
+            </div>
+          {/if}
         {:else if tab === "login"}
           <div class="person-page">
             <section class="card" aria-labelledby="titre-ses-groupes">
@@ -308,7 +322,7 @@
                 {#each d.groups as g (g.id)}
                   <li>
                     <a class="row-text" href={`#teams/${g.id}`}>{g.display_name}</a>
-                    {#if g.source === undefined}
+                    {#if g.source === undefined && may(session, "groups.change")}
                       <button
                         type="button"
                         class="secondary"
@@ -317,13 +331,13 @@
                         onclick={() => void run("groups", () => people.removeMember(g.id, id), "teams.removed")}
                         >{t("admin.remove")}</button
                       >
-                    {:else}
+                    {:else if g.source !== undefined}
                       <span class="muted">{t("people.from", { source: g.source })}</span>
                     {/if}
                   </li>
                 {/each}
               </ul>
-              {#if others.length > 0}
+              {#if others.length > 0 && may(session, "groups.change")}
                 <form
                   onsubmit={(e) => {
                     e.preventDefault();

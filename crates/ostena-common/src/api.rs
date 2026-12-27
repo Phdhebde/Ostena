@@ -1,6 +1,7 @@
 //! Messages of the core APIs, shared by the core and its clients. Pure
 //! parsers, no I/O: fuzzed alone.
 
+pub mod administration;
 pub mod approval;
 pub mod checkout;
 pub mod destinations;

@@ -9,6 +9,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::administration::{self, AdminGrant};
 use super::login::{is_username, is_uuid, secret_from_string, secret_len, secret_to_string};
 use super::portal::{Protocol, is_display_name, percent_decode};
 use super::web::{self, MAX_BODY, MAX_REASON, Role, WireError, is_clean_text};
@@ -190,8 +191,11 @@ pub struct PersonItem {
     pub source: Option<String>,
     /// Active or disabled.
     pub state: PersonState,
-    /// Administration roles.
+    /// Administration roles in force, held whole or in part.
     pub roles: Vec<Role>,
+    /// What they may administer; empty: nothing.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub administration: Vec<AdminGrant>,
     /// The groups, as people read their names.
     pub groups: Vec<String>,
     /// Destinations this person may open or ask for, now.
@@ -306,9 +310,9 @@ pub struct NewPerson {
     /// Groups to join (UUID).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
-    /// Administration roles.
+    /// What they may administer.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub roles: Vec<Role>,
+    pub administration: Vec<AdminGrant>,
     /// The person read the advice and goes on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub despite_advice: bool,
@@ -347,10 +351,10 @@ impl NewPerson {
                 "20 identifiants au plus, une fois chacun",
             ));
         }
-        if (1..p.roles.len()).any(|i| p.roles[..i].contains(&p.roles[i])) {
-            return Err(WireError::Field("roles", "chaque rôle une fois"));
-        }
-        Ok(p)
+        Ok(Self {
+            administration: administration::checked(p.administration)?,
+            ..p
+        })
     }
 }
 
@@ -369,30 +373,6 @@ pub struct InvitationLink {
     pub link: SecretString,
     /// End of the link, Unix seconds.
     pub expires_at: u64,
-}
-
-/// Browser → core: `POST /api/v1/admin/users/{id}/roles`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RoleChange {
-    /// The role.
-    pub role: Role,
-    /// Given, or taken back.
-    pub granted: bool,
-    /// The person read the advice and goes on.
-    #[serde(default, skip_serializing_if = "is_false")]
-    pub despite_advice: bool,
-}
-
-impl RoleChange {
-    /// Parses and checks a request body.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError`].
-    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
-        parse_bounded(body, MAX_BODY)
-    }
 }
 
 /// Browser → core: `POST /api/v1/admin/users/{id}/disable`.
@@ -664,7 +644,7 @@ pub fn fuzz(data: &[u8]) {
             })+
         };
     }
-    same!(NewPerson, RoleChange, Disabling, NewUserGroup, MemberChange);
+    same!(NewPerson, Disabling, NewUserGroup, MemberChange);
     if let Ok(m) = InvitationToken::parse(data) {
         let again = serde_json::to_vec(&m).ok();
         assert!(again.is_some_and(|b| InvitationToken::parse(&b).is_ok()));
@@ -749,10 +729,16 @@ mod tests {
     fn a_new_person_is_checked_field_by_field() {
         let parse = |s: &str| NewPerson::parse(s.as_bytes());
         let ok = parse(&format!(
-            r#"{{"name":"lea.martin","display_name":"Léa Martin","groups":["{ID}"],"roles":["admin","audit"]}}"#
+            r#"{{"name":"lea.martin","display_name":"Léa Martin","groups":["{ID}"],"administration":[{{"role":"admin"}},{{"role":"audit"}}]}}"#
         ))
         .unwrap();
-        assert_eq!(ok.roles, [Role::Admin, Role::Audit]);
+        assert_eq!(
+            ok.administration,
+            [
+                AdminGrant::whole(Role::Admin),
+                AdminGrant::whole(Role::Audit)
+            ]
+        );
         assert!(!ok.despite_advice);
         let cases = [
             (r#"{"name":"Léa","display_name":"L"}"#.to_owned(), "name"),
@@ -777,8 +763,8 @@ mod tests {
                 "groups",
             ),
             (
-                r#"{"name":"lea","display_name":"L","roles":["admin","admin"]}"#.to_owned(),
-                "roles",
+                r#"{"name":"lea","display_name":"L","administration":[{"role":"admin"},{"role":"admin"}]}"#.to_owned(),
+                "administration",
             ),
         ];
         for (body, field) in cases {
@@ -827,6 +813,5 @@ mod tests {
         assert!(Disabling::parse(format!(r#"{{"reason":"{long}"}}"#).as_bytes()).is_err());
         assert!(MemberChange::parse(br#"{"user":"lea"}"#).is_err());
         assert!(NewUserGroup::parse(br#"{"display_name":" x"}"#).is_err());
-        assert!(RoleChange::parse(br#"{"role":"root","granted":true}"#).is_err());
     }
 }

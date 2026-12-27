@@ -1,6 +1,7 @@
 <script lang="ts">
   // The groups of people (ADR-0052): those created here change here, those
   // of a source follow their source.
+  import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
   import { people } from "./api";
   import type { PersonItem, SessionInfo, UserGroupDetail, UserGroupItem } from "./api";
@@ -20,6 +21,7 @@
     onFailure: (e: unknown) => string | null;
   }
   let { id, session, onFailure }: Props = $props();
+  const changing = $derived(may(session, "groups.change"));
   const changes = new Changes((e) => onFailure(e));
 
   let groups = $state.raw<UserGroupItem[] | null>(null);
@@ -96,7 +98,7 @@
     <div class="heading">
       <h1 id="titre-teams" tabindex="-1">{t("title.teams")}</h1>
       {#if !creating}
-        <button type="button" onclick={() => void startCreating()}><Icon name="plus" />{t("teams.new")}</button>
+        <button type="button" hidden={!changing} onclick={() => void startCreating()}><Icon name="plus" />{t("teams.new")}</button>
       {/if}
     </div>
     <p id="teams-result" class={changes.done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{changes.done}</p>
@@ -153,7 +155,7 @@
         <h2 id="titre-panel" tabindex="-1">{g.display_name}</h2>
         <p class="mono muted">{g.name}</p>
       </div>
-      <a class="button secondary" href={`#rights/new:group:${g.id}`}><Icon name="plus" />{t("rights.giveGroup")}</a>
+      {#if may(session, "accesses.give")}<a class="button secondary" href={`#rights/new:group:${g.id}`}><Icon name="plus" />{t("rights.giveGroup")}</a>{/if}
       {#if !g.local}<p class="muted">{t("teams.sourceIntro")}</p>{/if}
       {#if detail.members.length === 0}
         <p>{t("teams.empty")}</p>
@@ -166,7 +168,7 @@
                   <span class={`face small ${m.state === "disabled" ? "off" : ""}`} aria-hidden="true">{initialsOf(m.display_name)}</span>
                   <a class="row-text" href={`#people/${m.id}`}>{m.display_name}</a>
                   {#if m.state === "disabled"}<span class="chip">{t("people.disabled")}</span>{/if}
-                  {#if m.source === undefined}
+                  {#if m.source === undefined && changing}
                     <button
                       type="button"
                       class="secondary"
@@ -182,7 +184,7 @@
         </Paged>
         {#if detail.truncated}<p class="hint">{t("teams.truncated")}</p>{/if}
       {/if}
-      {#if g.local}
+      {#if g.local && changing}
         <div class="field">
           <label for="team-add">{t("teams.add")}</label>
           <input

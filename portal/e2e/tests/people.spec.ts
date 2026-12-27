@@ -60,8 +60,8 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await page.getByLabel("Son nom").fill(person);
   await expect(page.getByLabel("Son identifiant")).toHaveValue(`l.${tag}`);
   await page.getByLabel("Son groupe").selectOption({ label: team });
-  await page.getByLabel("Gérer les utilisateurs et les destinations").check();
-  await page.getByLabel("Lire les journaux et revoir les sessions").check();
+  await page.getByRole("checkbox", { name: /^Support/ }).check();
+  await page.getByRole("checkbox", { name: /^Auditeur/ }).check();
   await axe(page);
   await page.getByRole("button", { name: "Créer l'invitation" }).click();
   await expect(page.getByRole("heading", { name: "Cette personne pourrait relire ses propres actions" })).toBeFocused();
@@ -106,11 +106,46 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   // From tab to tab with the arrows.
   await page.getByRole("tab", { name: "Accès" }).focus();
   await page.keyboard.press("ArrowRight");
-  await expect(page.getByRole("tab", { name: "Administration 2" })).toBeFocused();
+  await expect(page.getByRole("tab", { name: "Administration" })).toBeFocused();
   await bothThemes(page);
-  await page.getByRole("button", { name: `Retirer le rôle Auditeur à ${person}` }).click();
+  await expect(page.getByRole("heading", { name: "Support, auditeur" })).toBeVisible();
+  // Less, on one group, for a month: action by action.
+  await page.getByRole("link", { name: "Modifier" }).click();
+  await expect(heading(`Que peut gérer ${person} ?`)).toBeVisible();
+  await page.getByRole("checkbox", { name: /^Auditeur/ }).uncheck();
+  await page.getByText("Régler action par action", { exact: true }).click();
+  await bothThemes(page);
+  await page.getByRole("checkbox", { name: "Changer les groupes" }).check();
+  await page.getByRole("combobox", { name: "Personnes", exact: true }).selectOption({ label: `Groupe ${team}` });
+  await expect(page.getByText("Retiré, car cela vaut toujours partout : Changer les groupes.")).toBeVisible();
+  await page.getByLabel("Jusqu'à quand").selectOption({ label: "30 jours" });
+  await expect(page.getByText(`${person} peut : inviter et refaire un lien de connexion.`)).toBeVisible();
+  await bothThemes(page);
+  await page.getByRole("button", { name: "Enregistrer" }).click();
+  await expect(heading("Administrateurs")).toBeVisible();
+  await expect(page.getByText(`C'est enregistré pour ${person}.`)).toBeVisible();
+  const line = page.getByRole("row", { name: new RegExp(person) });
+  // More than one page of them in the tests.
+  await page.getByLabel("Chercher un administrateur").fill(person);
+  await expect(line).toContainText("Support");
+  await expect(line).toContainText(`Personnes du groupe ${team}`);
+  await expect(line).toContainText("Jusqu'au");
+  await bothThemes(page);
+  // The person sees their group, and nothing else to administer.
+  await own.goto("/");
+  await own.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  await own.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await expect(own.getByText("1 personne", { exact: true })).toBeVisible();
+  await expect(own.getByRole("navigation").getByRole("link", { name: "Destinations" })).toHaveCount(0);
+  await expect(own.getByRole("navigation").getByRole("link", { name: "Administrateurs" })).toHaveCount(0);
+  await own.getByRole("link", { name: "Inviter une personne" }).click();
+  await expect(own.getByText(`Cette personne rejoindra le groupe ${team}`)).toBeVisible();
+  await axe(own);
+  // Nothing left.
+  await line.getByRole("link", { name: new RegExp(person) }).first().click();
+  await page.getByRole("button", { name: "Retirer", exact: true }).click();
   await expect(page.getByText("Rôle retiré.")).toBeFocused();
-  await expect(page.getByRole("button", { name: `Confier le rôle Auditeur à ${person}` })).toBeVisible();
+  await expect(page.getByText(`${person} utilise ses accès et n'administre rien.`)).toBeVisible();
   await page.getByRole("tab", { name: "Groupes et connexion" }).click();
   await expect(page.getByRole("tabpanel").getByRole("link", { name: team })).toBeVisible();
   await expect(page.getByText(/^Choisi le /)).toBeVisible();

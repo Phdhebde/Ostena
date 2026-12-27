@@ -68,12 +68,13 @@ fn end(valid_until: Option<i64>) -> Option<u64> {
         .filter(|&u| u < NO_END)
 }
 
-/// The rights in force at `now` or later, among `only` if given, at most
-/// `limit`: those neither revoked nor over, nor born of an approval or of
+/// The rights in force at `now` or later, among `only` if given and on the
+/// group of accounts `within` or its accounts if given, at most `limit`: those neither revoked nor over, nor born of an approval or of
 /// an emergency.
 async fn read(
     pool: &PgPool,
     only: Option<&[String]>,
+    within: Option<&str>,
     limit: usize,
     now: u64,
 ) -> Result<Vec<RightItem>, CoreError> {
@@ -112,12 +113,16 @@ async fn read(
              LEFT JOIN account_group ag ON ag.id = h.account_group_id
              LEFT JOIN access_schedule s ON s.id = h.schedule_id
             WHERE u.erased_at IS NULL AND ($2::text[] IS NULL OR h.id = ANY($2::text[]::uuid[]))
+              AND ($4::text IS NULL OR h.account_group_id = $4::text::uuid
+                   OR EXISTS (SELECT 1 FROM account_group_member w
+                               WHERE w.group_id = $4::text::uuid AND w.account_id = h.account_id))
             ORDER BY lower(COALESCE(u.display_name, ug.display_name, ug.name)),
                      lower(COALESCE(t.display_name, t.name, ag.name)), a.name, h.id
             LIMIT $3"#,
         i64_of(now),
         only as Option<&[String]>,
         i64_of(limit as u64),
+        within,
     )
     .fetch_all(pool)
     .await?;
@@ -165,13 +170,14 @@ async fn read(
         .collect())
 }
 
-/// Every right, by subject then destination.
+/// Every right, by subject then destination; on the group of accounts
+/// `within` and its accounts alone, if given (ADR-0057).
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
-pub async fn list(pool: &PgPool, now: u64) -> Result<RightList, CoreError> {
-    let mut rights = read(pool, None, MAX_LISTED_RIGHTS + 1, now).await?;
+pub async fn list(pool: &PgPool, within: Option<&str>, now: u64) -> Result<RightList, CoreError> {
+    let mut rights = read(pool, None, within, MAX_LISTED_RIGHTS + 1, now).await?;
     let truncated = rights.len() > MAX_LISTED_RIGHTS;
     rights.truncate(MAX_LISTED_RIGHTS);
     Ok(RightList { rights, truncated })
@@ -185,12 +191,13 @@ fn cut<T>(mut list: Vec<T>, truncated: &mut bool) -> Vec<T> {
 }
 
 /// What a right may be made of: the active people, the groups, the
-/// accounts of the destinations and the windows.
+/// accounts of the destinations and the windows; of the accounts, the group
+/// `within` and its members alone, if given.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
-pub async fn choices(pool: &PgPool) -> Result<RightChoices, CoreError> {
+pub async fn choices(pool: &PgPool, within: Option<&str>) -> Result<RightChoices, CoreError> {
     let most = i64_of(MAX_CHOICES as u64 + 1);
     let mut truncated = false;
     let people = sqlx::query_as!(
@@ -214,8 +221,10 @@ pub async fn choices(pool: &PgPool) -> Result<RightChoices, CoreError> {
                   ARRAY(SELECT DISTINCT a.name FROM account_group_member m
                          JOIN target_account a ON a.id = m.account_id
                          WHERE m.group_id = g.id) AS "accounts!"
-           FROM account_group g ORDER BY g.name LIMIT $1"#,
+           FROM account_group g
+           WHERE $2::text IS NULL OR g.id = $2::text::uuid ORDER BY g.name LIMIT $1"#,
         most,
+        within,
     )
     .fetch_all(pool)
     .await?
@@ -226,7 +235,7 @@ pub async fn choices(pool: &PgPool) -> Result<RightChoices, CoreError> {
         privileged: g.accounts.iter().any(|a| is_privileged(a)),
     })
     .collect();
-    let accounts = accounts(pool, None, most).await?;
+    let accounts = accounts(pool, None, within, most).await?;
     let schedules = sqlx::query_scalar!(
         "SELECT name FROM access_schedule ORDER BY name LIMIT $1",
         most
@@ -243,10 +252,12 @@ pub async fn choices(pool: &PgPool) -> Result<RightChoices, CoreError> {
     })
 }
 
-/// The accounts in service, of `resource` if given, by destination.
+/// The accounts in service, of `resource` and in the group `within` if
+/// given, by destination.
 async fn accounts(
     pool: &PgPool,
     resource: Option<&str>,
+    within: Option<&str>,
     most: i64,
 ) -> Result<Vec<AccountChoice>, CoreError> {
     let rows = sqlx::query!(
@@ -259,9 +270,13 @@ async fn accounts(
            LEFT JOIN federation_client f ON f.resource_id = r.id AND f.removed_at IS NULL
            WHERE a.disabled_at IS NULL AND r.disabled_at IS NULL
              AND ($1::text IS NULL OR r.name = $1)
+             AND ($3::text IS NULL OR EXISTS (SELECT 1 FROM account_group_member w
+                                               WHERE w.group_id = $3::text::uuid
+                                                 AND w.account_id = a.id))
            ORDER BY lower(COALESCE(r.display_name, r.name)), r.name, a.name LIMIT $2"#,
         resource,
         most,
+        within,
     )
     .fetch_all(pool)
     .await?;
@@ -439,6 +454,65 @@ pub async fn take_back(pool: &PgPool, by: Admin, id: Uuid) -> Result<(), CoreErr
     inventory::revoke_by(pool, by, id).await
 }
 
+/// Whether the account `account` is in the group of accounts `group`.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn holds_account(pool: &PgPool, group: &str, account: &str) -> Result<bool, CoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM account_group_member
+                          WHERE group_id = $1::text::uuid
+                            AND account_id = $2::text::uuid) AS "in!""#,
+        group,
+        account,
+    )
+    .fetch_one(pool)
+    .await?)
+}
+
+/// Refuses, as unknown, a right on something else than the group of
+/// accounts `group` and its accounts, or in the place of one.
+///
+/// # Errors
+///
+/// [`CoreError::NotFound`], [`CoreError::Database`].
+pub async fn check_target(
+    pool: &PgPool,
+    group: &str,
+    right: &NewRight,
+    now: u64,
+) -> Result<(), CoreError> {
+    let inside = match (&right.account, &right.account_group) {
+        (Some(account), _) => holds_account(pool, group, account).await?,
+        (None, named) => named.as_deref() == Some(group),
+    };
+    if !inside {
+        return Err(CoreError::NotFound("destination hors du périmètre".into()));
+    }
+    match &right.replaces {
+        Some(id) => check_right(pool, group, id, now).await,
+        None => Ok(()),
+    }
+}
+
+/// Refuses, as unknown, the right `id` on something else than the group of
+/// accounts `group` and its accounts.
+///
+/// # Errors
+///
+/// [`CoreError::NotFound`], [`CoreError::Database`].
+pub async fn check_right(pool: &PgPool, group: &str, id: &str, now: u64) -> Result<(), CoreError> {
+    let only = [id.to_owned()];
+    if read(pool, Some(&only), Some(group), 1, now)
+        .await?
+        .is_empty()
+    {
+        return Err(CoreError::NotFound(format!("droit {id} hors du périmètre")));
+    }
+    Ok(())
+}
+
 /// The rule that `decision` names, and its verdict without looking at it.
 fn verdict(decision: &Decision) -> (AccessVerdict, Option<u128>) {
     match decision {
@@ -459,7 +533,8 @@ fn verdict(decision: &Decision) -> (AccessVerdict, Option<u128>) {
 
 /// What the decision point answers for each account and protocol of the
 /// destination of `question`: `decide` gives its decisions about a person
-/// at an instant, `connected` whether an agent of a group is there.
+/// at an instant, `connected` whether an agent of a group is there. Of the
+/// accounts, those of the group `within` alone, if given.
 ///
 /// # Errors
 ///
@@ -468,6 +543,7 @@ fn verdict(decision: &Decision) -> (AccessVerdict, Option<u128>) {
 pub async fn check(
     pool: &PgPool,
     question: &AccessQuestion,
+    within: Option<&str>,
     decide: impl FnOnce(Uuid, u64) -> Vec<NamedDecision>,
     connected: impl FnOnce(Uuid) -> bool,
     now: u64,
@@ -488,7 +564,19 @@ pub async fn check(
     .fetch_optional(pool)
     .await?
     .ok_or_else(|| CoreError::NotFound(format!("destination {}", question.resource)))?;
-    let accounts = accounts(pool, Some(&question.resource), i64_of(MAX_CHOICES as u64)).await?;
+    let accounts = accounts(
+        pool,
+        Some(&question.resource),
+        within,
+        i64_of(MAX_CHOICES as u64),
+    )
+    .await?;
+    if within.is_some() && accounts.is_empty() {
+        return Err(CoreError::NotFound(format!(
+            "destination {}",
+            question.resource
+        )));
+    }
     let decisions: HashMap<(u128, &str), Decision> =
         decide(user, question.at.unwrap_or(now).max(now))
             .into_iter()
@@ -508,11 +596,12 @@ pub async fn check(
         .iter()
         .filter_map(|&(_, _, _, rule)| rule.map(|r| uuid_of(r).to_string()))
         .collect();
-    let rights: HashMap<String, RightItem> = read(pool, Some(&named), named.len().max(1), now)
-        .await?
-        .into_iter()
-        .map(|r| (r.id.clone(), r))
-        .collect();
+    let rights: HashMap<String, RightItem> =
+        read(pool, Some(&named), None, named.len().max(1), now)
+            .await?
+            .into_iter()
+            .map(|r| (r.id.clone(), r))
+            .collect();
     let accesses = found
         .into_iter()
         .map(|(account, protocol, verdict, rule)| {

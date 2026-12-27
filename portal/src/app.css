@@ -2083,6 +2083,10 @@ li.line > .line-go {
     flex-basis: 100%;
   }
 
+  .view-administrators .list-table tbody th {
+    min-width: 8.5rem;
+  }
+
   .list-table .last .button {
     padding-inline: 1rem;
   }
@@ -3447,32 +3451,6 @@ tr:hover .list-name strong {
   font-size: 0.875rem;
 }
 
-.role-cards {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
-  gap: 1rem;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
-.role-cards > li {
-  justify-content: space-between;
-}
-
-.role-cards .held {
-  border-color: var(--accent);
-}
-
-.role-cards h2 {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.5rem;
-  font-size: 1.25rem;
-}
-
 .can {
   flex: 1;
   margin: 0;
@@ -3493,7 +3471,7 @@ tr:hover .list-name strong {
   color: var(--muted);
 }
 
-.held .can .icon {
+.can .icon-check {
   color: var(--good);
 }
 
@@ -3646,6 +3624,176 @@ a.line {
 .link-ready > .ring {
   width: 6rem;
   height: 6rem;
+}
+
+/* ---- What someone administers (ADR-0057) ---- */
+
+.administer {
+  align-items: stretch;
+  width: 100%;
+}
+
+.administer > .actions {
+  align-items: center;
+}
+
+.titled {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+}
+
+.narrow > .lines {
+  width: 100%;
+}
+
+.presets {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  list-style: none;
+}
+
+.preset {
+  display: flex;
+  flex-direction: row;
+  align-items: flex-start;
+  gap: 1rem;
+  height: 100%;
+  padding: 1.25rem;
+  color: var(--text);
+  text-decoration: none;
+  cursor: pointer;
+}
+
+a.preset {
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.preset:hover {
+  border-color: var(--muted);
+}
+
+.preset > span:not(.muted) {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.preset strong {
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+.preset:has(:checked) {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.preset:has(:disabled) {
+  cursor: default;
+}
+
+.preset:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+:is(.preset, .area) input {
+  flex: none;
+  width: 1.375rem;
+  min-height: 1.375rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.areas {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: 1rem;
+}
+
+.area {
+  gap: 0.25rem;
+  min-width: 0;
+  margin: 0;
+  padding: 1.25rem;
+}
+
+.area > legend {
+  float: left;
+  padding: 0;
+}
+
+.area > :is(legend, h3) {
+  margin: 0 0 0.25rem;
+  font-size: 1.0625rem;
+  font-weight: 600;
+}
+
+.area label {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.fine > summary {
+  min-height: 2.75rem;
+  font-weight: 500;
+}
+
+.fine[open] > summary {
+  margin-bottom: 0.5rem;
+}
+
+.on-what {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.recap p {
+  max-width: 75ch;
+}
+
+.role-held {
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 1.25rem;
+}
+
+.role-held > .icon {
+  color: var(--accent);
+}
+
+.role-held > div:not(.actions) {
+  flex: 1 1 16rem;
+}
+
+.missing > .card {
+  gap: 1.25rem;
+  width: 100%;
+  padding: 2.5rem;
+}
+
+.missing .card > .icon {
+  width: 2.5rem;
+  height: 2.5rem;
+  color: var(--accent);
+}
+
+/* Its fields can all be out of use at once, without another look. */
+.as-is {
+  display: contents;
 }
 
 /* The gateways (ADR-0053). */

@@ -651,6 +651,17 @@ enum CoreUserCommand {
         /// keeps the choice (ADR-0052).
         #[arg(long)]
         despite_advice: bool,
+        /// Give this permission of the role alone (ADR-0057); may be
+        /// repeated. By default, the whole role.
+        #[arg(long = "permission", value_name = "PERMISSION")]
+        permissions: Vec<String>,
+        /// Limit it to this group: of people for `admin`, of accounts for
+        /// `policy` and `supervisor`.
+        #[arg(long, value_name = "GROUP", requires = "permissions")]
+        scope: Option<String>,
+        /// Take it back by itself after this many days.
+        #[arg(long, value_name = "DAYS", value_parser = clap::value_parser!(u32).range(1..=3650))]
+        days: Option<u32>,
     },
     /// Take a role of the portal from a user.
     RoleRevoke {
@@ -3058,7 +3069,20 @@ fn run_core_user(command: CoreUserCommand) -> ExitCode {
             name,
             role,
             despite_advice,
-        } => inv::user_role(&config, &name, &role, Some(despite_advice)),
+            permissions,
+            scope,
+            days,
+        } => inv::user_role(
+            &config,
+            &name,
+            &role,
+            Some(inv::RoleGrantArgs {
+                despite_advice,
+                permissions,
+                scope,
+                days,
+            }),
+        ),
         CoreUserCommand::RoleRevoke { config, name, role } => {
             inv::user_role(&config, &name, &role, None)
         }

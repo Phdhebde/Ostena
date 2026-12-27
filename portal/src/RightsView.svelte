@@ -11,11 +11,10 @@
   // drawn or listed, several accesses changed at once, and the pages that
   // give one, change it, or ask "may they?".
   import { onMount, tick } from "svelte";
-  import { currentSession, people, rights } from "./api";
+  import { may } from "./admin-nav";
+  import { rights } from "./api";
   import type { RightItem, ScheduleItem, SessionInfo } from "./api";
   import { Batch } from "./batch.svelte";
-  import ChangeNotes from "./ChangeNotes.svelte";
-  import { Changes } from "./changes.svelte";
   import CheckView from "./CheckView.svelte";
   import EditAccessView from "./EditAccessView.svelte";
   import ErrorNote from "./ErrorNote.svelte";
@@ -38,14 +37,13 @@
     /** What was just done, told once. */
     said: string;
     onSaid: (text: string) => void;
-    onSession: (s: SessionInfo) => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { page, session, said, onSaid, onSession, onFailure }: Props = $props();
-  const changes = new Changes((e) => onFailure(e));
+  let { page, session, said, onSaid, onFailure }: Props = $props();
 
   let asked = $derived(pageOf(page));
-  let mayGive = $derived(session.roles.includes("policy"));
+  const mayGive = $derived(may(session, "accesses.give"));
+  const mayTake = $derived(may(session, "accesses.withdraw"));
   let list = $state.raw<RightItem[] | null>(null);
   let schedules = $state.raw<ScheduleItem[]>([]);
   let truncated = $state(false);
@@ -106,7 +104,7 @@
   }
 
   async function load() {
-    if (!mayGive || asked.kind !== "list") {
+    if (asked.kind !== "list") {
       return;
     }
     try {
@@ -123,35 +121,11 @@
     // Told once: gone with the list.
     return asked.kind === "list" ? () => onSaid("") : undefined;
   });
-
-  /** An administrator gives themself the role: the advice about it, if
-   *  any, is told as for anyone. */
-  function takeRole() {
-    void changes.run(async (despite) => {
-      await people.setRole(session.user, "policy", true, despite);
-      const next = await currentSession();
-      if (next !== null) {
-        onSession(next);
-        await load();
-      }
-    });
-  }
 </script>
 
-{#if !mayGive}
-  <section class="narrow" aria-labelledby="titre-rights">
-    <h1 id="titre-rights" tabindex="-1">{t("title.rights")}</h1>
-    <p class="lead">{t("rights.needRole")}</p>
-    <p>{t("rights.needRoleWhy")}</p>
-    <ChangeNotes {changes} {session} {onFailure} />
-    <div class="actions">
-      <button type="button" disabled={changes.busy} onclick={takeRole}>{t("rights.takeRole")}</button>
-      <a class="button secondary" href="#people">{t("rights.toPeople")}</a>
-    </div>
-  </section>
-{:else if asked.kind === "new"}
+{#if asked.kind === "new" && mayGive}
   <GiveView {asked} {session} {onFailure} />
-{:else if asked.kind === "edit"}
+{:else if asked.kind === "edit" && mayGive}
   <EditAccessView id={asked.id} {session} {onSaid} {onFailure} />
 {:else if asked.kind === "check"}
   <CheckView {asked} {onFailure} />
@@ -161,7 +135,7 @@
       <h1 id="titre-rights" tabindex="-1">{t("title.rights")}</h1>
       <div class="actions">
         <a class="button secondary" href="#rights/check">{t("rights.check")}</a>
-        <a class="button" href="#rights/new"><Icon name="plus" />{t("give.title")}</a>
+        {#if mayGive}<a class="button" href="#rights/new"><Icon name="plus" />{t("give.title")}</a>{/if}
       </div>
     </div>
     <p id="rights-result" class={told === "" ? "visually-hidden" : "outcome"} role="status" tabindex="-1">{told}</p>
@@ -192,8 +166,8 @@
               >{t("people.many.all", { total: shown.length })}</button
             >
           {/if}
-          <button type="button" onclick={() => void ask("end")}><Icon name="clock" />{t("rights.many.end")}</button>
-          <button type="button" onclick={() => void ask("take")}><Icon name="minus" />{t("admin.remove")}</button>
+          {#if mayGive}<button type="button" onclick={() => void ask("end")}><Icon name="clock" />{t("rights.many.end")}</button>{/if}
+          {#if mayTake}<button type="button" onclick={() => void ask("take")}><Icon name="minus" />{t("admin.remove")}</button>{/if}
           <button type="button" class="round" aria-label={t("people.many.none")} onclick={() => (chosen = new Set())}><Icon name="close" /></button>
         </div>
       {:else}
@@ -205,7 +179,7 @@
             options={FILTERS.map((f) => ({ value: f, label: t(`rights.filter.${f}` as Key) }))}
             onChange={(f) => (filter = f)}
           />
-          {#if session.roles.includes("admin")}<a href="#suspended">{t("title.suspended")}</a>{/if}
+          {#if may(session, "reviews.launch")}<a href="#suspended">{t("title.suspended")}</a>{/if}
         </div>
         <Segmented
           legend={t("map.look")}

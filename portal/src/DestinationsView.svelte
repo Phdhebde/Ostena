@@ -2,8 +2,9 @@
   // The destinations (ADR-0054), the disabled ones included: where each is,
   // what it opens, through which gateway.
   import { onMount } from "svelte";
+  import { may } from "./admin-nav";
   import { destinations } from "./api";
-  import type { Destination, DestinationList } from "./api";
+  import type { Destination, DestinationList, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import Paged from "./Paged.svelte";
@@ -13,11 +14,12 @@
   import { plain } from "./targets";
 
   interface Props {
+    session: SessionInfo;
     said: string;
     onSaid: (text: string) => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { said, onSaid, onFailure }: Props = $props();
+  let { session, said, onSaid, onFailure }: Props = $props();
   let list = $state.raw<DestinationList | null>(null);
   let error = $state<string | null>(null);
   let query = $state("");
@@ -49,10 +51,12 @@
 <section class="stack" aria-labelledby="titre-admin">
   <div class="heading">
     <h1 id="titre-admin" tabindex="-1">{t("admin.resources")}</h1>
-    <div class="actions">
-      <a class="button secondary" href="#admin/import"><Icon name="down" />{t("destinations.import")}</a>
-      <a class="button" href="#admin/new"><Icon name="plus" />{t("admin.addResource")}</a>
-    </div>
+    {#if may(session, "machines.change")}
+      <div class="actions">
+        <a class="button secondary" href="#admin/import"><Icon name="down" />{t("destinations.import")}</a>
+        <a class="button" href="#admin/new"><Icon name="plus" />{t("admin.addResource")}</a>
+      </div>
+    {/if}
   </div>
   <p id="admin-result" class={said === "" ? "visually-hidden" : "good"} role="status">{said}</p>
   <p class="lead">{t("destinations.intro")} <a href="#groups">{t("destinations.toGroups")}</a></p>

@@ -253,7 +253,7 @@ async fn eligible(
 ) -> Result<Vec<Uuid>, ReviewError> {
     let found = sqlx::query_scalar!(
         r#"SELECT u.id::text AS "id!" FROM app_user u
-           JOIN user_role r ON r.user_id = u.id AND r.role = 'policy'
+           JOIN admin_permission r ON r.user_id = u.id AND r.permission = 'reviews.answer'
            WHERE u.state = 'active' AND (cardinality($1::text[]) = 0 OR u.name = ANY($1))
            ORDER BY u.id"#,
         names,
@@ -549,8 +549,8 @@ async fn handled(tx: &mut Tx<'_>, name: &str, opening: u64) -> Result<(), Review
 /// rights.
 async fn admit(tx: &mut Tx<'_>, reviewer: Uuid, id: Uuid, now: u64) -> Result<bool, ReviewError> {
     let holds = sqlx::query_scalar!(
-        r#"SELECT 1 AS "one!" FROM app_user u JOIN user_role r ON r.user_id = u.id
-           WHERE u.id = $1::text::uuid AND u.state = 'active' AND r.role = 'policy'
+        r#"SELECT 1 AS "one!" FROM app_user u JOIN admin_permission r ON r.user_id = u.id
+           WHERE u.id = $1::text::uuid AND u.state = 'active' AND r.permission = 'reviews.answer'
            FOR SHARE OF u"#,
         reviewer.to_string(),
     )

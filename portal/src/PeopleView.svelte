@@ -27,7 +27,9 @@
   import { counted, formatDate, formatDay, daysFromToday, hasText, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { pagesIn } from "./pages";
-  import { ROLES, initialsOf } from "./people";
+  import { may } from "./admin-nav";
+  import { namesOf } from "./administration-words";
+  import { initialsOf } from "./people";
   import { choosePeople } from "./rights";
 
   interface Props {
@@ -114,12 +116,6 @@
     return () => window.clearTimeout(timer);
   });
 
-  const rolesOf = (p: PersonItem) =>
-    ROLES.every((r) => p.roles.includes(r))
-      ? t("people.allRoles")
-      : ROLES.filter((r) => p.roles.includes(r))
-          .map((r) => t(`role.${r}.name` as Key))
-          .join(", ");
   /** The day of the last login: its date once it is an old one. */
   const visitOf = (at: number) => (daysFromToday(at) > -7 ? formatDay(at) : formatDate(at));
 
@@ -237,7 +233,7 @@
 <section class="stack" aria-labelledby="titre-people">
   <div class="heading">
     <h1 id="titre-people" tabindex="-1">{t("title.people")}</h1>
-    <a class="button" href="#people/new"><Icon name="plus" />{t("people.invite")}</a>
+    {#if may(session, "people.invite")}<a class="button" href="#people/new"><Icon name="plus" />{t("people.invite")}</a>{/if}
   </div>
   <div class="search">
     <label class="visually-hidden" for="people-search">{t("people.search")}</label>
@@ -290,12 +286,16 @@
             >{t("people.many.all", { total })}</button
           >
         {/if}
-        {#if session.roles.includes("policy")}
+        {#if may(session, "accesses.give")}
           <button type="button" onclick={give}><Icon name="path" />{t("people.many.give")}</button>
         {/if}
-        <button type="button" onclick={() => void ask("join")}><Icon name="users" />{t("people.join")}</button>
-        <button type="button" onclick={() => void ask("leave")}><Icon name="minus" />{t("people.many.leave")}</button>
-        <button type="button" onclick={() => void ask("disable")}><Icon name="lock" />{t("people.disable")}</button>
+        {#if may(session, "groups.change")}
+          <button type="button" onclick={() => void ask("join")}><Icon name="users" />{t("people.join")}</button>
+          <button type="button" onclick={() => void ask("leave")}><Icon name="minus" />{t("people.many.leave")}</button>
+        {/if}
+        {#if may(session, "people.disable")}
+          <button type="button" onclick={() => void ask("disable")}><Icon name="lock" />{t("people.disable")}</button>
+        {/if}
         <button type="button" class="round" aria-label={t("people.many.none")} onclick={() => (chosen = new Map())}
           ><Icon name="close" /></button
         >
@@ -380,7 +380,7 @@
                 {/if}
               </td>
               <td class="wide-only">
-                {#if p.roles.length === 0}<span class="muted">{t("people.noneOf")}</span>{:else}{rolesOf(p)}{/if}
+                {#if (p.administration ?? []).length === 0}<span class="muted">{t("people.noneOf")}</span>{:else}{namesOf(p.administration ?? [], 2)}{/if}
               </td>
               <td>
                 {#if p.state === "disabled"}

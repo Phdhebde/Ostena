@@ -1,13 +1,16 @@
 // The menu of the administration: what each entry is for, in the order one
 // meets it (who, which access, which machine, what happened). An entry is
-// shown to the people who may open it; the core decides anyway (ADR-0022).
+// shown to the people who may open it, or who may give themselves the right to
+// (ADR-0057); the core decides anyway.
 import type { IconName } from "./Icon.svelte";
+import type { Permission, SessionInfo } from "./api";
 
 /** Every page of the administration, with the entry it belongs to. */
 const HOME_OF = {
   overview: "overview",
   people: "people",
   teams: "teams",
+  administrators: "administrators",
   rights: "rights",
   suspended: "rights",
   approvals: "approvals",
@@ -32,6 +35,40 @@ export function entryOf(view: string, entries: readonly { view: string }[]): str
   return entries.some((e) => e.view === home) ? home : view;
 }
 
+/** What opens each page: one of these permissions. */
+const OPENS: Readonly<Record<AdminView, readonly [Permission, ...Permission[]]>> = {
+  overview: ["people.view", "machines.view"],
+  people: ["people.view"],
+  teams: ["people.view"],
+  administrators: ["roles.give"],
+  rights: ["accesses.view"],
+  suspended: ["reviews.launch"],
+  approvals: ["requests.answer"],
+  reviews: ["reviews.answer"],
+  campaigns: ["reviews.launch"],
+  admin: ["machines.view"],
+  groups: ["machines.view"],
+  gateways: ["gateways.manage"],
+  vault: ["vault.view"],
+  live: ["sessions.view"],
+  emergencies: ["emergency.review"],
+  audit: ["sessions.replay"],
+  journal: ["journal.read"],
+};
+/** The permission that opens a page, first of all. */
+export const keyOf = (view: AdminView): Permission => OPENS[view][0];
+
+type Holder = Pick<SessionInfo, "permissions" | "limited">;
+/** Whether the session holds `permission`, on something at least. */
+export const may = (session: Holder | null, permission: Permission): boolean => session?.permissions.includes(permission) ?? false;
+/** Whether it holds it on everything. */
+export const mayAll = (session: Holder | null, permission: Permission): boolean =>
+  may(session, permission) && !(session?.limited?.includes(permission) ?? false);
+
+/** Whether the page opens; the groups are not limited to a group. */
+export const opens = (session: Holder | null, view: AdminView): boolean =>
+  view === "teams" ? mayAll(session, "people.view") : OPENS[view].some((p) => may(session, p));
+
 export type Part = "people" | "access" | "machines" | "follow";
 export interface Entry {
   view: AdminView;
@@ -44,6 +81,7 @@ const ENTRIES: readonly Entry[] = [
   { view: "overview", icon: "chart", part: null },
   { view: "people", icon: "user", part: "people" },
   { view: "teams", icon: "users", part: "people" },
+  { view: "administrators", icon: "shield", part: "people" },
   { view: "rights", icon: "path", part: "access" },
   { view: "approvals", icon: "inbox", part: "access" },
   { view: "reviews", icon: "check", part: "access" },
@@ -56,9 +94,10 @@ const ENTRIES: readonly Entry[] = [
   { view: "journal", icon: "list", part: "follow" },
 ];
 
-/** The entries this person may open. Who starts the reviews without
- *  answering them goes straight to where they are started. */
-export const entriesOf = (allowed: (view: AdminView) => boolean): Entry[] =>
-  ENTRIES.map((e) => (e.view === "reviews" && !allowed("reviews") ? { ...e, view: "campaigns" as const } : e)).filter((e) =>
-    allowed(e.view),
+/** The entries of this person: those that open, and all of them for who may
+ *  give themselves what is missing. Who starts the reviews without answering
+ *  them goes straight to where they are started. */
+export const entriesOf = (session: Holder | null): Entry[] =>
+  ENTRIES.map((e) => (e.view === "reviews" && !opens(session, "reviews") && opens(session, "campaigns") ? { ...e, view: "campaigns" as const } : e)).filter(
+    (e) => opens(session, e.view) || may(session, "roles.give"),
   );

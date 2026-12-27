@@ -2,6 +2,7 @@
   // The home page of the administration (ADR-0055): the first steps while
   // some are left, then what asks for someone. It reads the lists of the
   // other pages, and says when one of them could not be read.
+  import { may } from "./admin-nav";
   import { onMount } from "svelte";
   import { adminReviews, destinations, gateways, people, rights, vault } from "./api";
   import type { SessionInfo } from "./api";
@@ -40,22 +41,22 @@
         return null;
       }
     }
-    const policy = session.roles.includes("policy");
     const [g, d, p, held, r, v, c, s] = await Promise.all([
-      list(gateways.list()),
-      list(destinations.list()),
-      list(people.list("", "all")),
-      list(people.list("", "roles")),
-      policy ? list(rights.list()) : null,
-      list(vault.accounts()),
-      list(adminReviews.list()),
-      list(adminReviews.suspended()),
+      may(session, "gateways.manage") ? list(gateways.list()) : null,
+      may(session, "machines.view") ? list(destinations.list()) : null,
+      may(session, "people.view") ? list(people.list("", "all")) : null,
+      may(session, "people.view") ? list(people.list("", "roles")) : null,
+      may(session, "accesses.view") ? list(rights.list()) : null,
+      may(session, "vault.view") ? list(vault.accounts()) : null,
+      may(session, "reviews.launch") ? list(adminReviews.list()) : null,
+      may(session, "reviews.launch") ? list(adminReviews.suspended()) : null,
     ]);
     now = Math.floor(Date.now() / 1000);
     known = {
       gateways: g,
       destinations: d?.destinations ?? null,
       // Those who hold a role, however long the list.
+      gives: may(session, "roles.give"),
       people: p === null || held === null ? null : [...p.people, ...held.people.filter((h) => !p.people.some((x) => x.id === h.id))],
       rights: r?.rights ?? null,
       vault: v,
@@ -102,9 +103,6 @@
             </li>
           {/each}
         </ol>
-        {#if !session.roles.includes("policy")}
-          <p class="hint">{t("overview.rightsElsewhere")} <a href={`#people/${session.user}:roles`}>{t("overview.ownPage")}</a></p>
-        {/if}
       </section>
     {/if}
 
@@ -162,9 +160,6 @@
           </li>
         {/if}
       </ul>
-      {#if !session.roles.includes("audit")}
-        <p class="hint">{t("overview.journalElsewhere")} <a href={`#people/${session.user}:roles`}>{t("overview.ownPage")}</a></p>
-      {/if}
     </section>
   {/if}
 </section>

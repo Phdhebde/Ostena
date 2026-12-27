@@ -98,7 +98,7 @@ pub(super) async fn is_auditor(
     let auditor = sqlx::query_scalar!(
         r#"SELECT true AS "auditor!" FROM login_session s
            JOIN app_user u ON u.id = s.user_id
-           JOIN user_role r ON r.user_id = s.user_id AND r.role = 'audit'
+           JOIN admin_permission r ON r.user_id = s.user_id AND r.permission = 'journal.read'
            WHERE s.id = $1::text::uuid AND s.certificate_sha256 = $2
              AND s.user_id = $3::text::uuid AND s.revoked_at IS NULL
              AND s.expires_at > $4 AND u.state = 'active'"#,

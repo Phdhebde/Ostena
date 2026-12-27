@@ -805,7 +805,7 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         f.open(&issued.grant).await.unwrap();
         let record = last_record(&f.pool, "access.session_opened").await;
         assert_eq!(record.field("supervised"), yes);
-        let live = ostena_core::supervision::live(&f.pool, None, now())
+        let live = ostena_core::supervision::live(&f.pool, None, None, now())
             .await
             .unwrap();
         assert!(live.sessions[0].supervised);

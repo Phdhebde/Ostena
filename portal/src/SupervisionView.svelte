@@ -3,9 +3,10 @@
   // (ADR-0045): who is where, a message to the user, an observation, a cut. The core
   // decides, records and sends; the list is read again every few seconds,
   // without counting as an activity of the supervisor.
+  import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
   import { ApiError, SUPERVISION_TEXT_BYTES, SUPERVISION_TEXT_MAX, supervision } from "./api";
-  import type { LiveSession } from "./api";
+  import type { LiveSession, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import { formatTime, t } from "./i18n.svelte";
@@ -14,9 +15,11 @@
   import WatchView from "./WatchView.svelte";
 
   interface Props {
+    /** Who looks: what they may do with a session. */
+    me: SessionInfo;
     onFailure: (e: unknown) => string | null;
   }
-  let { onFailure }: Props = $props();
+  let { me, onFailure }: Props = $props();
 
   const REFRESH_MS = 5000;
 
@@ -206,7 +209,7 @@
         {#if s.cut}
           <span class="chip bad">{t("live.cutSent")}</span>
         {:else}
-          {#if s.messages}
+          {#if s.messages && may(me, "sessions.observe")}
             <button
               type="button"
               class={s.waiting === true ? undefined : "secondary"}
@@ -214,6 +217,8 @@
               aria-label={t("live.watchLabel", { user: s.user, target: nameOf(s) })}
               onclick={() => void ask(s, "watch", `watch-${s.id}`)}>{t("live.watchAction")}</button
             >
+          {/if}
+          {#if s.messages && may(me, "sessions.message")}
             <button
               type="button"
               class="secondary"
@@ -222,13 +227,13 @@
               onclick={() => void ask(s, "message", `message-${s.id}`)}>{t("live.messageAction")}</button
             >
           {/if}
-          <button
+          {#if may(me, "sessions.cut")}<button
             type="button"
             class="secondary"
             id={`cut-${s.id}`}
             aria-label={t("live.cutLabel", { user: s.user, target: nameOf(s) })}
             onclick={() => void ask(s, "cut", `cut-${s.id}`)}>{t("live.cutAction")}</button
-          >
+          >{/if}
         {/if}
       </li>
     {/each}

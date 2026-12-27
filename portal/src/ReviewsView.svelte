@@ -3,6 +3,7 @@
   // ADR-0056, section 10): is each one still of use? One answers line by
   // line, changes their mind, then saves. The person's own accesses are
   // never here, unless nobody else can answer.
+  import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
   import { SvelteMap } from "svelte/reactivity";
   import { REVIEW_RIGHTS_MAX, decideRights, needsFreshAuthentication, reviews, rightsToReview } from "./api";
@@ -184,7 +185,7 @@
     <p class="lead">{done === "" ? t("reviews.emptyHint") : done}</p>
     {#if error}<ErrorNote code={error} />{/if}
     <div class="actions">
-      {#if session.roles.includes("admin")}<a class="button" href="#campaigns/new">{t("campaigns.start")}</a>{/if}
+      {#if may(session, "reviews.launch")}<a class="button" href="#campaigns/new">{t("campaigns.start")}</a>{/if}
       <a class="button secondary" href="#rights">{t("title.rights")}</a>
     </div>
   </div>
@@ -197,7 +198,7 @@
         <h1 id="titre-reviews" tabindex="-1">{t("reviews.title")}</h1>
         <p class="lead">{counted("reviews.left", c.undecided, { when: day })}</p>
       </div>
-      {#if session.roles.includes("admin")}<a class="button secondary" href="#campaigns">{t("campaigns.manage")}</a>{/if}
+      {#if may(session, "reviews.launch")}<a class="button secondary" href="#campaigns">{t("campaigns.manage")}</a>{/if}
     </div>
     {#if campaigns.length > 1}
       <div class="people" role="group" aria-label={t("reviews.campaigns")}>

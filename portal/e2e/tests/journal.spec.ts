@@ -39,13 +39,14 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await expect(page.getByRole("link", { name: /Passerelles reliées/ })).toBeVisible();
   await everywhere(page);
 
-  // The journal is for a role: taken from one's own page, against advice.
-  await expect(band("Journal")).toHaveCount(0);
-  await page.getByRole("link", { name: "Ouvrir ma page" }).last().click();
-  await page.getByRole("button", { name: /^Confier le rôle Auditeur/ }).click();
+  // The journal is for a role: added where it is missing, against advice.
+  await band("Journal").click();
+  await expect(heading("Il vous manque un droit")).toBeFocused();
+  await everywhere(page);
+  await page.getByRole("radio", { name: "Sans fin" }).check();
+  await page.getByRole("button", { name: "L'ajouter et continuer" }).click();
   await page.getByRole("button", { name: "Continuer quand même" }).click();
-  await expect(page.getByText("Rôle donné.")).toBeFocused();
-  await expect(band("Journal")).toBeVisible();
+  await expect(heading("Journal")).toBeFocused();
 
   // An account handed to the vault, which this bastion does not have.
   await band("Destinations").click();
