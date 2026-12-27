@@ -1011,6 +1011,7 @@ pub fn fuzz(data: &[u8]) {
     super::approval::fuzz(data);
     super::emergency::fuzz(data);
     super::checkout::fuzz(data);
+    super::vault::fuzz(data);
     crate::ticket::fuzz_answer(data);
     super::review::fuzz(data);
     super::people::fuzz(data);

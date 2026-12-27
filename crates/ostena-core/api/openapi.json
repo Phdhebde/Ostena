@@ -3495,10 +3495,60 @@
     "/api/v1/vault/accounts": {
       "get": {
         "operationId": "listVaultAccounts",
-        "summary": "Les comptes dont le secret est au coffre, et leur état (ADR-0038).",
-        "description": "256 au plus, par ressource puis compte. L'état vient du coffre à chaque appel : rotation, incident, affichage permis, jamais rien de la valeur. Si le coffre ne répond pas, les comptes sont listés sans état et `unavailable` porte le code.",
+        "summary": "Les comptes dont le secret est au coffre, et leur état (ADR-0038, ADR-0059).",
+        "description": "Par ressource puis compte. L'état des comptes de la page vient du coffre à chaque appel : rotation, incident, affichage permis, jamais rien de la valeur. Avec `state`, le tri s'appuie sur un relevé de 30 s au plus, des 4 096 premiers comptes. Si le coffre ne répond pas, les comptes sont listés sans état et `unavailable` porte le code.",
         "x-ostena-permissions": [
           "vault.view"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la destination et le compte, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "`attention` : demande quelqu'un ; `seen` : vu par une personne et pas encore changé ; `manual` : le coffre ne change pas ce mot de passe lui-même.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "attention",
+                "seen",
+                "manual"
+              ]
+            }
+          }
         ],
         "responses": {
           "200": {
@@ -3511,11 +3561,132 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/summary": {
+      "get": {
+        "operationId": "vaultSummary",
+        "summary": "Combien de comptes sont au coffre, et combien demandent quelqu'un.",
+        "description": "Relevé de 30 s au plus, sur les 4 096 premiers comptes (`counted`). Si le coffre ne répond pas, `unavailable` porte le code et seul `total` compte.",
+        "x-ostena-permissions": [
+          "vault.view"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les nombres.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/accounts/{id}": {
+      "get": {
+        "operationId": "readVaultAccount",
+        "summary": "Un compte du coffre, et qui a vu son mot de passe.",
+        "description": "Les 20 derniers affichages. Jamais rien de la valeur.",
+        "x-ostena-permissions": [
+          "vault.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le compte, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultAccountDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/accounts/change": {
+      "post": {
+        "operationId": "changeVaultPasswords",
+        "summary": "Demande au coffre de changer des mots de passe dès qu'aucune session ne s'en sert.",
+        "description": "Le coffre décide : il suit ses propres règles, ne coupe aucune session, ne touche pas à un incident et n'accepte qu'un ordre par minute et par compte. Événement `vault.rotation_ordered`, dans la chaîne du core avant l'envoi et dans celle du coffre. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ce qu'il en est de chaque compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
           }
         }
       }
@@ -11131,6 +11302,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "id",
           "resource",
           "account"
         ],
@@ -11139,6 +11311,9 @@
           "state"
         ],
         "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
           "resource": {
             "type": "string"
           },
@@ -11154,6 +11329,7 @@
         },
         "examples": [
           {
+            "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
             "resource": "srv-lab01",
             "display_name": "Serveur de paie",
             "account": "root",
@@ -11169,6 +11345,7 @@
             }
           },
           {
+            "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000002",
             "resource": "srv-lab02",
             "account": "svc"
           }
@@ -11181,6 +11358,7 @@
         "required": [
           "configured",
           "accounts",
+          "total",
           "truncated"
         ],
         "x-ostena-optional": [
@@ -11197,10 +11375,15 @@
           },
           "accounts": {
             "type": "array",
-            "maxItems": 256,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/VaultAccount"
             }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien il y en a en tout."
           },
           "truncated": {
             "type": "boolean"
@@ -11211,6 +11394,7 @@
             "configured": true,
             "accounts": [
               {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
                 "resource": "srv-lab01",
                 "display_name": "Serveur de paie",
                 "account": "root",
@@ -11226,10 +11410,12 @@
                 }
               },
               {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000002",
                 "resource": "srv-lab02",
                 "account": "svc"
               }
             ],
+            "total": 2,
             "truncated": false
           },
           {
@@ -11237,19 +11423,287 @@
             "unavailable": "CKO-E021",
             "accounts": [
               {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000002",
                 "resource": "srv-lab02",
                 "account": "svc"
               }
             ],
+            "total": 1,
             "truncated": false
           },
           {
             "configured": false,
             "accounts": [],
+            "total": 0,
             "truncated": false
           }
         ],
         "description": "Les comptes du coffre."
+      },
+      "VaultSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "configured",
+          "total",
+          "counted",
+          "attention",
+          "changing",
+          "seen",
+          "manual"
+        ],
+        "x-ostena-optional": [
+          "unavailable"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Ce core a un coffre."
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Code de l'erreur si le coffre n'a pas répondu."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes au coffre."
+          },
+          "counted": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes dont l'état est compté ci-dessous, 4 096 au plus."
+          },
+          "attention": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Demandent quelqu'un."
+          },
+          "changing": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "En cours de changement."
+          },
+          "seen": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Vus par une personne, pas encore changés."
+          },
+          "manual": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Le coffre ne les change pas lui-même."
+          }
+        },
+        "examples": [
+          {
+            "configured": true,
+            "total": 412,
+            "counted": 412,
+            "attention": 2,
+            "changing": 1,
+            "seen": 3,
+            "manual": 8
+          },
+          {
+            "configured": true,
+            "unavailable": "CKO-E021",
+            "total": 412,
+            "counted": 0,
+            "attention": 0,
+            "changing": 0,
+            "seen": 0,
+            "manual": 0
+          }
+        ]
+      },
+      "SeenPassword": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "person",
+          "approvers",
+          "shown_at"
+        ],
+        "x-ostena-optional": [
+          "rotates_at"
+        ],
+        "properties": {
+          "person": {
+            "type": "string"
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shown_at": {
+            "type": "integer",
+            "description": "Secondes Unix."
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Changement prévu ensuite, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "person": "Alice Martin",
+            "approvers": [
+              "Paul Durand"
+            ],
+            "shown_at": 1800000120,
+            "rotates_at": 1800001020
+          }
+        ]
+      },
+      "VaultAccountDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account",
+          "seen"
+        ],
+        "x-ostena-optional": [
+          "unavailable"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/VaultAccount"
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Code de l'erreur si le coffre n'a pas répondu."
+          },
+          "seen": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/SeenPassword"
+            }
+          }
+        },
+        "examples": [
+          {
+            "account": {
+              "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
+              "resource": "srv-lab01",
+              "display_name": "Serveur de paie",
+              "account": "root",
+              "state": {
+                "status": "ready",
+                "certificate": false,
+                "rotation": true,
+                "failures": 0,
+                "changed_at": 1799000000,
+                "every_days": 30,
+                "shown_for_mins": 15,
+                "rotates_at": 1800001020
+              }
+            },
+            "seen": [
+              {
+                "person": "Alice Martin",
+                "approvers": [
+                  "Paul Durand"
+                ],
+                "shown_at": 1800000120
+              }
+            ]
+          }
+        ]
+      },
+      "ChangeOrder": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Chacun une fois."
+          }
+        },
+        "examples": [
+          {
+            "accounts": [
+              "6f1c2d3e-4a5b-4c6d-8e7f-000000000001"
+            ]
+          }
+        ]
+      },
+      "ChangeOutcome": {
+        "type": "string",
+        "enum": [
+          "ordered",
+          "underway",
+          "no_rotation",
+          "absent",
+          "blocked"
+        ],
+        "description": "`ordered` : changé dès qu'aucune session ne s'en sert ; `underway` : déjà demandé, en cours ou tout juste changé ; `no_rotation` : le coffre ne change pas ce mot de passe ; `absent` : pas au coffre ; `blocked` : seul un administrateur du coffre peut agir.",
+        "examples": [
+          "ordered",
+          "underway",
+          "no_rotation",
+          "absent",
+          "blocked"
+        ]
+      },
+      "ChangeResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "outcome"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ChangeOutcome"
+          }
+        },
+        "examples": [
+          {
+            "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
+            "outcome": "ordered"
+          }
+        ]
+      },
+      "ChangeReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeResult"
+            },
+            "description": "Dans l'ordre demandé."
+          }
+        },
+        "examples": [
+          {
+            "results": [
+              {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
+                "outcome": "ordered"
+              }
+            ]
+          }
+        ]
       },
       "EmergencyList": {
         "type": "object",

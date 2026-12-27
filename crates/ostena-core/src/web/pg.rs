@@ -31,7 +31,7 @@ use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
 use ostena_common::api::checkout::{
-    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword,
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo, user_code_from};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
@@ -86,6 +86,7 @@ use crate::transcripts::Transcripts;
 use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
 use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
+use crate::web::vault::{VaultAnswer, VaultRequest};
 
 /// The agents connected to the core, as the web listener sees them; the
 /// running core implements it on its tunnels.
@@ -1626,8 +1627,12 @@ impl WebBackend for PgWebBackend {
         self.decide_request(session, id, approve, decision).await
     }
 
-    async fn vault_accounts(&self) -> Result<VaultAccountList, WebError> {
-        self.accounts_of_vault().await
+    async fn vault(
+        &self,
+        session: &SessionRecord,
+        request: VaultRequest,
+    ) -> Result<VaultAnswer, WebError> {
+        self.vault_of(session, request).await
     }
 
     async fn requestable(&self, session: &SessionRecord) -> Result<RequestableList, WebError> {

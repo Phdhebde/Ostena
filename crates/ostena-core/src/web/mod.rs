@@ -39,6 +39,7 @@ pub mod rights;
 pub mod routes;
 pub mod session;
 pub mod sso;
+pub mod vault;
 pub mod webauthn;
 
 use std::collections::HashSet;
@@ -1521,6 +1522,7 @@ async fn run<B: WebBackend>(
         Handler::AcceptInvitation => people::accept(&c, body).await,
         Handler::People(route) => people::respond(route, &c, body).await,
         Handler::Rights(route) => rights::respond(route, &c, body).await,
+        Handler::Vault(route) => vault::respond(route, &c, body).await,
         Handler::Destinations(route) => destinations::respond(route, &c, body).await,
         Handler::Gateways(route) => gateways::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
@@ -1621,8 +1623,7 @@ async fn run<B: WebBackend>(
         | Handler::EndEmergency
         | Handler::EmergencyReviews
         | Handler::ReviewEmergency => emergency_view(route.handler, &c, body).await,
-        Handler::VaultAccounts
-        | Handler::Requestable
+        Handler::Requestable
         | Handler::Checkouts
         | Handler::CreateCheckout
         | Handler::CancelCheckout
@@ -1738,7 +1739,6 @@ async fn vault_view<B: WebBackend>(
     let session = c.session()?;
     let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
     match handler {
-        Handler::VaultAccounts => Ok(json(StatusCode::OK, &backend.vault_accounts().await?)),
         Handler::Requestable => Ok(json(StatusCode::OK, &backend.requestable(session).await?)),
         Handler::Checkouts | Handler::CheckoutApprovals => {
             let others = handler == Handler::CheckoutApprovals;

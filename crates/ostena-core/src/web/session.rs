@@ -35,7 +35,7 @@ use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
 use ostena_common::api::checkout::{
-    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword,
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
@@ -54,6 +54,7 @@ use super::gateways::{GatewaysAnswer, GatewaysRequest};
 use super::people::{PeopleAnswer, PeopleRequest};
 use super::rights::{RightsAnswer, RightsRequest};
 use super::sso::{self, Callback, SamlPost};
+use super::vault::{VaultAnswer, VaultRequest};
 use crate::api::ApiError;
 
 /// A sealed recording served to the portal.
@@ -767,8 +768,14 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
-    /// The accounts of the vault and where they stand (ADR-0038).
-    fn vault_accounts(&self) -> impl Future<Output = Result<VaultAccountList, WebError>> + Send {
+    /// Reads the accounts of the vault, or orders to change their passwords,
+    /// as the holder of the role `admin` of `session` (ADR-0059).
+    fn vault(
+        &self,
+        session: &SessionRecord,
+        request: VaultRequest,
+    ) -> impl Future<Output = Result<VaultAnswer, WebError>> + Send {
+        let _ = (session, request);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 

@@ -113,6 +113,19 @@ pub enum RightsRoute {
     Check,
 }
 
+/// The accounts of the vault (`/api/v1/vault/accounts`, ADR-0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultRoute {
+    /// Those it keeps, and where they stand.
+    List,
+    /// The same, counted.
+    Summary,
+    /// One of them, and who saw its password.
+    Account,
+    /// Orders to change their passwords.
+    Change,
+}
+
 /// The administration of the destinations (`/api/v1/admin/destinations`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DestinationsRoute {
@@ -327,8 +340,8 @@ pub enum Handler {
     EmergencyReviews,
     /// Reviews an emergency access of someone else.
     ReviewEmergency,
-    /// The accounts of the vault and where they stand (ADR-0038).
-    VaultAccounts,
+    /// The accounts of the vault, for the role `admin` (ADR-0059).
+    Vault(VaultRoute),
     /// The accounts whose password the user may ask to see.
     Requestable,
     /// The requests of the user to see a password (ADR-0038, section 13).
@@ -1319,8 +1332,30 @@ pub static ROUTES: &[Route] = &[
         Verb::Get,
         "/api/v1/vault/accounts",
         Access::May(&[Permission::VaultView]),
-        Handler::VaultAccounts,
+        Handler::Vault(VaultRoute::List),
     ),
+    route(
+        Verb::Get,
+        "/api/v1/vault/summary",
+        Access::May(&[Permission::VaultView]),
+        Handler::Vault(VaultRoute::Summary),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/vault/accounts/{id}",
+        Access::May(&[Permission::VaultView]),
+        Handler::Vault(VaultRoute::Account),
+    ),
+    // The vault does it with its own rules; the core only asks (ADR-0059).
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/vault/accounts/change",
+            Access::May(&[Permission::MachinesAccounts]),
+            Handler::Vault(VaultRoute::Change),
+        )
+    },
     route(
         Verb::Get,
         "/api/v1/vault/requestable",
