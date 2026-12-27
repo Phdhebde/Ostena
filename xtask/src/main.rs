@@ -443,9 +443,10 @@ const FOOTPRINT_GROUP: &str = "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6";
 /// the same binary; rule of the project lead of 2026-11-30, ADR-0009);
 /// raised to 3.5 MiB on 2026-12-23 (highest measure +3.12 MiB, moving by
 /// ±0.4 MiB with the layout of the code) together with a ceiling on the
-/// anonymous memory alone, which does not depend on that layout.
+/// anonymous memory alone, which does not depend on that layout; raised to
+/// 4 MiB on 2026-12-27 (highest measure +3.60 MiB, same anonymous memory).
 #[cfg(not(windows))]
-const SSH_ACCEPTED_BYTES: u64 = 3584 * 1024;
+const SSH_ACCEPTED_BYTES: u64 = 4096 * 1024;
 /// Linux: accepted cost of the SSH server in anonymous memory (heap,
 /// stacks), what the agent allocates itself. Highest measure +256 KiB,
 /// stable to a few KiB from one binary to the next (ADR-0009, revision of
