@@ -739,18 +739,36 @@ export interface ResourceItem {
   display_name?: string;
 }
 
-/** One group of accounts and its members. */
-export interface AccountGroupItem {
+/** A group of accounts. */
+export interface AccountGroup {
+  id: string;
   name: string;
-  members: AccountRef[];
+  members: number;
 }
 
-/** The minimal inventory, as `GET /api/v1/admin/inventory` returns it. */
-export interface InventoryView {
-  gateway_groups: string[];
-  resources: ResourceItem[];
-  account_groups: AccountGroupItem[];
-  truncated: boolean;
+/** What a page of a long list asks (ADR-0058): the core searches and cuts. */
+export interface Part {
+  search?: string;
+  offset?: number;
+  /** 200 at most. */
+  limit?: number;
+}
+
+/** `path` with its page, and whatever else is asked. */
+function paged(path: string, part: Part = {}, more: Readonly<Record<string, string | undefined>> = {}): string {
+  const query = new URLSearchParams();
+  const search = part.search?.trim() ?? "";
+  if (search !== "") {
+    query.set("q", search);
+  }
+  for (const [name, value] of Object.entries({ ...more, offset: part.offset, limit: part.limit })) {
+    if (value !== undefined) {
+      query.set(name, String(value));
+    }
+  }
+  // The core reads %20, not the + of a form.
+  const text = query.toString().replaceAll("+", "%20");
+  return text === "" ? path : `${path}?${text}`;
 }
 
 /** A resource to add, with the pinned SSH host key of the target. */
@@ -778,15 +796,6 @@ export interface AccountGroupMember extends AccountRef {
   group: string;
 }
 
-/** The inventory (role admin). */
-export async function inventory(): Promise<InventoryView> {
-  const response = await call("GET", "/api/v1/admin/inventory");
-  if (!response.ok) {
-    throw await refusal(response);
-  }
-  return (await response.json()) as InventoryView;
-}
-
 async function change(method: string, path: string, body: unknown): Promise<void> {
   const response = await call(method, path, body);
   if (!response.ok) {
@@ -796,6 +805,12 @@ async function change(method: string, path: string, body: unknown): Promise<void
 
 /** The changes of the inventory: each one is audited by the core. */
 export const admin = {
+  accountGroups: (part?: Part) =>
+    read<{ groups: AccountGroup[]; total: number }>(paged("/api/v1/admin/account-groups", part)),
+  accountGroup: (id: string, part?: Part) =>
+    read<{ group: AccountGroup; members: (AccountRef & { display_name?: string })[]; total: number }>(
+      paged(`/api/v1/admin/account-groups/${encodeURIComponent(id)}`, part),
+    ),
   addResource: (r: NewResource) => change("POST", "/api/v1/admin/resources", r),
   setDisplayName: (resource: string, display_name: string | null) =>
     change("POST", "/api/v1/admin/resource-display-names", { resource, display_name }),
@@ -855,7 +870,7 @@ export interface ScopeChoices {
   machines: { id: string; name: string }[];
 }
 
-export type PeopleFilter = "all" | "roles" | "invited" | "inactive" | "disabled";
+export type PeopleFilter = "all" | "roles" | "invited" | "expired" | "inactive" | "disabled";
 
 /** One person of the list (ADR-0052). Dates in Unix seconds. */
 export interface PersonItem {
@@ -900,7 +915,6 @@ export interface PersonAccess {
 export interface PersonDetail {
   person: PersonItem;
   groups: PersonGroup[];
-  accesses: PersonAccess[];
   sign_in: { password_set_at?: number; totp: boolean; security_keys: number; locked_until?: number };
   open_logins: number;
   last_admin: boolean;
@@ -944,7 +958,8 @@ export interface UserGroupMember {
 export interface UserGroupDetail {
   group: UserGroupItem;
   members: UserGroupMember[];
-  truncated: boolean;
+  /** Those the search finds, on every page. */
+  total: number;
 }
 
 async function create<T>(path: string, body: unknown): Promise<T> {
@@ -964,18 +979,12 @@ const gone = (despite: boolean) => (despite ? { despite_advice: true } : {});
  *  change is audited by the core. */
 export const people = {
   /** `limit` people (200 at most) after `offset`, and how many match. */
-  list: (search: string, state: PeopleFilter, offset = 0, limit = 200) => {
-    const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
-    if (search !== "") {
-      query.set("q", search);
-    }
-    if (state !== "all") {
-      query.set("state", state);
-    }
-    // The core reads %20, not the + of a form.
-    return read<PersonList>(`${USERS}?${query.toString().replaceAll("+", "%20")}`);
-  },
+  list: (search: string, state: PeopleFilter, offset = 0, limit = 200) =>
+    read<PersonList>(paged(USERS, { search, offset, limit }, { state: state === "all" ? undefined : state })),
   page: (id: string) => read<PersonDetail>(`${USERS}/${encodeURIComponent(id)}`),
+  /** Where they may go. */
+  accesses: (id: string, part?: Part) =>
+    read<{ accesses: PersonAccess[]; total: number }>(paged(`${USERS}/${encodeURIComponent(id)}/accesses`, part)),
   invite: (person: NewPerson, despite: boolean) => create<InvitationLink>(USERS, { ...person, ...gone(despite) }),
   renew: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/invitation`, {}),
   disable: (id: string, reason: string, despite: boolean) =>
@@ -990,8 +999,10 @@ export const people = {
     change("POST", `${USERS}/${encodeURIComponent(id)}/administration`, { administration, ...gone(despite) }),
   /** What may limit it. */
   scopes: () => read<ScopeChoices>("/api/v1/admin/scopes"),
-  groups: () => read<{ groups: UserGroupItem[]; truncated: boolean }>(USER_GROUPS),
-  group: (id: string) => read<UserGroupDetail>(`${USER_GROUPS}/${encodeURIComponent(id)}`),
+  /** All of them, or those created here only. */
+  groups: (part?: Part, local = false) =>
+    read<{ groups: UserGroupItem[]; total: number }>(paged(USER_GROUPS, part, { state: local ? "local" : undefined })),
+  group: (id: string, part?: Part) => read<UserGroupDetail>(paged(`${USER_GROUPS}/${encodeURIComponent(id)}`, part)),
   addGroup: (display_name: string) => create<{ id: string }>(USER_GROUPS, { display_name }),
   addMember: (group: string, user: string) =>
     change("POST", `${USER_GROUPS}/${encodeURIComponent(group)}/members`, { user }),
@@ -1086,10 +1097,51 @@ export interface ScheduleItem {
 const RIGHTS = "/api/v1/admin/rights";
 const SCHEDULES = "/api/v1/admin/schedules";
 
+export type RightsFilter = "all" | "soon" | "single" | "unused";
+
+/** Which rights: what the list and the map have in common. */
+export interface RightsAsked {
+  filter?: RightsFilter;
+  /** This one only. */
+  id?: string;
+  /** A person or a group of people. */
+  from?: string;
+  /** An account, a group of accounts or a group of gateways. */
+  to?: string;
+}
+const askedOf = ({ filter, ...ends }: RightsAsked) => ({ ...ends, state: filter === "all" ? undefined : filter });
+
+export interface RightList {
+  rights: RightItem[];
+  /** Those the search finds, on every page. */
+  total: number;
+  truncated: boolean;
+}
+
+/** A row of the map of many rights. */
+export interface MapNode {
+  kind: "people" | "user_group" | "gateway" | "account_group" | "others";
+  id?: string;
+  name: string;
+  /** How many people, accounts, or rows without a place. */
+  count: number;
+  rights: number;
+}
+export interface GroupedMap {
+  from: MapNode[];
+  to: MapNode[];
+  links: { from: number; to: number; rights: number }[];
+  total: number;
+}
+
 /** The rights (role policy): each change is audited by the core. */
 export const rights = {
-  list: () => read<{ rights: RightItem[]; truncated: boolean }>(RIGHTS),
-  choices: () => read<RightChoices>(`${RIGHTS}/choices`),
+  list: (part?: Part, asked: RightsAsked = {}) => read<RightList>(paged(RIGHTS, part, askedOf(asked))),
+  /** The same ones, gathered. */
+  map: (search: string, asked: RightsAsked = {}) => read<GroupedMap>(paged(`${RIGHTS}/map`, { search }, askedOf(asked))),
+  /** Those already given from some of these to some of those. */
+  between: (from: string[], to: string[]) => create<RightList>(`${RIGHTS}/in-place`, { from, to }),
+  choices: (of: "who" | "where", part?: Part, id?: string) => read<RightChoices>(paged(`${RIGHTS}/choices`, part, { of, id })),
   give: (right: NewRight) => create<{ id: string }>(RIGHTS, right),
   takeBack: (id: string) => change("POST", `${RIGHTS}/${encodeURIComponent(id)}/revoke`, {}),
   check: (user: string, resource: string, at?: number) =>
@@ -1228,7 +1280,20 @@ export interface Destination {
 export interface DestinationList {
   groups: string[];
   destinations: Destination[];
-  truncated: boolean;
+  /** Those the search finds, on every page. */
+  total: number;
+}
+
+/** In service, disabled, in service without an account, or with one whose
+ *  password the vault keeps. */
+export type DestinationsFilter = "all" | "on" | "off" | "bare" | "vault";
+
+export interface DestinationDetail {
+  destination: Destination;
+  /** The names of the gateway groups. */
+  groups: string[];
+  /** The groups of accounts that hold some of its accounts. */
+  memberships: { id: string; name: string; accounts: string[] }[];
 }
 
 /** What the gateways of a group are asked to try. */
@@ -1274,7 +1339,11 @@ const destination = (id: string, action = "") => `${DESTINATIONS}/${encodeURICom
 
 /** The destinations (role admin): each change is audited by the core. */
 export const destinations = {
-  list: () => read<DestinationList>(DESTINATIONS),
+  list: (part?: Part, filter: DestinationsFilter = "all") =>
+    read<DestinationList>(paged(DESTINATIONS, part, { state: filter === "all" ? undefined : filter })),
+  page: (id: string) => read<DestinationDetail>(destination(id)),
+  /** Those of `names` that are taken; 500 at most. */
+  known: async (names: string[]) => (await create<{ names: string[] }>(`${DESTINATIONS}/known`, { names })).names,
   add: (name: string, settings: DestinationSettings, accounts: string[]) =>
     create<{ id: string }>(DESTINATIONS, { name, settings, accounts }),
   change: (id: string, settings: DestinationSettings) => change("POST", destination(id), settings),

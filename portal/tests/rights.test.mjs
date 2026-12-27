@@ -21,7 +21,6 @@ import {
   pageOf,
   protocolsOf,
   rangeOf,
-  shownRights,
   subjectsOf,
   toggled,
   windowOf,
@@ -40,22 +39,11 @@ const right = (over = {}) => ({
   ...over,
 });
 
-test("the filters and the search of the list", () => {
-  const all = [
-    right({ last_used_at: NOW }),
-    right({ id: "soon", valid_until: NOW + 86_400, last_used_at: NOW }),
-    right({ id: "julie", subject: { kind: "user", id: "u", name: "j.caron", display_name: "Julie Caron" } }),
-    right({ id: "no", effect: "deny", valid_until: NOW + 60 }),
-  ];
-  const ids = (filter, search = "") => shownRights(all, filter, search, NOW).map((r) => r.id);
-  assert.deepEqual(ids("all"), ["r", "soon", "julie", "no"]);
-  assert.deepEqual(ids("soon"), ["soon"]);
-  assert.deepEqual(ids("single"), ["julie"]);
-  assert.deepEqual(ids("unused"), ["julie"]);
-  assert.deepEqual(ids("all", "EQUIPE  base"), ["r", "soon", "no"]);
-  assert.deepEqual(ids("all", "caron srv-db01"), ["julie"]);
-  assert.deepEqual(ids("all", "nobody"), []);
+test("an access that ends soon", () => {
   assert.equal(endsSoon(right(), NOW), false);
+  assert.equal(endsSoon(right({ valid_until: NOW + 14 * 86_400 }), NOW), true);
+  assert.equal(endsSoon(right({ valid_until: NOW + 15 * 86_400 }), NOW), false);
+  assert.equal(endsSoon(right({ effect: "deny", valid_until: NOW + 60 }), NOW), false);
 });
 
 test("the functions follow the way in", () => {
@@ -141,13 +129,15 @@ test("the map: who, where, and the lines between", () => {
 });
 
 test("those chosen on another page are taken once", () => {
-  choosePeople(["a", "b"]);
-  assert.deepEqual(chosenPeople(), ["a", "b"]);
+  const alice = { id: "a", name: "Alice", hint: "alice", icon: null };
+  choosePeople([alice]);
+  assert.deepEqual(chosenPeople(), [alice]);
   assert.deepEqual(chosenPeople(), []);
 });
 
 test("the address of the pages", () => {
   assert.deepEqual(pageOf(""), { kind: "list" });
+  assert.deepEqual(pageOf("soon"), { kind: "list", filter: "soon" });
   assert.deepEqual(pageOf("new"), { kind: "new" });
   assert.deepEqual(pageOf("new:group:g"), { kind: "new", subject: { kind: "group", id: "g" } });
   assert.deepEqual(pageOf("new:user:u:srv"), { kind: "new", subject: { kind: "user", id: "u" }, resource: "srv" });

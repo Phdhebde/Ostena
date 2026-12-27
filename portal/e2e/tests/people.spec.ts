@@ -3,7 +3,7 @@
 // browser, the account disabled and enabled again. Axe on every page, in
 // both themes; zero request elsewhere, zero CSP violation.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, home, login, userFor, watch } from "./common";
+import { axe, clean, home, login, userFor, watch, choose } from "./common";
 import { totp } from "./totp.mjs";
 
 test.beforeEach(async ({ context, page }) => {
@@ -59,7 +59,7 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await expect(heading("Qui voulez-vous inviter ?")).toBeFocused();
   await page.getByLabel("Son nom").fill(person);
   await expect(page.getByLabel("Son identifiant")).toHaveValue(`l.${tag}`);
-  await page.getByLabel("Son groupe").selectOption({ label: team });
+  await choose(page, "Son groupe", team);
   await page.getByRole("checkbox", { name: /^Support/ }).check();
   await page.getByRole("checkbox", { name: /^Auditeur/ }).check();
   await axe(page);
@@ -185,7 +185,7 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await expect(page.getByText("2 personnes choisies")).toBeVisible();
   await bothThemes(page);
   await page.getByRole("button", { name: "Ajouter à un groupe" }).click();
-  await page.getByLabel("Groupe", { exact: true }).selectOption({ label: team });
+  await choose(page, "Groupe", team);
   // One of them is in it already.
   await expect(page.getByText("1 personne sera changée.")).toBeVisible();
   await axe(page);

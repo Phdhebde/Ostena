@@ -7,16 +7,20 @@
   import { AREAS, choiceOf, presetsOf, spoken } from "./administration";
   import { namesOf, permissionName, placesOf, untilOf } from "./administration-words";
   import { people } from "./api";
-  import type { InvitationLink, PersonDetail, SessionInfo, UserGroupItem } from "./api";
+  import type { InvitationLink, PersonAccess, PersonDetail, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import LinkReady from "./LinkReady.svelte";
-  import Paged from "./Paged.svelte";
+  import type { Choice } from "./choices";
+  import { findTeams } from "./choices";
+  import Finder from "./Finder.svelte";
+  import ListPages from "./ListPages.svelte";
+  import { Listing } from "./listing.svelte";
   import PersonActivity from "./PersonActivity.svelte";
   import { keepTitle } from "./focus";
-  import { counted, formatDate, formatWhen, t } from "./i18n.svelte";
+  import { counted, formatCount, formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { initialsOf } from "./people";
   import { endOf } from "./rights-words";
@@ -32,10 +36,18 @@
   const changes = new Changes((e) => onFailure(e));
 
   let detail = $state.raw<PersonDetail | null>(null);
-  let groups = $state.raw<UserGroupItem[]>([]);
+  const accesses = new Listing<PersonAccess>(
+    async (part) => {
+      const found = await people.accesses(id, part);
+      return { items: found.accesses, total: found.total };
+    },
+    (e) => onFailure(e),
+  );
+  /** All of them, whatever is searched. */
+  let opened = $state(0);
   let error = $state<string | null>(null);
   let invited = $state.raw<InvitationLink | null>(null);
-  let joining = $state("");
+  let joining = $state.raw<Choice | null>(null);
   let reason = $state("");
   let disabling = $state(false);
   let dialog = $state<HTMLDialogElement | null>(null);
@@ -54,11 +66,18 @@
   /** A new link, or a disabling, is out of reach of who could not give what
    *  the person administers (PPL-E007). */
   const reachable = $derived(gives || grants.length === 0);
-  let others = $derived(groups.filter((g) => g.local && !(detail?.groups ?? []).some((own) => own.id === g.id)));
+  /** The groups of Ostena they are not in. */
+  async function findOthers(search: string) {
+    const found = await findTeams(true)(search);
+    return { ...found, choices: found.choices.filter((g) => !(detail?.groups ?? []).some((own) => own.id === g.id)) };
+  }
 
   async function load() {
     try {
-      const read = await people.page(id);
+      const [read] = await Promise.all([people.page(id), accesses.load()]);
+      if (accesses.search.trim() === "") {
+        opened = accesses.total;
+      }
       await keepTitle("titre-people", () => {
         detail = read;
       });
@@ -66,11 +85,9 @@
       error = onFailure(e);
     }
   }
-  onMount(async () => {
-    await load();
-    if (may(session, "groups.change")) {
-      groups = (await people.groups().catch(() => null))?.groups ?? [];
-    }
+  onMount(() => {
+    void load();
+    return () => accesses.stop();
   });
 
   /** A change, then the page as it is now; `message` is announced. */
@@ -206,7 +223,7 @@
 
       <div class="tabs" role="tablist" aria-label={t("people.parts", { name: p.display_name })}>
         {#each TABS as x (x)}
-          {@const count = x === "access" ? d.accesses.length : null}
+          {@const count = x === "access" ? formatCount(opened) : null}
           <button
             type="button"
             role="tab"
@@ -225,7 +242,7 @@
         {#if tab === "access"}
           <div class="heading">
             <p class="lead">
-              {d.accesses.length === 0
+              {opened === 0
                 ? t("people.opensNothing", { name: p.display_name })
                 : t("people.opens", { name: p.display_name, what: counted("people.destinations", p.destinations) })}
             </p>
@@ -233,9 +250,25 @@
               <a class="button" href={`#rights/new:user:${id}`}><Icon name="plus" />{t("rights.give")}</a>
             {/if}
           </div>
-          {#if d.accesses.length > 0}
-            <Paged items={d.accesses} label={t("people.accessPages")}>
-              {#snippet children(part)}
+          {#if accesses.error}<ErrorNote code={accesses.error} />{/if}
+          {#if opened > accesses.size}
+            <div class="search">
+              <label class="visually-hidden" for="accesses-search">{t("people.accessSearch")}</label>
+              <Icon name="search" />
+              <input
+                id="accesses-search"
+                type="search"
+                maxlength="64"
+                autocomplete="off"
+                placeholder={t("people.accessSearch")}
+                bind:value={accesses.search}
+                oninput={() => accesses.typed()}
+              />
+            </div>
+          {/if}
+          {#if opened > 0 && accesses.items?.length === 0}
+            <p class="lead">{t("admin.noMatch")}</p>
+          {:else if opened > 0}
                 <div class="card list-card">
                   <table class="list-table">
                     <thead>
@@ -247,7 +280,7 @@
                       </tr>
                     </thead>
                     <tbody>
-                      {#each part as a (`${a.account}@${a.resource}`)}
+                      {#each accesses.items ?? [] as a (`${a.account}@${a.resource}`)}
                         <tr>
                           <th scope="row"><strong>{a.display_name ?? a.resource}</strong></th>
                           <td class="wide-only">
@@ -272,8 +305,7 @@
                     </tbody>
                   </table>
                 </div>
-              {/snippet}
-            </Paged>
+            <ListPages list={accesses} label={t("people.accessPages")} />
           {/if}
         {:else if tab === "roles"}
           {@render notes("roles")}
@@ -337,23 +369,26 @@
                   </li>
                 {/each}
               </ul>
-              {#if others.length > 0 && may(session, "groups.change")}
+              {#if may(session, "groups.change")}
                 <form
                   onsubmit={(e) => {
                     e.preventDefault();
-                    const group = joining;
-                    joining = "";
+                    const group = joining?.id ?? "";
+                    joining = null;
                     void run("groups", () => people.addMember(group, id), "teams.added");
                   }}
                 >
-                  <div class="field">
-                    <label for="person-join">{t("people.join")}</label>
-                    <select id="person-join" required bind:value={joining}>
-                      <option value="" disabled>{t("admin.choose")}</option>
-                      {#each others as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
-                    </select>
-                  </div>
-                  <button type="submit" class="secondary" disabled={changes.busy}><Icon name="plus" />{t("people.joinAction")}</button>
+                  {#key d.groups}
+                    <Finder
+                      label={t("people.join")}
+                      placeholder={t("teams.search")}
+                      find={findOthers}
+                      chosen={joining}
+                      onChange={(g) => (joining = g)}
+                      {onFailure}
+                    />
+                  {/key}
+                  <button type="submit" class="secondary" disabled={changes.busy || joining === null}><Icon name="plus" />{t("people.joinAction")}</button>
                 </form>
               {/if}
               {@render notes("groups")}

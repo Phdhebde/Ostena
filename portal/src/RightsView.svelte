@@ -1,8 +1,20 @@
 <script lang="ts" module>
+  import type { RightsFilter } from "./api";
+
   const LOOKS = ["map", "list"] as const;
-  /** The look last chosen; the list where the map has no room. */
-  const kept: { look: (typeof LOOKS)[number] } = {
+  /** One end looked at: its name is on the page that led to it. */
+  interface End {
+    id: string;
+    name: string;
+  }
+  /** What was looked at, kept while an access is changed; the list where
+   *  the map has no room. */
+  const kept: { look: (typeof LOOKS)[number]; search: string; filter: RightsFilter; from: End | null; to: End | null } = {
     look: window.matchMedia("(min-width: 64rem)").matches ? "map" : "list",
+    search: "",
+    filter: "all",
+    from: null,
+    to: null,
   };
 </script>
 
@@ -10,24 +22,25 @@
   // Who may go where (ADR-0052, section 5), for the role policy: the list,
   // drawn or listed, several accesses changed at once, and the pages that
   // give one, change it, or ask "may they?".
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { may } from "./admin-nav";
   import { rights } from "./api";
-  import type { RightItem, ScheduleItem, SessionInfo } from "./api";
+  import type { GroupedMap, MapNode, RightItem, ScheduleItem, SessionInfo } from "./api";
   import { Batch } from "./batch.svelte";
   import CheckView from "./CheckView.svelte";
   import EditAccessView from "./EditAccessView.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import GroupedMapView from "./GroupedMap.svelte";
+  import ListPages from "./ListPages.svelte";
+  import { Listing } from "./listing.svelte";
   import GiveView from "./GiveView.svelte";
   import Icon from "./Icon.svelte";
-  import Paged from "./Paged.svelte";
   import ReauthDialog from "./ReauthDialog.svelte";
   import RightsMap from "./RightsMap.svelte";
   import Segmented from "./Segmented.svelte";
-  import { counted, formatDate, refusalMessage, t } from "./i18n.svelte";
+  import { counted, formatCount, formatDate, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { FILTERS, endsSoon, pageOf, shownRights, withEnd } from "./rights";
-  import type { RightsFilter } from "./rights";
+  import { FILTERS, endsSoon, pageOf, withEnd } from "./rights";
   import { accountOf, endOf, hoursOf, placeOf } from "./rights-words";
 
   interface Props {
@@ -44,20 +57,40 @@
   let asked = $derived(pageOf(page));
   const mayGive = $derived(may(session, "accesses.give"));
   const mayTake = $derived(may(session, "accesses.withdraw"));
-  let list = $state.raw<RightItem[] | null>(null);
   let schedules = $state.raw<ScheduleItem[]>([]);
-  let truncated = $state(false);
-  let error = $state<string | null>(null);
-  let search = $state("");
-  let filter = $state<RightsFilter>("all");
+  let filter = $state(kept.filter);
+  let from = $state.raw(kept.from);
+  let to = $state.raw(kept.to);
+  /** Drawn one by one up to here; gathered beyond. */
+  const DRAWN = 200;
+  /** Those to draw one by one, or the map of the groups. */
+  let drawn = $state.raw<RightItem[] | null>(null);
+  let gathered = $state.raw<GroupedMap | null>(null);
+  const ends = () => ({ filter, ...(from === null ? {} : { from: from.id }), ...(to === null ? {} : { to: to.id }) });
+  const list = new Listing<RightItem>(
+    async (part) => {
+      if (look === "map") {
+        const map = await rights.map(part.search ?? "", ends());
+        const few = map.total > DRAWN ? null : (await rights.list({ search: part.search ?? "", limit: DRAWN }, ends())).rights;
+        gathered = few === null ? map : null;
+        drawn = few;
+        // One page of them stands for all: the map has its own.
+        return { items: (few ?? []).slice(0, 1), total: map.total };
+      }
+      const found = await rights.list(part, ends());
+      return { items: found.rights, total: found.total };
+    },
+    (e) => onFailure(e),
+  );
   const now = Math.floor(Date.now() / 1000);
-  let shown = $derived(shownRights(list ?? [], filter, search, now));
+  const narrowed = $derived(list.search.trim() !== "" || filter !== "all" || from !== null || to !== null);
 
   const DAY = 86_400;
   let look = $state(kept.look);
-  let chosen = $state.raw<ReadonlySet<string>>(new Set());
-  /** Those chosen, among what is shown: nothing out of sight changes. */
-  const picked = $derived(shown.filter((r) => chosen.has(r.id)));
+  /** Those chosen, on several pages; another question forgets them. */
+  let chosen = $state.raw<ReadonlyMap<string, RightItem>>(new Map());
+  let gathering = $state(false);
+  const picked = $derived([...chosen.values()]);
   /** The core changes no rule that only takes functions away. */
   const lasting = $derived(picked.filter((r) => r.effect !== "deny_functions"));
   let action = $state<"take" | "end" | null>(null);
@@ -68,10 +101,10 @@
   const told = $derived(done === "" ? said : done);
 
   function choose(some: readonly RightItem[], on: boolean) {
-    const next = new Set(chosen);
+    const next = new Map(chosen);
     for (const r of some) {
       if (on) {
-        next.add(r.id);
+        next.set(r.id, r);
       } else {
         next.delete(r.id);
       }
@@ -96,30 +129,73 @@
       },
       async () => {
         done = counted(what === "take" ? "rights.many.taken" : "rights.many.ended", batch.done.length);
-        chosen = new Set(batch.refused.map(({ item }) => item.id));
-        await load();
+        chosen = new Map(batch.refused.map(({ item }) => [item.id, item]));
+        await list.load();
         document.getElementById("rights-result")?.focus();
       },
     );
   }
 
-  async function load() {
+  /** Every one the search finds, on every page. */
+  async function chooseAll() {
+    gathering = true;
+    try {
+      const all: RightItem[] = [];
+      for (let more = true; more; ) {
+        const part = await rights.list({ search: list.search, offset: all.length, limit: 200 }, ends());
+        all.push(...part.rights);
+        more = part.truncated;
+      }
+      choose(all, true);
+    } catch (e) {
+      list.error = onFailure(e);
+    }
+    gathering = false;
+  }
+
+  /** Another question: from the first page, nothing chosen. */
+  function askAgain() {
+    Object.assign(kept, { look, search: list.search, filter, from, to });
+    chosen = new Map();
+    void list.restart();
+  }
+  function open(side: "from" | "to", node: MapNode) {
+    if (node.kind === "people") {
+      filter = "single";
+    } else if (node.id === undefined) {
+      look = "list";
+    } else if (side === "from") {
+      from = { id: node.id, name: node.name };
+    } else {
+      to = { id: node.id, name: node.kind === "gateway" ? t("map.behind", { name: node.name }) : node.name };
+    }
+    askAgain();
+    document.getElementById("titre-rights")?.focus();
+  }
+
+  onMount(() => {
     if (asked.kind !== "list") {
       return;
     }
-    try {
-      const [answer, hours] = await Promise.all([rights.list(), rights.schedules()]);
-      schedules = hours;
-      truncated = answer.truncated;
-      list = answer.rights;
-    } catch (e) {
-      error = onFailure(e);
+    rights.schedules().then(
+      (hours) => (schedules = hours),
+      (e: unknown) => (list.error = onFailure(e)),
+    );
+    const first = untrack(() => asked);
+    if (first.kind === "list" && first.filter !== undefined) {
+      filter = first.filter;
+      from = null;
+      to = null;
+    } else {
+      list.search = kept.search;
     }
-  }
-  onMount(() => {
-    void load();
-    // Told once: gone with the list.
-    return asked.kind === "list" ? () => onSaid("") : undefined;
+    void list.load();
+    return () => {
+      kept.search = list.search;
+      list.stop();
+      // Told once: gone with the list.
+      onSaid("");
+    };
   });
 </script>
 
@@ -149,7 +225,10 @@
     <div class="search">
       <label class="visually-hidden" for="rights-search">{t("rights.search")}</label>
       <Icon name="search" />
-      <input id="rights-search" type="search" maxlength="64" placeholder={t("rights.searchHint")} bind:value={search} />
+      <input id="rights-search" type="search" maxlength="64" placeholder={t("rights.searchHint")} bind:value={list.search} oninput={() => {
+          chosen = new Map();
+          list.typed();
+        }} />
     </div>
     <div class="list-bar">
       {#if batch.running}
@@ -161,14 +240,14 @@
       {:else if picked.length > 0 && look === "list"}
         <div class="picked" role="group" aria-label={t("rights.many.actions")}>
           <p class="picked-count" role="status">{counted("rights.many.chosen", picked.length)}</p>
-          {#if picked.length < shown.length}
-            <button type="button" class="picked-all" onclick={() => (chosen = new Set(shown.map((r) => r.id)))}
-              >{t("people.many.all", { total: shown.length })}</button
+          {#if picked.length < list.total && (list.items ?? []).every((r) => chosen.has(r.id))}
+            <button type="button" class="picked-all" disabled={gathering} onclick={() => void chooseAll()}
+              >{t("people.many.all", { total: formatCount(list.total) })}</button
             >
           {/if}
           {#if mayGive}<button type="button" onclick={() => void ask("end")}><Icon name="clock" />{t("rights.many.end")}</button>{/if}
           {#if mayTake}<button type="button" onclick={() => void ask("take")}><Icon name="minus" />{t("admin.remove")}</button>{/if}
-          <button type="button" class="round" aria-label={t("people.many.none")} onclick={() => (chosen = new Set())}><Icon name="close" /></button>
+          <button type="button" class="round" aria-label={t("people.many.none")} onclick={() => (chosen = new Map())}><Icon name="close" /></button>
         </div>
       {:else}
         <div class="actions">
@@ -177,7 +256,10 @@
             name="rights-filter"
             value={filter}
             options={FILTERS.map((f) => ({ value: f, label: t(`rights.filter.${f}` as Key) }))}
-            onChange={(f) => (filter = f)}
+            onChange={(f) => {
+              filter = f;
+              askAgain();
+            }}
           />
           {#if may(session, "reviews.launch")}<a href="#suspended">{t("title.suspended")}</a>{/if}
         </div>
@@ -188,22 +270,48 @@
           options={LOOKS.map((l) => ({ value: l, label: t(`map.look.${l}`) }))}
           onChange={(l) => {
             look = l;
-            kept.look = l;
+            askAgain();
           }}
         />
       {/if}
     </div>
-    {#if error}<ErrorNote code={error} />{/if}
-    <p class="visually-hidden" role="status">{list === null ? "" : counted("rights.found", shown.length)}</p>
-    {#if list === null}
-      <p class="muted">{error === null ? t("app.loading") : ""}</p>
-    {:else if shown.length === 0}
-      <p class="lead">{t(list.length === 0 ? "rights.none" : "admin.noMatch")}</p>
+    {#if from !== null || to !== null}
+      <ul class="narrowed" aria-label={t("rights.narrowed")}>
+        {#each [["from", from], ["to", to]] as const as [side, end] (side)}
+          {#if end !== null}
+            <li>
+              <button
+                type="button"
+                class="chip-button"
+                aria-label={t("rights.widen", { name: end.name })}
+                onclick={() => {
+                  if (side === "from") {
+                    from = null;
+                  } else {
+                    to = null;
+                  }
+                  askAgain();
+                }}>{end.name}<Icon name="close" /></button
+              >
+            </li>
+          {/if}
+        {/each}
+      </ul>
+    {/if}
+    {#if list.error}<ErrorNote code={list.error} />{/if}
+    <p class={narrowed ? "muted" : "visually-hidden"} role="status">{list.items === null ? "" : counted("rights.found", list.total)}</p>
+    {#if list.items === null}
+      <p class="muted">{list.error === null ? t("app.loading") : ""}</p>
+    {:else if list.total === 0}
+      <p class="lead">{t(narrowed ? "admin.noMatch" : "rights.none")}</p>
     {:else if look === "map"}
-      <RightsMap {shown} {schedules} />
+      {#if gathered !== null}
+        <GroupedMapView map={gathered} onLook={open} />
+      {:else if drawn !== null}
+        <RightsMap shown={drawn} {schedules} />
+      {/if}
     {:else}
-      <Paged items={shown} label={t("rights.pages")}>
-        {#snippet children(part)}
+          {@const part = list.items}
           {@const here = part.filter((r) => chosen.has(r.id)).length}
           <div class="card list-card">
             <table class="list-table">
@@ -271,9 +379,7 @@
               </tbody>
             </table>
           </div>
-        {/snippet}
-      </Paged>
-      {#if truncated}<p class="hint">{t("rights.truncated")}</p>{/if}
+      <ListPages {list} label={t("rights.pages")} />
     {/if}
   </section>
 {/if}

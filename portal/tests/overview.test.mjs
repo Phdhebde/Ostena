@@ -14,17 +14,21 @@ const machine = (over) => ({ id: "m", enrolled_at: 1, version: "1.0", link, ...o
 const group = (name, machines, destinations = 1) => ({ id: name, name, ssh_names: [], allow: [], deny: [], destinations, machines });
 const destination = (name, over) => ({ id: name, name, settings: { host: "h", port: 22, group: "paris" }, accounts: [{ name: "root", custody: "local" }], ...over });
 const person = (name, over) => ({ id: name, name, display_name: name, state: "active", administration: [{ role: "admin" }, { role: "policy" }, { role: "audit" }], groups: [], destinations: 0, ready: true, ...over });
+const none = { total: 0, first: [] };
+const machines = (total, over) => ({ total, bare: none, vault: none, ...over });
+const persons = (total, over) => ({ total, expired: none, roles: [person("root")], ...over });
+const held = (total, soon = none) => ({ total, soon });
 const kinds = (known) => tasksOf({ ...nothing, ...known }, NOW).map((x) => [x.kind, x.count, x.href]);
 
 test("the first steps, until each was taken once", () => {
-  const known = { ...nothing, gateways: { version: "1.0", groups: [group("paris", [])] }, destinations: [], people: [person("root")], rights: [] };
+  const known = { ...nothing, gateways: { version: "1.0", groups: [group("paris", [])] }, destinations: machines(0), people: persons(1), rights: held(0) };
   assert.deepEqual(stepsOf(known).map((s) => [s.step, s.done]), [["gateway", false], ["destination", false], ["person", false], ["right", false]]);
   const all = {
     ...known,
     gateways: { version: "1.0", groups: [group("paris", [machine()])] },
-    destinations: [destination("srv")],
-    people: [person("root"), person("alice")],
-    rights: [{}],
+    destinations: machines(20_000),
+    people: persons(2),
+    rights: held(1),
   };
   assert.deepEqual(stepsOf(all), []);
   // What the person may not see is not a step.
@@ -52,33 +56,27 @@ test("a gateway that needs someone", () => {
 });
 
 test("destinations, vault, people, rights", () => {
-  const off = { name: "old", custody: "local", disabled: true };
-  const kept = { name: "root", custody: "vault" };
-  const destinations = [
-    destination("a", { accounts: [off] }),
-    destination("b", { accounts: [kept] }),
-    destination("c", { accounts: [], disabled_at: 5 }),
-  ];
-  assert.deepEqual(kinds({ destinations }), [["destinationNoAccount", 1, "#admin/a"]]);
+  const a = destination("a");
+  const b = destination("b");
+  const bare = (total, ...first) => ({ destinations: machines(9, { bare: { total, first } }) });
+  assert.deepEqual(kinds(bare(1, a)), [["destinationNoAccount", 1, "#admin/a"]]);
+  assert.deepEqual(kinds(bare(40, a, b)), [["destinationNoAccount", 40, "#admin/bare"]]);
   const vault = { configured: true, accounts: [], truncated: false };
-  assert.deepEqual(kinds({ destinations: [destinations[1]], vault: { ...vault, configured: false } }), [["vaultMissing", 1, "#admin/b"]]);
+  const kept = machines(9, { vault: { total: 1, first: [b] } });
+  assert.deepEqual(kinds({ destinations: kept, vault: { ...vault, configured: false } }), [["vaultMissing", 1, "#admin/b"]]);
+  assert.deepEqual(kinds({ destinations: kept, vault }), []);
   assert.deepEqual(kinds({ vault: { ...vault, unavailable: "VLT-E001" } }), [["vaultDown", 1, "#vault"]]);
   const absent = { resource: "a", account: "x", state: { status: "absent", certificate: false, rotation: false, failures: 0 } };
   assert.deepEqual(kinds({ vault: { ...vault, accounts: [absent] } }), [["vaultAccounts", 1, "#vault"]]);
 
-  const people = [
-    person("root"),
-    person("late", { ready: false }),
-    person("invited", { ready: false, invited_until: NOW + 5 }),
-    person("ad", { ready: false, source: "corp" }),
-    person("gone", { ready: false, state: "disabled" }),
-  ];
-  assert.deepEqual(kinds({ people }), [["invitationOver", 1, "#people/late"]]);
-  assert.deepEqual(kinds({ people: [person("root", { administration: [{ role: "admin" }] })] }).map((k) => k[0]), ["noPolicy", "noAudit"]);
+  const late = { total: 1, first: [person("late", { ready: false })] };
+  assert.deepEqual(kinds({ people: persons(4, { expired: late }) }), [["invitationOver", 1, "#people/late"]]);
+  assert.deepEqual(kinds({ people: persons(4, { expired: { ...late, total: 12 } }) }), [["invitationOver", 12, "#people/expired"]]);
+  const alone = persons(1, { roles: [person("root", { administration: [{ role: "admin" }] })] });
+  assert.deepEqual(kinds({ people: alone }).map((k) => k[0]), ["noPolicy", "noAudit"]);
 
-  const right = (valid_until, effect = "allow") => ({ effect, valid_until, subject: { display_name: "Alice" } });
-  const rights = [right(NOW + DAY), right(NOW + 30 * DAY), right(NOW - 1), right(undefined), right(NOW + DAY, "deny")];
-  assert.deepEqual(kinds({ rights }), [["rightEnding", 1, "#rights"]]);
+  const soon = { total: 467, first: [{ subject: { display_name: "Alice" } }] };
+  assert.deepEqual(kinds({ rights: held(10_000, soon) }), [["rightEnding", 467, "#rights/soon"]]);
   assert.deepEqual(kinds({ suspended: { suspended: [], suspended_total: 4, dormant: [], dormant_total: 0 } }), [["suspended", 4, "#suspended"]]);
   const review = { state: "open", undecided: 3, deadline_at: NOW + DAY, account_group: null, user_group: null };
   assert.deepEqual(tasksOf({ ...nothing, reviews: [review, { ...review, undecided: 0 }] }, NOW)[0].names, []);
@@ -86,7 +84,7 @@ test("destinations, vault, people, rights", () => {
 
 test("every task has its texts", () => {
   const source = readFileSync(new URL("../src/overview.ts", import.meta.url), "utf8");
-  const named = [...source.matchAll(/(?:add\(\s*|kind: |"accesses.give", |"journal.read", )"(\w+)"/g)].map((m) => m[1]).filter((k) => !["gateway", "destination", "person", "right"].includes(k));
+  const named = [...source.matchAll(/(?:add\(\s*|some\(\s*|kind: |"accesses.give", |"journal.read", )"(\w+)"/g)].map((m) => m[1]).filter((k) => !["gateway", "destination", "person", "right"].includes(k));
   assert.ok(named.length >= 13, String(named));
   for (const file of ["admin.fr.ts", "admin.en.ts"]) {
     const texts = readFileSync(new URL(`../src/locales/${file}`, import.meta.url), "utf8");

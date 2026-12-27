@@ -4,20 +4,19 @@
   // audits every one.
   import { onMount, tick } from "svelte";
   import { rights } from "./api";
-  import type { NewRight, Protocol, RightChoices, RightItem, SessionInfo } from "./api";
+  import type { NewRight, RightItem, SessionInfo } from "./api";
   import { Batch } from "./batch.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
-  import type { IconName } from "./Icon.svelte";
   import Picker from "./Picker.svelte";
-  import type { Choice } from "./Picker.svelte";
+  import { findWhere, findWho, whereOf, whoOf } from "./choices";
+  import type { Where, Who } from "./choices";
   import ReauthDialog from "./ReauthDialog.svelte";
   import TermsFields from "./TermsFields.svelte";
   import { keepTitle } from "./focus";
-  import { counted, refusalMessage, t } from "./i18n.svelte";
+  import { counted, formatCount, refusalMessage, t } from "./i18n.svelte";
   import { PROTOCOLS, chosenPeople, inPlace } from "./rights";
   import type { Page } from "./rights";
-  import { wayOf } from "./rights-words";
   import { Terms } from "./terms.svelte";
 
   interface Props {
@@ -35,75 +34,61 @@
     /** Its identifier, once it is given. */
     id?: string;
   }
-  interface Target {
-    part: Pick<NewRight, "account" | "account_group">;
-    name: string;
-    protocols: readonly Protocol[];
-    privileged: string | null;
-  }
-  const ICONS: Readonly<Record<Protocol, IconName>> = { ssh: "terminal", rdp: "screen", vnc: "screen", web: "globe" };
+  /** Beyond, groups serve better than one line for each. */
+  const MOST = 2000;
 
   const terms = new Terms();
   const batch = new Batch<Wanted>((e) => onFailure(e));
-  let choices = $state.raw<RightChoices | null>(null);
-  let placed = $state.raw<RightItem[]>([]);
+  let ready = $state(false);
+  /** Those already given between the ones chosen, for these ones. */
+  let placed = $state.raw<{ of: string; rights: RightItem[] }>({ of: "", rights: [] });
   let error = $state<string | null>(null);
   let preparing = $state(false);
-  /** `user:<id>` or `group:<id>`. */
-  let who = $state.raw<string[]>([]);
-  /** `account:<id>` or `group:<id>`. */
-  let where = $state.raw<string[]>([]);
+  let who = $state.raw<Who[]>([]);
+  let where = $state.raw<Where[]>([]);
   /** Those in place take these terms too. */
   let replacing = $state(false);
   /** Those just given, to take them back. */
   let given = $state.raw<Wanted[]>([]);
   let outcome = $state<"given" | "undone" | null>(null);
 
-  const people = $derived<Choice[]>([
-    ...(choices?.groups ?? []).map((g) => ({ id: `group:${g.id}`, name: g.display_name, hint: t("give.group"), icon: "users" as const })),
-    ...(choices?.people ?? []).map((p) => ({ id: `user:${p.id}`, name: p.display_name, hint: p.name, icon: null })),
-  ]);
-  const places = $derived<Choice[]>([
-    ...(choices?.account_groups ?? []).map((g) => ({ id: `group:${g.id}`, name: g.name, hint: t("give.accountGroup"), icon: "server" as const })),
-    ...(choices?.accounts ?? []).map((a) => ({
-      id: `account:${a.id}`,
-      name: a.display_name ?? a.resource,
-      hint: t("give.account", { way: a.protocols.map(wayOf).join(", "), account: a.account }),
-      icon: ICONS[a.protocols[0] ?? "ssh"],
-    })),
-  ]);
-
-  /** What each of the chosen destinations answers. */
-  const targets = $derived(
-    where.flatMap((key): Target[] => {
-      const id = key.slice(key.indexOf(":") + 1);
-      if (key.startsWith("group:")) {
-        const g = choices?.account_groups.find((x) => x.id === id);
-        return g === undefined
-          ? []
-          : [{ part: { account_group: id }, name: g.name, protocols: PROTOCOLS, privileged: g.privileged ? g.name : null }];
-      }
-      const a = choices?.accounts.find((x) => x.id === id);
-      return a === undefined
-        ? []
-        : [{ part: { account: id }, name: a.display_name ?? a.resource, protocols: a.protocols, privileged: a.privileged ? a.account : null }];
-    }),
-  );
-  const offered = $derived(PROTOCOLS.filter((p) => targets.some((x) => x.protocols.includes(p))));
-  const privileged = $derived([...new Set(targets.flatMap((x) => x.privileged ?? []))]);
+  const protocolsOf = (x: Where) => x.protocols ?? PROTOCOLS;
+  const offered = $derived(PROTOCOLS.filter((p) => where.some((x) => protocolsOf(x).includes(p))));
+  const privileged = $derived([...new Set(where.flatMap((x) => x.privileged ?? []))]);
 
   /** Every pair, but where no way in is left. */
   const pairs = $derived(
-    who.flatMap((key) => {
-      const id = key.slice(key.indexOf(":") + 1);
-      const name = people.find((p) => p.id === key)?.name ?? "";
-      const part = key.startsWith("group:") ? { user_group: id } : { user: id };
-      return targets.flatMap((x) => {
-        const right: NewRight = { ...part, ...x.part, ...terms.toRight(x.protocols) };
-        return right.protocols.length === 0 ? [] : [{ who: name, where: x.name, right, old: inPlace(placed, right) }];
-      });
-    }),
+    who.length * where.length > MOST
+      ? []
+      : who.flatMap((a) =>
+          where.flatMap((x) => {
+            const right: NewRight = { ...a.part, ...x.part, ...terms.toRight(protocolsOf(x)) };
+            return right.protocols.length === 0 ? [] : [{ who: a.name, where: x.name, right, old: inPlace(placed.rights, right) }];
+          }),
+        ),
   );
+  const ends = $derived(`${who.map((x) => x.id).join()} ${where.map((x) => x.id).join()}`);
+  const tooMany = $derived(who.length * where.length > MOST);
+  /** What is in place is known for the ones chosen now. */
+  const known = $derived(placed.of === ends);
+
+  async function readPlaced(of: string) {
+    const rightsThere =
+      who.length === 0 || where.length === 0 || tooMany
+        ? []
+        : (await rights.between(who.map((x) => x.id), where.map((x) => x.id))).rights;
+    if (of === ends) {
+      placed = { of, rights: rightsThere };
+    }
+  }
+  $effect(() => {
+    const of = ends;
+    // Several are chosen in a row: asked once.
+    const timer = window.setTimeout(() => {
+      readPlaced(of).catch((e: unknown) => (error = onFailure(e)));
+    }, 150);
+    return () => window.clearTimeout(timer);
+  });
   const there = $derived(pairs.filter((p) => p.old !== undefined).length);
   const wanted = $derived<Wanted[]>(
     pairs
@@ -113,17 +98,17 @@
 
   onMount(async () => {
     try {
-      const [all, hours, list] = await Promise.all([rights.choices(), rights.schedules(), rights.list()]);
+      const [hours, from, to] = await Promise.all([
+        rights.schedules(),
+        asked.subject === undefined ? null : rights.choices("who", {}, asked.subject.id),
+        asked.resource === undefined ? null : rights.choices("where", { search: asked.resource, limit: 40 }),
+      ]);
       await keepTitle("titre-rights", () => {
         terms.schedules = hours;
-        placed = list.rights;
-        choices = all;
-        const from = chosenPeople().map((id) => `user:${id}`);
-        who = (asked.subject === undefined ? from : [`${asked.subject.kind}:${asked.subject.id}`]).filter((key) =>
-          people.some((p) => p.id === key),
-        );
-        const first = all.accounts.find((a) => a.resource === asked.resource);
-        where = first === undefined ? [] : [`account:${first.id}`];
+        who = from === null ? chosenPeople().map((p) => ({ ...p, part: { user: p.id } })) : whoOf(from);
+        const first = to?.accounts.find((a) => a.resource === asked.resource);
+        where = to === null || first === undefined ? [] : whereOf({ ...to, accounts: [first], account_groups: [] });
+        ready = true;
       });
     } catch (e) {
       error = onFailure(e);
@@ -172,7 +157,7 @@
     outcome = what;
     given = undoable;
     try {
-      placed = (await rights.list()).rights;
+      await readPlaced(ends);
     } catch (e) {
       error = onFailure(e);
     }
@@ -180,7 +165,7 @@
     document.getElementById("give-result")?.focus();
   }
 
-  const users = $derived(who.filter((k) => k.startsWith("user:")).length);
+  const users = $derived(who.filter((x) => "user" in x.part).length);
   const whoWords = $derived(
     [users > 0 ? counted("people.found", users) : "", who.length > users ? counted("give.groups", who.length - users) : ""]
       .filter((x) => x !== "")
@@ -195,15 +180,13 @@
     <p class="lead">{t("give.intro")}</p>
   </div>
   {#if error}<ErrorNote code={error} />{/if}
-  {#if choices === null}
+  {#if !ready}
     <p class="muted">{error === null ? t("app.loading") : ""}</p>
-  {:else if places.length === 0}
-    <p class="lead">{t("rights.nowhere")}</p>
   {:else}
     <form class="stack" onsubmit={(e) => void submit(e)} oninput={touched}>
       <div class="give-columns">
-        <Picker texts="give.who" choices={people} chosen={who} onChange={(x) => (who = x)} />
-        <Picker texts="give.where" choices={places} chosen={where} onChange={(x) => (where = x)} />
+        <Picker texts="give.who" find={findWho} chosen={who} onChange={(x) => (who = x)} {onFailure} />
+        <Picker texts="give.where" find={findWhere} chosen={where} onChange={(x) => (where = x)} {onFailure} />
         <section class="card terms" aria-labelledby="titre-comment">
           <h2 id="titre-comment">{t("give.how")}</h2>
           <TermsFields {terms} {offered} {privileged} wrongEnd={undefined} />
@@ -226,6 +209,8 @@
             {/if}
           {:else if who.length === 0 || where.length === 0}
             <p class="sum-line">{t(who.length === 0 ? "give.chooseWho" : "give.chooseWhere")}</p>
+          {:else if tooMany}
+            <p class="sum-line">{t("give.tooMany", { most: formatCount(MOST) })}</p>
           {:else}
             <p class="sum-line">
               {whoWords} <span class="sign">×</span> {counted("people.destinations", where.length)}
@@ -247,7 +232,7 @@
             <a class="button" href="#rights">{t("give.see")}</a>
           </div>
         {:else}
-          <button type="submit" disabled={wanted.length === 0 || preparing || terms.incomplete}>
+          <button type="submit" disabled={wanted.length === 0 || !known || preparing || terms.incomplete}>
             {terms.allow ? counted("give.do", wanted.length) : counted("give.forbid", wanted.length)}
           </button>
         {/if}

@@ -1,40 +1,20 @@
 // What the pages of the rights compute (ADR-0052, section 5): apart from
 // them, so that it is tested without a browser.
-import type { AccessVerdict, CheckedAccess, NewRight, Protocol, RightItem } from "./api";
+import type { AccessVerdict, CheckedAccess, NewRight, Protocol, RightItem, RightsFilter } from "./api";
+import type { Choice } from "./choices";
 
 export const PROTOCOLS: readonly Protocol[] = ["ssh", "rdp", "vnc", "web"];
 const DAY = 86_400;
-/** A right ends soon within two weeks. */
+/** A right ends soon within two weeks, as the core counts them. */
 const SOON = 14 * DAY;
 
 /** The end the core reserves for what has none, where it is sent. */
 export const NO_END = 253_402_300_799;
 
-export type RightsFilter = "all" | "soon" | "single" | "unused";
 export const FILTERS: readonly RightsFilter[] = ["all", "soon", "single", "unused"];
 
 export const endsSoon = (r: RightItem, now: number): boolean =>
   r.effect === "allow" && r.valid_until !== undefined && r.valid_until <= now + SOON;
-
-const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
-
-/** The rights that `filter` shows, and that hold every word of `search`. */
-export function shownRights(rights: readonly RightItem[], filter: RightsFilter, search: string, now: number): RightItem[] {
-  const words = plain(search)
-    .split(/\s+/)
-    .filter((w) => w !== "");
-  return rights.filter((r) => {
-    const kept =
-      filter === "all" ||
-      (filter === "soon" && endsSoon(r, now)) ||
-      (filter === "single" && r.subject.kind === "user") ||
-      (filter === "unused" && r.effect === "allow" && r.last_used_at === undefined);
-    const text = plain(
-      [r.subject.name, r.subject.display_name, r.target.name, r.target.display_name ?? "", r.target.account ?? ""].join(" "),
-    );
-    return kept && words.every((w) => text.includes(w));
-  });
-}
 
 /** What may be allowed during a session: a word of the page, the functions
  *  it stands for, by protocol. The first ones are what people ask for. */
@@ -220,11 +200,11 @@ export function mapOf(
 export const protocolsOf = (way: string): Protocol[] => PROTOCOLS.filter((p) => way.split("+").includes(p));
 
 /** Those chosen on another page, to give them accesses: taken once. */
-let chosen: string[] = [];
-export function choosePeople(ids: readonly string[]): void {
-  chosen = [...ids];
+let chosen: Choice[] = [];
+export function choosePeople(people: readonly Choice[]): void {
+  chosen = [...people];
 }
-export function chosenPeople(): string[] {
+export function chosenPeople(): Choice[] {
   const taken = chosen;
   chosen = [];
   return taken;
@@ -232,7 +212,7 @@ export function chosenPeople(): string[] {
 
 /** What the address asks of the pages of the rights. */
 export type Page =
-  | { kind: "list" }
+  | { kind: "list"; filter?: RightsFilter }
   | { kind: "new"; subject?: { kind: "user" | "group"; id: string }; resource?: string }
   | { kind: "edit"; id: string }
   | { kind: "check"; user?: string; resource?: string };
@@ -249,7 +229,8 @@ export function pageOf(text: string): Page {
   if (kind === "check") {
     return { kind, ...(a ? { user: a } : {}), ...(b ? { resource: b } : {}) };
   }
-  return { kind: "list" };
+  const filter = FILTERS.find((f) => f === kind);
+  return { kind: "list", ...(filter === undefined ? {} : { filter }) };
 }
 
 const RANK: readonly AccessVerdict[] = ["allowed", "on_request", "outside_window", "suspended", "denied", "none"];

@@ -81,8 +81,11 @@ export const hasText = (key: string): boolean => key in texts.fr;
  *  language counts. */
 export function counted(key: string, count: number, params: Record<string, string | number> = {}): string {
   const one = new Intl.PluralRules(state.lang).select(count) === "one";
-  return t(`${key}.${one ? "one" : "other"}` as Key, { ...params, count });
+  return t(`${key}.${one ? "one" : "other"}` as Key, { ...params, count: formatCount(count) });
 }
+
+/** A number of things: its thousands apart. */
+export const formatCount = (n: number): string => new Intl.NumberFormat(locale()).format(n);
 
 /** The message of a refusal code, for the field at fault if there is one of
  *  its own; the code is always shown next to it. */

@@ -2091,19 +2091,6 @@ li.line > .line-go {
     padding-inline: 1rem;
   }
 
-  .list-bar {
-    position: static;
-  }
-
-  /* The bar would hide the lists: it closes the page. */
-  .sum {
-    position: static;
-    padding: 1.5rem;
-  }
-
-  .map-columns {
-    grid-template-columns: minmax(0, 1fr) 3rem minmax(0, 1fr);
-  }
 }
 
 @media (max-width: 40rem) {
@@ -5206,4 +5193,98 @@ progress::-moz-progress-bar {
 
 .help-page td {
   min-width: 9rem;
+}
+
+/* Long lists (ADR-0058): a field that searches, what is chosen in its
+   place, and the map of the groups. */
+.finder .picks.short {
+  max-height: 17rem;
+}
+
+button.pick-one {
+  width: 100%;
+  background: transparent;
+  color: var(--text);
+  font-weight: 400;
+}
+
+.field-label {
+  font-weight: 600;
+}
+
+.found-one {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.5rem 0.625rem;
+  border: 1.5px solid var(--accent);
+  border-radius: 1rem;
+  background: var(--soft);
+}
+
+.found-one .face:not(.thing) {
+  background: var(--surface);
+}
+
+.check-ends {
+  display: grid;
+  width: 100%;
+  align-items: start;
+  gap: 1.5rem;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+}
+
+.check-ends > * {
+  width: 100%;
+  max-width: none;
+}
+
+.narrowed {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.chip-button {
+  min-height: 2.75rem;
+  gap: 0.5rem;
+  border-color: var(--accent);
+  background: var(--soft);
+  color: var(--text);
+}
+
+/* The width of a line is what it counts. */
+.map-lines.grouped path {
+  stroke: var(--brick);
+  stroke-width: inherit;
+  opacity: 0.45;
+  transition: opacity 0.15s;
+}
+
+.map-lines.grouped .lit {
+  stroke: var(--accent);
+  opacity: 0.9;
+}
+
+.map-lines.grouped .dim {
+  opacity: 0.15;
+}
+
+@media (max-width: 40rem) {
+  .list-bar {
+    position: static;
+  }
+
+  .map-columns {
+    grid-template-columns: minmax(0, 1fr) 3rem minmax(0, 1fr);
+  }
+
+  /* The bar would hide the lists: it closes the page. */
+  .sum {
+    position: static;
+    padding: 1.5rem;
+  }
 }

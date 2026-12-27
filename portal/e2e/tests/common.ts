@@ -233,3 +233,12 @@ export async function cutAndBack(page: Page, screen: string, during: () => Promi
   await expect(sessionStatus(page)).toContainText("Session ouverte", { timeout: 10_000 });
   await expect(page.locator(".session .away")).toHaveCount(0);
 }
+
+/** Chooses in a field that searches: what is typed, then the first answer
+ *  that shows `shown`; the choice takes the place of the search. */
+export async function choose(page: Page, label: string, search: string, shown = search) {
+  const field = page.getByRole("group", { name: label, exact: true });
+  await field.getByRole("searchbox").fill(search);
+  await field.getByRole("listitem").getByRole("button").filter({ hasText: shown }).first().click();
+  await expect(field.getByRole("button", { name: /^Changer/ })).toBeFocused();
+}

@@ -1,46 +1,37 @@
-<script lang="ts" module>
-  import type { IconName } from "./Icon.svelte";
-
-  /** One thing to choose. */
-  export interface Choice {
-    id: string;
-    name: string;
-    hint: string;
-    /** Drawn before it: an icon, or the initials of a person. */
-    icon: IconName | null;
-  }
-</script>
-
-<script lang="ts">
-  // Several to choose among many: a search, and the list below it. Those
-  // chosen stay so whatever is searched.
+<script lang="ts" generics="T extends Choice">
+  // Several to choose among many (ADR-0058): a search that the core
+  // answers, and the list below it. Those chosen stay so whatever is
+  // searched.
+  import { onMount } from "svelte";
+  import type { Choice, Find } from "./choices";
+  import ChoiceFace from "./ChoiceFace.svelte";
+  import ErrorNote from "./ErrorNote.svelte";
+  import { Finding } from "./finding.svelte";
   import Icon from "./Icon.svelte";
   import { counted, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { initialsOf } from "./people";
-  import { plain } from "./targets";
 
   interface Props {
     /** The texts `<texts>.title`, `.search`, `.chosen`, `.none`. */
     texts: "give.who" | "give.where";
-    choices: readonly Choice[];
-    chosen: readonly string[];
-    onChange: (chosen: string[]) => void;
+    find: Find<T>;
+    chosen: readonly T[];
+    onChange: (chosen: T[]) => void;
+    onFailure: (e: unknown) => string | null;
   }
-  let { texts, choices, chosen, onChange }: Props = $props();
+  let { texts, find, chosen, onChange, onFailure }: Props = $props();
   const uid = $props.id();
+  const finding = new Finding<T>(() => find, (e) => onFailure(e));
 
-  /** More would not be read: the search is shorter. */
-  const MOST = 60;
-  let search = $state("");
+  /** Those chosen only, to read them again. */
   let only = $state(false);
-  const words = $derived(plain(search.trim()).split(/\s+/));
-  const found = $derived(
-    choices.filter((c) => {
-      const text = plain(`${c.name} ${c.hint}`);
-      return (!only || chosen.includes(c.id)) && words.every((w) => text.includes(w));
-    }),
-  );
+  const shown = $derived(only && chosen.length > 0 ? chosen : (finding.found ?? []));
+  const has = (c: T) => chosen.some((x) => x.id === c.id);
+
+  onMount(() => {
+    void finding.load();
+    return () => finding.stop();
+  });
 </script>
 
 <section class="card picker" aria-labelledby={`${uid}-title`}>
@@ -54,31 +45,42 @@
     <label class="visually-hidden" for={`${uid}-search`}>{t(`${texts}.search` as Key)}</label>
     <div class="picker-search">
       <Icon name="search" />
-      <input id={`${uid}-search`} type="search" maxlength="64" autocomplete="off" placeholder={t(`${texts}.search` as Key)} bind:value={search} />
+      <input
+        id={`${uid}-search`}
+        type="search"
+        maxlength="64"
+        autocomplete="off"
+        placeholder={t(`${texts}.search` as Key)}
+        bind:value={finding.search}
+        oninput={(e) => {
+          // A search is not a change of what is being given.
+          e.stopPropagation();
+          only = false;
+          finding.typed();
+        }}
+      />
     </div>
   </div>
-  {#if found.length === 0}
-    <p class="muted">{t(choices.length === 0 ? (`${texts}.none` as Key) : "admin.noMatch")}</p>
+  {#if finding.error}<ErrorNote code={finding.error} />{/if}
+  {#if finding.found === null}
+    <p class="muted">{finding.error === null ? t("app.loading") : ""}</p>
+  {:else if shown.length === 0}
+    <p class="muted" role="status">{t(finding.search.trim() === "" ? (`${texts}.none` as Key) : "admin.noMatch")}</p>
   {:else}
     <ul class="picks">
-      {#each found.slice(0, MOST) as c (c.id)}
+      {#each shown as c (c.id)}
         <li>
           <label class="pick-one">
-            {#if c.icon === null}
-              <span class="face small" aria-hidden="true">{initialsOf(c.name)}</span>
-            {:else}
-              <span class="face small thing"><Icon name={c.icon} /></span>
-            {/if}
-            <span class="pick-text"><strong>{c.name}</strong><span class="muted">{c.hint}</span></span>
+            <ChoiceFace choice={c} />
             <input
               type="checkbox"
-              checked={chosen.includes(c.id)}
-              onchange={(e) => onChange(e.currentTarget.checked ? [...chosen, c.id] : chosen.filter((x) => x !== c.id))}
+              checked={has(c)}
+              onchange={(e) => onChange(e.currentTarget.checked ? [...chosen, c] : chosen.filter((x) => x.id !== c.id))}
             />
           </label>
         </li>
       {/each}
     </ul>
-    {#if found.length > MOST}<p class="hint">{t("give.more", { count: found.length - MOST })}</p>{/if}
+    {#if finding.more && !only}<p class="hint">{t("finder.more")}</p>{/if}
   {/if}
 </section>
