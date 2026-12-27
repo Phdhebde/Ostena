@@ -32,7 +32,9 @@ test("demande hors fenêtre, approbation, coupure à la fin", async ({ browser, 
   });
   const approver = await other.newPage();
   await login(approver, userOf("OSTENA_DEMO_APPROVER"));
-  await approver.getByRole("link", { name: /À valider/ }).click();
+  const menu = approver.getByRole("navigation");
+  await menu.getByRole("link", { name: "Administration" }).click();
+  await menu.getByRole("link", { name: /^Demandes à valider/ }).click();
   await expect(approver.getByText(REASON)).toBeVisible();
   await shot(approver, "52-a-valider");
   await approver

@@ -3,7 +3,7 @@
 // confirms a right and withdraws another, the administrator gives it back.
 // Zero request elsewhere, zero CSP violation, axe in both themes.
 import { expect, test } from "@playwright/test";
-import { axe, clean, home, login, origin, setTheme, userFor, watch } from "./common";
+import { administer, axe, belled, clean, home, login, origin, setTheme, userFor, watch } from "./common";
 
 const ready = (process.env.OSTENA_E2E_RDP_RESOURCE ?? "") !== "";
 
@@ -27,9 +27,9 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   await login(page, administrator);
   await expect(home(page)).toBeVisible();
   // No review for who does not decide.
-  await expect(page.getByRole("link", { name: /À revoir/ })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Notifications, rien de nouveau" })).toBeVisible();
   await page.goto("/#campaigns");
-  await expect(page.getByRole("heading", { name: "Revues des droits", level: 1 })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Campagnes", level: 1 })).toBeVisible();
   await page.getByLabel("Quels droits").selectOption("accounts");
   await page.getByLabel("Sur un groupe de comptes").selectOption(group);
   await page.getByLabel("Jours pour répondre").fill("14");
@@ -61,9 +61,7 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   await watch(other, decider);
   await decider.goto("/");
   await login(decider, reviewer);
-  const link = decider.getByRole("link", { name: /À revoir/ });
-  await expect(link).toContainText("2 droits à revoir");
-  await link.click();
+  await (await belled(decider, /2 accès à vérifier/)).click();
   await expect(decider.getByRole("heading", { name: "Qui a encore besoin de ces accès ?" })).toBeFocused();
   const rights = decider.getByRole("group", { name: new RegExp(shown) });
   await expect(rights.getByRole("checkbox")).toHaveCount(2);
@@ -74,11 +72,11 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   await expect(confirm).toBeDisabled();
   await axe(decider);
   await setTheme(decider, "Sombre");
-  await link.click();
+  await administer(decider, /^Accès à vérifier 2/);
   await expect(rights.getByRole("checkbox")).toHaveCount(2);
   await axe(decider);
   await setTheme(decider, "Clair");
-  await link.click();
+  await administer(decider, /^Accès à vérifier 2/);
 
   // With the keyboard alone.
   await rights.getByRole("checkbox", { name: /RDP/ }).focus();
@@ -97,9 +95,9 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   await dialog.getByRole("button", { name: "Retirer" }).click();
   await expect(decider.getByRole("heading", { name: "Rien à revoir" })).toBeFocused();
   await axe(decider);
-  // Nothing left: the entry goes with the page.
+  // Nothing left: the bell says so.
   await decider.getByRole("link", { name: "Accueil", exact: true }).click();
-  await expect(link).toHaveCount(0);
+  await expect(decider.getByRole("button", { name: "Notifications, rien de nouveau" })).toBeVisible();
   await clean(decider);
   await other.close();
 

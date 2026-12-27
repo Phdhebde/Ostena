@@ -34,7 +34,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await page.goto("/");
   await login(page, me);
   await band("Administration").click();
-  await expect(heading("Vue d'ensemble")).toBeFocused();
+  await expect(heading("Tableau de bord")).toBeFocused();
   await expect(heading("À faire", 2)).toBeVisible();
   await expect(page.getByRole("link", { name: /Passerelles reliées/ })).toBeVisible();
   await everywhere(page);
@@ -149,7 +149,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await everywhere(page);
 
   // The home page says what waits for the vault.
-  await band("Vue d'ensemble").click();
+  await band("Tableau de bord").click();
   await expect(page.getByRole("link", { name: /attend un coffre absent/ })).toBeVisible();
   await everywhere(page);
   // The advice on the roles of one person is a 409.

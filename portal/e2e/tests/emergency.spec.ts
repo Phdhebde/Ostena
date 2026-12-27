@@ -6,6 +6,7 @@
 import { expect, test } from "@playwright/test";
 import {
   axe,
+  belled,
   clean,
   database,
   enter,
@@ -81,7 +82,7 @@ test("urgence : ouverte sans accord, terminée, revue par un second compte", asy
   await expect(page.locator("main li").filter({ hasText: target }).first()).toContainText("Urgence");
   await axe(page);
 
-  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  await page.getByRole("link", { name: "Mes demandes", exact: true }).click();
   const mine = page.locator("main section").filter({ hasText: target });
   await expect(mine).toContainText("Ouvert");
   await expect(mine).toContainText("INC0004243");
@@ -98,7 +99,7 @@ test("urgence : ouverte sans accord, terminée, revue par un second compte", asy
   await watch(other, second);
   await second.goto("/");
   await login(second, reviewer);
-  await second.getByRole("link", { name: /^Urgences/ }).click();
+  await (await belled(second, /accès d'urgence à relire/)).click();
   const card = second.locator("main section").filter({ hasText: user.name });
   await expect(card).toContainText("Sauvegarde perdue, astreinte seule e2e");
   await axe(second);
@@ -119,7 +120,7 @@ test("urgence : ouverte sans accord, terminée, revue par un second compte", asy
 
   await page.getByRole("link", { name: "Accueil", exact: true }).click();
   await expect(tile(page, resource)).toContainText("Fermé à cette heure. Demander");
-  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  await page.getByRole("link", { name: "Mes demandes", exact: true }).click();
   await expect(page.locator("main li").filter({ hasText: target })).toContainText(`revu par ${reviewer.name}`);
   // The refused ticket, and the authentication asked again.
   await clean(page, [/400/, /401/]);

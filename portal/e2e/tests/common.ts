@@ -160,7 +160,26 @@ export async function still(page: Page) {
 export async function quit(page: Page, name: string) {
   await page.getByRole("button", { name: `Quitter ${name}` }).click();
   await expect(home(page)).toBeFocused();
-  await expect(page.getByText(`Vous avez quitté ${name}.`)).toBeVisible();
+  await expect(page.getByText(`Session fermée : ${name}`)).toBeVisible();
+}
+
+/** What waits, as the bell says it: opened, then its entry. */
+export async function belled(page: Page, entry: RegExp) {
+  await page.getByRole("button", { name: /^Notifications, \d+ chose/ }).click();
+  return page.getByRole("region", { name: "Ce qui vous attend" }).getByRole("link", { name: entry });
+}
+
+/** A page of the administration, by its menu. */
+export async function administer(page: Page, entry: string | RegExp) {
+  const menu = page.getByRole("navigation", { name: "Administration" });
+  if ((await menu.count()) === 0) {
+    await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  }
+  const link = menu.getByRole("link", typeof entry === "string" ? { name: entry, exact: true } : { name: entry });
+  // The administration opens on the first page of the person: maybe this one.
+  if ((await link.getAttribute("aria-current")) === null) {
+    await link.click();
+  }
 }
 
 /** Forces a theme, from the page of the account. */

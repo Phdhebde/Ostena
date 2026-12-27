@@ -6,7 +6,7 @@
 // sent. Zero request elsewhere, zero CSP violation, axe in both themes.
 import { createCipheriv, createECDH, hkdfSync } from "node:crypto";
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, home, login, setTheme, still, userFor, watch } from "./common";
+import { axe, belled, clean, home, login, setTheme, still, userFor, watch } from "./common";
 
 const shots = process.env.OSTENA_E2E_SHOTS ?? "";
 test.use({ deviceScaleFactor: shots === "" ? undefined : 2 });
@@ -107,7 +107,7 @@ test("coffre : sans coffre, rien n'est proposé", async ({ page }, info) => {
   await shot(page, "coffre-comptes-clair");
   await page.getByLabel("Nom, machine ou compte").fill("clients");
   await expect(lines).toHaveCount(1);
-  await page.getByRole("link", { name: "Sortir" }).click();
+  await page.getByRole("link", { name: "Accueil", exact: true }).click();
   await expect(home(page)).toBeVisible();
   await page.goto("/#account");
   await setThemeHere(page, "Sombre");
@@ -247,7 +247,7 @@ test("mot de passe : l'approbateur décide, un refus dit pourquoi", async ({ pag
   });
   await page.goto("/");
   await login(page, userFor(info, 32));
-  await page.getByRole("link", { name: /^Mots de passe 2/ }).click();
+  await (await belled(page, /2 mots de passe demandés/)).click();
   await expect(page.getByRole("heading", { name: "alice veut voir le mot de passe de Serveur de paie" })).toBeVisible();
   await axe(page);
   await shot(page, "mot-de-passe-accord-clair");

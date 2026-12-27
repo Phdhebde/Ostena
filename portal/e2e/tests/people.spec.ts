@@ -28,10 +28,10 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await login(page, userFor(info, 45));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
-  await expect(heading("Vue d'ensemble")).toBeFocused();
+  await expect(heading("Tableau de bord")).toBeFocused();
   await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(heading("Utilisateurs")).toBeFocused();
-  await expect(page.getByRole("link", { name: new RegExp(`E2E ${tag} 45`) })).toContainText("administre");
+  await expect(page.locator("main").getByRole("link", { name: new RegExp(`E2E ${tag} 45`) })).toContainText("administre");
   await bothThemes(page);
 
   // A group first, named as people say it.
