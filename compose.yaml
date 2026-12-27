@@ -1,7 +1,7 @@
-# Ostena, complete test environment: PostgreSQL, the core with its portal, a
-# Linux gateway agent, an SSH server and web applications to connect to, test
-# accounts. Tests only (ADR-0027): never for production, never with real
-# secrets.
+# Ostena, complete test environment: PostgreSQL, the core with its portal, the
+# vault, a Linux gateway agent, an SSH server, a desktop and web applications to
+# connect to, a directory, test accounts. Tests only (ADR-0027): never for
+# production, never with real secrets.
 #
 #   docker compose up -d --build                     # everything
 #   ostena-test/comptes.html                         # accounts, passwords, codes
@@ -84,7 +84,7 @@ services:
       - ./compose.yaml:/host/compose.yaml:ro
 
   # On its Unix socket only, without any network.
-  postgres:
+  postgres: &postgres
     image: ${OSTENA_POSTGRES_IMAGE:-ghcr.io/phdhebde/ostena-postgres:16-main}
     network_mode: none
     read_only: true
@@ -101,6 +101,46 @@ services:
       retries: 30
     restart: unless-stopped
 
+  # The vault (ADR-0038): on a machine of its own in production, here in a
+  # container of its own, with its own database. It opens by itself at each
+  # start, with shares kept beside it: tests only. Sealed by hand, it stays so:
+  #   docker compose exec vault ostena vault seal
+  #   docker compose exec vault test-lab unseal
+  vault-postgres:
+    <<: *postgres
+    volumes:
+      - vault-pg-data:/var/lib/postgresql/data
+      - vault-pg-socket:/var/run/postgresql
+
+  vault:
+    <<: *lab
+    command: ["vault"]
+    init: true
+    volumes:
+      - vault:/vault
+      - vault-pg-socket:/var/run/postgresql
+      - lab:/lab
+    healthcheck:
+      test: ["CMD", "test-lab", "vault-open"]
+      interval: 2s
+      timeout: 5s
+      retries: 60
+    depends_on:
+      setup: { condition: service_completed_successfully }
+      vault-postgres: { condition: service_healthy }
+    restart: unless-stopped
+
+  # Tells the core which vault is its own, by its fingerprint.
+  vault-link:
+    <<: *lab
+    command: ["vault-link"]
+    network_mode: none
+    volumes:
+      - config:/etc/ostena
+      - lab:/lab:ro
+    depends_on:
+      vault: { condition: service_healthy }
+
   db-init:
     image: *core-image
     network_mode: none
@@ -110,7 +150,7 @@ services:
       - config:/etc/ostena:ro
       - pg-socket:/var/run/postgresql
     depends_on:
-      setup: { condition: service_completed_successfully }
+      vault-link: { condition: service_completed_successfully }
       postgres: { condition: service_healthy }
 
   migrate:
@@ -127,7 +167,10 @@ services:
   core:
     image: *core-image
     # Created again when a setting changes, to read its new configuration.
-    environment: *settings
+    environment:
+      <<: *settings
+      # Another value when the configuration written by setup gains a section.
+      OSTENA_TEST_CONFIGURATION: "2"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -163,6 +206,7 @@ services:
       srv-test: { condition: service_started }
       apps: { condition: service_started }
       gitea: { condition: service_started }
+      directory: { condition: service_started }
 
   agent:
     <<: *lab
@@ -179,6 +223,21 @@ services:
     depends_on:
       provision: { condition: service_completed_successfully }
     restart: unless-stopped
+
+  # The core and the agent known to the vault, and the accounts it keeps.
+  provision-vault:
+    <<: *lab
+    command: ["provision-vault"]
+    volumes:
+      - config:/etc/ostena
+      - state:/var/lib/ostena
+      - pg-socket:/var/run/postgresql
+      - vault:/vault
+      - lab:/lab
+    depends_on:
+      provision: { condition: service_completed_successfully }
+      vault: { condition: service_healthy }
+      agent: { condition: service_started }
 
   # The isolated browser of the agent (ADR-0013): Chromium, without network,
   # that makes a sandbox for each session. Docker forbids by default what a
@@ -205,7 +264,9 @@ services:
       - egress:/run/ostena-egress
     restart: unless-stopped
 
-  # The server to connect to, as testeur, with the key of the agent only.
+  # The server to connect to: as testeur with the key of the agent, as exploit
+  # with a certificate of the vault. Its web console opens with the password of
+  # operateur, that the vault changes.
   srv-test:
     <<: *lab
     command: ["target"]
@@ -217,6 +278,54 @@ services:
     init: true
     volumes:
       - lab:/lab
+      # The password that the vault knows, when the container is made again.
+      - srv-test:/var/lib/srv-test
+    restart: unless-stopped
+
+  # The directory of a company, by LDAPS: its accounts sign in at the portal
+  # with the password they have here.
+  directory:
+    <<: *lab
+    image: ostena/test-directory:local
+    pull_policy: build
+    build:
+      context: packaging/docker/test
+      target: directory
+      args:
+        OSTENA_CORE_IMAGE: *core-image
+        BASE_IMAGE: ${OSTENA_TEST_BASE_IMAGE:-docker.io/library/ubuntu:24.04}
+    command: ["directory"]
+    networks:
+      default:
+        aliases: [annuaire.ostena.test]
+    volumes:
+      - lab:/lab:ro
+      - directory:/var/lib/ldap
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # A Linux desktop, by VNC in TLS 1.3 only. Its password is in the vault.
+  desktop:
+    <<: *lab
+    image: ostena/test-desktop:local
+    pull_policy: build
+    build:
+      context: packaging/docker/test
+      target: desktop
+      args:
+        OSTENA_CORE_IMAGE: *core-image
+        BASE_IMAGE: ${OSTENA_TEST_BASE_IMAGE:-docker.io/library/ubuntu:24.04}
+    command: ["desktop"]
+    hostname: bureau
+    networks:
+      default:
+        aliases: [bureau.ostena.test]
+    init: true
+    volumes:
+      - lab:/lab:ro
+    depends_on:
+      setup: { condition: service_completed_successfully }
     restart: unless-stopped
 
   # HTTPS in front of the web applications: the only one that the agent sees.
@@ -233,6 +342,7 @@ services:
           - banc.ostena.test
           - banc-api.ostena.test
           - console-ancienne.ostena.test
+          - console-serveur.ostena.test
     volumes:
       - ./packaging/docker/test/apps.conf:/etc/nginx/nginx.conf:ro
       - lab:/lab:ro
@@ -333,8 +443,13 @@ volumes:
   lab:
   pg-data:
   pg-socket:
+  vault-pg-data:
+  vault-pg-socket:
+  vault:
   state:
   agent:
   webiso:
   egress:
+  srv-test:
+  directory:
   gitea:
