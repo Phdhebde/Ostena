@@ -14,7 +14,8 @@
 //!   dates of `[[core.rights_review.campaign]]`, on the rights held at the
 //!   instant of the opening, rebuilt by [`crate::history`]. A holder of the
 //!   role `policy` confirms or withdraws each of them, never their own.
-//! - **Deadline** ([`deadline`]): what nobody confirmed is suspended. A
+//! - **Deadline** ([`deadline`]): what nobody confirmed is suspended, or
+//!   kept if the administrator who opened the campaign chose so. A
 //!   campaign too few people answered is first put off, once; it is
 //!   announced three times before; the last administrators who have a
 //!   right keep theirs.
@@ -52,7 +53,7 @@ pub mod periods;
 mod views;
 
 pub use campaigns::{
-    Opened, Opener, Scope, cancel, confirm, extend, open, open_despite_advice, withdraw,
+    Choices, Opened, Opener, Scope, cancel, confirm, extend, open, open_chosen, withdraw,
 };
 pub use dormant::{Restored, restore, restore_campaign};
 pub use views::{Line, all, lines, of_reviewer, reviewed_rights, suspended_rights};

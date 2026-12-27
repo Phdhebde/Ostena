@@ -86,6 +86,8 @@ const NOT_TEXT: &[&str] = &[
     field::IMMUTABLE,
     field::INVALID_UTF8,
     field::JTI,
+    field::KEEP_UNANSWERED,
+    field::KEPT,
     field::LAST_MS,
     field::LAST_SEQ,
     field::LENGTH,

@@ -1251,6 +1251,11 @@ pub mod field {
     /// Rights of a campaign left at its deadline to the last
     /// administrators who have one.
     pub const SPARED: &str = "spared";
+    /// Rights of a campaign nobody answered about, kept at its deadline.
+    pub const KEPT: &str = "kept";
+    /// Whether a campaign keeps, at its deadline, the rights nobody
+    /// answered about.
+    pub const KEEP_UNANSWERED: &str = "keep_unanswered";
     /// Campaigns deleted by the retention.
     pub const PURGED_REVIEWS: &str = "purged_reviews";
     /// Emergency accesses purged, with their reviews (ADR-0039).
@@ -1306,6 +1311,8 @@ pub mod field {
         WITHDRAWN,
         EXPIRED,
         SPARED,
+        KEPT,
+        KEEP_UNANSWERED,
         PURGED_REVIEWS,
         PURGED_EMERGENCIES,
         SCIM_CLIENT,

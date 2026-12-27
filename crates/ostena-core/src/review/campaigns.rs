@@ -323,6 +323,17 @@ async fn admit_scope(
     Ok(())
 }
 
+/// `event` with what the opening chose out of the ordinary.
+fn with_choices(mut event: Event, self_review: bool, keep_unanswered: bool) -> Event {
+    if self_review {
+        event = event.text(field::ADVICE, ReviewCode::NoReviewer.as_str());
+    }
+    if keep_unanswered {
+        event = event.bool(field::KEEP_UNANSWERED, true);
+    }
+    event
+}
+
 /// The `recertification.opened` record of a campaign on `scope`.
 fn opened_event(opener: Opener<'_>, actor: String, scope: Scope<'_>, ids: ScopeIds) -> Event {
     let mut event = match opener {
@@ -364,23 +375,41 @@ pub async fn open(
     reviewers: &[String],
     now: u64,
 ) -> Result<Opened, ReviewError> {
-    open_with(pool, opener, scope, duration_days, (reviewers, false), now).await
+    let choices = Choices::default();
+    open_with(
+        pool,
+        opener,
+        scope,
+        duration_days,
+        (reviewers, choices),
+        now,
+    )
+    .await
 }
 
-/// [`open`], where the only reviewer also decides on their own rights if
-/// `admin` goes on although it is advised against (ADR-0052): the
-/// campaign says so, and `recertification.opened` carries the advice.
-/// Nobody at all to review is still refused.
+/// What an administrator chooses beyond the scope of a campaign.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Choices {
+    /// Goes on although it is advised against (ADR-0052): the only
+    /// reviewer also decides on their own rights. The campaign says so, and
+    /// `recertification.opened` carries the advice. Nobody at all to review
+    /// is still refused.
+    pub despite_advice: bool,
+    /// Keeps, at the deadline, the rights nobody answered about.
+    pub keep_unanswered: bool,
+}
+
+/// [`open`], by an administrator who chooses.
 ///
 /// # Errors
 ///
 /// As [`open`].
-pub async fn open_despite_advice(
+pub async fn open_chosen(
     pool: &PgPool,
     admin: Admin,
     scope: Scope<'_>,
     duration_days: u32,
-    reviewers: &[String],
+    (reviewers, choices): (&[String], Choices),
     now: u64,
 ) -> Result<Opened, ReviewError> {
     open_with(
@@ -388,7 +417,7 @@ pub async fn open_despite_advice(
         Opener::Admin(admin),
         scope,
         duration_days,
-        (reviewers, true),
+        (reviewers, choices),
         now,
     )
     .await
@@ -399,7 +428,7 @@ async fn open_with(
     opener: Opener<'_>,
     scope: Scope<'_>,
     duration_days: u32,
-    (reviewers, despite_advice): (&[String], bool),
+    (reviewers, choices): (&[String], Choices),
     now: u64,
 ) -> Result<Opened, ReviewError> {
     if !(MIN_CAMPAIGN_DAYS..=MAX_CAMPAIGN_DAYS).contains(&duration_days)
@@ -432,7 +461,7 @@ async fn open_with(
         [one] => held.iter().any(|h| h.user == *one),
         _ => false,
     };
-    if self_review && !despite_advice {
+    if self_review && !choices.despite_advice {
         return refused(ReviewCode::NoReviewer);
     }
     let (actor, schedule) = match opener {
@@ -442,8 +471,9 @@ async fn open_with(
     sqlx::query!(
         "INSERT INTO review_campaign (id, schedule, account_group_id, user_group_id, opened_at,
                                       opened_by, deadline_at, named_reviewers, notice,
-                                      self_review)
-         VALUES ($1::text::uuid, $2, $3::text::uuid, $4::text::uuid, $5, $6, $7, $8, $9, $10)",
+                                      self_review, keep_unanswered)
+         VALUES ($1::text::uuid, $2, $3::text::uuid, $4::text::uuid, $5, $6, $7, $8, $9, $10,
+                 $11)",
         id.to_string(),
         schedule,
         account_group,
@@ -455,6 +485,7 @@ async fn open_with(
         // The opening itself announces the deadline.
         periods::notice(now, deadline_at, now),
         self_review,
+        choices.keep_unanswered,
     )
     .execute(&mut *tx)
     .await?;
@@ -479,14 +510,12 @@ async fn open_with(
     if let Opener::Schedule { name, opening } = opener {
         handled(&mut tx, name, opening).await?;
     }
-    let mut event = opened_event(opener, actor, scope, ids)
+    let event = opened_event(opener, actor, scope, ids)
         .uuid(field::CAMPAIGN_ID, id.to_bytes())
         .u64(field::AT, now)
         .u64(field::DEADLINE_AT, deadline_at)
         .u64(field::REVIEWED_RIGHTS, held.len() as u64);
-    if self_review {
-        event = event.text(field::ADVICE, ReviewCode::NoReviewer.as_str());
-    }
+    let event = with_choices(event, self_review, choices.keep_unanswered);
     seal(tx, vec![event]).await?;
     tracing::info!(
         event = "recertification.opened",

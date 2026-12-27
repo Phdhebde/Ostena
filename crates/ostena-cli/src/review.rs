@@ -14,7 +14,7 @@ use ostena_common::api::review::{
 };
 use ostena_common::logging::utc_text;
 use ostena_core::inventory::Admin;
-use ostena_core::review::{self, Held, Line, Opener, ReviewError, Scope};
+use ostena_core::review::{self, Choices, Held, Line, ReviewError, Scope};
 use ostena_tunnel::Uuid;
 
 use crate::core::{admin, admin_core, fail, init_admin_logging};
@@ -31,7 +31,8 @@ pub(crate) struct Common {
 #[derive(Debug, Subcommand)]
 pub(crate) enum ReviewCommand {
     /// Open a campaign on the rights in force now; prints its identifier.
-    /// What is not confirmed at the deadline is suspended.
+    /// What is not confirmed at the deadline is suspended, unless
+    /// `--keep-unanswered`.
     Open {
         #[command(flatten)]
         common: Common,
@@ -48,6 +49,10 @@ pub(crate) enum ReviewCommand {
         /// `policy`.
         #[arg(long = "reviewer")]
         reviewers: Vec<String>,
+        /// At the deadline, keep the rights nobody answered about, and only
+        /// count them.
+        #[arg(long)]
+        keep_unanswered: bool,
     },
     /// List the campaigns, the latest first.
     List {
@@ -142,7 +147,7 @@ fn campaigns(items: &[ReviewItem]) -> String {
         let _ = writeln!(
             out,
             "{}\t{}\t{scope}\t{}\touverte le {}\téchéance {}{}\t{} droits : {} confirmés, {} \
-             retirés, {} échus, {} sans réponse",
+             retirés, {} échus, {} gardés sans réponse, {} en attente",
             c.id,
             state(c.state),
             c.schedule.as_deref().unwrap_or("-"),
@@ -153,6 +158,7 @@ fn campaigns(items: &[ReviewItem]) -> String {
             c.confirmed,
             c.withdrawn,
             c.expired,
+            c.kept,
             c.undecided,
         );
     }
@@ -189,6 +195,7 @@ fn report(lines: &[Line]) -> String {
             Some("expired") => "échu, suspendu",
             Some("gone") => "droit perdu avant l'échéance",
             Some("covered") => "confirmé par une autre campagne",
+            Some("kept") => "sans réponse, gardé",
             Some("spared") => "gardé : dernier administrateur",
             Some(other) => other,
             None => "sans réponse",
@@ -253,6 +260,7 @@ fn execute(command: ReviewCommand) -> Result<(), String> {
             account_group,
             user_group,
             reviewers,
+            keep_unanswered,
         } => {
             let opened = admin(&common.config, async |pool| {
                 let scope = match (&account_group, &user_group) {
@@ -260,8 +268,12 @@ fn execute(command: ReviewCommand) -> Result<(), String> {
                     (None, Some(g)) => Scope::UserGroup(g),
                     (None, None) => Scope::Everything,
                 };
-                let opener = Opener::Admin(Admin::Database);
-                Ok(review::open(&pool, opener, scope, days, &reviewers, now()).await)
+                let choices = Choices {
+                    keep_unanswered,
+                    ..Choices::default()
+                };
+                let choices = (reviewers.as_slice(), choices);
+                Ok(review::open_chosen(&pool, Admin::Database, scope, days, choices, now()).await)
             })?
             .map_err(|e| refusal(&e))?;
             print(&format!(

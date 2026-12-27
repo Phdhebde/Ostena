@@ -10473,6 +10473,10 @@
           "despite_advice": {
             "type": "boolean",
             "description": "Ouvrir bien que le seul relecteur relise aussi ses propres droits (RVW-E005)."
+          },
+          "keep_unanswered": {
+            "type": "boolean",
+            "description": "À l'échéance, garder les droits restés sans réponse au lieu de les suspendre."
           }
         },
         "examples": [
@@ -10493,13 +10497,19 @@
               "bob"
             ],
             "despite_advice": true
+          },
+          {
+            "user_group": "prestataires",
+            "duration_days": 30,
+            "keep_unanswered": true
           }
         ],
         "x-ostena-optional": [
           "account_group",
           "user_group",
           "reviewers",
-          "despite_advice"
+          "despite_advice",
+          "keep_unanswered"
         ]
       },
       "ReviewExtension": {
@@ -10606,7 +10616,8 @@
           "undecided",
           "confirmed",
           "withdrawn",
-          "expired"
+          "expired",
+          "kept"
         ],
         "properties": {
           "id": {
@@ -10644,7 +10655,7 @@
           "deadline_at": {
             "type": "integer",
             "minimum": 0,
-            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, secondes Unix."
+            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, sauf keep_unanswered ; secondes Unix."
           },
           "postponed": {
             "type": "boolean",
@@ -10694,6 +10705,15 @@
           "self_review": {
             "type": "boolean",
             "description": "Le seul relecteur relit aussi ses propres droits, malgré le conseil."
+          },
+          "kept": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sans réponse à l'échéance, gardés comme choisi à l'ouverture."
+          },
+          "keep_unanswered": {
+            "type": "boolean",
+            "description": "À l'échéance, les droits sans réponse sont gardés."
           }
         },
         "examples": [
@@ -10712,11 +10732,13 @@
             "undecided": 12,
             "confirmed": 28,
             "withdrawn": 2,
-            "expired": 0
+            "expired": 0,
+            "kept": 0
           }
         ],
         "x-ostena-optional": [
-          "self_review"
+          "self_review",
+          "keep_unanswered"
         ]
       },
       "ReviewList": {
@@ -10752,7 +10774,8 @@
                 "undecided": 12,
                 "confirmed": 28,
                 "withdrawn": 2,
-                "expired": 0
+                "expired": 0,
+                "kept": 0
               }
             ]
           },
