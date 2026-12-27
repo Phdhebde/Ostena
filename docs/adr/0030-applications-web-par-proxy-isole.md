@@ -196,6 +196,8 @@ La PR 7 est scindée : **7a** (configuration, inventaire, PDP, lancement et rela
 
 **Codes** ajoutés : `APP-E001` (pas de session valide pour cet hôte : cookie absent, inconnu, session terminée ou autre source, `401`), `APP-E002` (code de lancement absent, inconnu, utilisé ou expiré, `403`), `APP-E003` (chemin réservé du core, `404`), `APP-E004` (agent de la session injoignable, `502`), `APP-E005` (hôte et nom présenté de deux mondes différents, `421`), `GTW-E007` (domaine des applications non configuré), `INV-E007`, `INV-E008`, `WPX-E012` à `WPX-E014`.
 
+`APP-E007` (`502`, ajouté le 2026-12-27) : l'agent a fermé la session avant d'avoir répondu à une seule requête (application refusée, limite atteinte, coffre fermé). L'URL de lancement est rendue avant que l'agent ait accepté la session ; le core retient donc 5 minutes le nom d'une session ainsi refusée, pour ne pas répondre à tort `APP-E002`. La cause reste dans l'audit et le journal de l'agent. Une navigation refusée, quel que soit son code, reçoit une page avec un lien vers le portail ; un script reçoit le code en texte.
+
 **Reste pour la PR 7b** : journal par le flux d'enregistrement et liste des requêtes d'une session dans le portail, bouton du catalogue (PR 7b1, plus bas), authentification vers l'application (formulaire, Basic, en-tête ; NTLM et Kerberos à évaluer), tests Playwright avec une application locale.
 
 ### Mise en œuvre de la PR 7b1

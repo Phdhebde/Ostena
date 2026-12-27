@@ -484,7 +484,7 @@ Montrer un mot de passe à une personne, pour un usage hors du bastion : console
 
 L'utilisateur ne voit que « accès au secret impossible » et le code ; le détail va dans les deux journaux.
 
-**Limite (PR 9b)** : pour une application web, l'utilisateur ne voit **pas** le code. Le core a déjà donné l'URL de lancement quand l'agent interroge le coffre ; la session se ferme et la page dit que le code de lancement n'est plus valable (`APP-E002`). Le code `VLT` est dans le journal de l'agent.
+**Limite (PR 9b)** : pour une application web, l'utilisateur ne voit **pas** le code. Le core a déjà donné l'URL de lancement quand l'agent interroge le coffre ; la session se ferme et la page dit que la passerelle n'a pas pu ouvrir l'application (`APP-E007`, depuis le 2026-12-27 ; auparavant `APP-E002`, qui accusait à tort le code de lancement). Le code `VLT` est dans le journal de l'agent.
 
 ### 16. Tests des critères de sortie
 

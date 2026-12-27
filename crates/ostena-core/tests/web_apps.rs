@@ -214,6 +214,8 @@ struct Seen {
     session: Mutex<Option<(serde_json::Value, Rights)>>,
     /// The lifeline ended.
     ended: AtomicBool,
+    /// The next session is refused by the agent.
+    refuse: AtomicBool,
 }
 
 /// The test driver: keeps the lifeline of a web session until the core
@@ -226,6 +228,15 @@ impl BrowserDriver for Lifeline {
     }
 
     async fn run(&self, session: Session, mut channel: Channel) -> Ended {
+        if self.0.refuse.load(Ordering::SeqCst) {
+            let _ = channel.send.finish();
+            return Ended {
+                reason: "application web refusée".into(),
+                bytes_to_target: 0,
+                bytes_from_target: 0,
+                redirected_to: None,
+            };
+        }
         *self.0.session.lock().unwrap() =
             Some((session.web.clone().unwrap(), session.grant.claims.rights));
         let mut buf = [0u8; 64];
@@ -305,6 +316,19 @@ async fn fetch(
     path: &str,
     cookie: Option<&str>,
 ) -> (StatusCode, hyper::HeaderMap, String) {
+    let headers = cookie.map(|c| ("cookie", c));
+    fetch_with(addr, root, sni, host, path, headers).await
+}
+
+/// [`fetch`] with one header more.
+async fn fetch_with(
+    addr: SocketAddr,
+    root: &tls::TrustAnchor,
+    sni: &str,
+    host: &str,
+    path: &str,
+    header: Option<(&str, &str)>,
+) -> (StatusCode, hyper::HeaderMap, String) {
     let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
     let config = browser_client_config(Offer::X25519MlKem768, root).unwrap();
     let tls = tokio_rustls::TlsConnector::from(config)
@@ -322,8 +346,8 @@ async fn fetch(
         .method("GET")
         .uri(path)
         .header("host", host);
-    if let Some(cookie) = cookie {
-        builder = builder.header("cookie", cookie);
+    if let Some((name, value)) = header {
+        builder = builder.header(name, value);
     }
     let response = sender
         .send_request(builder.body(Full::new(Bytes::new())).unwrap())
@@ -623,6 +647,55 @@ fn web_application_end_to_end() {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert_eq!(audit_count(&pool, "access.web_granted").await, 1);
+
+        // A session the agent refuses: its launch URL is already given, the
+        // answer says so instead of a code that would be wrong.
+        seen.refuse.store(true, Ordering::SeqCst);
+        let body = r#"{"resource":"bmc-lab01","account":"admin","protocol":"web","desktop":null}"#;
+        let reply = connect()
+            .await
+            .send(request(
+                "POST",
+                "/api/v1/access",
+                Some(&session_cookie),
+                body,
+            ))
+            .await;
+        assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+        let refused = AccessGrant::parse(&reply.body).unwrap().launch.unwrap();
+        let rest = refused.strip_prefix("https://").unwrap();
+        let (refused_host, refused_path) = rest.split_at(rest.find('/').unwrap());
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let (status, _, body) =
+                fetch(addr, &root, refused_host, refused_host, refused_path, None).await;
+            if body.starts_with("APP-E007") {
+                assert_eq!(status, StatusCode::BAD_GATEWAY);
+                break;
+            }
+            assert!(Instant::now() < deadline, "{status} {body}");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        // Any page of it, and with a way back for a person.
+        let (status, headers, body) = fetch_with(
+            addr,
+            &root,
+            refused_host,
+            refused_host,
+            "/ui",
+            Some(("sec-fetch-mode", "navigate")),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_GATEWAY);
+        assert_eq!(headers["content-type"], "text/html; charset=utf-8");
+        assert!(body.contains("APP-E007"), "{body}");
+        assert!(
+            body.contains(&format!("href=\"{}/\"", web_stub::ORIGIN)),
+            "{body}"
+        );
+        // The session open beside it goes on.
+        let (status, _, _) = fetch(addr, &root, host, host, "/ui/index", Some(&app_cookie)).await;
+        assert_eq!(status, StatusCode::OK);
 
         // Logout: the login session ends, so does the web session, and its
         // cookie opens nothing more.
