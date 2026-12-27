@@ -39,7 +39,15 @@ impl PublicSite {
                 "jeton de session : 26 à 64 caractères [a-z0-9]".into(),
             ));
         }
-        let domain = match parse_host(apps_domain) {
+        // Only the browser goes there: `*.localhost`, which it takes for its
+        // own machine, is no target of the agent and suits a trial.
+        let (name, local) = match apps_domain.strip_suffix(".localhost") {
+            // `parse_host` takes a final dot off.
+            Some(name) if !name.ends_with('.') => (name, true),
+            _ => (apps_domain, false),
+        };
+        let domain = match parse_host(name) {
+            Ok(Host::Name(name)) if local => format!("{}.localhost", name.as_str()),
             Ok(Host::Name(name)) if !name.is_short() => name.as_str().to_owned(),
             _ => return Err(SpecError("domaine des applications invalide".into())),
         };
@@ -309,6 +317,16 @@ mod tests {
         assert!(PublicSite::new(&TOKEN.to_uppercase(), "apps.example", 443).is_err());
         assert!(PublicSite::new(TOKEN, "apps", 443).is_err());
         assert!(PublicSite::new(TOKEN, "10.0.0.1", 443).is_err());
+        let s = PublicSite::new(TOKEN, "apps.localhost", 443).unwrap();
+        assert_eq!(s.host(1), format!("{TOKEN}-1.apps.localhost"));
+        for bad in [
+            "localhost",
+            ".localhost",
+            "a..localhost",
+            "127.0.0.1.localhost",
+        ] {
+            assert!(PublicSite::new(TOKEN, bad, 443).is_err(), "{bad}");
+        }
         let s = PublicSite::new(TOKEN, "apps.example", 8443).unwrap();
         assert_eq!(s.origin(0), format!("https://{TOKEN}.apps.example:8443"));
         assert_eq!(s.index_of_authority(&s.host(0), 1), None);
