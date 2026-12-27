@@ -6,18 +6,36 @@ import type { Destination, GatewayGroup, PersonItem, ReviewItem, RightItem, Susp
 import { toHandle } from "./checkouts.ts";
 
 const DAY = 86_400;
-/** A right that ends within this many days is announced. */
+/** A review that ends within this many days is announced. */
 export const SOON_DAYS = 7;
+
+/** Things that the core found: how many, and the first ones. */
+export interface Found<T> {
+  total: number;
+  first: readonly T[];
+}
 
 /** What the pages know; `null` for what could not be read or is not for
  *  the roles of the person: nothing is said of it. */
 export interface Known {
   gateways: { version: string; groups: GatewayGroup[] } | null;
-  destinations: Destination[] | null;
-  people: PersonItem[] | null;
+  destinations: {
+    total: number;
+    /** In service, without an account to use. */
+    bare: Found<Destination>;
+    /** With an account whose password the vault keeps. */
+    vault: Found<Destination>;
+  } | null;
+  people: {
+    total: number;
+    /** Invited too long ago. */
+    expired: Found<PersonItem>;
+    /** Those who administer something. */
+    roles: readonly PersonItem[];
+  } | null;
   /** The person who reads may give what is missing (`roles.give`). */
   gives: boolean;
-  rights: RightItem[] | null;
+  rights: { total: number; soon: Found<RightItem> } | null;
   vault: VaultAccountList | null;
   reviews: ReviewItem[] | null;
   suspended: SuspendedRights | null;
@@ -40,17 +58,17 @@ export type Step = "gateway" | "destination" | "person" | "right";
 /** The first steps still to take, in order; empty once each was taken. */
 export function stepsOf(k: Known): { step: Step; done: boolean }[] {
   const steps: { step: Step; done: boolean }[] = [];
-  const add = (step: Step, list: readonly unknown[] | null, least = 1) => {
-    if (list !== null) {
-      steps.push({ step, done: list.length >= least });
+  const add = (step: Step, count: number | undefined, least = 1) => {
+    if (count !== undefined) {
+      steps.push({ step, done: count >= least });
     }
   };
   // A gateway with a machine: a group alone reaches nothing.
-  add("gateway", k.gateways?.groups.filter((g) => g.machines.length > 0) ?? null);
-  add("destination", k.destinations);
+  add("gateway", k.gateways?.groups.filter((g) => g.machines.length > 0).length);
+  add("destination", k.destinations?.total);
   // The one who installs is the first.
-  add("person", k.people, 2);
-  add("right", k.rights);
+  add("person", k.people?.total, 2);
+  add("right", k.rights?.total);
   return steps.every((s) => s.done) ? [] : steps;
 }
 
@@ -60,13 +78,16 @@ const SHOWN = 3;
 export function tasksOf(k: Known, now: number): Task[] {
   const tasks: Task[] = [];
   /** One thing: its own page; several: the page that lists them. */
-  function add<T>(kind: string, tone: Tone, found: readonly T[], name: (one: T) => string, list: string, page?: (one: T) => string) {
-    const [first] = found;
+  function some<T>(kind: string, tone: Tone, found: Found<T>, name: (one: T) => string, list: string, page?: (one: T) => string) {
+    const [first] = found.first;
     if (first !== undefined) {
-      const href = found.length === 1 && page !== undefined ? page(first) : list;
-      tasks.push({ kind, tone, count: found.length, names: found.slice(0, SHOWN).map(name), href });
+      const href = found.total === 1 && page !== undefined ? page(first) : list;
+      tasks.push({ kind, tone, count: found.total, names: found.first.slice(0, SHOWN).map(name), href });
     }
   }
+  const add = <T>(kind: string, tone: Tone, found: readonly T[], name: (one: T) => string, list: string, page?: (one: T) => string) =>
+    some(kind, tone, { total: found.length, first: found }, name, list, page);
+  const none = { total: 0, first: [] };
 
   const groups = k.gateways?.groups ?? [];
   const version = k.gateways?.version;
@@ -93,28 +114,13 @@ export function tasksOf(k: Known, now: number): Task[] {
     pageOfGroup,
   );
 
-  const serving = (k.destinations ?? []).filter((d) => d.disabled_at === undefined);
   const nameOfDestination = (d: Destination) => d.settings.display_name ?? d.name;
   const pageOfDestination = (d: Destination) => `#admin/${d.id}`;
-  add(
-    "destinationNoAccount",
-    "wait",
-    serving.filter((d) => d.accounts.every((a) => a.disabled === true)),
-    nameOfDestination,
-    "#admin",
-    pageOfDestination,
-  );
+  some("destinationNoAccount", "wait", k.destinations?.bare ?? none, nameOfDestination, "#admin/bare", pageOfDestination);
 
   if (k.vault !== null) {
     if (!k.vault.configured) {
-      add(
-        "vaultMissing",
-        "bad",
-        serving.filter((d) => d.accounts.some((a) => a.custody === "vault" && a.disabled !== true)),
-        nameOfDestination,
-        "#admin",
-        pageOfDestination,
-      );
+      some("vaultMissing", "bad", k.destinations?.vault ?? none, nameOfDestination, "#admin/vault", pageOfDestination);
     } else if (k.vault.unavailable !== undefined) {
       tasks.push({ kind: "vaultDown", tone: "bad", count: 1, names: [], href: "#vault" });
     } else {
@@ -125,17 +131,10 @@ export function tasksOf(k: Known, now: number): Task[] {
     }
   }
 
-  const active = (k.people ?? []).filter((p) => p.state === "active");
+  const active = (k.people?.roles ?? []).filter((p) => p.state === "active");
   const nameOfPerson = (p: PersonItem) => p.display_name;
   const pageOfPerson = (p: PersonItem) => `#people/${p.id}`;
-  add(
-    "invitationOver",
-    "wait",
-    active.filter((p) => !p.ready && p.source === undefined && (p.invited_until ?? 0) <= now),
-    nameOfPerson,
-    "#people",
-    pageOfPerson,
-  );
+  some("invitationOver", "wait", k.people?.expired ?? none, nameOfPerson, "#people/expired", pageOfPerson);
   // Told to who can do something about it.
   if (k.people !== null && k.gives) {
     for (const [permission, kind, preset] of [
@@ -148,15 +147,7 @@ export function tasksOf(k: Known, now: number): Task[] {
     }
   }
 
-  add(
-    "rightEnding",
-    "wait",
-    (k.rights ?? []).filter(
-      (r) => r.effect === "allow" && r.valid_until !== undefined && r.valid_until > now && r.valid_until <= now + SOON_DAYS * DAY,
-    ),
-    (r) => r.subject.display_name,
-    "#rights",
-  );
+  some("rightEnding", "wait", k.rights?.soon ?? none, (r) => r.subject.display_name, "#rights/soon");
   const open = (k.reviews ?? []).filter((r) => r.state === "open" || r.state === "expiring");
   add(
     "reviewEnding",

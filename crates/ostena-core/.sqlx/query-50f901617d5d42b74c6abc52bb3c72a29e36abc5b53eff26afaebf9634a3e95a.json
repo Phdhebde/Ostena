@@ -1,0 +1,52 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.id::text AS \"id!\", g.name, count(*) OVER () AS \"total!\",\n                  (SELECT count(*) FROM account_group_member m\n                    WHERE m.group_id = g.id) AS \"members!\"\n             FROM account_group g\n            WHERE ($1::text IS NULL OR g.id = $1::text::uuid)\n              AND plain_text(g.name) LIKE ALL ($2)\n            ORDER BY g.name LIMIT $3 OFFSET $4",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "members!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null,
+      null
+    ]
+  },
+  "hash": "50f901617d5d42b74c6abc52bb3c72a29e36abc5b53eff26afaebf9634a3e95a"
+}

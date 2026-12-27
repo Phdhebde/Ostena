@@ -89,8 +89,8 @@
   {#key page}<AuditView about={page} {onFailure} />{/key}
 {:else if shown === "people"}
   {#key page}
-    {#if page === ""}
-      <PeopleView {session} {onFailure} />
+    {#if page === "" || page === "expired"}
+      <PeopleView expired={page === "expired"} {session} {onFailure} />
     {:else if page === "new"}
       <InviteView {session} {onFailure} />
     {:else}
@@ -142,8 +142,8 @@
   <AccountGroupsView {session} {onFailure} />
 {:else}
   {#key page}
-    {#if page === ""}
-      <DestinationsView {session} {said} onSaid={(text) => (said = text)} {onFailure} />
+    {#if page === "" || page === "bare" || page === "vault"}
+      <DestinationsView first={page === "" ? "all" : page} {session} {said} onSaid={(text) => (said = text)} {onFailure} />
     {:else if page === "new"}
       <NewDestinationView {session} onSaid={(text) => (said = text)} {onFailure} />
     {:else if page === "import"}

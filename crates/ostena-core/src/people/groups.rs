@@ -3,9 +3,9 @@
 //! of a source follows that source and is only read.
 
 use ostena_audit::{EventKind, field};
+use ostena_common::api::listing::Part;
 use ostena_common::api::people::{
-    MAX_LISTED_GROUPS, MAX_LISTED_MEMBERS, PersonState, UserGroupDetail, UserGroupItem,
-    UserGroupList, UserGroupMember,
+    PersonState, UserGroupDetail, UserGroupItem, UserGroupList, UserGroupMember, UserGroupsQuery,
 };
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -53,30 +53,46 @@ pub(crate) fn name_of(display_name: &str) -> String {
     }
 }
 
+/// The groups that `query` asks for, or the only one of UUID `only`, and
+/// how many match in all (zero past the last one).
 async fn read(
     pool: &PgPool,
+    query: &UserGroupsQuery,
     only: Option<Uuid>,
     now: u64,
-) -> Result<Vec<UserGroupItem>, CoreError> {
+) -> Result<(Vec<UserGroupItem>, u64), CoreError> {
     let rows = sqlx::query!(
-        r#"SELECT g.id::text AS "id!", g.name,
-                  COALESCE(g.display_name, g.name) AS "display_name!",
-                  g.created_by IS NOT NULL AS "local!",
+        r#"WITH part AS (
+               SELECT g.id, g.name, COALESCE(g.display_name, g.name) AS display_name,
+                      g.created_by, count(*) OVER () AS total
+                 FROM user_group g
+                WHERE ($2::text IS NULL OR g.id = $2::text::uuid)
+                  AND (NOT $5 OR g.created_by IS NOT NULL)
+                  AND plain_text(concat_ws(' ', g.name, g.display_name)) LIKE ALL ($4)
+                ORDER BY lower(COALESCE(g.display_name, g.name)), g.name LIMIT $3 OFFSET $6)
+           SELECT g.id::text AS "id!", g.name, g.display_name AS "display_name!",
+                  g.created_by IS NOT NULL AS "local!", g.total AS "total!",
                   (SELECT count(*) FROM user_group_member m JOIN app_user u ON u.id = m.user_id
                    WHERE m.group_id = g.id AND u.state = 'active') AS "members!",
                   (SELECT count(*) FROM access_rule r
                    WHERE r.user_group_id = g.id AND r.effect = 'allow'
                      AND r.revoked_at IS NULL AND r.valid_until > $1) AS "accesses!"
-           FROM user_group g WHERE $2::text IS NULL OR g.id = $2::text::uuid
-           ORDER BY lower(COALESCE(g.display_name, g.name)), g.name LIMIT $3"#,
+           FROM part g ORDER BY lower(g.display_name), g.name"#,
         i64_of(now),
         only.map(|id| id.to_string()),
-        i64_of(MAX_LISTED_GROUPS as u64 + 1),
+        i64::from(query.part.limit),
+        &query.part.patterns(),
+        query.local,
+        i64::from(query.part.offset),
     )
     .fetch_all(pool)
     .await?;
     let count = |n: i64| u32::try_from(n).unwrap_or(u32::MAX);
-    Ok(rows
+    let total = rows
+        .first()
+        .and_then(|r| u64::try_from(r.total).ok())
+        .unwrap_or(0);
+    let groups = rows
         .into_iter()
         .map(|r| UserGroupItem {
             id: r.id,
@@ -86,46 +102,64 @@ async fn read(
             members: count(r.members),
             accesses: count(r.accesses),
         })
-        .collect())
+        .collect();
+    Ok((groups, total))
 }
 
-/// Every group.
+/// The groups that `query` asks for.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`].
-pub async fn list(pool: &PgPool, now: u64) -> Result<UserGroupList, CoreError> {
-    let mut groups = read(pool, None, now).await?;
-    let truncated = groups.len() > MAX_LISTED_GROUPS;
-    groups.truncate(MAX_LISTED_GROUPS);
-    Ok(UserGroupList { groups, truncated })
+pub async fn list(
+    pool: &PgPool,
+    query: &UserGroupsQuery,
+    now: u64,
+) -> Result<UserGroupList, CoreError> {
+    let (groups, total) = read(pool, query, None, now).await?;
+    Ok(UserGroupList {
+        truncated: query.part.goes_on(groups.len(), total),
+        groups,
+        total,
+    })
 }
 
-/// The group `id` and its members.
+/// The group `id` and the page `part` of its members.
 ///
 /// # Errors
 ///
 /// [`CoreError::NotFound`], [`CoreError::Database`].
-pub async fn page(pool: &PgPool, id: Uuid, now: u64) -> Result<UserGroupDetail, CoreError> {
-    let group = read(pool, Some(id), now)
+pub async fn page(
+    pool: &PgPool,
+    id: Uuid,
+    part: &Part,
+    now: u64,
+) -> Result<UserGroupDetail, CoreError> {
+    let group = read(pool, &UserGroupsQuery::default(), Some(id), now)
         .await?
+        .0
         .pop()
         .ok_or_else(|| CoreError::NotFound(format!("groupe {id}")))?;
     let rows = sqlx::query!(
         r#"SELECT u.id::text AS "id!", u.name, u.display_name,
-                  u.state = 'active' AS "active!", m.source
+                  u.state = 'active' AS "active!", m.source, count(*) OVER () AS "total!"
            FROM user_group_member m JOIN app_user u ON u.id = m.user_id
            WHERE m.group_id = $1::text::uuid AND u.erased_at IS NULL
-           ORDER BY lower(u.display_name), u.name LIMIT $2"#,
+             AND plain_text(concat_ws(' ', u.name, u.display_name)) LIKE ALL ($3)
+           ORDER BY lower(u.display_name), u.name LIMIT $2 OFFSET $4"#,
         id.to_string(),
-        i64_of(MAX_LISTED_MEMBERS as u64 + 1),
+        i64::from(part.limit),
+        &part.patterns(),
+        i64::from(part.offset),
     )
     .fetch_all(pool)
     .await?;
-    let truncated = rows.len() > MAX_LISTED_MEMBERS;
-    let members = rows
+    let total = rows
+        .first()
+        .and_then(|r| u64::try_from(r.total).ok())
+        .unwrap_or(0);
+    let members: Vec<_> = rows
         .into_iter()
-        .take(MAX_LISTED_MEMBERS)
         .map(|r| UserGroupMember {
             id: r.id,
             name: r.name,
@@ -140,8 +174,9 @@ pub async fn page(pool: &PgPool, id: Uuid, now: u64) -> Result<UserGroupDetail, 
         .collect();
     Ok(UserGroupDetail {
         group,
+        truncated: part.goes_on(members.len(), total),
         members,
-        truncated,
+        total,
     })
 }
 

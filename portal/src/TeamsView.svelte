@@ -4,12 +4,13 @@
   import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
   import { people } from "./api";
-  import type { PersonItem, SessionInfo, UserGroupDetail, UserGroupItem } from "./api";
+  import type { PersonItem, SessionInfo, UserGroupItem, UserGroupMember } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
-  import Paged from "./Paged.svelte";
+  import ListPages from "./ListPages.svelte";
+  import { Listing, PAUSE } from "./listing.svelte";
   import { counted, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { initialsOf } from "./people";
@@ -24,8 +25,23 @@
   const changing = $derived(may(session, "groups.change"));
   const changes = new Changes((e) => onFailure(e));
 
-  let groups = $state.raw<UserGroupItem[] | null>(null);
-  let detail = $state.raw<UserGroupDetail | null>(null);
+  const groups = new Listing<UserGroupItem>(
+    async (part) => {
+      const found = await people.groups(part);
+      return { items: found.groups, total: found.total };
+    },
+    (e) => onFailure(e),
+  );
+  /** The group shown, and a page of its members. */
+  let shown = $state.raw<UserGroupItem | null>(null);
+  const members = new Listing<UserGroupMember>(
+    async (part) => {
+      const found = await people.group(id, part);
+      shown = found.group;
+      return { items: found.members, total: found.total };
+    },
+    (e) => onFailure(e),
+  );
   let error = $state<string | null>(null);
   let creating = $state(false);
   let name = $state("");
@@ -33,18 +49,14 @@
   let found = $state.raw<PersonItem[]>([]);
   let timer: number | undefined;
 
-  async function load() {
-    try {
-      const [all, one] = await Promise.all([people.groups(), id === "" ? null : people.group(id)]);
-      groups = all.groups;
-      detail = one;
-    } catch (e) {
-      error = onFailure(e);
-    }
-  }
+  const load = () => Promise.all([groups.load(), id === "" ? undefined : members.load()]);
   onMount(() => {
     void load();
-    return () => window.clearTimeout(timer);
+    return () => {
+      window.clearTimeout(timer);
+      groups.stop();
+      members.stop();
+    };
   });
 
   async function run(change: () => Promise<void>, message: Key) {
@@ -82,13 +94,13 @@
       try {
         const answer = await people.list(text, "all", 0, 50);
         if (text === search.trim()) {
-          const inside = new Set(detail?.members.map((m) => m.id));
-          found = answer.people.filter((p) => p.state === "active" && !inside.has(p.id)).slice(0, 8);
+          const inside = shown?.display_name ?? "";
+          found = answer.people.filter((p) => p.state === "active" && !p.groups.includes(inside)).slice(0, 8);
         }
       } catch (e) {
         error = onFailure(e);
       }
-    }, 250);
+    }, PAUSE);
   }
 </script>
 
@@ -125,15 +137,29 @@
     {/if}
     {#if error}<ErrorNote code={error} />{/if}
     <ChangeNotes {changes} {session} {onFailure} />
-    {#if groups === null}
-      <p class="muted">{error === null ? t("app.loading") : ""}</p>
-    {:else if groups.length === 0}
-      <p class="lead">{t("teams.none")}</p>
+    {#if groups.error}<ErrorNote code={groups.error} />{/if}
+    {#if groups.total > groups.size || groups.search !== ""}
+      <div class="search">
+        <label class="visually-hidden" for="teams-search">{t("teams.search")}</label>
+        <Icon name="search" />
+        <input
+          id="teams-search"
+          type="search"
+          maxlength="64"
+          autocomplete="off"
+          placeholder={t("teams.search")}
+          bind:value={groups.search}
+          oninput={() => groups.typed()}
+        />
+      </div>
+    {/if}
+    {#if groups.items === null}
+      <p class="muted">{groups.error === null ? t("app.loading") : ""}</p>
+    {:else if groups.items.length === 0}
+      <p class="lead">{t(groups.search.trim() === "" ? "teams.none" : "admin.noMatch")}</p>
     {:else}
-      <Paged items={groups} label={t("teams.pages")}>
-        {#snippet children(part)}
           <ul class="lines">
-            {#each part as g (g.id)}
+            {#each groups.items as g (g.id)}
               <li>
                 <a class="line line-go" href={`#teams/${g.id}`} aria-current={g.id === id ? "true" : undefined}>
                   <span class="line-text"><span class="line-name">{g.display_name}</span></span>
@@ -143,13 +169,13 @@
               </li>
             {/each}
           </ul>
-        {/snippet}
-      </Paged>
+      <ListPages list={groups} label={t("teams.pages")} />
     {/if}
   </section>
 
-  {#if detail !== null}
-    {@const g = detail.group}
+  {#if members.error}<ErrorNote code={members.error} />{/if}
+  {#if shown !== null}
+    {@const g = shown}
     <section class="card panel" aria-labelledby="titre-panel">
       <div>
         <h2 id="titre-panel" tabindex="-1">{g.display_name}</h2>
@@ -157,13 +183,24 @@
       </div>
       {#if may(session, "accesses.give")}<a class="button secondary" href={`#rights/new:group:${g.id}`}><Icon name="plus" />{t("rights.giveGroup")}</a>{/if}
       {#if !g.local}<p class="muted">{t("teams.sourceIntro")}</p>{/if}
-      {#if detail.members.length === 0}
-        <p>{t("teams.empty")}</p>
+      {#if g.members > members.size}
+        <div class="field">
+          <label for="members-search">{t("teams.memberSearch")}</label>
+          <input
+            id="members-search"
+            type="search"
+            maxlength="64"
+            autocomplete="off"
+            bind:value={members.search}
+            oninput={() => members.typed()}
+          />
+        </div>
+      {/if}
+      {#if (members.items ?? []).length === 0}
+        <p>{t(members.search.trim() === "" ? "teams.empty" : "admin.noMatch")}</p>
       {:else}
-        <Paged items={detail.members} label={t("teams.memberPages")}>
-          {#snippet children(part)}
             <ul class="rows">
-              {#each part as m (m.id)}
+              {#each members.items ?? [] as m (m.id)}
                 <li>
                   <span class={`face small ${m.state === "disabled" ? "off" : ""}`} aria-hidden="true">{initialsOf(m.display_name)}</span>
                   <a class="row-text" href={`#people/${m.id}`}>{m.display_name}</a>
@@ -180,9 +217,7 @@
                 </li>
               {/each}
             </ul>
-          {/snippet}
-        </Paged>
-        {#if detail.truncated}<p class="hint">{t("teams.truncated")}</p>{/if}
+        <ListPages list={members} label={t("teams.memberPages")} />
       {/if}
       {#if g.local && changing}
         <div class="field">

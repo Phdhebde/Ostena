@@ -2,9 +2,11 @@
 //! the store.
 
 use ostena_common::api::destinations::{
-    AccountState, CustodyChange, DestinationList, DestinationSettings, DestinationTest,
+    AccountGroupDetail, AccountGroupList, AccountState, CustodyChange, DestinationDetail,
+    DestinationList, DestinationNames, DestinationSettings, DestinationTest, DestinationsQuery,
     NewDestination, TestReport,
 };
+use ostena_common::api::listing::Part;
 use ostena_common::api::portal::Created;
 use ostena_common::api::web::WireError;
 use ostena_tunnel::Uuid;
@@ -16,8 +18,16 @@ use super::{Bytes, Context, Full, Response, StatusCode, WebCode, WebError, empty
 /// What a holder of the role `admin` asks about the destinations, parsed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DestinationsRequest {
-    /// The destinations and the names of the gateway groups.
-    List,
+    /// The destinations that match and the names of the gateway groups.
+    List(DestinationsQuery),
+    /// One of them, and what changes it.
+    Page(Uuid),
+    /// Which names are taken.
+    Known(DestinationNames),
+    /// The groups of accounts that match.
+    Groups(Part),
+    /// One of them, and some of its accounts.
+    Group(Uuid, Part),
     /// A destination to create.
     Create(Box<NewDestination>),
     /// A target to try from the gateways of a group.
@@ -39,6 +49,14 @@ pub enum DestinationsRequest {
 pub enum DestinationsAnswer {
     /// The destinations.
     List(Box<DestinationList>),
+    /// One of them.
+    Page(Box<DestinationDetail>),
+    /// The names taken.
+    Known(DestinationNames),
+    /// The groups of accounts.
+    Groups(AccountGroupList),
+    /// One of them.
+    Group(AccountGroupDetail),
     /// The destination created.
     Created(Created),
     /// What the gateways saw.
@@ -56,8 +74,14 @@ pub(super) async fn respond<B: WebBackend>(
     use DestinationsRequest as Asked;
     let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
     let bad = |e: WireError| WebError::body(&e);
+    let query = c.query.as_deref();
+    let part = || Part::parse(query, []).map(|(part, [])| part).map_err(bad);
     let request = match route {
-        DestinationsRoute::List => Asked::List,
+        DestinationsRoute::List => Asked::List(DestinationsQuery::parse(query).map_err(bad)?),
+        DestinationsRoute::Page => Asked::Page(id()?),
+        DestinationsRoute::Known => Asked::Known(DestinationNames::parse(body).map_err(bad)?),
+        DestinationsRoute::Groups => Asked::Groups(part()?),
+        DestinationsRoute::Group => Asked::Group(id()?, part()?),
         DestinationsRoute::Create => {
             Asked::Create(Box::new(NewDestination::parse(body).map_err(bad)?))
         }
@@ -79,6 +103,10 @@ pub(super) async fn respond<B: WebBackend>(
     let answer = c.shared.backend.destinations(c.session()?, request).await?;
     Ok(match answer {
         DestinationsAnswer::List(list) => json(StatusCode::OK, &list),
+        DestinationsAnswer::Page(page) => json(StatusCode::OK, &page),
+        DestinationsAnswer::Known(names) => json(StatusCode::OK, &names),
+        DestinationsAnswer::Groups(list) => json(StatusCode::OK, &list),
+        DestinationsAnswer::Group(group) => json(StatusCode::OK, &group),
         DestinationsAnswer::Created(created) => json(StatusCode::CREATED, &created),
         DestinationsAnswer::Tested(report) => json(StatusCode::OK, &report),
         DestinationsAnswer::Done => empty(StatusCode::NO_CONTENT),

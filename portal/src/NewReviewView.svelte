@@ -4,7 +4,10 @@
   // becomes of those nobody answers about.
   import { choiceOf } from "./administration";
   import { onMount } from "svelte";
-  import { adminReviews, inventory, people } from "./api";
+  import { adminReviews, people } from "./api";
+  import type { Choice } from "./choices";
+  import { findAccountGroups, findTeams } from "./choices";
+  import Finder from "./Finder.svelte";
   import type { NewReview, PersonItem, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
@@ -24,31 +27,35 @@
   const DAYS = [14, 30, 60, 90];
   const today = Math.floor(Date.now() / 1000);
   let scope = $state<(typeof SCOPES)[number]>("all");
-  let accountGroup = $state("");
-  let userGroup = $state("");
+  let accountGroup = $state.raw<Choice | null>(null);
+  let userGroup = $state.raw<(Choice & { login: string }) | null>(null);
   let days = $state(30);
   let everyone = $state(true);
   let reviewers = $state<string[]>([]);
   let keep = $state(false);
 
-  let accountGroups = $state<string[]>([]);
-  let userGroups = $state<{ name: string; display_name: string }[]>([]);
+  /** Whether there is a group to choose, on each side. */
+  let usable = $state.raw({ all: true, accounts: false, users: false });
   let able = $state<PersonItem[]>([]);
   onMount(async () => {
     // Without one of them, the rest of the page still serves.
-    const [accounts, groups, roles] = await Promise.allSettled([inventory(), people.groups(), people.list("", "roles")]);
-    accountGroups = accounts.status === "fulfilled" ? accounts.value.account_groups.map((g) => g.name) : [];
-    userGroups = groups.status === "fulfilled" ? groups.value.groups : [];
+    const [accounts, groups, roles] = await Promise.allSettled([findAccountGroups(""), people.groups({ limit: 1 }), people.list("", "roles")]);
+    usable = {
+      all: true,
+      accounts: accounts.status === "fulfilled" && accounts.value.choices.length > 0,
+      users: groups.status === "fulfilled" && groups.value.total > 0,
+    };
     able = roles.status === "fulfilled" ? roles.value.people.filter((p) => choiceOf(p.administration ?? []).held.has("reviews.answer") && p.state === "active") : [];
   });
-  const usable = $derived({ all: true, accounts: accountGroups.length > 0, users: userGroups.length > 0 });
+
+  const missing = $derived((scope === "accounts" && accountGroup === null) || (scope === "users" && userGroup === null));
 
   function open(event: SubmitEvent) {
     event.preventDefault();
     const review: NewReview = {
       duration_days: days,
-      ...(scope === "accounts" ? { account_group: accountGroup } : {}),
-      ...(scope === "users" ? { user_group: userGroup } : {}),
+      ...(scope === "accounts" && accountGroup !== null ? { account_group: accountGroup.name } : {}),
+      ...(scope === "users" && userGroup !== null ? { user_group: userGroup.login } : {}),
       ...(everyone ? {} : { reviewers }),
       ...(keep ? { keep_unanswered: true } : {}),
     };
@@ -88,21 +95,15 @@
       {/each}
     </fieldset>
     {#if scope === "accounts"}
-      <div class="field">
-        <label for="review-accounts">{t("campaigns.accounts")}</label>
-        <select id="review-accounts" required bind:value={accountGroup}>
-          <option value="" disabled>{t("admin.choose")}</option>
-          {#each accountGroups as g (g)}<option value={g}>{g}</option>{/each}
-        </select>
-      </div>
+      <Finder
+        label={t("campaigns.accounts")}
+        find={findAccountGroups}
+        chosen={accountGroup}
+        onChange={(g) => (accountGroup = g)}
+        {onFailure}
+      />
     {:else if scope === "users"}
-      <div class="field">
-        <label for="review-users">{t("campaigns.users")}</label>
-        <select id="review-users" required bind:value={userGroup}>
-          <option value="" disabled>{t("admin.choose")}</option>
-          {#each userGroups as g (g.name)}<option value={g.name}>{g.display_name}</option>{/each}
-        </select>
-      </div>
+      <Finder label={t("campaigns.users")} find={findTeams(false)} chosen={userGroup} onChange={(g) => (userGroup = g)} {onFailure} />
     {/if}
     <fieldset class="options">
       <legend>{t("campaigns.days")}</legend>
@@ -135,7 +136,7 @@
     </fieldset>
     <ChangeNotes {changes} {session} {onFailure} />
     <div class="actions">
-      <button type="submit" disabled={changes.busy || (!everyone && reviewers.length === 0)}>{t("campaigns.open")}</button>
+      <button type="submit" disabled={changes.busy || missing || (!everyone && reviewers.length === 0)}>{t("campaigns.open")}</button>
       <a class="button secondary" href="#campaigns">{t("common.cancel")}</a>
     </div>
     <p class="hint">{t("campaigns.periodic")}</p>

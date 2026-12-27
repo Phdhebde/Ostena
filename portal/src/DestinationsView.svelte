@@ -1,47 +1,46 @@
 <script lang="ts">
   // The destinations (ADR-0054), the disabled ones included: where each is,
   // what it opens, through which gateway.
-  import { onMount } from "svelte";
+  import { onMount, untrack } from "svelte";
   import { may } from "./admin-nav";
   import { destinations } from "./api";
-  import type { Destination, DestinationList, SessionInfo } from "./api";
+  import type { Destination, DestinationsFilter, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
-  import Paged from "./Paged.svelte";
+  import ListPages from "./ListPages.svelte";
   import Segmented from "./Segmented.svelte";
   import { draftOf } from "./destinations";
   import { counted, t } from "./i18n.svelte";
-  import { plain } from "./targets";
+  import { Listing } from "./listing.svelte";
 
   interface Props {
+    /** The filter that the address asks for. */
+    first: DestinationsFilter;
     session: SessionInfo;
     said: string;
     onSaid: (text: string) => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, said, onSaid, onFailure }: Props = $props();
-  let list = $state.raw<DestinationList | null>(null);
-  let error = $state<string | null>(null);
-  let query = $state("");
-  let filter = $state<"all" | "on" | "off">("all");
-
+  let { first, session, said, onSaid, onFailure }: Props = $props();
+  let filter = $state(untrack(() => first));
+  let groups = $state.raw<string[]>([]);
+  const list = new Listing<Destination>(
+    async (part) => {
+      const found = await destinations.list(part, filter);
+      groups = found.groups;
+      return { items: found.destinations, total: found.total };
+    },
+    (e) => onFailure(e),
+  );
   onMount(() => {
-    destinations
-      .list()
-      .then((l) => (list = l))
-      .catch((e: unknown) => (error = onFailure(e)));
-    return () => onSaid("");
+    void list.load();
+    return () => {
+      list.stop();
+      onSaid("");
+    };
   });
 
   const labelOf = (d: Destination) => d.settings.display_name ?? d.name;
-  const words = $derived(plain(query.trim()).split(/\s+/));
-  const shown = $derived(
-    (list?.destinations ?? []).filter((d) => {
-      const { host, group, web } = d.settings;
-      const text = plain(`${labelOf(d)} ${d.name} ${host} ${group} ${web?.origins.join(" ") ?? ""}`);
-      return (filter === "all" || (filter === "off") === (d.disabled_at !== undefined)) && words.every((w) => text.includes(w));
-    }),
-  );
   const servedBy = (d: Destination) =>
     draftOf(d.settings)
       .serves.map((p) => t(`protocol.${p}`))
@@ -63,28 +62,29 @@
   <div class="search">
     <label class="visually-hidden" for="admin-search">{t("destinations.search")}</label>
     <Icon name="search" />
-    <input id="admin-search" type="search" maxlength="64" placeholder={t("destinations.search")} bind:value={query} />
+    <input id="admin-search" type="search" maxlength="64" placeholder={t("destinations.search")} bind:value={list.search} oninput={() => list.typed()} />
   </div>
   <Segmented
     legend={t("people.show")}
     name="destinations-filter"
     value={filter}
-    options={(["all", "on", "off"] as const).map((f) => ({ value: f, label: t(`destinations.filter.${f}`) }))}
-    onChange={(f) => (filter = f)}
+    options={(["all", "on", "bare", "vault", "off"] as const).map((f) => ({ value: f, label: t(`destinations.filter.${f}`) }))}
+    onChange={(f) => {
+      filter = f;
+      void list.restart();
+    }}
   />
-  {#if error}<ErrorNote code={error} />{/if}
-  <p class="visually-hidden" role="status">{list === null ? "" : counted("destinations.found", shown.length)}</p>
-  {#if list === null}
-    <p class="muted">{error === null ? t("app.loading") : ""}</p>
-  {:else if list.destinations.length === 0}
-    <p class="card soft">{t(list.groups.length === 0 ? "destinations.noneNorGateway" : "destinations.none")}</p>
-  {:else if shown.length === 0}
+  {#if list.error}<ErrorNote code={list.error} />{/if}
+  <p class="visually-hidden" role="status">{list.items === null ? "" : counted("destinations.found", list.total)}</p>
+  {#if list.items === null}
+    <p class="muted">{list.error === null ? t("app.loading") : ""}</p>
+  {:else if list.items.length === 0 && list.search.trim() === "" && filter === "all"}
+    <p class="card soft">{t(groups.length === 0 ? "destinations.noneNorGateway" : "destinations.none")}</p>
+  {:else if list.items.length === 0}
     <p class="lead">{t("admin.noMatch")}</p>
   {:else}
-    <Paged items={shown} label={t("destinations.pages")}>
-      {#snippet children(part)}
         <ul class="lines destinations-list">
-          {#each part as d (d.id)}
+          {#each list.items as d (d.id)}
             <li>
               <a class="line line-go" href={`#admin/${d.id}`}>
                 <span class="line-text">
@@ -105,8 +105,6 @@
             </li>
           {/each}
         </ul>
-      {/snippet}
-    </Paged>
-    {#if list.truncated}<p class="hint">{t("destinations.truncated")}</p>{/if}
+    <ListPages {list} label={t("destinations.pages")} />
   {/if}
 </section>

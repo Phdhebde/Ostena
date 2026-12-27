@@ -11,6 +11,7 @@
 
 use hyper::StatusCode;
 use ostena_audit::{EventKind, field};
+use ostena_common::api::listing::Part;
 use ostena_common::api::people::{
     INACTIVE_DAYS, MAX_LISTED_GROUPS, PeopleFilter, PeopleQuery, PersonGroup, PersonItem,
     PersonState, SignIn,
@@ -196,6 +197,7 @@ const fn filter_name(filter: PeopleFilter) -> &'static str {
         PeopleFilter::All => "all",
         PeopleFilter::Roles => "roles",
         PeopleFilter::Invited => "invited",
+        PeopleFilter::Expired => "expired",
         PeopleFilter::Inactive => "inactive",
         PeopleFilter::Disabled => "disabled",
     }
@@ -237,18 +239,20 @@ async fn read(
              AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM user_group_member s
                                               WHERE s.user_id = u.id
                                                 AND s.group_id = $8::text::uuid))
-             AND ($1::text IS NULL
-                  OR position(lower($1) IN lower(u.name)) > 0
-                  OR position(lower($1) IN lower(u.display_name)) > 0
-                  OR EXISTS (SELECT 1 FROM user_group_member m
-                             JOIN user_group g ON g.id = m.group_id
-                             WHERE m.user_id = u.id
-                               AND position(lower($1)
-                                            IN lower(COALESCE(g.display_name, g.name))) > 0))
+             AND (cardinality($1::text[]) = 0
+                  OR plain_text(concat_ws(' ', u.name, u.display_name,
+                         (SELECT string_agg(COALESCE(g.display_name, g.name), ' ')
+                            FROM user_group_member m JOIN user_group g ON g.id = m.group_id
+                           WHERE m.user_id = u.id))) LIKE ALL ($1))
              AND CASE $2::text
                  WHEN 'roles' THEN EXISTS (SELECT 1 FROM admin_permission r WHERE r.user_id = u.id)
                  WHEN 'invited' THEN EXISTS (SELECT 1 FROM user_invitation i
                                              WHERE i.user_id = u.id AND i.expires_at > $3)
+                 WHEN 'expired' THEN u.state = 'active' AND u.source = 'local'
+                      AND NOT EXISTS (SELECT 1 FROM user_credential c
+                                      WHERE c.user_id = u.id AND c.password_hash IS NOT NULL)
+                      AND NOT EXISTS (SELECT 1 FROM user_invitation i
+                                      WHERE i.user_id = u.id AND i.expires_at > $3)
                  WHEN 'inactive' THEN u.state = 'active' AND GREATEST(
                           extract(epoch FROM u.created_at)::bigint,
                           (SELECT max(l.started_at) FROM login_session l
@@ -257,12 +261,12 @@ async fn read(
                  ELSE true END
            ORDER BY lower(u.display_name), u.name
            LIMIT $5 OFFSET $6"#,
-        query.search.as_deref(),
+        &query.part.patterns(),
         filter_name(query.filter),
         i64_of(now),
         only.map(|id| id.to_string()),
-        i64::from(query.limit),
-        i64::from(query.offset),
+        i64::from(query.part.limit),
+        i64::from(query.part.offset),
         i64_of(now.saturating_sub(u64::from(INACTIVE_DAYS) * 86_400)),
         within,
     )
@@ -314,12 +318,15 @@ pub async fn list(
     now: u64,
 ) -> Result<(Vec<PersonItem>, u64), CoreError> {
     let (people, total) = read(pool, query, None, within, now).await?;
-    if people.is_empty() && query.offset > 0 {
+    if people.is_empty() && query.part.offset > 0 {
         // Past the last one: the total is on the rows.
         let first = PeopleQuery {
-            offset: 0,
-            limit: 1,
-            ..query.clone()
+            part: Part {
+                offset: 0,
+                limit: 1,
+                ..query.part.clone()
+            },
+            filter: query.filter,
         };
         return Ok((people, read(pool, &first, None, within, now).await?.1));
     }

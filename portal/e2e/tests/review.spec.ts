@@ -3,7 +3,7 @@
 // confirms a right and withdraws another, the administrator gives it back.
 // Zero request elsewhere, zero CSP violation, axe in both themes.
 import { expect, test } from "@playwright/test";
-import { administer, axe, belled, clean, home, login, origin, setTheme, userFor, watch } from "./common";
+import { administer, axe, belled, clean, home, login, origin, setTheme, userFor, watch, choose } from "./common";
 
 const ready = (process.env.OSTENA_E2E_RDP_RESOURCE ?? "") !== "";
 
@@ -33,7 +33,7 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   await page.getByRole("link", { name: "Lancer une vérification" }).click();
   await expect(page.getByRole("heading", { name: "Lancer une vérification", level: 1 })).toBeVisible();
   await page.getByRole("radio", { name: "Vers un groupe de comptes" }).check();
-  await page.getByLabel("Groupe de comptes", { exact: true }).selectOption(group);
+  await choose(page, "Groupe de comptes", group);
   await page.getByRole("radio", { name: "14 jours" }).check();
   await page.getByRole("radio", { name: "Certains seulement" }).check();
   await expect(page.getByRole("button", { name: "Lancer la vérification" })).toBeDisabled();
@@ -96,9 +96,12 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   await decider.getByRole("button", { name: "Enregistrer ma réponse" }).click();
   await expect(decider.getByRole("heading", { name: "Rien à vérifier" })).toBeFocused();
   await axe(decider);
-  // Nothing left: the bell says so.
+  // Nothing left: the bell says so. The requests of the other tests may
+  // still wait there.
   await decider.getByRole("link", { name: "Accueil", exact: true }).click();
-  await expect(decider.getByRole("button", { name: "Notifications, rien de nouveau" })).toBeVisible();
+  await decider.getByRole("button", { name: /^Notifications, / }).click();
+  await expect(decider.locator(".bell-panel")).toBeVisible();
+  await expect(decider.locator(".bell-panel").getByRole("link", { name: /à vérifier/ })).toHaveCount(0);
   await clean(decider);
   await other.close();
 

@@ -8,7 +8,7 @@
   import type { SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
-  import { counted, t } from "./i18n.svelte";
+  import { counted, formatCount, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { stepsOf, tasksOf } from "./overview";
   import type { Known, Step } from "./overview";
@@ -30,6 +30,25 @@
     right: "#rights/new",
   };
 
+  // The core counts, whatever there is (ADR-0058): the first ones, by name.
+  const FEW = { limit: 3 };
+  async function machinesKnown() {
+    const [all, bare, kept] = await Promise.all([destinations.list({ limit: 1 }), destinations.list(FEW, "bare"), destinations.list(FEW, "vault")]);
+    return {
+      total: all.total,
+      bare: { total: bare.total, first: bare.destinations },
+      vault: { total: kept.total, first: kept.destinations },
+    };
+  }
+  async function peopleKnown() {
+    const [all, expired, roles] = await Promise.all([people.list("", "all", 0, 1), people.list("", "expired", 0, 3), people.list("", "roles")]);
+    return { total: all.total, expired: { total: expired.total, first: expired.people }, roles: roles.people };
+  }
+  async function rightsKnown() {
+    const [all, soon] = await Promise.all([rights.list({ limit: 1 }), rights.list(FEW, { filter: "soon" })]);
+    return { total: all.total, soon: { total: soon.total, first: soon.rights } };
+  }
+
   async function load() {
     error = null;
     /** One list that fails hides its own tasks only, and is told. */
@@ -41,12 +60,11 @@
         return null;
       }
     }
-    const [g, d, p, held, r, v, c, s] = await Promise.all([
+    const [g, d, p, r, v, c, s] = await Promise.all([
       may(session, "gateways.manage") ? list(gateways.list()) : null,
-      may(session, "machines.view") ? list(destinations.list()) : null,
-      may(session, "people.view") ? list(people.list("", "all")) : null,
-      may(session, "people.view") ? list(people.list("", "roles")) : null,
-      may(session, "accesses.view") ? list(rights.list()) : null,
+      may(session, "machines.view") ? list(machinesKnown()) : null,
+      may(session, "people.view") ? list(peopleKnown()) : null,
+      may(session, "accesses.view") ? list(rightsKnown()) : null,
       may(session, "vault.view") ? list(vault.accounts()) : null,
       may(session, "reviews.launch") ? list(adminReviews.list()) : null,
       may(session, "reviews.launch") ? list(adminReviews.suspended()) : null,
@@ -54,11 +72,10 @@
     now = Math.floor(Date.now() / 1000);
     known = {
       gateways: g,
-      destinations: d?.destinations ?? null,
-      // Those who hold a role, however long the list.
+      destinations: d,
       gives: may(session, "roles.give"),
-      people: p === null || held === null ? null : [...p.people, ...held.people.filter((h) => !p.people.some((x) => x.id === h.id))],
-      rights: r?.rights ?? null,
+      people: p,
+      rights: r,
       vault: v,
       reviews: c,
       suspended: s,
@@ -118,7 +135,7 @@
                 <span class="line-text">
                   <span class="line-name">{counted(`overview.${task.kind}`, task.count)}</span>
                   <span class="muted small">
-                    {#if task.names.length > 0}{task.names.join(", ")}{task.count > task.names.length ? "…" : ""}.{/if}
+                    {#if task.names.length > 0}{task.names.join(", ")}{task.count > task.names.length ? "…" : "."}{/if}
                     {t(`overview.${task.kind}.why` as Key)}
                   </span>
                 </span>
@@ -144,13 +161,13 @@
       <h2 id="titre-etat">{t("overview.state")}</h2>
       <ul class="tallies">
         {#if known.people !== null}
-          <li><a href="#people"><strong>{known.people.length}</strong>{t("title.people")}</a></li>
+          <li><a href="#people"><strong>{formatCount(known.people.total)}</strong>{t("title.people")}</a></li>
         {/if}
         {#if known.rights !== null}
-          <li><a href="#rights"><strong>{known.rights.length}</strong>{t("overview.accesses")}</a></li>
+          <li><a href="#rights"><strong>{formatCount(known.rights.total)}</strong>{t("overview.accesses")}</a></li>
         {/if}
         {#if known.destinations !== null}
-          <li><a href="#admin"><strong>{known.destinations.length}</strong>{t("admin.resources")}</a></li>
+          <li><a href="#admin"><strong>{formatCount(known.destinations.total)}</strong>{t("admin.resources")}</a></li>
         {/if}
         {#if known.gateways !== null}
           <li>

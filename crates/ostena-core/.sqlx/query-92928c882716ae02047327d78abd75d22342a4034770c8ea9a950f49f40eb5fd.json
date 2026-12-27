@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT id::text AS \"id!\", name, COALESCE(display_name, name) AS \"display_name!\"\n           FROM user_group ORDER BY lower(COALESCE(display_name, name)), name LIMIT $1",
+  "query": "SELECT id::text AS \"id!\", name, COALESCE(display_name, name) AS \"display_name!\"\n           FROM user_group\n           WHERE ($4::text IS NULL OR id = $4::text::uuid)\n             AND plain_text(concat_ws(' ', name, display_name)) LIKE ALL ($1)\n           ORDER BY lower(COALESCE(display_name, name)), name LIMIT $2 OFFSET $3",
   "describe": {
     "columns": [
       {
@@ -29,7 +29,10 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "TextArray",
+        "Int8",
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
@@ -38,5 +41,5 @@
       null
     ]
   },
-  "hash": "720fe449a8489f0f9df832976ad34328670c4a754c32c248ee804683d1d93527"
+  "hash": "92928c882716ae02047327d78abd75d22342a4034770c8ea9a950f49f40eb5fd"
 }

@@ -14,17 +14,20 @@
   // The people (ADR-0052, ADR-0056), for the role admin: who they are, what
   // they may open, what they administer. By pages; several can be chosen, on
   // several pages, and changed together.
-  import { onMount, tick } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { people } from "./api";
   import type { PersonItem, SessionInfo, UserGroupItem } from "./api";
   import { Batch } from "./batch.svelte";
   import type { Refused } from "./batch.svelte";
+  import type { Choice } from "./choices";
+  import { findTeams, personChoice, teamChoice } from "./choices";
+  import Finder from "./Finder.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import Pages from "./Pages.svelte";
   import ReauthDialog from "./ReauthDialog.svelte";
   import Segmented from "./Segmented.svelte";
-  import { counted, formatDate, formatDay, daysFromToday, hasText, refusalMessage, t } from "./i18n.svelte";
+  import { counted, formatCount, formatDate, formatDay, daysFromToday, hasText, refusalMessage, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { pagesIn } from "./pages";
   import { may } from "./admin-nav";
@@ -33,12 +36,17 @@
   import { choosePeople } from "./rights";
 
   interface Props {
+    /** Those whose invitation is over, as the address asks. */
+    expired: boolean;
     session: SessionInfo;
     onFailure: (e: unknown) => string | null;
   }
-  let { session, onFailure }: Props = $props();
+  let { expired, session, onFailure }: Props = $props();
+  if (untrack(() => expired)) {
+    Object.assign(kept, { search: "", filter: "expired", page: 1 });
+  }
 
-  const FILTERS: readonly PeopleFilter[] = ["all", "roles", "invited", "inactive", "disabled"];
+  const FILTERS: readonly PeopleFilter[] = ["all", "roles", "invited", "expired", "inactive", "disabled"];
   let search = $state(kept.search);
   let filter = $state<PeopleFilter>(kept.filter);
   let page = $state(kept.page);
@@ -55,7 +63,7 @@
   let groups = $state.raw<UserGroupItem[] | null>(null);
   type Action = "join" | "leave" | "disable";
   let action = $state<Action | null>(null);
-  let group = $state("");
+  let group = $state.raw<Choice | null>(null);
   let reason = $state("");
   let dialog = $state<HTMLDialogElement | null>(null);
   // Its functions are called later, with what the page is then.
@@ -155,22 +163,27 @@
   const everyone = $derived([...chosen.values()]);
   /** Nobody disables their own account among others. */
   const disabling = $derived(everyone.filter((p) => p.state === "active" && p.id !== session.user));
-  /** The groups Ostena decides of. */
-  const local = $derived((groups ?? []).filter((g) => g.local));
-  const leaving = $derived(local.filter((g) => everyone.some((p) => p.groups.includes(g.display_name))));
+  /** The groups of Ostena where some of them are. */
+  const leaving = $derived((groups ?? []).filter((g) => everyone.some((p) => p.groups.includes(g.display_name))));
 
   function give() {
-    choosePeople(everyone.filter((p) => p.state === "active").map((p) => p.id));
+    choosePeople(everyone.filter((p) => p.state === "active").map(personChoice));
     window.location.hash = "#rights/new";
   }
 
   async function ask(what: Action) {
-    group = "";
+    group = null;
     reason = "";
     error = null;
-    if (what !== "disable") {
+    if (what === "leave") {
       try {
-        groups = (await people.groups()).groups;
+        const all: UserGroupItem[] = [];
+        for (let more = true; more; ) {
+          const part = await people.groups({ offset: all.length, limit: 200 }, true);
+          all.push(...part.groups);
+          more = part.groups.length > 0 && all.length < part.total;
+        }
+        groups = all;
       } catch (e) {
         error = onFailure(e);
         return;
@@ -198,18 +211,18 @@
   function confirm(event: SubmitEvent) {
     event.preventDefault();
     const what = action;
-    const into = local.find((g) => g.id === group);
+    const into = group;
     dialog?.close();
     if (what === "disable") {
       const why = reason.trim();
       apply(disabling, (p) => people.disable(p.id, why, false), "people.many.disabled", null);
-    } else if (into !== undefined && what !== null) {
-      move(what, into, everyone.filter((p) => p.groups.includes(into.display_name) === (what === "leave")), true);
+    } else if (into !== null && what !== null) {
+      move(what, into, everyone.filter((p) => p.groups.includes(into.name) === (what === "leave")), true);
     }
   }
 
   /** Into the group or out of it; the other way undoes it. */
-  function move(what: "join" | "leave", into: UserGroupItem, items: PersonItem[], undoable: boolean) {
+  function move(what: "join" | "leave", into: Choice, items: PersonItem[], undoable: boolean) {
     const change = what === "join" ? people.addMember : people.removeMember;
     apply(
       items,
@@ -225,8 +238,8 @@
     if (action === "disable") {
       return disabling.length;
     }
-    const into = local.find((g) => g.id === group);
-    return into === undefined ? 0 : everyone.filter((p) => p.groups.includes(into.display_name) === (action === "leave")).length;
+    const into = group;
+    return into === null ? 0 : everyone.filter((p) => p.groups.includes(into.name) === (action === "leave")).length;
   });
 </script>
 
@@ -283,7 +296,7 @@
         <p class="picked-count" role="status">{counted("people.many.chosen", chosen.size)}</p>
         {#if chosen.size < total && here === (list ?? []).length}
           <button type="button" class="picked-all" disabled={gathering} onclick={() => void chooseAll()}
-            >{t("people.many.all", { total })}</button
+            >{t("people.many.all", { total: formatCount(total) })}</button
           >
         {/if}
         {#if may(session, "accesses.give")}
@@ -437,20 +450,37 @@
           <p id="many-reason-aide" class="hint">{t("people.many.whyHint")}</p>
         </div>
       {:else}
-        {@const among = what === "join" ? local : leaving}
-        {#if among.length === 0}
-          <p>{t(what === "join" ? "people.many.noGroup" : "people.many.noneInGroup")}</p>
+        {#if what === "join"}
+          <p>{t("people.many.joinIntro")}</p>
+          <Finder
+            label={t("people.many.group")}
+            placeholder={t("teams.search")}
+            find={findTeams(true)}
+            chosen={group}
+            onChange={(g) => (group = g)}
+            {onFailure}
+          />
+        {:else if leaving.length === 0}
+          <p>{t("people.many.noneInGroup")}</p>
         {:else}
-          <p>{t(what === "join" ? "people.many.joinIntro" : "people.many.leaveIntro")}</p>
+          <p>{t("people.many.leaveIntro")}</p>
           <div class="field">
             <label for="many-group">{t("people.many.group")}</label>
-            <select id="many-group" required bind:value={group}>
+            <select
+              id="many-group"
+              required
+              value={group?.id ?? ""}
+              onchange={(e) => {
+                const one = leaving.find((g) => g.id === e.currentTarget.value);
+                group = one === undefined ? null : teamChoice(one);
+              }}
+            >
               <option value="" disabled>{t("admin.choose")}</option>
-              {#each among as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
+              {#each leaving as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
             </select>
           </div>
-          <p class="hint" role="status">{group === "" ? "" : counted("people.many.concerned", concerned)}</p>
         {/if}
+        <p class="hint" role="status">{group === null ? "" : counted("people.many.concerned", concerned)}</p>
       {/if}
       <button type="submit" class="wide" disabled={concerned === 0}
         >{t(what === "disable" ? "people.disable" : what === "join" ? "people.joinAction" : "admin.remove")}</button

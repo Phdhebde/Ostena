@@ -10,27 +10,18 @@
 use serde::{Deserialize, Serialize};
 
 use super::administration::{self, AdminGrant};
+use super::listing::Part;
 use super::login::{is_username, is_uuid, secret_from_string, secret_len, secret_to_string};
-use super::portal::{Protocol, is_display_name, percent_decode};
+use super::portal::{Protocol, is_display_name};
 use super::web::{self, MAX_BODY, MAX_REASON, Role, WireError, is_clean_text};
 use crate::secret::SecretString;
 
-/// Most people in one list.
-pub const MAX_LISTED_PEOPLE: u32 = 200;
-/// The furthest a list of people starts.
-pub const MAX_PEOPLE_OFFSET: u32 = 1_000_000;
 /// Days without a login after which an active account is inactive.
 pub const INACTIVE_DAYS: u32 = 90;
-/// Most groups in one list, and most groups of a person.
+/// Most groups of a person.
 pub const MAX_LISTED_GROUPS: usize = 500;
-/// Most members in the page of a group.
-pub const MAX_LISTED_MEMBERS: usize = 500;
-/// Most accesses in the page of a person.
-pub const MAX_LISTED_ACCESSES: usize = 500;
 /// Largest answer of these routes.
 pub const MAX_PEOPLE_BODY: usize = 1024 * 1024;
-/// Longest text to search for, in characters.
-pub const MAX_PEOPLE_SEARCH: usize = 64;
 /// Most groups a new person joins at once.
 pub const MAX_NEW_GROUPS: usize = 20;
 /// Characters of an invitation token: 256 bits in base64url.
@@ -59,6 +50,8 @@ pub enum PeopleFilter {
     Roles,
     /// Those whose invitation is open.
     Invited,
+    /// Those whose invitation is over, unused.
+    Expired,
     /// Those who may log in, and have not for [`INACTIVE_DAYS`].
     Inactive,
     /// The disabled accounts.
@@ -66,104 +59,66 @@ pub enum PeopleFilter {
 }
 
 /// The query of `GET /api/v1/admin/users`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct PeopleQuery {
-    /// Part of a name, of a login name or of a group, without case.
-    pub search: Option<String>,
+    /// Which page; the search looks at the names and at the groups.
+    pub part: Part,
     /// Which people.
     pub filter: PeopleFilter,
-    /// People to pass over, at most [`MAX_PEOPLE_OFFSET`].
-    pub offset: u32,
-    /// People to list, 1 to [`MAX_LISTED_PEOPLE`], which is the default.
-    pub limit: u32,
-}
-
-impl Default for PeopleQuery {
-    fn default() -> Self {
-        Self {
-            search: None,
-            filter: PeopleFilter::All,
-            offset: 0,
-            limit: MAX_LISTED_PEOPLE,
-        }
-    }
 }
 
 impl PeopleQuery {
-    /// Reads `q` (1 to [`MAX_PEOPLE_SEARCH`] characters), `state` (`roles`,
-    /// `invited`, `inactive` or `disabled`), `offset` and `limit`, each at
-    /// most once.
+    /// Reads `state` (`roles`, `invited`, `expired`, `inactive` or
+    /// `disabled`) and the page.
     ///
     /// # Errors
     ///
     /// [`WireError::Field`].
     pub fn parse(query: Option<&str>) -> Result<Self, WireError> {
-        let (mut search, mut filter, mut offset, mut limit) = (None, None, None, None);
-        for pair in query.unwrap_or_default().split('&') {
-            if pair.is_empty() {
-                continue;
+        let (part, [state]) = Part::parse(query, ["state"])?;
+        let filter = match state.as_deref() {
+            None => PeopleFilter::All,
+            Some("roles") => PeopleFilter::Roles,
+            Some("invited") => PeopleFilter::Invited,
+            Some("expired") => PeopleFilter::Expired,
+            Some("inactive") => PeopleFilter::Inactive,
+            Some("disabled") => PeopleFilter::Disabled,
+            Some(_) => {
+                return Err(WireError::Field(
+                    "state",
+                    "roles, invited, expired, inactive ou disabled attendu",
+                ));
             }
-            let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-            match name {
-                "q" if search.is_none() => {
-                    let text =
-                        percent_decode(value).ok_or(WireError::Field("q", "encodage invalide"))?;
-                    if !text.is_empty() && !is_clean_text(&text, MAX_PEOPLE_SEARCH) {
-                        return Err(WireError::Field(
-                            "q",
-                            "1 à 64 caractères, sans caractère de contrôle",
-                        ));
-                    }
-                    search = Some(text);
-                }
-                "state" if filter.is_none() => {
-                    filter = Some(match value {
-                        "roles" => PeopleFilter::Roles,
-                        "invited" => PeopleFilter::Invited,
-                        "inactive" => PeopleFilter::Inactive,
-                        "disabled" => PeopleFilter::Disabled,
-                        _ => {
-                            return Err(WireError::Field(
-                                "state",
-                                "roles, invited, inactive ou disabled attendu",
-                            ));
-                        }
-                    });
-                }
-                "offset" if offset.is_none() => {
-                    offset = Some(number_in(value, 0, MAX_PEOPLE_OFFSET).ok_or(
-                        WireError::Field("offset", "nombre de 0 à 1 000 000 attendu"),
-                    )?);
-                }
-                "limit" if limit.is_none() => {
-                    limit = Some(
-                        number_in(value, 1, MAX_LISTED_PEOPLE)
-                            .ok_or(WireError::Field("limit", "nombre de 1 à 200 attendu"))?,
-                    );
-                }
-                _ => {
-                    return Err(WireError::Field(
-                        "q",
-                        "seuls les paramètres q, state, offset et limit, une fois chacun",
-                    ));
-                }
-            }
-        }
-        Ok(Self {
-            search: search.filter(|s| !s.is_empty()),
-            filter: filter.unwrap_or_default(),
-            offset: offset.unwrap_or(0),
-            limit: limit.unwrap_or(MAX_LISTED_PEOPLE),
-        })
+        };
+        Ok(Self { part, filter })
     }
 }
 
-/// A decimal number from `least` to `most`: digits only, no sign.
-fn number_in(value: &str, least: u32, most: u32) -> Option<u32> {
-    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
+/// The query of `GET /api/v1/admin/user-groups`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct UserGroupsQuery {
+    /// Which page.
+    pub part: Part,
+    /// Only those whose members are chosen in Ostena.
+    pub local: bool,
+}
+
+impl UserGroupsQuery {
+    /// Reads `state` (`local`) and the page.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn parse(query: Option<&str>) -> Result<Self, WireError> {
+        let (part, [state]) = Part::parse(query, ["state"])?;
+        match state.as_deref() {
+            None | Some("local") => Ok(Self {
+                part,
+                local: state.is_some(),
+            }),
+            Some(_) => Err(WireError::Field("state", "local attendu")),
+        }
     }
-    value.parse().ok().filter(|n| (least..=most).contains(n))
 }
 
 /// Whether an account may log in.
@@ -215,7 +170,7 @@ pub struct PersonItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PersonList {
-    /// At most [`MAX_LISTED_PEOPLE`], by name to read.
+    /// A page of them, by name to read.
     pub people: Vec<PersonItem>,
     /// How many match, on every page.
     pub total: u64,
@@ -256,6 +211,18 @@ pub struct PersonAccess {
     pub on_request: bool,
 }
 
+/// Core → browser: `GET /api/v1/admin/users/{id}/accesses`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PersonAccessList {
+    /// A page of them, by destination.
+    pub accesses: Vec<PersonAccess>,
+    /// How many match, on every page.
+    pub total: u64,
+    /// More of them match, after these.
+    pub truncated: bool,
+}
+
 /// How a person signs in. Nothing of the factors themselves.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -280,8 +247,6 @@ pub struct PersonDetail {
     pub person: PersonItem,
     /// Their groups.
     pub groups: Vec<PersonGroup>,
-    /// Where they may go, at most [`MAX_LISTED_ACCESSES`].
-    pub accesses: Vec<PersonAccess>,
     /// How they sign in.
     pub sign_in: SignIn,
     /// Login sessions open now.
@@ -430,8 +395,10 @@ pub struct UserGroupItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct UserGroupList {
-    /// At most [`MAX_LISTED_GROUPS`], by name to read.
+    /// A page of them, by name to read.
     pub groups: Vec<UserGroupItem>,
+    /// How many match, on every page.
+    pub total: u64,
     /// There are more.
     pub truncated: bool,
 }
@@ -460,8 +427,10 @@ pub struct UserGroupMember {
 pub struct UserGroupDetail {
     /// The group.
     pub group: UserGroupItem,
-    /// At most [`MAX_LISTED_MEMBERS`], by name to read.
+    /// A page of them, by name to read.
     pub members: Vec<UserGroupMember>,
+    /// How many match, on every page.
+    pub total: u64,
     /// There are more.
     pub truncated: bool,
 }
@@ -655,13 +624,12 @@ pub fn fuzz(data: &[u8]) {
     }
     if let Ok(query) = std::str::from_utf8(data) {
         let _ = PeopleQuery::parse(Some(query));
+        let _ = UserGroupsQuery::parse(Some(query));
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fmt::Write as _;
-
     use proptest::prelude::*;
 
     use super::*;
@@ -671,58 +639,26 @@ mod tests {
         fn arbitrary_bytes_never_panic(data in proptest::collection::vec(any::<u8>(), 0..256)) {
             fuzz(&data);
         }
-
-        #[test]
-        fn a_search_comes_back_as_typed(text in "[^\\p{Cc}]{1,64}") {
-            let encoded = text.bytes().fold(String::new(), |mut out, b| {
-                write!(out, "%{b:02x}").unwrap();
-                out
-            });
-            prop_assert_eq!(
-                PeopleQuery::parse(Some(&format!("q={encoded}&state=disabled"))),
-                Ok(PeopleQuery {
-                    search: Some(text),
-                    filter: PeopleFilter::Disabled,
-                    ..PeopleQuery::default()
-                })
-            );
-        }
     }
 
     const ID: &str = "00000000-0000-4000-8000-000000000001";
 
     #[test]
-    fn the_query_is_strict() {
+    fn the_filters_are_known() {
         assert_eq!(PeopleQuery::parse(None), Ok(PeopleQuery::default()));
-        assert_eq!(PeopleQuery::parse(Some("q=")), Ok(PeopleQuery::default()));
         assert_eq!(
-            PeopleQuery::parse(Some("q=l%C3%A9a%20m&state=roles&offset=50&limit=25")),
+            PeopleQuery::parse(Some("q=m&state=expired")),
             Ok(PeopleQuery {
-                search: Some("léa m".into()),
-                filter: PeopleFilter::Roles,
-                offset: 50,
-                limit: 25,
+                part: Part {
+                    search: Some("m".into()),
+                    ..Part::default()
+                },
+                filter: PeopleFilter::Expired,
             })
         );
-        for bad in [
-            "q=a&q=b",
-            "state=all",
-            "state=roles&state=roles",
-            "x=1",
-            "limit=0",
-            "limit=201",
-            "limit=",
-            "limit=5&limit=5",
-            "offset=+1",
-            "offset=-1",
-            "offset=1000001",
-            "offset=99999999999999999999",
-            "q=%0a",
-            "q=%zz",
-            &format!("q={}", "a".repeat(MAX_PEOPLE_SEARCH + 1)),
-        ] {
-            assert!(PeopleQuery::parse(Some(bad)).is_err(), "{bad}");
-        }
+        assert!(PeopleQuery::parse(Some("state=all")).is_err());
+        assert!(UserGroupsQuery::parse(Some("state=local")).is_ok_and(|q| q.local));
+        assert!(UserGroupsQuery::parse(Some("state=scim")).is_err());
     }
 
     #[test]

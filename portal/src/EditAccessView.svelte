@@ -36,14 +36,15 @@
 
   onMount(async () => {
     try {
-      const [all, hours, list] = await Promise.all([rights.choices(), rights.schedules(), rights.list()]);
+      const [list, hours] = await Promise.all([rights.list({}, { id }), rights.schedules()]);
+      const found = list.rights[0] ?? null;
+      const all = found === null ? null : await rights.choices("where", {}, found.target.id);
       await keepTitle("titre-rights", () => {
-        const found = list.rights.find((r) => r.id === id) ?? null;
         terms.schedules = hours;
         if (found !== null) {
           terms.fill(found);
-          const account = all.accounts.find((a) => a.id === found.target.id);
-          const group = all.account_groups.find((g) => g.id === found.target.id);
+          const account = all?.accounts[0];
+          const group = all?.account_groups[0];
           // What it opens today stays there, even if nothing answers it.
           offered = PROTOCOLS.filter((p) => group !== undefined || found.protocols.includes(p) || account?.protocols.includes(p));
           privileged = account?.privileged ? [account.account] : group?.privileged ? [group.name] : [];

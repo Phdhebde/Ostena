@@ -4,7 +4,7 @@
   // in the browser.
   import { onMount } from "svelte";
   import { ApiError, UNREACHABLE, destinations, needsFreshAuthentication, saveFile } from "./api";
-  import type { DestinationList, Protocol, SessionInfo } from "./api";
+  import type { Protocol, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
@@ -22,7 +22,8 @@
   let { session, onFailure }: Props = $props();
   const changes = new Changes((e) => onFailure(e));
 
-  let known = $state.raw<DestinationList | null>(null);
+  /** The groups of gateways. */
+  let known = $state.raw<string[] | null>(null);
   let error = $state<string | null>(null);
   let read = $state<Imported | null>(null);
   let fileName = $state("");
@@ -36,7 +37,7 @@
 
   onMount(async () => {
     try {
-      known = await destinations.list();
+      known = (await destinations.list({ limit: 1 })).groups;
     } catch (e) {
       error = onFailure(e);
     }
@@ -54,9 +55,18 @@
     faults = {};
     prints = {};
     changes.done = "";
-    read = tooLarge
-      ? null
-      : readImport(textOf(await file.arrayBuffer()), known.groups, known.destinations.map((d) => d.name));
+    read = null;
+    if (!tooLarge) {
+      const text = textOf(await file.arrayBuffer());
+      try {
+        // The names of the file first, then those of them that are taken.
+        const names = readImport(text, known, []).lines.flatMap((l) => (l.problem === "badName" || l.name === "" ? [] : l.name));
+        read = readImport(text, known, names.length === 0 ? [] : await destinations.known([...new Set(names)]));
+        error = null;
+      } catch (e) {
+        error = onFailure(e);
+      }
+    }
     // The same file, corrected, can be chosen again.
     input.value = "";
   }
@@ -140,7 +150,7 @@
     });
   }
   function template() {
-    saveFile("destinations.csv", templateOf(lang(), known?.groups[0] ?? "paris"), "text/csv");
+    saveFile("destinations.csv", templateOf(lang(), known?.[0] ?? "paris"), "text/csv");
   }
 </script>
 

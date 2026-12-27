@@ -64,6 +64,8 @@ const EXPECTED: &[(&str, &[&str])] = &[
     // made, nor the date of a use can be changed.
     ("dormant_right", &["DELETE", "INSERT", "SELECT"]),
     ("held_right", &["SELECT"]),
+    // What the pages of the rights list (ADR-0058).
+    ("listed_right", &["SELECT"]),
     ("review_campaign", &["DELETE", "INSERT", "SELECT"]),
     ("review_campaign.closed_at", &["UPDATE"]),
     ("review_campaign.deadline_at", &["UPDATE"]),

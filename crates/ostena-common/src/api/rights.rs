@@ -8,14 +8,19 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::listing::Part;
 use super::login::{is_resource, is_uuid};
 use super::portal::{Protocol, is_group};
 use super::web::{MAX_BODY, WireError};
 
-/// Most rights in the list.
-pub const MAX_LISTED_RIGHTS: usize = 1_000;
-/// Most entries of each list of choices.
-pub const MAX_CHOICES: usize = 2_000;
+/// Most ends of each side in a question about the rights in place.
+pub const MAX_ENDS: usize = 500;
+/// Most rights in place told at once.
+pub const MAX_IN_PLACE: usize = 2_000;
+/// Rows of each side of the map; the last one gathers the others.
+pub const MAP_ROWS: usize = 8;
+/// Days before its end from which a right ends soon.
+pub const SOON_DAYS: u32 = 14;
 /// Largest answer of these routes.
 pub const MAX_RIGHTS_BODY: usize = 4 * 1024 * 1024;
 /// Most functions in a right.
@@ -148,15 +153,226 @@ pub struct RightItem {
     pub last_used_at: Option<u64>,
 }
 
+/// Which rights a list holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RightsFilter {
+    /// Every one.
+    #[default]
+    All,
+    /// Those that end within [`SOON_DAYS`].
+    Soon,
+    /// Those given to one person, not to a group.
+    Single,
+    /// Those that allow, and never served as far as is known.
+    Unused,
+}
+
+impl RightsFilter {
+    /// The name in a query; `all` is never written there.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Soon => "soon",
+            Self::Single => "single",
+            Self::Unused => "unused",
+        }
+    }
+}
+
+fn an_id(field: &'static str, value: Option<String>) -> Result<Option<String>, WireError> {
+    match value {
+        Some(id) if !is_uuid(&id) => Err(WireError::Field(field, "UUID canonique attendu")),
+        value => Ok(value),
+    }
+}
+
+/// The query of `GET /api/v1/admin/rights` and of its map.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct RightsQuery {
+    /// Which page; the search looks at who, where, the account and the
+    /// gateways.
+    pub part: Part,
+    /// Which rights.
+    pub filter: RightsFilter,
+    /// Only this one (UUID).
+    pub id: Option<String>,
+    /// Only those of this person or group (UUID).
+    pub from: Option<String>,
+    /// Only those that lead to this account, this group of accounts, or
+    /// behind this group of gateways (UUID).
+    pub to: Option<String>,
+}
+
+impl RightsQuery {
+    /// Reads `state` (`soon`, `single` or `unused`), `id`, `from`, `to` and
+    /// the page.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn parse(query: Option<&str>) -> Result<Self, WireError> {
+        let (part, [state, id, from, to]) = Part::parse(query, ["state", "id", "from", "to"])?;
+        let filter = match state.as_deref() {
+            None => RightsFilter::All,
+            Some("soon") => RightsFilter::Soon,
+            Some("single") => RightsFilter::Single,
+            Some("unused") => RightsFilter::Unused,
+            Some(_) => return Err(WireError::Field("state", "soon, single ou unused attendu")),
+        };
+        Ok(Self {
+            part,
+            filter,
+            id: an_id("id", id)?,
+            from: an_id("from", from)?,
+            to: an_id("to", to)?,
+        })
+    }
+}
+
 /// `GET /api/v1/admin/rights`: those neither revoked nor over, without the
 /// passing ones that an approval or an emergency gave.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RightList {
-    /// At most [`MAX_LISTED_RIGHTS`], by subject then destination.
+    /// A page of them, by subject then destination.
     pub rights: Vec<RightItem>,
+    /// How many match, on every page.
+    pub total: u64,
     /// There are more.
     pub truncated: bool,
+}
+
+/// What a row of the map stands for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MapNodeKind {
+    /// The people who hold rights of their own, all of them.
+    People,
+    /// A group of people.
+    UserGroup,
+    /// The accounts behind a group of gateways, given one by one.
+    Gateway,
+    /// A group of accounts.
+    AccountGroup,
+    /// Whatever has no row of its own.
+    Others,
+}
+
+/// A row of the map: many people, or many accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapNode {
+    /// What it stands for.
+    pub kind: MapNodeKind,
+    /// Its UUID; absent for `people` and `others`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    /// Its name to read; empty for `people` and `others`.
+    pub name: String,
+    /// How many it holds: people, accounts, or rows without a place.
+    pub count: u64,
+    /// How many rights start or end there.
+    pub rights: u64,
+}
+
+/// The rights from a row to another.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MapLink {
+    /// Place in [`RightsMap::from`].
+    pub from: u32,
+    /// Place in [`RightsMap::to`].
+    pub to: u32,
+    /// How many.
+    pub rights: u64,
+}
+
+/// `GET /api/v1/admin/rights/map`: the same rights as the list, gathered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightsMap {
+    /// Who, at most [`MAP_ROWS`], those who hold the most first.
+    pub from: Vec<MapNode>,
+    /// Where, at most [`MAP_ROWS`].
+    pub to: Vec<MapNode>,
+    /// What links them.
+    pub links: Vec<MapLink>,
+    /// How many rights in all.
+    pub total: u64,
+}
+
+/// `POST /api/v1/admin/rights/in-place`: are there rights from these to
+/// those already?
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RightsBetween {
+    /// People and groups (UUID), at most [`MAX_ENDS`].
+    pub from: Vec<String>,
+    /// Accounts and groups of accounts (UUID), at most [`MAX_ENDS`].
+    pub to: Vec<String>,
+}
+
+impl RightsBetween {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let b: Self = parse_bounded(body)?;
+        for (field, ids) in [("from", &b.from), ("to", &b.to)] {
+            if !(1..=MAX_ENDS).contains(&ids.len()) || !ids.iter().all(|id| is_uuid(id)) {
+                return Err(WireError::Field(field, "1 à 500 UUID canoniques"));
+            }
+        }
+        Ok(b)
+    }
+}
+
+/// Which lists of choices are asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ChoiceSide {
+    /// All of them.
+    #[default]
+    Both,
+    /// The people and their groups.
+    Who,
+    /// The accounts and their groups.
+    Where,
+}
+
+/// The query of `GET /api/v1/admin/rights/choices`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ChoicesQuery {
+    /// The page of each list.
+    pub part: Part,
+    /// Which lists; the others come empty.
+    pub side: ChoiceSide,
+    /// Only the choice of this UUID.
+    pub id: Option<String>,
+}
+
+impl ChoicesQuery {
+    /// Reads `of` (`who` or `where`), `id` and the page.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn parse(query: Option<&str>) -> Result<Self, WireError> {
+        let (part, [of, id]) = Part::parse(query, ["of", "id"])?;
+        let side = match of.as_deref() {
+            None => ChoiceSide::Both,
+            Some("who") => ChoiceSide::Who,
+            Some("where") => ChoiceSide::Where,
+            Some(_) => return Err(WireError::Field("of", "who ou where attendu")),
+        };
+        Ok(Self {
+            part,
+            side,
+            id: an_id("id", id)?,
+        })
+    }
 }
 
 /// A person or a group to choose.
@@ -202,7 +418,8 @@ pub struct AccountGroupChoice {
     pub privileged: bool,
 }
 
-/// `GET /api/v1/admin/rights/choices`: what a right may be made of.
+/// `GET /api/v1/admin/rights/choices`: what a right may be made of, a page
+/// of each list.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RightChoices {
@@ -216,7 +433,7 @@ pub struct RightChoices {
     pub account_groups: Vec<AccountGroupChoice>,
     /// The access windows, by name.
     pub schedules: Vec<String>,
-    /// One of the lists stops at [`MAX_CHOICES`].
+    /// One of the lists goes on.
     pub truncated: bool,
 }
 
@@ -451,6 +668,14 @@ pub fn fuzz(data: &[u8]) {
         let again = serde_json::to_vec(&m).ok();
         assert_eq!(again.and_then(|b| AccessQuestion::parse(&b).ok()), Some(m));
     }
+    if let Ok(m) = RightsBetween::parse(data) {
+        let again = serde_json::to_vec(&m).ok();
+        assert_eq!(again.and_then(|b| RightsBetween::parse(&b).ok()), Some(m));
+    }
+    if let Ok(query) = std::str::from_utf8(data) {
+        let _ = RightsQuery::parse(Some(query));
+        let _ = ChoicesQuery::parse(Some(query));
+    }
 }
 
 #[cfg(test)]
@@ -466,6 +691,32 @@ mod tests {
         fn arbitrary_bytes_never_panic(data in proptest::collection::vec(any::<u8>(), 0..256)) {
             fuzz(&data);
         }
+    }
+
+    #[test]
+    fn the_queries_are_strict() {
+        assert_eq!(RightsQuery::parse(None), Ok(RightsQuery::default()));
+        let asked = RightsQuery::parse(Some(&format!("state=soon&from={ID}&limit=5"))).unwrap();
+        assert_eq!(asked.filter, RightsFilter::Soon);
+        assert_eq!(
+            (asked.from.as_deref(), asked.to, asked.part.limit),
+            (Some(ID), None, 5)
+        );
+        for bad in ["state=all", "from=x", "to=", "id=1", "of=who"] {
+            assert!(RightsQuery::parse(Some(bad)).is_err(), "{bad}");
+        }
+        assert!(ChoicesQuery::parse(Some("of=who")).is_ok_and(|q| q.side == ChoiceSide::Who));
+        for bad in ["of=what", "id=x", "state=soon"] {
+            assert!(ChoicesQuery::parse(Some(bad)).is_err(), "{bad}");
+        }
+        let between = |from: &str| {
+            RightsBetween::parse(format!(r#"{{"from":[{from}],"to":["{ID}"]}}"#).as_bytes())
+        };
+        assert!(between(&format!("\"{ID}\"")).is_ok());
+        assert!(between("").is_err());
+        assert!(between("\"x\"").is_err());
+        let many = vec![format!("\"{ID}\""); MAX_ENDS + 1].join(",");
+        assert!(between(&many).is_err());
     }
 
     #[test]

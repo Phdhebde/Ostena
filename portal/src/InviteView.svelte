@@ -1,14 +1,16 @@
 <script lang="ts">
   // Someone new (ADR-0052): a name, a login name, a group, a role if any. No
   // password: the person chooses theirs, by the link this page gives.
-  import { onMount } from "svelte";
   import { may } from "./admin-nav";
   import { PRESET_NAMES, contained, choiceOf, grantsOf, whole, withPreset } from "./administration";
   import type { Held } from "./administration";
   import { people } from "./api";
-  import type { InvitationLink, SessionInfo, UserGroupItem } from "./api";
+  import type { InvitationLink, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
+  import type { Choice } from "./choices";
+  import { findTeams } from "./choices";
+  import Finder from "./Finder.svelte";
   import Icon from "./Icon.svelte";
   import LinkReady from "./LinkReady.svelte";
   import { t } from "./i18n.svelte";
@@ -25,28 +27,20 @@
   let login = $state("");
   /** The login name follows the name until it is typed. */
   let typed = $state(false);
-  let group = $state("");
+  /** One group to start with; others join later. */
+  let group = $state.raw<Choice | null>(null);
   let held = $state.raw<Held>(new Set());
   const joins = $derived(may(session, "groups.change"));
   /** Who invites for a group only: the person joins it. */
   const scope = $derived(session.limited?.includes("people.invite") === true ? (session.scopes ?? []).join(", ") : null);
-  let groups = $state.raw<UserGroupItem[]>([]);
   let invited = $state.raw<InvitationLink | null>(null);
-
-  onMount(async () => {
-    // Without them, the person joins a group later.
-    if (!joins) {
-      return;
-    }
-    groups = (await people.groups().catch(() => null))?.groups.filter((g) => g.local) ?? [];
-  });
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
     const person = {
       name: login.trim(),
       display_name: display.trim(),
-      groups: group === "" ? [] : [group],
+      groups: group === null ? [] : [group.id],
       administration: grantsOf({ ...choiceOf([]), held: new Set(held) }),
     };
     void changes.run(async (despite) => {
@@ -98,14 +92,15 @@
         <p id="person-login-aide" class="hint">{t("people.loginHint")}</p>
       </div>
       {#if joins}
-        <div class="field">
-          <label for="person-group">{t("people.group")}</label>
-          <select id="person-group" bind:value={group} aria-describedby="person-group-aide">
-            <option value="">{t("people.noGroup")}</option>
-            {#each groups as g (g.id)}<option value={g.id}>{g.display_name}</option>{/each}
-          </select>
-          <p id="person-group-aide" class="hint">{t("people.groupHint")}</p>
-        </div>
+        <Finder
+          label={t("people.group")}
+          placeholder={t("teams.search")}
+          hint={t("people.groupHint")}
+          find={findTeams(true)}
+          chosen={group}
+          onChange={(g) => (group = g)}
+          {onFailure}
+        />
       {:else if scope !== null}
         <p class="hint">{t("people.joinsScope", { group: scope })}</p>
       {/if}

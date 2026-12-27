@@ -2776,6 +2776,71 @@
       }
     },
     "/api/v1/admin/account-groups": {
+      "get": {
+        "operationId": "adminListAccountGroups",
+        "summary": "Les groupes de comptes.",
+        "description": "Par nom et par pages.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans leur nom, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les groupes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroupList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
       "post": {
         "operationId": "adminAddAccountGroup",
         "summary": "Crée un groupe de comptes.",
@@ -2822,6 +2887,85 @@
           },
           "503": {
             "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/account-groups/{id}": {
+      "get": {
+        "operationId": "adminGetAccountGroup",
+        "summary": "Un groupe de comptes et ses comptes.",
+        "description": "Par destination et par pages.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le groupe, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la destination et le compte, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le groupe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroupDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
           }
         }
       }
@@ -3976,7 +4120,7 @@
       "get": {
         "operationId": "adminListDestinations",
         "summary": "Les destinations, avec tous leurs réglages.",
-        "description": "Celles qui sont désactivées aussi, par nom, 1 000 au plus.",
+        "description": "Celles qui sont désactivées aussi, par nom et par pages.",
         "x-ostena-permissions": [
           "machines.view"
         ],
@@ -3991,13 +4135,67 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, l'adresse, les origines web et la passerelle, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Destinations à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Destinations à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "En service, désactivées, en service mais sans compte utilisable (`bare`), ou dont un compte est au coffre.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "bare",
+                "vault"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "adminCreateDestination",
@@ -4039,6 +4237,47 @@
           },
           "503": {
             "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/known": {
+      "post": {
+        "operationId": "adminKnownDestinations",
+        "summary": "Lesquels de ces noms sont pris ?",
+        "description": "Avant un import : la réponse garde, parmi les noms donnés, ceux qu'une destination porte déjà.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationNames"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les noms pris.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationNames"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
           }
         }
       }
@@ -4091,6 +4330,49 @@
       }
     },
     "/api/v1/admin/destinations/{id}": {
+      "get": {
+        "operationId": "adminGetDestination",
+        "summary": "Une destination, avec ses réglages.",
+        "description": "Et les groupes de comptes où sont ses comptes.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          }
+        }
+      },
       "post": {
         "operationId": "adminChangeDestination",
         "summary": "Remplace les réglages d'une destination.",
@@ -4730,7 +5012,7 @@
       "get": {
         "operationId": "adminListRights",
         "summary": "Qui peut aller où.",
-        "description": "Les règles (ADR-0022) et les droits de l'ADR-0014, ni retirés ni finis, sans les accès passagers d'une approbation ou d'une urgence ; 1 000 au plus, par personne ou groupe, puis destination.",
+        "description": "Les règles (ADR-0022) et les droits de l'ADR-0014, ni retirés ni finis, sans les accès passagers d'une approbation ou d'une urgence ; par personne ou groupe, puis destination, et par pages.",
         "x-ostena-permissions": [
           "accesses.view"
         ],
@@ -4745,13 +5027,93 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la personne ou le groupe, la destination, le compte et la passerelle, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Droits à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Droits à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "soon",
+                "single",
+                "unused"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Ce droit seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Donné à cette personne ou à ce groupe.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Vers ce compte, ce groupe de comptes ou ce groupe de passerelles.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "adminGiveRight",
@@ -4800,11 +5162,136 @@
         }
       }
     },
+    "/api/v1/admin/rights/map": {
+      "get": {
+        "operationId": "adminMapRights",
+        "summary": "Qui peut aller où, regroupé.",
+        "description": "Les mêmes droits et les mêmes filtres que la liste, par groupe : les groupes de personnes et l'ensemble des personnes seules, les groupes de comptes et les comptes derrière chaque groupe de passerelles. Huit lignes au plus de chaque côté : la dernière rassemble alors les autres.",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la personne ou le groupe, la destination, le compte et la passerelle, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "soon",
+                "single",
+                "unused"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Ce droit seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Donné à cette personne ou à ce groupe.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Vers ce compte, ce groupe de comptes ou ce groupe de passerelles.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La carte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightsMap"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/rights/in-place": {
+      "post": {
+        "operationId": "adminRightsInPlace",
+        "summary": "Les droits déjà donnés entre ces personnes et ces destinations.",
+        "description": "Pour dire ce qui existe avant de donner plusieurs droits. 2 000 au plus.",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RightsBetween"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les droits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/v1/admin/rights/choices": {
       "get": {
         "operationId": "adminRightChoices",
         "summary": "De quoi un droit est fait.",
-        "description": "Les personnes actives, les groupes, les comptes des destinations en service et les fenêtres d'accès ; 2 000 au plus par liste.",
+        "description": "Les personnes actives, les groupes, les comptes des destinations en service et les fenêtres d'accès ; chaque liste est cherchée et coupée de la même façon.",
         "x-ostena-permissions": [
           "accesses.view"
         ],
@@ -4819,13 +5306,74 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Lignes de chaque liste à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Lignes de chaque liste à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "of",
+            "in": "query",
+            "required": false,
+            "description": "Un seul côté : les personnes et leurs groupes, ou les comptes et leurs groupes.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "who",
+                "where"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Ce choix seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ]
       }
     },
     "/api/v1/admin/rights/check": {
@@ -5264,7 +5812,7 @@
             "name": "q",
             "in": "query",
             "required": false,
-            "description": "Partie du nom, de l'identifiant ou d'un groupe, sans tenir compte des majuscules.",
+            "description": "Mots cherchés dans le nom, l'identifiant et les groupes, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
             "schema": {
               "type": "string",
               "maxLength": 64
@@ -5274,12 +5822,13 @@
             "name": "state",
             "in": "query",
             "required": false,
-            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, actives mais sans connexion depuis 90 jours, ou désactivées.",
+            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, dont l'invitation est périmée, actives mais sans connexion depuis 90 jours, ou désactivées.",
             "schema": {
               "type": "string",
               "enum": [
                 "roles",
                 "invited",
+                "expired",
                 "inactive",
                 "disabled"
               ]
@@ -5385,8 +5934,8 @@
     "/api/v1/admin/users/{id}": {
       "get": {
         "operationId": "adminGetUser",
-        "summary": "Une personne : où elle peut aller, ses rôles, ses groupes, sa connexion.",
-        "description": "Les accès sont ceux que la politique décide à cet instant, 500 au plus. Aucun secret, aucune empreinte.",
+        "summary": "Une personne : ses rôles, ses groupes, sa connexion.",
+        "description": "Où elle peut aller se lit par pages, à part. Aucun secret, aucune empreinte.",
         "x-ostena-permissions": [
           "people.view"
         ],
@@ -5411,6 +5960,85 @@
                 }
               }
             }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/users/{id}/accesses": {
+      "get": {
+        "operationId": "adminListUserAccesses",
+        "summary": "Où une personne peut aller.",
+        "description": "Ce que la politique décide à cet instant, par destination et par pages.",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La personne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la destination et le compte, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Accès à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Accès à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ses accès.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonAccessList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
           },
           "401": {
             "$ref": "#/components/responses/NoSession"
@@ -5667,7 +6295,7 @@
       "get": {
         "operationId": "adminListUserGroups",
         "summary": "Les groupes de personnes.",
-        "description": "500 au plus, par nom à lire.",
+        "description": "Par nom à lire et par pages.",
         "x-ostena-permissions": [
           "people.view"
         ],
@@ -5682,13 +6310,64 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans leur nom, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Seulement ceux d'Ostena, et non ceux d'un annuaire.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "local"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "adminAddUserGroup",
@@ -5741,7 +6420,7 @@
       "get": {
         "operationId": "adminGetUserGroup",
         "summary": "Un groupe et ses membres.",
-        "description": "500 membres au plus, par nom à lire.",
+        "description": "Les membres par nom à lire et par pages.",
         "x-ostena-permissions": [
           "people.view"
         ],
@@ -5753,6 +6432,40 @@
             "description": "Le groupe, UUID canonique en minuscules.",
             "schema": {
               "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans le nom et l'identifiant, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Membres à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Membres à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
             }
           }
         ],
@@ -5766,6 +6479,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
           },
           "401": {
             "$ref": "#/components/responses/NoSession"
@@ -12579,20 +13295,26 @@
         "description": "Les groupes.",
         "required": [
           "groups",
+          "total",
           "truncated"
         ],
         "properties": {
           "groups": {
             "type": "array",
-            "maxItems": 500,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/UserGroupItem"
             },
             "description": "Par nom à lire."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -12607,6 +13329,7 @@
                 "accesses": 3
               }
             ],
+            "total": 1,
             "truncated": false
           }
         ]
@@ -12661,6 +13384,7 @@
         "required": [
           "group",
           "members",
+          "total",
           "truncated"
         ],
         "properties": {
@@ -12669,15 +13393,20 @@
           },
           "members": {
             "type": "array",
-            "maxItems": 500,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/UserGroupMember"
             },
             "description": "Par nom à lire."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -12698,6 +13427,7 @@
                 "state": "active"
               }
             ],
+            "total": 1,
             "truncated": false
           }
         ]
@@ -12853,7 +13583,6 @@
         "required": [
           "person",
           "groups",
-          "accesses",
           "sign_in",
           "open_logins",
           "last_admin",
@@ -12870,14 +13599,6 @@
               "$ref": "#/components/schemas/PersonGroup"
             },
             "description": "Ses groupes."
-          },
-          "accesses": {
-            "type": "array",
-            "maxItems": 500,
-            "items": {
-              "$ref": "#/components/schemas/PersonAccess"
-            },
-            "description": "Où elle peut aller."
           },
           "sign_in": {
             "$ref": "#/components/schemas/SignIn"
@@ -12937,18 +13658,6 @@
               {
                 "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
                 "display_name": "Équipe systèmes"
-              }
-            ],
-            "accesses": [
-              {
-                "resource": "srv-web01",
-                "display_name": "Site public",
-                "account": "deploy",
-                "protocols": [
-                  "ssh"
-                ],
-                "valid_until": 1800259200,
-                "on_request": false
               }
             ],
             "sign_in": {
@@ -13217,20 +13926,26 @@
         "description": "Les droits.",
         "required": [
           "rights",
+          "total",
           "truncated"
         ],
         "properties": {
           "rights": {
             "type": "array",
-            "maxItems": 1000,
+            "maxItems": 2000,
             "items": {
               "$ref": "#/components/schemas/RightItem"
             },
             "description": "Par personne ou groupe, puis destination."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -13285,6 +14000,7 @@
                 "on_request": false
               }
             ],
+            "total": 2,
             "truncated": false
           }
         ]
@@ -13419,7 +14135,7 @@
         "properties": {
           "people": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/NamedChoice"
             },
@@ -13427,7 +14143,7 @@
           },
           "groups": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/NamedChoice"
             },
@@ -13435,7 +14151,7 @@
           },
           "accounts": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/AccountChoice"
             },
@@ -13443,7 +14159,7 @@
           },
           "account_groups": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/AccountGroupChoice"
             },
@@ -13451,7 +14167,7 @@
           },
           "schedules": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "type": "string"
             },
@@ -14766,6 +15482,7 @@
         "required": [
           "groups",
           "destinations",
+          "total",
           "truncated"
         ],
         "properties": {
@@ -14782,11 +15499,16 @@
               "$ref": "#/components/schemas/Destination"
             },
             "description": "Par nom, les désactivées aussi.",
-            "maxItems": 1000
+            "maxItems": 200
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
           },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres : la ligne de commande les liste toutes."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -14843,6 +15565,7 @@
                 "federated": true
               }
             ],
+            "total": 2,
             "truncated": false
           }
         ]
@@ -15842,6 +16565,550 @@
           "next",
           "reached",
           "summary"
+        ]
+      },
+      "PersonAccessList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Où une personne peut aller.",
+        "required": [
+          "accesses",
+          "total",
+          "truncated"
+        ],
+        "properties": {
+          "accesses": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/PersonAccess"
+            },
+            "description": "Par destination."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres après."
+          }
+        },
+        "examples": [
+          {
+            "accesses": [
+              {
+                "resource": "srv-web01",
+                "display_name": "Site public",
+                "account": "deploy",
+                "protocols": [
+                  "ssh"
+                ],
+                "valid_until": 1800259200,
+                "on_request": false
+              }
+            ],
+            "total": 1,
+            "truncated": false
+          }
+        ]
+      },
+      "MapNodeKind": {
+        "type": "string",
+        "enum": [
+          "people",
+          "user_group",
+          "gateway",
+          "account_group",
+          "others"
+        ],
+        "description": "Ce que rassemble une ligne : les personnes qui ont des droits à elles, un groupe de personnes, les comptes derrière un groupe de passerelles, un groupe de comptes, ou tout ce qui n'a pas sa ligne.",
+        "examples": [
+          "people",
+          "user_group",
+          "gateway",
+          "account_group",
+          "others"
+        ]
+      },
+      "MapNode": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une ligne de la carte.",
+        "required": [
+          "kind",
+          "name",
+          "count",
+          "rights"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/MapNodeKind"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Nom à lire ; vide pour `people` et `others`."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien elle en rassemble : personnes, comptes, ou lignes sans place."
+          },
+          "rights": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de droits en partent ou y arrivent."
+          }
+        },
+        "examples": [
+          {
+            "kind": "user_group",
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "Équipe systèmes",
+            "count": 1,
+            "rights": 3
+          },
+          {
+            "kind": "people",
+            "name": "",
+            "count": 12,
+            "rights": 31
+          }
+        ],
+        "x-ostena-optional": [
+          "id"
+        ]
+      },
+      "MapLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les droits d'une ligne à une autre.",
+        "required": [
+          "from",
+          "to",
+          "rights"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
+            "description": "Rang dans `from`."
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
+            "description": "Rang dans `to`."
+          },
+          "rights": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Combien."
+          }
+        },
+        "examples": [
+          {
+            "from": 0,
+            "to": 0,
+            "rights": 3
+          }
+        ]
+      },
+      "RightsMap": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Qui peut aller où, regroupé.",
+        "required": [
+          "from",
+          "to",
+          "links",
+          "total"
+        ],
+        "properties": {
+          "from": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/MapNode"
+            },
+            "description": "Qui, le plus de droits d'abord."
+          },
+          "to": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/MapNode"
+            },
+            "description": "Où, de même."
+          },
+          "links": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/MapLink"
+            },
+            "description": "Ce qui les relie."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de droits en tout."
+          }
+        },
+        "examples": [
+          {
+            "from": [
+              {
+                "kind": "user_group",
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "Équipe systèmes",
+                "count": 1,
+                "rights": 3
+              }
+            ],
+            "to": [
+              {
+                "kind": "gateway",
+                "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "name": "lab",
+                "count": 3,
+                "rights": 3
+              }
+            ],
+            "links": [
+              {
+                "from": 0,
+                "to": 0,
+                "rights": 3
+              }
+            ],
+            "total": 3
+          }
+        ]
+      },
+      "RightsBetween": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des personnes et des destinations.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Personnes et groupes."
+          },
+          "to": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Comptes et groupes de comptes."
+          }
+        },
+        "examples": [
+          {
+            "from": [
+              "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+            ],
+            "to": [
+              "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+            ]
+          }
+        ]
+      },
+      "AccountMembership": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe où sont des comptes d'une destination.",
+        "required": [
+          "id",
+          "name",
+          "accounts"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ceux de la destination, triés."
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "name": "production",
+            "accounts": [
+              "backup",
+              "root"
+            ]
+          }
+        ]
+      },
+      "DestinationDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination et ce qui sert à la changer.",
+        "required": [
+          "destination",
+          "groups",
+          "memberships"
+        ],
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/Destination"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Les noms des groupes de passerelles."
+          },
+          "memberships": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountMembership"
+            },
+            "description": "Les groupes de comptes où sont ses comptes, par nom."
+          }
+        },
+        "examples": [
+          {
+            "destination": {
+              "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+              "name": "srv-lab01",
+              "settings": {
+                "display_name": "Serveur de laboratoire",
+                "host": "10.0.0.21",
+                "port": 22,
+                "group": "lab",
+                "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+                "time_zone": "Europe/Paris"
+              },
+              "accounts": [
+                {
+                  "name": "backup",
+                  "custody": "vault",
+                  "disabled": true
+                },
+                {
+                  "name": "root",
+                  "custody": "local"
+                }
+              ]
+            },
+            "groups": [
+              "lab"
+            ],
+            "memberships": [
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "name": "production",
+                "accounts": [
+                  "backup",
+                  "root"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "DestinationNames": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des noms de destination.",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "examples": [
+          {
+            "names": [
+              "srv-web01"
+            ]
+          }
+        ]
+      },
+      "AccountGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe de comptes.",
+        "required": [
+          "id",
+          "name",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de comptes."
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "name": "production",
+            "members": 2
+          }
+        ]
+      },
+      "AccountGroupList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les groupes de comptes.",
+        "required": [
+          "groups",
+          "total",
+          "truncated"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/AccountGroup"
+            },
+            "description": "Par nom."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres après."
+          }
+        },
+        "examples": [
+          {
+            "groups": [
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "name": "production",
+                "members": 2
+              }
+            ],
+            "total": 1,
+            "truncated": false
+          }
+        ]
+      },
+      "GroupedAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un compte d'un groupe.",
+        "required": [
+          "resource",
+          "account"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Nom à lire de la destination."
+          },
+          "account": {
+            "type": "string"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-web01",
+            "display_name": "Site public",
+            "account": "deploy"
+          }
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ]
+      },
+      "AccountGroupDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe et ses comptes.",
+        "required": [
+          "group",
+          "members",
+          "total",
+          "truncated"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/AccountGroup"
+          },
+          "members": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/GroupedAccount"
+            },
+            "description": "Par destination."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres après."
+          }
+        },
+        "examples": [
+          {
+            "group": {
+              "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+              "name": "production",
+              "members": 2
+            },
+            "members": [
+              {
+                "resource": "srv-web01",
+                "display_name": "Site public",
+                "account": "deploy"
+              }
+            ],
+            "total": 1,
+            "truncated": false
+          }
         ]
       }
     }

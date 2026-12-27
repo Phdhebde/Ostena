@@ -269,9 +269,9 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     };
     use ostena_common::api::people::{
         Disabling, InvitationAcceptance, InvitationLink, InvitationToken, InvitationView,
-        MemberChange, NewPerson, NewUserGroup, PersonAccess, PersonDetail, PersonGroup, PersonItem,
-        PersonList, PersonState, SignIn, UserGroupDetail, UserGroupItem, UserGroupList,
-        UserGroupMember,
+        MemberChange, NewPerson, NewUserGroup, PersonAccess, PersonAccessList, PersonDetail,
+        PersonGroup, PersonItem, PersonList, PersonState, SignIn, UserGroupDetail, UserGroupItem,
+        UserGroupList, UserGroupMember,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
@@ -290,6 +290,7 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "PersonItem" => strict::<PersonItem>(bytes),
         "PersonList" => strict::<PersonList>(bytes),
         "PersonGroup" => strict::<PersonGroup>(bytes),
+        "PersonAccessList" => strict::<PersonAccessList>(bytes),
         "PersonAccess" => strict::<PersonAccess>(bytes),
         "SignIn" => strict::<SignIn>(bytes),
         "PersonDetail" => strict::<PersonDetail>(bytes),
@@ -318,13 +319,18 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 fn rights_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::rights::{
         AccessAnswer, AccessQuestion, AccessVerdict, AccountChoice, AccountGroupChoice,
-        CheckedAccess, NamedChoice, NewRight, RightChoices, RightEffect, RightItem, RightList,
-        RightSubject, RightTarget,
+        CheckedAccess, MapLink, MapNode, MapNodeKind, NamedChoice, NewRight, RightChoices,
+        RightEffect, RightItem, RightList, RightSubject, RightTarget, RightsBetween, RightsMap,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
     }
     Some(match name {
+        "MapNodeKind" => strict::<MapNodeKind>(bytes),
+        "MapNode" => strict::<MapNode>(bytes),
+        "MapLink" => strict::<MapLink>(bytes),
+        "RightsMap" => strict::<RightsMap>(bytes),
+        "RightsBetween" => serde_json::to_value(RightsBetween::parse(bytes).unwrap()).unwrap(),
         "RightEffect" => strict::<RightEffect>(bytes),
         "RightSubject" => strict::<RightSubject>(bytes),
         "RightTarget" => strict::<RightTarget>(bytes),
@@ -372,14 +378,24 @@ fn journal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the administration of the destinations (ADR-0054).
 fn destinations_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::destinations::{
-        AccountState, CustodyChange, Destination, DestinationAccount, DestinationList,
-        DestinationSettings, DestinationTest, MachineTest, NewDestination, RemoteApplication,
-        TestReport,
+        AccountGroup, AccountGroupDetail, AccountGroupList, AccountMembership, AccountState,
+        CustodyChange, Destination, DestinationAccount, DestinationDetail, DestinationList,
+        DestinationNames, DestinationSettings, DestinationTest, GroupedAccount, MachineTest,
+        NewDestination, RemoteApplication, TestReport,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
     }
     Some(match name {
+        "AccountMembership" => strict::<AccountMembership>(bytes),
+        "DestinationDetail" => strict::<DestinationDetail>(bytes),
+        "DestinationNames" => {
+            serde_json::to_value(DestinationNames::parse(bytes).unwrap()).unwrap()
+        }
+        "AccountGroup" => strict::<AccountGroup>(bytes),
+        "AccountGroupList" => strict::<AccountGroupList>(bytes),
+        "GroupedAccount" => strict::<GroupedAccount>(bytes),
+        "AccountGroupDetail" => strict::<AccountGroupDetail>(bytes),
         "RemoteApplication" => strict::<RemoteApplication>(bytes),
         "DestinationAccount" => strict::<DestinationAccount>(bytes),
         "Destination" => strict::<Destination>(bytes),

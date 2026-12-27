@@ -3,8 +3,8 @@
   // applies to the next sessions; disabling it ends the open ones.
   import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
-  import { admin, destinations, inventory } from "./api";
-  import type { AccountGroupItem, Destination, DestinationAccount, SessionInfo } from "./api";
+  import { admin, destinations } from "./api";
+  import type { Destination, DestinationAccount, DestinationDetail, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import CustodyDialog from "./CustodyDialog.svelte";
@@ -31,7 +31,7 @@
 
   let one = $state.raw<Destination | null>(null);
   let gateways = $state.raw<string[]>([]);
-  let groups = $state.raw<AccountGroupItem[]>([]);
+  let memberships = $state.raw<DestinationDetail["memberships"]>([]);
   let error = $state<string | null>(null);
   let draft = $state(emptyDraft());
   let account = $state("");
@@ -49,19 +49,14 @@
   /** Reads the destination, and fills its form again if it was the one
    *  saved: what is being typed there stays otherwise. */
   async function load(form: boolean) {
-    const [list, known] = await Promise.all([destinations.list(), inventory()]);
-    const read = list.destinations.find((d) => d.id === id);
-    if (read === undefined) {
-      error = "CORE-E009";
-      return;
-    }
+    const read = await destinations.page(id);
     await keepTitle("titre-admin", () => {
-      one = read;
-      gateways = list.groups;
-      groups = known.account_groups;
+      one = read.destination;
+      gateways = read.groups;
+      memberships = read.memberships;
       error = null;
       if (form) {
-        draft = draftOf(read.settings);
+        draft = draftOf(read.destination.settings);
       }
     });
   }
@@ -129,8 +124,7 @@
       window.location.hash = "#admin";
     });
   }
-  const groupsOf = (name: string) =>
-    groups.filter((g) => g.members.some((m) => m.resource === one?.name && m.account === name)).map((g) => g.name);
+  const groupsOf = (name: string) => memberships.filter((g) => g.accounts.includes(name)).map((g) => g.name);
 </script>
 
 {#snippet notes(at: Place)}

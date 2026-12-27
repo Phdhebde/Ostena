@@ -2,7 +2,7 @@
   // The foot of a long list: what is shown of how many, the pages, and how
   // long they are. Nothing when all of it is on one short page.
   import Icon from "./Icon.svelte";
-  import { t } from "./i18n.svelte";
+  import { formatCount, t } from "./i18n.svelte";
   import { SIZES, numbersAround, pagesIn } from "./pages";
 
   interface Props {
@@ -24,7 +24,11 @@
 {#if total > (SIZES[0] ?? 0)}
   <nav class="pages" aria-label={label}>
     <p class="muted">
-      {t("pages.shown", { first: (page - 1) * size + 1, last: Math.min(page * size, total), total })}
+      {t("pages.shown", {
+        first: formatCount((page - 1) * size + 1),
+        last: formatCount(Math.min(page * size, total)),
+        total: formatCount(total),
+      })}
     </p>
     {#if pages > 1}
       <ol>

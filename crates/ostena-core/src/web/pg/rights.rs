@@ -60,12 +60,26 @@ impl PgWebBackend {
         // The same limit for every permission of the role (ADR-0057).
         let within = session.limit(Permission::AccessesView);
         Ok(match request {
-            RightsRequest::List => {
-                RightsAnswer::Rights(rights::list(pool, within, now).await.map_err(refused)?)
-            }
-            RightsRequest::Choices => {
-                RightsAnswer::Choices(rights::choices(pool, within).await.map_err(refused)?)
-            }
+            RightsRequest::List(query) => RightsAnswer::Rights(
+                rights::list(pool, &query, within, now)
+                    .await
+                    .map_err(refused)?,
+            ),
+            RightsRequest::Map(query) => RightsAnswer::Map(
+                rights::map(pool, &query, within, now)
+                    .await
+                    .map_err(refused)?,
+            ),
+            RightsRequest::InPlace(between) => RightsAnswer::Rights(
+                rights::in_place(pool, &between, within, now)
+                    .await
+                    .map_err(refused)?,
+            ),
+            RightsRequest::Choices(query) => RightsAnswer::Choices(
+                rights::choices(pool, &query, within)
+                    .await
+                    .map_err(refused)?,
+            ),
             RightsRequest::Give(right) => {
                 check_end(&right, now)?;
                 if let Some(group) = within {
