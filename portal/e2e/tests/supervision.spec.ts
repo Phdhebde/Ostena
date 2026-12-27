@@ -178,7 +178,7 @@ test("supervision : un bureau observé en direct, rejoint en moins de deux secon
   await expect(home(page)).toBeFocused();
   await expect(view.locator('[data-state="over"]')).toContainText("La session est terminée.", { timeout: 15_000 });
   await view.getByRole("button", { name: "Arrêter d'observer" }).click();
-  await expect(second.getByRole("heading", { name: "En cours", exact: true })).toBeVisible();
+  await expect(second.getByRole("heading", { name: "Sessions en cours", exact: true })).toBeVisible();
   await clean(second);
   await other.close();
   await clean(page);
