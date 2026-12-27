@@ -23,6 +23,7 @@
 
 mod password;
 
+use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -31,6 +32,7 @@ use ostena_audit::{EventKind, Outcome, field};
 use ostena_common::secret::{SecretBytes, SecretString};
 use ostena_grant::Grant;
 use ostena_ssh::{keys as ssh_keys, target_cert};
+use ostena_vault_proto::checkout::{AccountRef, ChangeOutcome};
 use serde::{Deserialize, Serialize};
 use sqlx::PgConnection;
 use tokio::sync::Notify;
@@ -42,12 +44,16 @@ use crate::id::Id;
 use crate::journal::{Actor, Tx, event};
 use crate::peers::now;
 use crate::secrets::{
-    altered, authentic, insert_version, lock_row, read_sheet, row_id, sheet_record, update_sheet,
-    value_of,
+    altered, authentic, covering, insert_version, lock_row, read_sheet, row_id, sheet_record,
+    update_sheet, value_of,
 };
 use crate::sheet::{Change, Destination, Kind, Method, Rotation, Sheet, Stage};
 use crate::ssh::{self, replacement::Probe};
 use crate::vault::{Keyring, RotationOptions, Vault, signer};
+
+/// How long after an order of a core, or after a change, another order of a
+/// core on the same sheet does nothing.
+const ORDER_PAUSE: Duration = Duration::from_mins(1);
 
 /// Why nothing is released while a password is being changed.
 pub(crate) const IN_PROGRESS: &str =
@@ -252,6 +258,8 @@ pub(crate) struct Rotations {
     pub(crate) wake: Notify,
     /// The work on a sheet ended.
     pub(crate) ended: Notify,
+    /// When a core last ordered to change a sheet, for [`ORDER_PAUSE`].
+    ordered: Mutex<HashMap<Id, Instant>>,
 }
 
 impl Rotations {
@@ -259,6 +267,17 @@ impl Rotations {
     /// the sheet is locked, so whoever holds that lock may rely on it.
     pub(crate) fn works_on(&self, id: Id) -> bool {
         *self.working.lock().unwrap_or_else(PoisonError::into_inner) == Some(id)
+    }
+
+    /// Whether a core may order `id` now; if so, the order counts.
+    fn may_order(&self, id: Id) -> bool {
+        let mut ordered = self.ordered.lock().unwrap_or_else(PoisonError::into_inner);
+        ordered.retain(|_, at| at.elapsed() < ORDER_PAUSE);
+        if ordered.contains_key(&id) {
+            return false;
+        }
+        ordered.insert(id, Instant::now());
+        true
     }
 
     fn begin(&self, id: Id) -> Working<'_> {
@@ -754,6 +773,114 @@ impl Vault {
             .await?;
         self.rotations.wake.notify_one();
         Ok(())
+    }
+
+    /// Orders, for a core, to change the passwords of `accounts` once no
+    /// session uses them (ADR-0059). A core may lie: an order never forces a
+    /// session, never touches an incident, and counts once per
+    /// [`ORDER_PAUSE`], so that it cannot lock an account.
+    ///
+    /// # Errors
+    ///
+    /// [`VaultError::Database`], [`VaultError::Journal`].
+    pub(crate) async fn order_changes(
+        &self,
+        keys: &Keyring,
+        by: Actor,
+        accounts: &[AccountRef],
+    ) -> Result<Vec<ChangeOutcome>, VaultError> {
+        let mut outcomes = Vec::with_capacity(accounts.len());
+        for account in accounts {
+            outcomes.push(self.order_change(keys, by, account).await?);
+        }
+        if outcomes.contains(&ChangeOutcome::Ordered) {
+            self.rotations.wake.notify_one();
+        }
+        Ok(outcomes)
+    }
+
+    async fn order_change(
+        &self,
+        keys: &Keyring,
+        by: Actor,
+        account: &AccountRef,
+    ) -> Result<ChangeOutcome, VaultError> {
+        let mut tx = self.pool.begin().await?;
+        let found = covering(
+            &mut tx,
+            keys,
+            Kind::Password,
+            account.resource,
+            &account.account,
+        )
+        .await;
+        let id = match found {
+            Ok((id, _)) => id,
+            Err(VaultError::NoSecret) => {
+                return match covering(
+                    &mut tx,
+                    keys,
+                    Kind::SshCertificate,
+                    account.resource,
+                    &account.account,
+                )
+                .await
+                {
+                    Ok(_) => Ok(ChangeOutcome::NoRotation),
+                    Err(VaultError::NoSecret) => Ok(ChangeOutcome::Absent),
+                    Err(VaultError::Altered(_)) => Ok(ChangeOutcome::Blocked),
+                    Err(e) => Err(e),
+                };
+            }
+            Err(VaultError::Altered(_)) => return Ok(ChangeOutcome::Blocked),
+            Err(e) => return Err(e),
+        };
+        // Locked for writing, in a transaction of its own: two orders of the
+        // same sheet would wait for each other otherwise.
+        drop(tx);
+        let mut tx = self.pool.begin().await?;
+        let sheet = authentic(keys, id, &lock_row(&mut tx, id).await?)?;
+        if sheet.disabled
+            || sheet.scope.settings.rotation.is_none()
+            || self.options.rotation.is_none()
+        {
+            return Ok(ChangeOutcome::NoRotation);
+        }
+        match sheet.change.map(|c| c.stage) {
+            Some(Stage::Incident) => return Ok(ChangeOutcome::Blocked),
+            Some(Stage::Applying) => return Ok(ChangeOutcome::Underway),
+            Some(Stage::Prepared) | None => {}
+        }
+        // Seen by someone, it already changes at its time.
+        let wanted = sqlx::query_scalar!(
+            r#"SELECT (ordered IS NULL OR failures > 0) AND rotates_at IS NULL
+                      AND (failures > 0 OR changed_at < now() - make_interval(secs => $2))
+                      AS "wanted!"
+                 FROM rotation WHERE secret = $1::text::uuid"#,
+            id.to_string(),
+            ORDER_PAUSE.as_secs_f64()
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        match wanted {
+            None => return Ok(ChangeOutcome::Blocked),
+            Some(true) if self.rotations.may_order(id) => {}
+            Some(_) => return Ok(ChangeOutcome::Underway),
+        }
+        sqlx::query!(
+            "UPDATE rotation SET ordered = $2, not_before = now() WHERE secret = $1::text::uuid",
+            id.to_string(),
+            Order::Rotate.as_str()
+        )
+        .execute(&mut *tx)
+        .await?;
+        let bytes = sheet.encode()?;
+        let record = sheet_record(EventKind::VaultRotationOrdered, by, id, &sheet, &bytes)
+            .text(field::REASON, Order::Rotate.as_str());
+        self.journal
+            .commit(tx, signer(Some(keys)), vec![record])
+            .await?;
+        Ok(ChangeOutcome::Ordered)
     }
 
     /// At most 100 rotations after the sheet `after`.

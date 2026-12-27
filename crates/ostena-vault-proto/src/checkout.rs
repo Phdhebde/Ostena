@@ -140,6 +140,23 @@ impl AccountState {
     }
 }
 
+/// What became of an order to change a password (ADR-0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangeOutcome {
+    /// Changed as soon as no session uses it.
+    Ordered,
+    /// Already ordered, being changed, or just changed: nothing more to do.
+    Underway,
+    /// The vault does not change this password by itself.
+    NoRotation,
+    /// No sheet in use covers this account.
+    Absent,
+    /// Its target refuses the passwords kept, or its sheet does not
+    /// authenticate: only an administrator of the vault may act.
+    Blocked,
+}
+
 pub(crate) fn check_accounts(accounts: &[AccountRef]) -> Result<(), &'static str> {
     if !(1..=MAX_ACCOUNTS).contains(&accounts.len()) {
         return Err("de 1 à 16 comptes admis");
@@ -244,6 +261,17 @@ mod tests {
         };
         assert!(encode(&ask(MAX_ACCOUNTS)).is_ok());
         assert!(encode(&ask(0)).is_err() && encode(&ask(MAX_ACCOUNTS + 1)).is_err());
+
+        let change = |n| PeerRequest::Change {
+            accounts: vec![one.clone(); n],
+        };
+        assert!(encode(&change(MAX_ACCOUNTS)).is_ok());
+        assert!(encode(&change(0)).is_err() && encode(&change(MAX_ACCOUNTS + 1)).is_err());
+        let outcomes = |n| Answer::Changes {
+            outcomes: vec![ChangeOutcome::NoRotation; n],
+        };
+        assert!(encode(&outcomes(MAX_ACCOUNTS)).is_ok());
+        assert!(encode(&outcomes(0)).is_err() && encode(&outcomes(MAX_ACCOUNTS + 1)).is_err());
 
         let full = AccountState {
             changed_at: Some(u64::MAX),

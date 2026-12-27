@@ -992,6 +992,12 @@ impl Vault {
                 let states = self.account_states(tx, keys, &accounts).await?;
                 Ok(Answer::Accounts { states })
             }
+            PeerRequest::Change { accounts } => {
+                require_confirmed(&body)?;
+                drop(tx);
+                let outcomes = self.order_changes(keys, actor(&body), &accounts).await?;
+                Ok(Answer::Changes { outcomes })
+            }
         }
     }
 

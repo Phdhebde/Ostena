@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (ordered IS NULL OR failures > 0) AND rotates_at IS NULL\n                      AND (failures > 0 OR changed_at < now() - make_interval(secs => $2))\n                      AS \"wanted!\"\n                 FROM rotation WHERE secret = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "wanted!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Float8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "7f803b6cf5f2ed0b3b291c660cb7d2c41eb843847d82b62d48e5f28261b1f14e"
+}

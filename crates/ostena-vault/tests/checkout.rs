@@ -26,7 +26,9 @@ use ostena_vault::peers::Invited;
 use ostena_vault::rotation::Order as RotationOrder;
 use ostena_vault::sheet::{Checkout, Stage};
 use ostena_vault::vault::{Options, RotationOptions, Vault};
-use ostena_vault_proto::checkout::{AccountRef, AccountStatus, CheckoutOrder, Display};
+use ostena_vault_proto::checkout::{
+    AccountRef, AccountStatus, ChangeOutcome, CheckoutOrder, Display,
+};
 use ostena_vault_proto::client::{Endpoint, Session, pair};
 use ostena_vault_proto::message::{
     Answer, Blob, Bytes, Claim, GrantKey, GrantKeys, PeerRequest, PublicKey, encode,
@@ -230,6 +232,19 @@ impl Site {
             .iter()
             .map(|b| format!("{:?}", ostena_audit::Record::decode(b).unwrap()))
             .collect()
+    }
+
+    /// The core orders to change the password of `account`.
+    async fn change(&self, account: &str) -> ChangeOutcome {
+        let mut session = Session::open(&self.endpoint, &self.core).await.unwrap();
+        let accounts = vec![AccountRef {
+            resource: RESOURCE,
+            account: account.into(),
+        }];
+        match session.ask(&PeerRequest::Change { accounts }).await {
+            Ok(Answer::Changes { outcomes }) if outcomes.len() == 1 => outcomes[0],
+            other => panic!("{other:?}"),
+        }
     }
 
     async fn state(&self) -> ostena_vault_proto::checkout::AccountState {
@@ -518,6 +533,54 @@ fn simultaneous_orders_show_a_password_once() {
         }
         assert_eq!(shown, 1);
         assert_eq!(site.journal("secret.shown").await.len(), 1);
+        site.end().await;
+    });
+}
+
+#[test]
+fn a_core_orders_a_change_and_no_more() {
+    block_on(async {
+        let Some(site) = Site::start("checkout_change", VaultLimitsConfig::default()).await else {
+            return;
+        };
+        // Not before the administrator of the vault confirmed this core.
+        let mut session = Session::open(&site.endpoint, &site.core).await.unwrap();
+        let accounts = vec![AccountRef {
+            resource: RESOURCE,
+            account: "svc".into(),
+        }];
+        assert!(!matches!(
+            session.ask(&PeerRequest::Change { accounts }).await,
+            Ok(Answer::Changes { .. })
+        ));
+        site.confirm().await;
+        assert_eq!(site.change("nobody").await, ChangeOutcome::Absent);
+
+        // Just changed: nothing to do. Older: changed, and once.
+        assert_eq!(site.change("svc").await, ChangeOutcome::Underway);
+        let before = site.target.state().password.clone();
+        site.sql("UPDATE rotation SET changed_at = now() - interval '1 day'")
+            .await;
+        assert_eq!(site.change("svc").await, ChangeOutcome::Ordered);
+        assert_eq!(site.change("svc").await, ChangeOutcome::Underway);
+        site.vault.rotate_due(&site.target).await.unwrap();
+        assert_ne!(site.target.state().password, before);
+        let orders = site.journal("vault.rotation_ordered").await;
+        assert_eq!(orders.len(), 1);
+        assert!(orders[0].contains("core:"), "{orders:?}");
+        // A core that insists makes no attempt more.
+        site.sql("UPDATE rotation SET changed_at = now() - interval '1 day'")
+            .await;
+        assert_eq!(site.change("svc").await, ChangeOutcome::Underway);
+
+        // An incident is for the administrator of the vault.
+        site.target.state().password = "someone changed it".into();
+        site.vault
+            .rotation_order(ROOT, site.id, RotationOrder::Check)
+            .await
+            .unwrap();
+        site.vault.rotate_due(&site.target).await.unwrap();
+        assert_eq!(site.change("svc").await, ChangeOutcome::Blocked);
         site.end().await;
     });
 }
