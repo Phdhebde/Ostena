@@ -37,6 +37,7 @@ pub mod portal;
 pub mod resume;
 pub mod rights;
 pub mod routes;
+pub mod security;
 pub mod session;
 pub mod sso;
 pub mod vault;
@@ -1522,6 +1523,7 @@ async fn run<B: WebBackend>(
         Handler::AcceptInvitation => people::accept(&c, body).await,
         Handler::People(route) => people::respond(route, &c, body).await,
         Handler::Rights(route) => rights::respond(route, &c, body).await,
+        Handler::Security(route) => security::respond(route, &c, body).await,
         Handler::Vault(route) => vault::respond(route, &c, body).await,
         Handler::Destinations(route) => destinations::respond(route, &c, body).await,
         Handler::Gateways(route) => gateways::respond(route, &c, body).await,
@@ -2304,10 +2306,15 @@ fn csp_report<B>(c: &Context<'_, B>, body: &[u8]) -> Result<Response<Full<Bytes>
     Ok(empty(StatusCode::NO_CONTENT))
 }
 
-/// Whether a call of `route` only reads. The search of the journal is a
-/// `POST` that changes nothing, and has a record of its own.
+/// Whether a call of `route` only reads. The search of the journal and the
+/// question about a past instant are `POST` that change nothing, and have a
+/// record of their own.
 fn reads(route: &Route) -> bool {
-    route.method == routes::Verb::Get || route.handler == Handler::Journal
+    route.method == routes::Verb::Get
+        || matches!(
+            route.handler,
+            Handler::Journal | Handler::Security(routes::SecurityRoute::Past)
+        )
 }
 
 /// Whether `roles` hold incompatible administration roles (ADR-0022): the

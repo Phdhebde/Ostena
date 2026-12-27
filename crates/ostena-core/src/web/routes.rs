@@ -113,6 +113,17 @@ pub enum RightsRoute {
     Check,
 }
 
+/// The security page (`/api/v1/security`, ADR-0060).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityRoute {
+    /// How things stand, in numbers.
+    State,
+    /// The people or the destinations that a question may be about.
+    Choices,
+    /// Who had access to what at a past instant.
+    Past,
+}
+
 /// The accounts of the vault (`/api/v1/vault/accounts`, ADR-0059).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VaultRoute {
@@ -340,6 +351,8 @@ pub enum Handler {
     EmergencyReviews,
     /// Reviews an emergency access of someone else.
     ReviewEmergency,
+    /// The security page, for who may read the journal (ADR-0060).
+    Security(SecurityRoute),
     /// The accounts of the vault, for the role `admin` (ADR-0059).
     Vault(VaultRoute),
     /// The accounts whose password the user may ask to see.
@@ -805,6 +818,25 @@ pub static ROUTES: &[Route] = &[
         "/api/v1/audit/journal",
         Access::May(&[Permission::JournalRead]),
         Handler::Journal,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/security",
+        Access::May(&[Permission::JournalRead]),
+        Handler::Security(SecurityRoute::State),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/security/choices",
+        Access::May(&[Permission::JournalRead]),
+        Handler::Security(SecurityRoute::Choices),
+    ),
+    // Names people, and is recorded: a `POST`.
+    route(
+        Verb::Post,
+        "/api/v1/security/access-at",
+        Access::May(&[Permission::JournalRead]),
+        Handler::Security(SecurityRoute::Past),
     ),
     // In the recordings of the user, or of everyone for the audit role with
     // a reason: the backend decides (ADR-0046).

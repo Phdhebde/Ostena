@@ -1,0 +1,44 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT count(*) FROM review_item i JOIN review_campaign c ON c.id = i.campaign_id\n                    WHERE c.state IN ('open', 'expiring') AND i.decision IS NULL) AS \"waiting!\",\n                  (SELECT max(closed_at) FROM review_campaign\n                    WHERE state = 'closed') AS last_closed_at,\n                  (SELECT count(*) FROM emergency_access WHERE opened_at >= $1) AS \"opened!\",\n                  (SELECT count(*) FROM emergency_access\n                    WHERE reviewed_at IS NULL) AS \"unreviewed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "waiting!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "last_closed_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "opened!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "unreviewed!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "9bd38ca596e488e84d9c72e4ca9e70e0b574609ab19fdb1d82287c7904a47e44"
+}

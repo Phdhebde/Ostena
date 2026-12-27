@@ -165,6 +165,9 @@ pub enum RightsFilter {
     Single,
     /// Those that allow, and never served as far as is known.
     Unused,
+    /// Those that open a very privileged account without an approval each
+    /// time (`ADV-E002`).
+    Powerful,
 }
 
 impl RightsFilter {
@@ -176,6 +179,7 @@ impl RightsFilter {
             Self::Soon => "soon",
             Self::Single => "single",
             Self::Unused => "unused",
+            Self::Powerful => "powerful",
         }
     }
 }
@@ -218,7 +222,13 @@ impl RightsQuery {
             Some("soon") => RightsFilter::Soon,
             Some("single") => RightsFilter::Single,
             Some("unused") => RightsFilter::Unused,
-            Some(_) => return Err(WireError::Field("state", "soon, single ou unused attendu")),
+            Some("powerful") => RightsFilter::Powerful,
+            Some(_) => {
+                return Err(WireError::Field(
+                    "state",
+                    "soon, single, unused ou powerful attendu",
+                ));
+            }
         };
         Ok(Self {
             part,

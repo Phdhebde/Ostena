@@ -1,0 +1,45 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH head AS (SELECT record_seq, signed_at FROM audit_head\n                          ORDER BY head_no DESC LIMIT 1)\n           SELECT (SELECT extract(epoch FROM signed_at)::bigint FROM head) AS signed_at,\n                  (SELECT extract(epoch FROM recorded_at)::bigint FROM audit_record\n                    WHERE event = 'audit.head_timestamped'\n                    ORDER BY seq DESC LIMIT 1) AS timestamped_at,\n                  (SELECT count(*) FROM (\n                      SELECT 1 FROM audit_record\n                       WHERE seq > COALESCE((SELECT record_seq FROM head), 0)\n                         AND recorded_at < to_timestamp($1::bigint)\n                       LIMIT 1000) late) AS \"unsigned!\",\n                  (SELECT count(*) FROM audit_record\n                    WHERE event IN ('audit.events_lost', 'audit.break_acknowledged')\n                      AND recorded_at >= to_timestamp($2::bigint)) AS \"incidents!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "signed_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "timestamped_at",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "unsigned!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "incidents!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "bb3f3ba1d15cadadaf229cafdcc76931277dc4d2cc655aa50ea012250b1241a3"
+}

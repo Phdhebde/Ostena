@@ -53,6 +53,7 @@ use super::gateway::{GatewayStream, Relayed};
 use super::gateways::{GatewaysAnswer, GatewaysRequest};
 use super::people::{PeopleAnswer, PeopleRequest};
 use super::rights::{RightsAnswer, RightsRequest};
+use super::security::{SecurityAnswer, SecurityRequest};
 use super::sso::{self, Callback, SamlPost};
 use super::vault::{VaultAnswer, VaultRequest};
 use crate::api::ApiError;
@@ -776,6 +777,18 @@ pub trait WebBackend: Send + Sync + 'static {
         request: VaultRequest,
     ) -> impl Future<Output = Result<VaultAnswer, WebError>> + Send {
         let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// How things stand, and who had access to what, for the reader of the
+    /// journal of `session` (ADR-0060).
+    fn security(
+        &self,
+        session: &SessionRecord,
+        request: SecurityRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SecurityAnswer, WebError>> + Send {
+        let _ = (session, request, peer);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 

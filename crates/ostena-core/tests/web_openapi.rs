@@ -198,6 +198,7 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             return emergency_round_trip(name, bytes)
                 .or_else(|| review_round_trip(name, bytes))
                 .or_else(|| vault_round_trip(name, bytes))
+                .or_else(|| security_round_trip(name, bytes))
                 .or_else(|| supervision_round_trip(name, bytes))
                 .or_else(|| search_round_trip(name, bytes))
                 .or_else(|| federation_round_trip(name, bytes))
@@ -487,6 +488,37 @@ fn supervision_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             .unwrap();
             serde_json::to_value(item).unwrap()
         }
+        _ => return None,
+    })
+}
+
+/// The messages of the security page (ADR-0060).
+fn security_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::history::StateAt;
+    use ostena_common::api::security::{
+        AccessCounts, AdministratorCounts, EmergencyCounts, JournalSeal, PastAccess, PastChoice,
+        PastChoices, PastEntry, PastQuestion, PeopleCounts, ReviewCounts, SecurityState,
+        SessionCounts, VaultCounts,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "PastQuestion" => serde_json::to_value(PastQuestion::parse(bytes).unwrap()).unwrap(),
+        "AccessCounts" => strict::<AccessCounts>(bytes),
+        "AdministratorCounts" => strict::<AdministratorCounts>(bytes),
+        "EmergencyCounts" => strict::<EmergencyCounts>(bytes),
+        "JournalSeal" => strict::<JournalSeal>(bytes),
+        "PastAccess" => strict::<PastAccess>(bytes),
+        "PastChoice" => strict::<PastChoice>(bytes),
+        "PastChoices" => strict::<PastChoices>(bytes),
+        "PastEntry" => strict::<PastEntry>(bytes),
+        "PeopleCounts" => strict::<PeopleCounts>(bytes),
+        "ReviewCounts" => strict::<ReviewCounts>(bytes),
+        "SecurityState" => strict::<SecurityState>(bytes),
+        "SessionCounts" => strict::<SessionCounts>(bytes),
+        "StateAt" => strict::<StateAt>(bytes),
+        "VaultCounts" => strict::<VaultCounts>(bytes),
         _ => return None,
     })
 }
