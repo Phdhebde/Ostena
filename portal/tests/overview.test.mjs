@@ -61,13 +61,12 @@ test("destinations, vault, people, rights", () => {
   const bare = (total, ...first) => ({ destinations: machines(9, { bare: { total, first } }) });
   assert.deepEqual(kinds(bare(1, a)), [["destinationNoAccount", 1, "#admin/a"]]);
   assert.deepEqual(kinds(bare(40, a, b)), [["destinationNoAccount", 40, "#admin/bare"]]);
-  const vault = { configured: true, accounts: [], truncated: false };
+  const vault = { configured: true, total: 9, counted: 9, attention: 0, changing: 0, seen: 0, manual: 0 };
   const kept = machines(9, { vault: { total: 1, first: [b] } });
   assert.deepEqual(kinds({ destinations: kept, vault: { ...vault, configured: false } }), [["vaultMissing", 1, "#admin/b"]]);
   assert.deepEqual(kinds({ destinations: kept, vault }), []);
   assert.deepEqual(kinds({ vault: { ...vault, unavailable: "VLT-E001" } }), [["vaultDown", 1, "#vault"]]);
-  const absent = { resource: "a", account: "x", state: { status: "absent", certificate: false, rotation: false, failures: 0 } };
-  assert.deepEqual(kinds({ vault: { ...vault, accounts: [absent] } }), [["vaultAccounts", 1, "#vault"]]);
+  assert.deepEqual(kinds({ vault: { ...vault, attention: 2 } }), [["vaultAccounts", 2, "#vault/attention"]]);
 
   const late = { total: 1, first: [person("late", { ready: false })] };
   assert.deepEqual(kinds({ people: persons(4, { expired: late }) }), [["invitationOver", 1, "#people/late"]]);

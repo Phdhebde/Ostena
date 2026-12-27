@@ -56,7 +56,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await expect(page.locator("#admin-result")).toHaveText("Compte ajouté.");
   await page.getByRole("button", { name: `Choisir qui garde le mot de passe de ${account}` }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("button", { name: "Changer dès la prochaine session" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Changer dès la prochaine session" })).toHaveCount(0);
   await dialog.getByRole("radio", { name: "Le coffre" }).check();
   await expect(dialog.getByText(/^sudo ostena vault secret put/)).toContainText(`--account '${account}'`);
   await everywhere(page);

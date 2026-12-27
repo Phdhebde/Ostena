@@ -2610,45 +2610,323 @@ h4:has(+ .notice-box) {
   overflow-wrap: anywhere;
 }
 
-/* A password of the vault, for one minute (ADR-0038). */
+/* A password of the vault, for one minute (ADR-0038): nothing else on the
+   screen. */
 
-.secret-shown > * + * {
-  margin-top: 0.75rem;
+.secret-shown {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  max-width: none;
+  max-height: none;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: radial-gradient(56rem 44rem at 50% 38%, #a3264e 0%, #6b1431 38%, #2c0916 74%, #1b060e 100%);
+  color: #ffffff;
+  --focus: #ffffff;
+  animation: rise 0.35s both;
 }
 
-.secret-box {
-  padding: 1rem 1.25rem;
+.secret-stage {
+  display: flex;
+  min-height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+  padding: 2rem 1.5rem;
+  text-align: center;
 }
 
-.secret-box code {
-  font-size: 1.25rem;
-  line-height: 1.5;
+.secret-stage > h2 {
+  font-size: 1.75rem;
+  letter-spacing: -0.03em;
+}
+
+.secret-soft {
+  color: #ecd9df;
+}
+
+.secret-stage > p {
+  max-width: 38rem;
+}
+
+.countdown {
+  position: relative;
+  width: min(16rem, 34vh);
+}
+
+.countdown svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.countdown path {
+  fill: none;
+  stroke-width: 6;
+  stroke-linecap: round;
+}
+
+.countdown .way {
+  stroke: rgba(255, 255, 255, 0.16);
+}
+
+.countdown .left {
+  stroke: #f0a3ba;
+  transition: stroke-dasharray 0.25s linear;
+}
+
+.countdown p {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  font-size: 0.9375rem;
+}
+
+.countdown strong {
+  font-size: clamp(3rem, 9vh, 5rem);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.05em;
+  line-height: 1;
+}
+
+.secret-stage code {
+  max-width: min(60rem, 100%);
+  font-size: clamp(1.5rem, 4.2vw, 3.5rem);
+  line-height: 1.3;
+  overflow-wrap: anywhere;
   /* Each character as it is typed, none joined to the next. */
   font-variant-ligatures: none;
   user-select: all;
 }
 
-.secret-left {
-  font-variant-numeric: tabular-nums;
+.secret-stage .actions {
+  justify-content: center;
 }
 
-.secret-time {
-  display: block;
-  height: 0.25rem;
-  margin-bottom: 0.5rem;
-  border-radius: 99px;
-  background: var(--line);
+.secret-stage .light {
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #8c1d40;
+}
+
+.secret-stage .ghost {
+  border-color: rgba(255, 255, 255, 0.5);
+  background: transparent;
+  color: #ffffff;
+}
+
+/* ---- A dark band with the ring: what a page is about ---- */
+
+.band {
+  position: relative;
   overflow: hidden;
+  padding: clamp(1.75rem, 3vw, 3rem);
+  border-radius: 1.75rem;
+  background: radial-gradient(40rem 26rem at 84% 46%, #a3264e 0%, #6b1431 42%, #2c0916 78%, #1b060e 100%);
+  color: #ffffff;
+  --focus: #ffffff;
 }
 
-.secret-time > span {
-  display: block;
-  height: 100%;
-  background: var(--accent);
+.band-words {
+  position: relative;
+  display: flex;
+  max-width: 44rem;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 1rem;
 }
 
-.password-form {
-  max-width: 36rem;
+.band h1 {
+  font-size: clamp(2rem, 3.6vw, 3.5rem);
+  line-height: 1.05;
+  letter-spacing: -0.04em;
+}
+
+.band .lead {
+  color: #ecd9df;
+}
+
+.band .button {
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #8c1d40;
+}
+
+.band > .ring.big {
+  right: clamp(1rem, 6vw, 7rem);
+  width: 12rem;
+  height: 12rem;
+  transform: translateY(-50%);
+}
+
+.band-numbers {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 3.5rem;
+  margin: 0.75rem 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.band-numbers li {
+  display: flex;
+  flex-direction: column;
+  color: #ecd9df;
+}
+
+.band-numbers strong {
+  color: #ffffff;
+  font-size: 2.5rem;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -0.04em;
+  line-height: 1.1;
+}
+
+.band.small > .ring.big {
+  right: -3rem;
+  opacity: 0.16;
+}
+
+.band.tall {
+  display: flex;
+  min-height: 34rem;
+  align-items: flex-end;
+  background: radial-gradient(26rem 24rem at 50% 32%, #a3264e 0%, #6b1431 46%, #2c0916 100%);
+}
+
+.band.tall > .ring.big {
+  top: 32%;
+  right: auto;
+  left: 50%;
+  opacity: 1;
+  transform: translate(-50%, -50%);
+}
+
+/* The page, and what goes with it. */
+.aside-page {
+  display: grid;
+  grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+.search-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 1rem;
+}
+
+.search-row > .search {
+  flex: 1 1 18rem;
+  max-width: none;
+}
+
+.keys {
+  gap: 0;
+  margin: 0;
+  padding-block: 0;
+  list-style: none;
+}
+
+.keys > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1.25rem;
+  padding: 1.5rem 0;
+}
+
+.keys > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.key-sign {
+  display: grid;
+  flex: none;
+  width: 3rem;
+  height: 3rem;
+  border-radius: 50%;
+  background: var(--soft);
+  color: var(--accent);
+  place-items: center;
+}
+
+.key-name {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.key-state {
+  flex: 1 1 9rem;
+  min-width: 0;
+}
+
+.story {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.story li {
+  position: relative;
+  display: flex;
+  gap: 1.125rem;
+  padding-bottom: 1.75rem;
+}
+
+.story li:last-child {
+  padding-bottom: 0;
+}
+
+.story li:not(:last-child)::before {
+  content: "";
+  position: absolute;
+  top: 2.75rem;
+  bottom: 0;
+  left: 1.3125rem;
+  width: 2px;
+  background: var(--line);
+}
+
+.story li > span:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  justify-content: center;
+}
+
+.story-sign {
+  display: grid;
+  flex: none;
+  width: 2.75rem;
+  height: 2.75rem;
+  border: 2px solid currentColor;
+  border-radius: 50%;
+  color: var(--muted);
+  place-items: center;
+}
+
+.story .is-good > .story-sign {
+  color: var(--good);
+}
+
+.story .is-wait > .story-sign {
+  color: var(--wait);
+}
+
+.story .is-bad > .story-sign {
+  color: var(--error);
+}
+
+.advice-title {
+  font-size: 1.1875rem;
 }
 
 /* ---- The passage ---- */
@@ -3250,6 +3528,10 @@ tr:hover .list-name strong {
   justify-content: space-between;
   gap: 0.75rem 1.5rem;
   min-height: 3.875rem;
+}
+
+.list-bar .segmented span {
+  white-space: nowrap;
 }
 
 .list-bar .segmented legend {
@@ -3917,13 +4199,14 @@ a.preset {
 }
 
 .copy-box.command {
-  flex-direction: column;
-  align-items: flex-end;
-  padding: 1rem;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  padding: 0.625rem 0.625rem 0.625rem 1.25rem;
 }
 
 .command pre {
-  width: 100%;
+  flex: 1 1 18rem;
+  min-width: 0;
   margin: 0;
   font-family: var(--mono);
   font-size: 0.875rem;
@@ -5286,5 +5569,36 @@ button.pick-one {
   .sum {
     position: static;
     padding: 1.5rem;
+  }
+}
+
+@media (max-width: 63.9375rem) {
+  .aside-page {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .band:not(.tall) > .ring.big {
+    right: -5rem;
+    opacity: 0.35;
+  }
+
+  .band.tall {
+    min-height: 28rem;
+  }
+}
+
+@media (max-width: 40rem) {
+  .list-table tbody th {
+    width: 50%;
+  }
+
+  .band.tall > .ring.big {
+    top: 26%;
+    width: 8rem;
+    height: 8rem;
+  }
+
+  .band.small > .ring.big {
+    display: none;
   }
 }

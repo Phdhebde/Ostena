@@ -193,6 +193,7 @@ export const eventsFr: Record<string, string> = {
   "event.recording.searched": "Recherche dans les enregistrements",
   "event.recording.excerpt_shown": "Extrait d'un enregistrement montré",
   "event.access_history.read": "Historique des droits consulté",
+  "event.vault.rotation_ordered": "Changement d'un mot de passe demandé au coffre",
   "event.checkout.created": "Affichage d'un mot de passe demandé",
   "event.checkout.approval_added": "Affichage d'un mot de passe : un accord donné",
   "event.checkout.approved": "Affichage d'un mot de passe accepté",

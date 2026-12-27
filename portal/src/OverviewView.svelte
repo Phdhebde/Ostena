@@ -65,7 +65,7 @@
       may(session, "machines.view") ? list(machinesKnown()) : null,
       may(session, "people.view") ? list(peopleKnown()) : null,
       may(session, "accesses.view") ? list(rightsKnown()) : null,
-      may(session, "vault.view") ? list(vault.accounts()) : null,
+      may(session, "vault.view") ? list(vault.summary()) : null,
       may(session, "reviews.launch") ? list(adminReviews.list()) : null,
       may(session, "reviews.launch") ? list(adminReviews.suspended()) : null,
     ]);

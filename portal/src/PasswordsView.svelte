@@ -6,16 +6,17 @@
   import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
   import { REASON_MAX, REASON_MIN, needsFreshAuthentication, showPassword, vault } from "./api";
-  import type { CheckoutItem, CheckoutState, RequestableList, SessionInfo } from "./api";
+  import type { CheckoutItem, CheckoutState, RequestableAccount, RequestableList, SessionInfo } from "./api";
   import { endedOnes, openOnes } from "./checkouts";
   import ErrorNote from "./ErrorNote.svelte";
   import { keepTitle } from "./focus";
-  import { formatDuration, formatWhen, t } from "./i18n.svelte";
+  import { counted, formatDuration, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import Icon from "./Icon.svelte";
+  import Ring from "./Ring.svelte";
   import PasswordDialog from "./PasswordDialog.svelte";
   import ReauthDialog from "./ReauthDialog.svelte";
-  import { nameOf, techOf } from "./targets";
+  import { nameOf, plain, techOf } from "./targets";
 
   interface Props {
     session: SessionInfo;
@@ -36,7 +37,10 @@
   let error = $state<{ at: string; code: string } | null>(null);
   let done = $state("");
   let notes = $state<Record<string, string>>({});
-  let chosen = $state("");
+  /** The account being asked for, in its dialog. */
+  let account = $state.raw<RequestableAccount | null>(null);
+  let dialog = $state<HTMLDialogElement | null>(null);
+  let query = $state("");
   let reason = $state("");
   let ticket = $state("");
   let pending = $state<{ at: string; action: () => Promise<void>; message: Key | null } | null>(null);
@@ -45,7 +49,11 @@
 
   let open = $derived(openOnes(mine ?? []));
   let past = $derived(endedOnes(mine ?? []));
-  let account = $derived(offered?.accounts.find((a) => techOf(a) === chosen) ?? null);
+  /** One request at a time for an account: those already asked are above. */
+  let askable = $derived((offered?.accounts ?? []).filter((a) => !open.some((c) => techOf(c) === techOf(a))));
+  let listed = $derived(askable.filter((a) => plain(`${nameOf(a)} ${techOf(a)}`).includes(plain(query.trim()))));
+  /** Beyond, a search helps. */
+  const MANY = 8;
   let formats = $derived(offered?.ticket_formats ?? []);
 
   function failed(at: string, e: unknown) {
@@ -118,6 +126,12 @@
     }
   }
 
+  async function choose(a: RequestableAccount) {
+    account = a;
+    error = null;
+    await tick();
+    dialog?.showModal();
+  }
   function ask(event: SubmitEvent) {
     event.preventDefault();
     if (account === null) {
@@ -140,7 +154,7 @@
         await vault.ask(request);
         reason = "";
         ticket = "";
-        chosen = "";
+        dialog?.close();
       },
       "passwords.sent",
     );
@@ -215,7 +229,7 @@
 {/if}
 
 <h1 id="titre-passwords" tabindex="-1">{t("passwords.title")}</h1>
-<p id="passwords-result" class={done === "" ? "visually-hidden" : "muted"} role="status" tabindex="-1">{done}</p>
+<p id="passwords-result" class={done === "" ? "visually-hidden" : "outcome"} role="status" tabindex="-1">{done}</p>
 {#if error?.at === ""}<ErrorNote code={error.code} />{/if}
 
 {#if mine === null}
@@ -223,169 +237,208 @@
 {:else if !enabled}
   <p class="lead">{t("passwords.off")}</p>
 {:else}
-  <p class="lead">{t("passwords.intro")}</p>
+  <div class="aside-page">
+    <div class="stack">
+      {#each others as c (c.id)}
+        <section class="card soft" aria-labelledby={`accord-${c.id}`}>
+          <div class="heading">
+            <h2 id={`accord-${c.id}`}>{t("passwords.wants", { name: c.requester, target: nameOf(c) })}</h2>
+            <span class="chip wait"><Icon name="clock" />{t("passwords.others")}</span>
+          </div>
+          {@render about(c)}
+          <p class="muted">
+            <span class="mono">{techOf(c)}</span>. {t("passwords.meaning")}
+          </p>
+          <div class="field">
+            <label for={`note-${c.id}`}>{t("approvals.comment")}</label>
+            <input id={`note-${c.id}`} maxlength={REASON_MAX} bind:value={notes[c.id]} aria-describedby={`note-aide-${c.id}`} />
+            <p id={`note-aide-${c.id}`} class="hint">{t("approvals.commentHint", { min: REASON_MIN })}</p>
+          </div>
+          {#if error?.at === c.id}<ErrorNote code={error.code} />{/if}
+          <div class="actions">
+            <button
+              type="button"
+              disabled={busy}
+              aria-label={t("passwords.approveLabel", { target: nameOf(c), name: c.requester })}
+              onclick={() => decide(c, "approve")}>{t("approvals.approve")}</button
+            >
+            <button
+              type="button"
+              class="secondary"
+              disabled={busy}
+              aria-label={t("passwords.denyLabel", { target: nameOf(c), name: c.requester })}
+              onclick={() => decide(c, "deny")}>{t("approvals.deny")}</button
+            >
+          </div>
+        </section>
+      {/each}
 
-  {#each others as c (c.id)}
-    <section class="card soft" aria-labelledby={`accord-${c.id}`}>
-      <div class="heading">
-        <h2 id={`accord-${c.id}`}>{t("passwords.wants", { name: c.requester, target: nameOf(c) })}</h2>
-        <span class="chip wait"><Icon name="clock" />{t("title.approvals")}</span>
-      </div>
-      {@render about(c)}
-      <p class="muted">
-        <span class="mono">{techOf(c)}</span>. {t("passwords.meaning")}
+      {#if askable.length > MANY}
+        <div class="search">
+          <label class="visually-hidden" for="passwords-search">{t("passwords.search")}</label>
+          <Icon name="search" />
+          <input id="passwords-search" type="search" maxlength="64" placeholder={t("passwords.search")} bind:value={query} />
+        </div>
+      {/if}
+      {#if offered === null && open.length === 0}
+        <p class="muted">{error === null ? t("passwords.loading") : ""}</p>
+      {:else if offered !== null && !offered.available}
+        <div class="flash bad" role="alert"><p>{t("passwords.vaultDown")}</p></div>
+      {:else if offered !== null && askable.length === 0 && open.length === 0}
+        <p class="card">{t("passwords.none")}</p>
+      {/if}
+      {#if open.length > 0 || listed.length > 0}
+        <ul class="card keys">
+          {#each open as c (c.id)}
+            <li>
+              <span class="key-sign"><Icon name="key" /></span>
+              <div class="key-name">
+                <h2 class="line-name">{nameOf(c)}</h2>
+                <p class="muted">{t("passwords.account", { account: c.account })}</p>
+              </div>
+              <div class="key-state">
+                <p>
+                  {c.state === "approved" ? t("passwords.accepted", { when: formatWhen(c.expires_at) }) : t("passwords.waiting")}
+                </p>
+                {#if c.approvals_required > 1 && c.state === "pending"}
+                  <p class="muted">
+                    {c.approvals.length === 0
+                      ? t("requests.progressNone", { given: 0, required: c.approvals_required })
+                      : t("requests.progress", {
+                          given: c.approvals.length,
+                          required: c.approvals_required,
+                          names: c.approvals.map((a) => a.approver).join(", "),
+                        })}
+                  </p>
+                {/if}
+              </div>
+              <div class="actions">
+                {#if c.state === "approved"}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    aria-label={t("passwords.showLabel", { target: nameOf(c) })}
+                    onclick={() => void show(c)}>{t("passwords.show")}</button
+                  >
+                {/if}
+                <button
+                  type="button"
+                  class={c.state === "approved" ? "link" : "secondary"}
+                  disabled={busy}
+                  aria-label={t("requests.cancelLabel", { target: nameOf(c) })}
+                  onclick={() => void run(c.id, () => vault.cancel(c.id), "requests.cancelled")}>{t("requests.cancel")}</button
+                >
+              </div>
+              {#if error?.at === c.id}<ErrorNote code={error.code} />{/if}
+            </li>
+          {/each}
+          {#each listed as a (techOf(a))}
+            <li>
+              <span class="key-sign"><Icon name="key" /></span>
+              <div class="key-name">
+                <h2 class="line-name">{nameOf(a)}</h2>
+                <p class="muted">{t("passwords.account", { account: a.account })}</p>
+              </div>
+              <p class="key-state muted">{counted("passwords.needs", a.approvals_required)}</p>
+              <div class="actions">
+                <button
+                  type="button"
+                  class="secondary"
+                  disabled={busy}
+                  aria-label={t("passwords.askLabel", { target: nameOf(a) })}
+                  onclick={() => void choose(a)}>{t("passwords.ask")}</button
+                >
+              </div>
+            </li>
+          {/each}
+        </ul>
+      {:else if query.trim() !== ""}
+        <p class="lead">{t("passwords.noMatch")}</p>
+      {/if}
+    </div>
+
+    <div class="stack">
+      <aside class="band small" aria-labelledby="titre-plutot">
+        <Ring kind="big" waves />
+        <div class="band-words">
+          <h2 id="titre-plutot">{t("passwords.rather")}</h2>
+          <p class="lead">{t("passwords.ratherWhy")}</p>
+          <a class="button" href="#/">{t("passwords.open")}</a>
+        </div>
+      </aside>
+      {#if past.length > 0}
+        <section class="card" aria-labelledby="titre-mdp-passes">
+          <h2 id="titre-mdp-passes">{t("passwords.past")}</h2>
+          <ul class="rows">
+            {#each past.slice(0, 10) as c (c.id)}
+              <li>
+                <span class="row-text">
+                  <strong>{t("passwords.on", { account: c.account, name: nameOf(c) })}</strong>
+                  <span class="muted small">
+                    {formatWhen(c.shown_at ?? c.created_at)}{#if c.rotates_at !== undefined}. {t("passwords.changedAt", {
+                        when: formatWhen(c.rotates_at),
+                      })}{/if}
+                  </span>
+                  {#if c.denied_by !== undefined}
+                    <span class="muted small">{t("requests.by", { name: c.denied_by })} « {c.denial_reason} »</span>
+                  {/if}
+                </span>
+                <span class={`chip ${CHIPS[c.state]}`}>{t(`checkoutState.${c.state}` as Key)}</span>
+              </li>
+            {/each}
+          </ul>
+        </section>
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if account !== null}
+  {@const a = account}
+  <dialog class="confirm wide-confirm" bind:this={dialog} aria-labelledby="titre-demander" onclose={() => (account = null)}>
+    <form onsubmit={ask}>
+      <h2 id="titre-demander">{t("passwords.askTitle", { target: nameOf(a) })}</h2>
+      <p id="password-cost">
+        {t("passwords.cost", { count: a.approvals_required, duration: formatDuration(a.shown_for_mins * 60) })}
       </p>
       <div class="field">
-        <label for={`note-${c.id}`}>{t("approvals.comment")}</label>
-        <input id={`note-${c.id}`} maxlength={REASON_MAX} bind:value={notes[c.id]} aria-describedby={`note-aide-${c.id}`} />
-        <p id={`note-aide-${c.id}`} class="hint">{t("approvals.commentHint", { min: REASON_MIN })}</p>
+        <label for="password-reason">{t("requests.reason")}</label>
+        <textarea
+          id="password-reason"
+          rows="3"
+          required
+          minlength={REASON_MIN}
+          maxlength={REASON_MAX}
+          bind:value={reason}
+          aria-describedby="password-reason-aide"
+        ></textarea>
+        <p id="password-reason-aide" class="hint">
+          {t("requests.reasonHint", { min: REASON_MIN, max: REASON_MAX, count: reason.trim().length })}
+        </p>
       </div>
-      {#if error?.at === c.id}<ErrorNote code={error.code} />{/if}
-      <div class="actions">
-        <button
-          type="button"
-          disabled={busy}
-          aria-label={t("passwords.approveLabel", { target: nameOf(c), name: c.requester })}
-          onclick={() => decide(c, "approve")}>{t("approvals.approve")}</button
-        >
-        <button
-          type="button"
-          class="secondary"
-          disabled={busy}
-          aria-label={t("passwords.denyLabel", { target: nameOf(c), name: c.requester })}
-          onclick={() => decide(c, "deny")}>{t("approvals.deny")}</button
-        >
-      </div>
-    </section>
-  {/each}
-
-  {#each open as c (c.id)}
-    <section class="card soft" aria-labelledby={`mdp-${c.id}`}>
-      <div class="heading">
-        <h2 id={`mdp-${c.id}`}>{nameOf(c)}</h2>
-        <span class={`chip ${CHIPS[c.state]}`}>
-          <Icon name={c.state === "approved" ? "check" : "clock"} />{t(`checkoutState.${c.state}` as Key)}
-        </span>
-      </div>
-      <p class="mono muted">{techOf(c)}</p>
-      {@render about(c)}
-      {#if c.state === "approved"}
-        <p>{t("passwords.once", { when: formatWhen(c.expires_at) })}</p>
+      {#if formats.length > 0}
+        <div class="field">
+          <label for="password-ticket">{t("requests.ticket")}</label>
+          <input
+            id="password-ticket"
+            class="mono"
+            maxlength="64"
+            autocomplete="off"
+            autocapitalize="none"
+            spellcheck="false"
+            required={a.ticket_required}
+            bind:value={ticket}
+            aria-describedby="password-ticket-aide"
+          />
+          <p id="password-ticket-aide" class="hint">
+            {t("requests.ticketHint")}
+            {#each formats as f, i (i)}{i > 0 ? ", " : ""}<span class="mono">{f}</span>{/each}.
+          </p>
+        </div>
       {/if}
-      {#if error?.at === c.id}<ErrorNote code={error.code} />{/if}
-      <div class="actions">
-        {#if c.state === "approved"}
-          <button
-            type="button"
-            disabled={busy}
-            aria-label={t("passwords.showLabel", { target: nameOf(c) })}
-            onclick={() => void show(c)}>{t("passwords.show")}</button
-          >
-        {/if}
-        <button
-          type="button"
-          class="secondary"
-          disabled={busy}
-          aria-label={t("requests.cancelLabel", { target: nameOf(c) })}
-          onclick={() => void run(c.id, () => vault.cancel(c.id), "requests.cancelled")}>{t("requests.cancel")}</button
-        >
-        {#if c.state === "pending"}
-          <span class="muted">
-            {t("requests.life", { created: formatWhen(c.created_at), expires: formatWhen(c.expires_at) })}
-          </span>
-        {/if}
-      </div>
-    </section>
-  {/each}
-
-  <section aria-labelledby="titre-demander">
-    <h2 id="titre-demander">{t("passwords.ask")}</h2>
-    {#if offered === null}
-      <p class="muted">{t("passwords.loading")}</p>
-    {:else if !offered.available}
-      <p>{t("passwords.vaultDown")}</p>
-    {:else if offered.accounts.length === 0}
-      <p>{t("passwords.none")}</p>
-    {:else}
-      <form class="password-form" onsubmit={ask}>
-        <div class="field">
-          <label for="password-account">{t("requests.account")}</label>
-          <select id="password-account" required bind:value={chosen}>
-            <option value="" disabled>{t("admin.choose")}</option>
-            {#each offered.accounts as a (techOf(a))}
-              <option value={techOf(a)}>{nameOf(a)}, {a.account}</option>
-            {/each}
-          </select>
-        </div>
-        <div class="field">
-          <label for="password-reason">{t("requests.reason")}</label>
-          <textarea
-            id="password-reason"
-            rows="3"
-            required
-            minlength={REASON_MIN}
-            maxlength={REASON_MAX}
-            bind:value={reason}
-            aria-describedby="password-reason-aide"
-          ></textarea>
-          <p id="password-reason-aide" class="hint">
-            {t("requests.reasonHint", { min: REASON_MIN, max: REASON_MAX, count: reason.trim().length })}
-          </p>
-        </div>
-        {#if formats.length > 0}
-          <div class="field">
-            <label for="password-ticket">{t("requests.ticket")}</label>
-            <input
-              id="password-ticket"
-              class="mono"
-              maxlength="64"
-              autocomplete="off"
-              autocapitalize="none"
-              spellcheck="false"
-              required={account?.ticket_required ?? false}
-              bind:value={ticket}
-              aria-describedby="password-ticket-aide"
-            />
-            <p id="password-ticket-aide" class="hint">
-              {t("requests.ticketHint")}
-              {#each formats as f, i (i)}{i > 0 ? ", " : ""}<span class="mono">{f}</span>{/each}.
-            </p>
-          </div>
-        {/if}
-        {#if account !== null}
-          <p id="password-cost">
-            {t("passwords.cost", {
-              count: account.approvals_required,
-              duration: formatDuration(account.shown_for_mins * 60),
-            })}
-          </p>
-        {/if}
-        {#if error?.at === "form"}<ErrorNote code={error.code} />{/if}
-        <button type="submit" disabled={busy}>{t("requests.submit")}</button>
-      </form>
-    {/if}
-  </section>
-
-  {#if past.length > 0}
-    <section aria-labelledby="titre-mdp-passes">
-      <h2 id="titre-mdp-passes">{t("passwords.past")}</h2>
-      <ul class="lines">
-        {#each past as c (c.id)}
-          <li class="line">
-            <div class="line-text">
-              <h3 class="line-name">{nameOf(c)}</h3>
-              <p class="muted"><span class="mono">{techOf(c)}</span>. {formatWhen(c.shown_at ?? c.created_at)}</p>
-              {#if c.rotates_at !== undefined}
-                <p class="muted">{t("passwords.changedAt", { when: formatWhen(c.rotates_at) })}</p>
-              {/if}
-              {#if c.denied_by !== undefined}
-                <p class="reason">{t("requests.by", { name: c.denied_by })} « {c.denial_reason} »</p>
-              {/if}
-            </div>
-            <span class={`chip ${CHIPS[c.state]}`}>{t(`checkoutState.${c.state}` as Key)}</span>
-          </li>
-        {/each}
-      </ul>
-    </section>
-  {/if}
+      {#if error?.at === "form"}<ErrorNote code={error.code} />{/if}
+      <button type="submit" class="wide" disabled={busy}>{t("requests.submit")}</button>
+      <button type="button" class="link wide" onclick={() => dialog?.close()}>{t("common.cancel")}</button>
+    </form>
+  </dialog>
 {/if}

@@ -30,6 +30,9 @@
   import SupervisionView from "./SupervisionView.svelte";
   import SuspendedView from "./SuspendedView.svelte";
   import TeamsView from "./TeamsView.svelte";
+  import VaultAccountView from "./VaultAccountView.svelte";
+  import VaultAddView from "./VaultAddView.svelte";
+  import VaultLinkView from "./VaultLinkView.svelte";
   import VaultView from "./VaultView.svelte";
   import { keyOf, opens } from "./admin-nav";
   import type { AdminView } from "./admin-nav";
@@ -117,7 +120,18 @@
     {/if}
   {/key}
 {:else if shown === "vault"}
-  <VaultView {onFailure} />
+  {#key page}
+    {@const [id = "", resource = ""] = page.split(":")}
+    {#if page === "" || page === "attention"}
+      <VaultView attention={page === "attention"} {session} {said} onSaid={(text) => (said = text)} {onFailure} />
+    {:else if page === "link"}
+      <VaultLinkView />
+    {:else if id === "new"}
+      <VaultAddView {resource} {session} onSaid={(text) => (said = text)} {onFailure} />
+    {:else}
+      <VaultAccountView {id} {session} {onFailure} />
+    {/if}
+  {/key}
 {:else if shown === "campaigns"}
   {#key page}
     {#if page === "new"}

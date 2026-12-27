@@ -19,6 +19,9 @@
   }
   let { name, tech, password, rotatesAt, onClose }: Props = $props();
 
+  /** The ring of Ostena, that closes with the time. */
+  const ARC = "M44.92 90.53 A36 36 0 1 1 83.08 90.53";
+
   let dialog: HTMLDialogElement;
   let left = $state(DISPLAY_SECS);
   let copied = $state<boolean | null>(null);
@@ -49,23 +52,27 @@
   }
 </script>
 
-<dialog class="confirm secret-shown" bind:this={dialog} onclose={onClose} aria-labelledby="titre-mot-de-passe">
-  <h2 id="titre-mot-de-passe" tabindex="-1">{t("passwords.shownTitle", { name })}</h2>
-  <p class="muted mono">{tech}</p>
-  <div class="copy-box secret-box">
+<dialog class="secret-shown" bind:this={dialog} onclose={onClose} aria-labelledby="titre-mot-de-passe">
+  <div class="secret-stage">
+    <h2 id="titre-mot-de-passe" tabindex="-1">{t("passwords.shownTitle", { name })}</h2>
+    <p class="mono secret-soft">{tech}</p>
+    <div class="countdown">
+      <svg viewBox="18 18 92 80" aria-hidden="true" focusable="false">
+        <path class="way" d={ARC} />
+        <path class="left" d={ARC} pathLength="100" stroke-dasharray={`${(left / DISPLAY_SECS) * 100} 200`} />
+      </svg>
+      <p id="secret-reste"><strong>{left}</strong> <span class="secret-soft">{t("passwords.seconds")}</span></p>
+    </div>
     <code id="mot-de-passe" translate="no">{password}</code>
+    <div class="actions">
+      <button type="button" class="light" onclick={() => void copy()}
+        ><Icon name={copied === true ? "check" : "copy"} />{t("passwords.copy")}</button
+      >
+      <button type="button" class="ghost" onclick={() => dialog.close()}>{t("passwords.hide")}</button>
+    </div>
+    <p class={copied === null ? "visually-hidden" : ""} role="status">
+      {copied === null ? "" : t(copied ? "passwords.copied" : "passwords.notCopied")}
+    </p>
+    <p class="secret-soft">{t("passwords.changes", { time: formatTime(rotatesAt) })} {t("passwords.copyHint")}</p>
   </div>
-  <p id="secret-reste" class="secret-left">
-    <span class="secret-time" aria-hidden="true"><span style:width={`${(left / DISPLAY_SECS) * 100}%`}></span></span>
-    {t("passwords.left", { count: left })}
-  </p>
-  <p class="muted">{t("passwords.changes", { time: formatTime(rotatesAt) })}</p>
-  <p class="hint">{t("passwords.copyHint")}</p>
-  <p class={copied === null ? "visually-hidden" : "muted"} role="status">
-    {copied === null ? "" : t(copied ? "passwords.copied" : "passwords.notCopied")}
-  </p>
-  <button type="button" class="wide" onclick={() => dialog.close()}>{t("passwords.hide")}</button>
-  <button type="button" class="secondary wide" onclick={() => void copy()}
-    ><Icon name={copied === true ? "check" : "copy"} />{t("passwords.copy")}</button
-  >
 </dialog>
