@@ -51,6 +51,13 @@ async function person(name) {
 }
 const tile = (page, text) => page.locator("#destinations li").filter({ hasText: text }).first();
 
+/** Opens a page of the administration. */
+async function administer(page, entry) {
+  const menu = page.getByRole("navigation");
+  await menu.getByRole("link", { name: "Administration" }).click();
+  await menu.getByRole("link", { name: entry }).click();
+}
+
 /** Opens a tile that gives a tab, checks it, closes it. */
 async function tab({ context, page }, text, check, shot) {
   const opened = context.waitForEvent("page");
@@ -131,7 +138,7 @@ try {
   const banner = chloe.page.locator(".supervisor-zone");
   await banner.getByText("En attente d'un superviseur.").waitFor();
   const sam = await person("sam");
-  await sam.page.getByRole("link", { name: /^En cours/ }).click();
+  await administer(sam.page, /^Sessions en cours/);
   await sam.page.getByRole("button", { name: /^Observer la session de chloe sur / }).click();
   const why = sam.page.getByRole("dialog");
   await why.getByLabel("Raison, pour le journal d'audit seulement").fill("Essai de la supervision");
@@ -170,7 +177,7 @@ try {
   await emma.page.getByRole("button", { name: "Envoyer" }).click();
   await emma.page.getByText("Demande envoyée.").waitFor();
   const paul = await person("paul");
-  await paul.page.getByRole("link", { name: /À valider/ }).click();
+  await administer(paul.page, /^Demandes à valider/);
   await paul.page.getByRole("button", { name: /^Accepter la demande de emma pour / }).click();
   await paul.page.getByRole("heading", { name: "Tout est décidé" }).waitFor();
   await emma.page.goto(PORTAL);
