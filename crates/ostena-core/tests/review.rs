@@ -932,14 +932,22 @@ fn a_decision_and_the_deadline_never_both_win() {
             .await
             .unwrap();
         let (mut confirmed, mut refused) = (0u32, 0u32);
+        // The deadline falls once a few answers are in, however slow the
+        // machine is.
+        let underway = tokio::sync::Notify::new();
         let pass = async {
-            tokio::time::sleep(Duration::from_millis(40)).await;
+            underway.notified().await;
             f.pass(&settings(), end).await;
         };
         let answers = async {
             for right in &rights {
                 match review::confirm(&f.pool, polly, opened.id, &[*right], end - 1).await {
-                    Ok(()) => confirmed += 1,
+                    Ok(()) => {
+                        confirmed += 1;
+                        if confirmed == 20 {
+                            underway.notify_one();
+                        }
+                    }
                     Err(ReviewError::Refused(ReviewCode::NotOpen | ReviewCode::AlreadyDecided)) => {
                         refused += 1;
                     }
