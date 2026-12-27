@@ -4396,70 +4396,138 @@ button.map-node:hover {
 
 /* ---- Reviewing the rights ---- */
 
-.review-people {
-  display: flex;
-  flex-direction: column;
-  gap: 1rem;
-}
-
-.review-person {
-  gap: 0.5rem;
-  min-width: 0;
+.why {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  gap: 1rem 2rem;
   margin: 0;
+  padding: 1.25rem 1.5rem;
+  border-radius: 1.25rem;
+  background: var(--sand);
 }
 
-.review-person legend {
-  padding: 0 0.5rem;
-  font-size: 1.1875rem;
+.why dt {
   font-weight: 600;
 }
 
-.review-person .rows > li:first-child {
-  border-top: 0;
-}
-
-.review-right {
-  display: flex;
-  flex: 1;
-  align-items: flex-start;
-  gap: 1rem;
-  min-width: 0;
-  cursor: pointer;
-}
-
-.review-right input {
-  flex: none;
-  width: 1.5rem;
-  min-height: 1.5rem;
+.why dd {
+  max-width: 45ch;
   margin: 0.125rem 0 0;
-  padding: 0;
-  accent-color: var(--accent);
 }
 
-.review-text {
+.asks {
+  gap: 0;
+  margin: 0;
+  padding: 0.25rem 1.5rem;
+  list-style: none;
+}
+
+.asks li {
   display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem 1rem;
+  padding: 1rem 0;
+}
+
+.asks li + li {
+  border-top: 1px solid var(--line);
+}
+
+.ask-text {
+  display: flex;
+  flex: 1 1 16rem;
   flex-direction: column;
   min-width: 0;
   overflow-wrap: anywhere;
 }
 
-.review-unused {
-  color: var(--wait);
+.ask-line {
+  font-size: 1.0625rem;
+}
+
+.answer[aria-pressed="true"],
+.answer[aria-pressed="true"]:hover {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.campaign {
+  gap: 1.25rem;
+}
+
+.campaign progress {
+  display: block;
+  width: 100%;
+  height: 0.625rem;
+  margin-top: 0.5rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 0.3125rem;
+  background: var(--sand);
+  appearance: none;
+}
+
+.campaign progress::-webkit-progress-bar {
+  background: var(--sand);
+}
+
+.campaign progress::-webkit-progress-value {
+  background: var(--accent);
+}
+
+.campaign progress::-moz-progress-bar {
+  background: var(--accent);
+}
+
+.facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 1rem 2rem;
+  margin: 0;
+}
+
+.facts dt {
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.facts dd {
+  margin: 0;
+}
+
+.new-review {
+  max-width: 60rem;
+}
+
+.silence {
+  display: grid;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0.5rem 0;
+  padding: 0;
+  border: 0;
+}
+
+.silence legend {
+  margin-bottom: 0.5rem;
+  padding: 0;
   font-weight: 600;
 }
 
-/* Within reach however long the list. */
-.review-bar {
-  position: sticky;
-  bottom: 1rem;
-  flex-flow: row wrap;
-  align-items: center;
-  gap: 0.75rem 1rem;
+.silence .pick-one {
   padding: 1rem 1.25rem;
 }
 
-.review-bar [role="status"] {
-  flex: 1 1 8rem;
+.list-bar > .segmented {
+  flex: none;
+  max-width: 100%;
+}
+
+.review-unused {
+  color: var(--wait);
+  font-weight: 600;
 }
 
 /* ---- A replay ---- */

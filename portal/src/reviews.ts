@@ -8,32 +8,21 @@ export const keyOf = (r: RightRef): string => `${r.user_id}.${r.right}`;
 /** What the core is told of a right: its two identifiers, nothing else. */
 export const refOf = (r: RightRef): RightRef => ({ user_id: r.user_id, right: r.right });
 
-/** A person and their rights to decide on. */
-export interface Person {
-  id: string;
-  name: string;
-  login: string;
-  rights: ReviewedRight[];
-}
+/** What a reviewer answers about an access. */
+export type Answer = "keep" | "take";
 
-/** The rights by person, in the order received; a person the pages cut in
- *  two is whole again, and a right received twice is shown once. */
-export function byPerson(rights: readonly ReviewedRight[]): Person[] {
-  const people = new Map<string, Person>();
-  const seen = new Set<string>();
-  for (const r of rights) {
-    if (seen.has(keyOf(r))) {
-      continue;
-    }
-    seen.add(keyOf(r));
-    const person = people.get(r.user_id);
-    if (person === undefined) {
-      people.set(r.user_id, { id: r.user_id, name: r.display_name, login: r.user, rights: [r] });
-    } else {
-      person.rights.push(r);
-    }
-  }
-  return [...people.values()];
+const DAY = 86_400;
+/** Used within this many days: still needed, most likely. */
+export const RECENT_DAYS = 30;
+
+export const usedLately = (r: ReviewedRight, now: number): boolean =>
+  r.last_used_at !== null && r.last_used_at > now - RECENT_DAYS * DAY;
+
+/** Those nobody uses first, then the least recently used: where the answer
+ *  matters. A right received twice is shown once. */
+export function inOrder(rights: readonly ReviewedRight[]): ReviewedRight[] {
+  const once = [...new Map(rights.map((r) => [keyOf(r), r])).values()];
+  return once.sort((a, b) => Number(b.dormant) - Number(a.dormant) || (a.last_used_at ?? 0) - (b.last_used_at ?? 0));
 }
 
 /** `items` by groups of `size` at most: one decision of the core each. */
@@ -43,11 +32,6 @@ export function batches<T>(items: readonly T[], size: number): T[][] {
     out.push(items.slice(i, i + size));
   }
   return out;
-}
-
-/** Whole days left before `deadline`, 0 on the last one or after. */
-export function daysLeft(deadline: number, now: number): number {
-  return Math.max(0, Math.floor((deadline - now) / 86_400));
 }
 
 /** How much of a campaign is decided, in percent; 100 only when all is. */

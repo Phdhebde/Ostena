@@ -9,7 +9,7 @@
 
   let { shown, entries, counts }: { shown: string; entries: Entry[]; counts: Record<string, number> } = $props();
   const PARTS: readonly (Part | null)[] = [null, "people", "access", "machines", "follow"];
-  let current = $derived(entryOf(shown));
+  let current = $derived(entryOf(shown, entries));
   let open = $state(false);
   const nameOf = (view: string) => t((view === "admin" ? "admin.resources" : `title.${view}`) as Key);
   $effect(() => {

@@ -19,7 +19,7 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   test.setTimeout(120_000);
   const [administrator, reviewer, person] = [userFor(info, 26), userFor(info, 27), userFor(info, 28)];
   const group = `revue-${info.project.name}`;
-  const scope = `Droits sur le groupe de comptes ${group}`;
+  const scope = `Accès aux comptes de ${group}`;
   const shown = `E2E ${info.project.name} 28`;
 
   // The administrator opens it, for one reviewer.
@@ -29,22 +29,24 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   // No review for who does not decide.
   await expect(page.getByRole("button", { name: "Notifications, rien de nouveau" })).toBeVisible();
   await page.goto("/#campaigns");
-  await expect(page.getByRole("heading", { name: "Campagnes", level: 1 })).toBeVisible();
-  await page.getByLabel("Quels droits").selectOption("accounts");
-  await page.getByLabel("Sur un groupe de comptes").selectOption(group);
-  await page.getByLabel("Jours pour répondre").fill("14");
+  await expect(page.getByRole("heading", { name: "Vérifications", level: 1 })).toBeVisible();
+  await page.getByRole("link", { name: "Lancer une vérification" }).click();
+  await expect(page.getByRole("heading", { name: "Lancer une vérification", level: 1 })).toBeVisible();
+  await page.getByRole("radio", { name: "Vers un groupe de comptes" }).check();
+  await page.getByLabel("Groupe de comptes", { exact: true }).selectOption(group);
+  await page.getByRole("radio", { name: "14 jours" }).check();
+  await page.getByRole("radio", { name: "Certains seulement" }).check();
+  await expect(page.getByRole("button", { name: "Lancer la vérification" })).toBeDisabled();
+  await page.getByRole("checkbox", { name: `E2E ${info.project.name} 27` }).check();
+  await expect(page.getByRole("radio", { name: /^Mettre l'accès en pause/ })).toBeChecked();
+  await page.getByRole("radio", { name: /^Garder l'accès et le signaler/ }).check();
   await axe(page);
-  const names = page.getByLabel("Relecteurs");
-  await names.fill(`${reviewer.name}, personne`);
-  await page.getByRole("button", { name: "Ouvrir la revue" }).click();
-  await expect(page.getByRole("alert")).toContainText("(RVW-E006)");
-  await names.fill(reviewer.name);
-  await page.getByRole("button", { name: "Ouvrir la revue" }).click();
-  await expect(page.locator("#reviews-admin-result")).toHaveText("Revue ouverte.");
-  await expect(page.locator("#reviews-admin-result")).toBeFocused();
-  const line = page.getByRole("listitem").filter({ hasText: scope });
-  await expect(line).toContainText("En cours, 0 %");
-  await expect(line).toContainText(`Relecteurs : ${reviewer.name}.`);
+  await page.getByRole("button", { name: "Lancer la vérification" }).click();
+  await expect(page.locator("#campaigns-result")).toContainText("Vérification lancée.");
+  const line = page.getByRole("article", { name: scope });
+  await expect(line).toContainText("0 vérifiés sur 2");
+  await expect(line).toContainText(reviewer.name);
+  await expect(line).toContainText("Garder l'accès et le signaler");
   await axe(page);
   // The account is reached from the home page, not from the administration.
   await page.goto("/#home");
@@ -62,38 +64,37 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
   await decider.goto("/");
   await login(decider, reviewer);
   await (await belled(decider, /2 accès à vérifier/)).click();
-  await expect(decider.getByRole("heading", { name: "Qui a encore besoin de ces accès ?" })).toBeFocused();
-  const rights = decider.getByRole("group", { name: new RegExp(shown) });
-  await expect(rights.getByRole("checkbox")).toHaveCount(2);
-  await expect(rights).toContainText(`groupe ${group}`);
-  await expect(rights).toContainText("Aucun usage connu.");
-  const confirm = decider.getByRole("button", { name: "Confirmer", exact: true });
-  const withdraw = decider.getByRole("button", { name: "Retirer", exact: true });
-  await expect(confirm).toBeDisabled();
+  await expect(decider.getByRole("heading", { name: "Ces accès servent-ils encore ?" })).toBeFocused();
+  await expect(decider.getByText("l'accès est gardé et compté comme jamais vérifié")).toBeVisible();
+  const rights = decider.getByRole("main").getByRole("listitem").filter({ hasText: shown });
+  await expect(rights).toHaveCount(2);
+  await expect(rights.first()).toContainText(`groupe ${group}`);
+  await expect(rights.first()).toContainText("Aucun usage connu");
   await axe(decider);
   await setTheme(decider, "Sombre");
   await administer(decider, /^Accès à vérifier 2/);
-  await expect(rights.getByRole("checkbox")).toHaveCount(2);
+  await expect(rights).toHaveCount(2);
   await axe(decider);
   await setTheme(decider, "Clair");
   await administer(decider, /^Accès à vérifier 2/);
 
-  // With the keyboard alone.
-  await rights.getByRole("checkbox", { name: /RDP/ }).focus();
+  // With the keyboard alone: an answer, another one, then none.
+  const keep = rights.filter({ hasText: "RDP" }).getByRole("button", { name: "Garder" });
+  const take = rights.filter({ hasText: "SSH" }).getByRole("button", { name: "Retirer" });
+  await keep.focus();
   await decider.keyboard.press("Space");
-  await expect(decider.getByText("1 coché(s)")).toBeVisible();
-  await confirm.click();
-  await expect(decider.locator("#reviews-result")).toHaveText("1 droit(s) confirmé(s).");
-  await expect(rights.getByRole("checkbox")).toHaveCount(1);
-  await rights.getByRole("checkbox", { name: /SSH/ }).check();
-  await withdraw.click();
-  const dialog = decider.getByRole("dialog", { name: "Retirer 1 droit(s) ?" });
+  await expect(keep).toHaveAttribute("aria-pressed", "true");
+  await take.click();
+  await expect(decider.locator(".sum-line")).toHaveText("1 à garder, 1 à retirer");
   await axe(decider);
-  await dialog.getByRole("button", { name: "Annuler" }).click();
-  await expect(rights.getByRole("checkbox")).toBeChecked();
-  await withdraw.click();
-  await dialog.getByRole("button", { name: "Retirer" }).click();
-  await expect(decider.getByRole("heading", { name: "Rien à revoir" })).toBeFocused();
+  await take.click();
+  await expect(decider.locator(".sum-line")).toHaveText("1 à garder, 0 à retirer");
+  await decider.getByRole("button", { name: "Enregistrer ma réponse" }).click();
+  await expect(decider.locator("#reviews-result")).toHaveText("1 réponse enregistrée.");
+  await expect(rights).toHaveCount(1);
+  await take.click();
+  await decider.getByRole("button", { name: "Enregistrer ma réponse" }).click();
+  await expect(decider.getByRole("heading", { name: "Rien à vérifier" })).toBeFocused();
   await axe(decider);
   // Nothing left: the bell says so.
   await decider.getByRole("link", { name: "Accueil", exact: true }).click();
@@ -103,14 +104,13 @@ test("revue des droits : ouverte, répondue par un relecteur, un droit retiré p
 
   // The administrator finds the right withdrawn, and gives it back.
   await page.goto("/#suspended");
-  const suspended = page.getByRole("listitem").filter({ hasText: shown });
+  const suspended = page.getByRole("row").filter({ hasText: shown });
   await expect(suspended).toHaveCount(1);
-  await expect(suspended).toContainText("Retiré par un relecteur");
+  await expect(suspended).toContainText("Retiré lors d'une vérification");
   await axe(page);
-  await page.getByRole("button", { name: `Rétablir le droit de ${shown} sur groupe ${group}` }).click();
-  await expect(page.locator("#reviews-admin-result")).toHaveText("Droit rétabli.");
+  await page.getByRole("button", { name: `Rétablir l'accès de ${shown} à groupe ${group}` }).click();
+  await expect(page.locator("#suspended-result")).toHaveText(`Accès de ${shown} rétabli.`);
   await expect(suspended).toHaveCount(0);
   expect(person.name).toContain("-28");
-  // The refusal of the unknown reviewer.
-  await clean(page, [/400/]);
+  await clean(page);
 });

@@ -1501,6 +1501,10 @@ export interface ReviewItem {
   expired: number;
   /** The only reviewer also reviews their own rights. */
   self_review?: boolean;
+  /** At the deadline, what nobody answered about is kept. */
+  keep_unanswered?: boolean;
+  /** Unanswered at the deadline, and kept. */
+  kept: number;
 }
 
 /** A right and its holder, as the core names them. */
@@ -1561,6 +1565,8 @@ export interface NewReview {
   account_group?: string;
   user_group?: string;
   reviewers?: string[];
+  /** At the deadline, keep what nobody answered about. */
+  keep_unanswered?: boolean;
   /** The only reviewer also reviews their own rights (RVW-E005). */
   despite_advice?: boolean;
 }
