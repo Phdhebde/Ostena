@@ -59,3 +59,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0053](0053-administration-des-passerelles.md) | Administration des passerelles dans le portail | Accepté |
 | [0054](0054-administration-des-destinations.md) | Administration des destinations dans le portail | Accepté |
 | [0055](0055-journal-coffre-et-vue-d-ensemble.md) | Journal, gardien des mots de passe et vue d'ensemble dans le portail | Accepté |
+| [0056](0056-parcours-de-bout-en-bout.md) | Un parcours du portail compris sans aide, de l'accueil à l'administration | Accepté |

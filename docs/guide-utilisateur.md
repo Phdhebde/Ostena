@@ -28,7 +28,7 @@ La langue (français ou anglais) et le thème (**Auto**, **Clair** ou **Sombre**
 
 Certaines actions (accepter une demande, autoriser un ordinateur, ajouter ou retirer une clé) demandent une authentification de **moins de 5 minutes**. Le portail affiche alors **C'est bien vous ?** : saisissez de nouveau votre mot de passe et un code, utilisez votre clé (**Confirmer avec ma clé**), ou repassez par votre source d'identité (**Confirmer auprès de ma source d'identité**).
 
-En haut de chaque page : **Accueil**, **Demandes**, **Historique** et, selon vos rôles, **À valider** (`policy`) et **Administration** (`admin`). Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Audit**.
+En haut de chaque page : **Accueil**, **Mots de passe** si le coffre peut les afficher, **Mes demandes**, **Historique** et, si vous avez un rôle, **Administration**, dont le menu est à gauche. La **cloche** dit ce qui attend une réponse de votre part, et y mène. Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Toutes les sessions**.
 
 ### 2.2 Accueil : vos destinations
 
@@ -57,7 +57,7 @@ Le bouton **…** d'une destination ouvre ses **détails** : la date de fin de v
 La session occupe ensuite toute la fenêtre, sur fond sombre. Une pastille, au-dessus de l'écran distant, donne le nom de la destination, le **temps restant** et **Quitter**. Un clic sur le nom ouvre ses options :
 
 - **Plein écran, ou en sortir** ;
-- **Aller ailleurs sans quitter** : retour à l'accueil, la session reste ouverte dans l'onglet. Elle apparaît en haut de la page sous **En ce moment**, avec **Y retourner**. Elle compte toujours dans vos sessions et reste soumise à son échéance.
+- **Aller ailleurs sans quitter** : retour à l'accueil, la session reste ouverte dans l'onglet. Elle apparaît en bas de la page sous **En ce moment**, avec **Y retourner**. Elle compte toujours dans vos sessions et reste soumise à son échéance.
 
 **Ctrl+Alt+Maj+F12** rend le clavier au portail. Le portail prévient quand il reste moins de cinq minutes. À la fin, il dit pourquoi la session s'est arrêtée et propose **Y retourner** ou **Aller ailleurs**.
 
@@ -116,7 +116,7 @@ Chaque requête est journalisée, sans corps, valeur d'en-tête ni paramètre d'
 
 ### 2.8 Demandes d'accès et validation
 
-Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se demande : depuis l'accueil (destination fermée) ou depuis **Demandes**, bouton **Nouvelle demande**. La demande s'écrit comme une phrase :
+Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se demande : depuis l'accueil (destination fermée) ou depuis **Mes demandes**, bouton **Nouvelle demande**. La demande s'écrit comme une phrase :
 
 - **Je veux aller sur** une destination fermée, ou **autre destination…** : vous donnez alors la **Machine**, le **Compte** et le **Type d'accès** ;
 - le **début** : **dès l'accord**, **ce soir à 22 h**, **demain à 8 h** ou **une autre date…**, au plus 7 jours à l'avance ;
@@ -127,11 +127,11 @@ Un accès **hors de sa fenêtre horaire**, ou que vos droits ne couvrent pas, se
 
 **Envoyer** transmet la demande. Elle est **En attente**, puis **Acceptée**, **Refusée**, **Sans réponse** (aucune décision au bout d'une heure par défaut) ou **Annulée** (bouton **Annuler la demande** tant qu'elle attend). Un message du portail vous prévient de la décision, sans courriel. Vous ne pouvez avoir qu'une demande en attente par compte et par protocole, et 20 au plus en tout.
 
-Certaines destinations demandent l'accord de **deux personnes différentes**. **Demandes** affiche alors l'avancement : « Accords : 1 sur 2, de … ». L'accès ne s'ouvre qu'au second accord, à donner avant l'expiration de la demande ; « dès l'accord » part de ce second accord. Un seul refus suffit à terminer la demande.
+Certaines destinations demandent l'accord de **deux personnes différentes**. **Mes demandes** affiche alors l'avancement : « Accords : 1 sur 2, de … ». L'accès ne s'ouvre qu'au second accord, à donner avant l'expiration de la demande ; « dès l'accord » part de ce second accord. Un seul refus suffit à terminer la demande.
 
 Une demande ne lève jamais une **interdiction** : si une règle vous interdit l'accès, la demande est refusée d'emblée (`APR-E003`).
 
-**À valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Un droit y mène, mais il demande un accord en ce moment.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. L'écran montre aussi ce que la personne veut faire de plus, son numéro de ticket, et, quand deux accords sont nécessaires, combien sont donnés, par qui et avec quel mot. Après le vôtre, « Accord enregistré. Une autre personne doit encore accepter. » : la demande quitte votre liste et reste ouverte pour les autres. Contrôlez le ticket dans votre outil : le bastion n'en vérifie que la forme, sauf si votre organisation l'a relié à l'outil de tickets. Un badge du menu indique le nombre de demandes en attente.
+**Administration**, puis **Demandes à valider** (rôle `policy` seulement) présente les demandes en attente des autres personnes, avec leur raison et leur nature (**Un droit y mène, mais il demande un accord en ce moment.** ou **Hors de ses droits.**). **Accepter** ouvre un accès temporaire pour la période demandée ; **Refuser** exige un mot d'au moins 10 caractères (**Un mot pour cette personne**). Personne ne décide de sa propre demande. L'écran montre aussi ce que la personne veut faire de plus, son numéro de ticket, et, quand deux accords sont nécessaires, combien sont donnés, par qui et avec quel mot. Après le vôtre, « Accord enregistré. Une autre personne doit encore accepter. » : la demande quitte votre liste et reste ouverte pour les autres. Contrôlez le ticket dans votre outil : le bastion n'en vérifie que la forme, sauf si votre organisation l'a relié à l'outil de tickets. Un badge du menu indique le nombre de demandes en attente.
 
 Une fois la demande acceptée, la destination s'ouvre depuis l'accueil. La session est coupée à la fin de la période accordée.
 
@@ -140,11 +140,11 @@ Une fois la demande acceptée, la destination s'ouvre depuis l'accueil. La sessi
 Certaines destinations fermées s'ouvrent tout de suite, sans accord, quand attendre n'est pas possible : **Détails** de la destination, **En cas d'urgence**, ou le lien **Ouvrir en urgence** du formulaire de demande. Si le bouton n'y est pas, votre règle ne le prévoit pas : faites une demande.
 
 - Donnez la raison, puis confirmez votre identité. L'accès s'ouvre pour la durée affichée, à ne pas dépasser.
-- Une **alerte** est envoyée aussitôt, vos sessions sont enregistrées, et **une autre personne** vérifie ensuite cet accès. Vous lirez son avis dans **Demandes**.
-- Terminé plus tôt ? **Demandes**, **Mettre fin à l'accès**.
+- Une **alerte** est envoyée aussitôt, vos sessions sont enregistrées, et **une autre personne** vérifie ensuite cet accès. Vous lirez son avis dans **Mes demandes**.
+- Terminé plus tôt ? **Mes demandes**, **Mettre fin à l'accès**.
 - Le nombre d'accès d'urgence est limité, par personne et pour tous. Si la revue du précédent est en retard, vous ne pouvez pas en ouvrir d'autre.
 
-**Urgences** (rôle `policy` seulement) apparaît dans le menu quand un accès d'une autre personne est à revoir. Vous pouvez y mettre fin s'il est encore ouvert, puis dire s'il était **Justifié** ou **Pas justifié**, avec ce que vous avez vérifié (10 caractères au moins). La personne concernée lit cette note.
+**Accès d'urgence** (rôle `policy` seulement), dans **Administration**, liste les accès des autres personnes à revoir ; la cloche vous prévient. Vous pouvez y mettre fin s'il est encore ouvert, puis dire s'il était **Justifié** ou **Pas justifié**, avec ce que vous avez vérifié (10 caractères au moins). La personne concernée lit cette note.
 
 #### Voir un mot de passe
 
@@ -187,9 +187,9 @@ Commandes : **Lecture**, **Pause**, **Recommencer** et **Vitesse** (1×, 2×, 4�
 - Une session en cours ne se trouve pas, ni le contenu d'un bureau Windows ou d'un écran distant, qui n'est qu'une image. Une session qui vient de finir se trouve au bout de quelques secondes.
 - Avec le rôle `audit`, **Dans les sessions de tout le monde** cherche partout, avec une raison. Le journal d'audit garde la raison et chaque session montrée, pas les mots cherchés. La relecture reprend la même raison.
 
-**Audit** (rôle `audit` seulement, depuis votre compte) ouvre **Toutes les sessions** : les dernières sessions de tout le monde, avec une recherche par personne, compte ou machine. Revoir la session d'une autre personne demande une **raison** de 10 à 256 caractères (référence d'incident, de demande ou de contrôle), puis **Revoir avec cette raison**. La raison est écrite en clair dans le journal d'audit, comme chaque relecture, et elle est visible de la personne concernée.
+**Toutes les sessions** (rôle `audit` seulement), dans **Administration**, montre les dernières sessions de tout le monde, avec une recherche par personne, compte ou machine. Revoir la session d'une autre personne demande une **raison** de 10 à 256 caractères (référence d'incident, de demande ou de contrôle), puis **Revoir avec cette raison**. La raison est écrite en clair dans le journal d'audit, comme chaque relecture, et elle est visible de la personne concernée.
 
-**En cours** (rôle `supervisor` seulement) liste les sessions ouvertes en ce moment, pour tout le monde. **Écrire** affiche une ligne dans la session de la personne ; **Observer** montre son écran ou son terminal en direct, avec une raison, et la personne en est avertie ; **Couper** y met fin aussitôt, avec une raison gardée dans le journal d'audit. La personne garde son droit d'accès : elle peut ouvrir une autre session.
+**Sessions en cours** (rôle `supervisor` seulement), dans **Administration**, liste les sessions ouvertes en ce moment, pour tout le monde. **Écrire** affiche une ligne dans la session de la personne ; **Observer** montre son écran ou son terminal en direct, avec une raison, et la personne en est avertie ; **Couper** y met fin aussitôt, avec une raison gardée dans le journal d'audit. La personne garde son droit d'accès : elle peut ouvrir une autre session.
 
 Si un superviseur vous écrit, son message s'affiche au bas de votre session, ou dans votre terminal avec un client SSH natif. S'il observe votre session, le bandeau affiche « Observée en direct » tant qu'il regarde ; un client SSH natif écrit une ligne au début et à la fin. S'il coupe votre session, la page vous le dit ; la raison n'est pas affichée, demandez-la à votre équipe de sécurité.
 
