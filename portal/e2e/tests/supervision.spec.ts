@@ -4,7 +4,7 @@
 // end, in less than a second. A session that needs a supervisor takes nothing
 // while nobody watches. Zero request elsewhere, zero CSP violation, axe in both themes.
 import { expect, test } from "@playwright/test";
-import { axe, clean, enter, home, login, origin, sessionOpen, sessionStatus, setTheme, still, userFor, watch } from "./common";
+import { administer, axe, belled, clean, enter, home, login, origin, sessionOpen, sessionStatus, setTheme, still, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 const desktop = process.env.OSTENA_E2E_VNC_RESOURCE ?? "";
@@ -24,7 +24,7 @@ test("supervision : message, observation en direct, puis coupure en moins d'une 
   await login(page, user);
   await expect(home(page)).toBeVisible();
   // Not a page of theirs.
-  await expect(page.getByRole("link", { name: "En cours", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Administration" })).toHaveCount(0);
   await enter(page, resource);
   await sessionOpen(page);
 
@@ -35,12 +35,12 @@ test("supervision : message, observation en direct, puis coupure en moins d'une 
   await login(second, supervisor);
   await expect(home(second)).toBeVisible();
   await setTheme(second, "Sombre");
-  await second.getByRole("link", { name: "En cours", exact: true }).click();
+  await administer(second, "Sessions en cours");
   const line = second.locator("main li").filter({ hasText: user.name });
   await expect(line).toContainText("Terminal");
   await axe(second);
   await setTheme(second, "Clair");
-  await second.getByRole("link", { name: "En cours", exact: true }).click();
+  await administer(second, "Sessions en cours");
   await axe(second);
 
   // A message, shown over the terminal, which keeps the keyboard.
@@ -149,7 +149,7 @@ test("supervision : un bureau observé en direct, rejoint en moins de deux secon
   await second.goto("/");
   await login(second, supervisor);
   await expect(home(second)).toBeVisible();
-  await second.getByRole("link", { name: "En cours", exact: true }).click();
+  await administer(second, "Sessions en cours");
   const line = second.locator("main li").filter({ hasText: user.name });
   await line.getByRole("button", { name: `Observer la session de ${user.name} sur ${desktop}` }).click();
   const why = second.getByRole("dialog", { name: `Observer la session de ${user.name} sur ${desktop} ?` });
@@ -217,8 +217,7 @@ test("supervision : rien n'est transmis sans superviseur", async ({ browser, pag
   await login(second, supervisor);
   await expect(home(second)).toBeVisible();
   // Told without looking for it.
-  await expect(second.getByRole("link", { name: /^En cours \d+/ })).toBeVisible();
-  await second.getByRole("link", { name: /^En cours/ }).click();
+  await (await belled(second, /session.* un superviseur/)).click();
   const line = second.locator("main li").filter({ hasText: user.name });
   await expect(line).toContainText("Attend un superviseur");
   await axe(second);

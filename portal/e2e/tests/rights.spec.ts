@@ -40,14 +40,14 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await login(page, userFor(info, 46));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
-  await expect(heading("Vue d'ensemble")).toBeFocused();
+  await expect(heading("Tableau de bord")).toBeFocused();
   await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(heading("Utilisateurs")).toBeFocused();
-  await page.getByRole("link", { name: "Droits", exact: true }).click();
-  await expect(heading("Droits")).toBeFocused();
+  await page.getByRole("link", { name: "Qui va où", exact: true }).click();
+  await expect(heading("Qui va où")).toBeFocused();
   await bothThemes(page);
   await page.getByRole("button", { name: "Prendre ce rôle" }).click();
-  await expect(heading("Qui peut aller où")).toBeVisible();
+  await expect(heading("Qui va où")).toBeVisible();
   await bothThemes(page);
   // Nothing is wider than a phone.
   const size = page.viewportSize();
@@ -74,7 +74,7 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await bothThemes(page);
   await page.getByRole("button", { name: "Donner l'accès" }).click();
   await expect(page.getByText(`Accès donné à ${person}.`)).toBeVisible();
-  await expect(heading("Qui peut aller où")).toBeFocused();
+  await expect(heading("Qui va où")).toBeFocused();
   await page.getByLabel("Chercher un droit").fill(person);
   const line = page.getByRole("listitem").filter({ hasText: person });
   await expect(line).toHaveCount(1);

@@ -5,6 +5,7 @@
 // zero CSP violation, axe in both themes and both languages.
 import { expect, test, type Locator, type Page } from "@playwright/test";
 import {
+  administer,
   axe,
   clean,
   database,
@@ -161,8 +162,7 @@ test("audit : rejeu de la session d'un autre utilisateur avec un motif", async (
   const auditor = userFor(info, 19);
   await page.goto("/");
   await login(page, auditor);
-  await page.getByRole("link", { name: /^Compte de / }).click();
-  await page.getByRole("link", { name: /^Audit/ }).click();
+  await administer(page, "Toutes les sessions");
   await expect(page.getByRole("heading", { name: "Toutes les sessions" })).toBeFocused();
   await page.getByLabel("Personne, compte ou machine").fill(owner);
   await page.getByRole("button", { name: "Chercher" }).click();

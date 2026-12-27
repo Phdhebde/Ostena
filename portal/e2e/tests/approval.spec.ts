@@ -5,7 +5,9 @@
 // Zero request elsewhere, zero CSP violation, axe in both themes.
 import { expect, test } from "@playwright/test";
 import {
+  administer,
   axe,
+  belled,
   clean,
   database,
   enter,
@@ -60,12 +62,12 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   const mine = page.locator("main").locator("section, li").filter({ hasText: target });
   await expect(mine).toContainText("En attente");
   await setTheme(page, "Sombre");
-  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  await page.getByRole("link", { name: "Mes demandes", exact: true }).click();
   await expect(mine).toContainText("En attente");
   await axe(page);
   await setTheme(page, "Clair");
   // The requester waits on this page: the decision comes to it.
-  await page.getByRole("link", { name: "Demandes", exact: true }).click();
+  await page.getByRole("link", { name: "Mes demandes", exact: true }).click();
   await expect(mine).toContainText("En attente");
 
   // The approver, of the role policy, in a browser of their own.
@@ -74,9 +76,7 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   await watch(other, approver);
   await approver.goto("/");
   await login(approver, userFor(info, 16));
-  const link = approver.getByRole("link", { name: /À valider/ });
-  await expect(link).toContainText("1 en attente");
-  await link.click();
+  await (await belled(approver, /1 demande d'accès/)).click();
   await expect(
     approver.getByRole("heading", { name: new RegExp(`${requester.name} veut aller sur ${resource} pendant 1 h`) }),
   ).toBeFocused();
@@ -85,7 +85,7 @@ test("approbation : demande hors fenêtre, approuvée par un second compte, sess
   await expect(approver.getByText("Un droit y mène, mais il demande un accord en ce moment.")).toBeVisible();
   await axe(approver);
   await setTheme(approver, "Sombre");
-  await link.click();
+  await administer(approver, /^Demandes à valider 1/);
   await expect(approver.getByText(target)).toBeVisible();
   await axe(approver);
   await approver
@@ -185,7 +185,7 @@ test("approbation : deux personnes différentes, un numéro de ticket et le pres
     await watch(context, approver);
     await approver.goto("/");
     await login(approver, person);
-    await approver.getByRole("link", { name: /À valider/ }).click();
+    await administer(approver, /^Demandes à valider/);
     // The other browser of the tests may have a request there too.
     const accept = approver.getByRole("button", {
       name: `Accepter la demande de ${requester.name} pour ${desktop}`,
@@ -219,7 +219,7 @@ test("approbation : deux personnes différentes, un numéro de ticket et le pres
     await context.close();
 
     await page.goto("/#home");
-    await page.getByRole("link", { name: "Demandes", exact: true }).click();
+    await page.getByRole("link", { name: "Mes demandes", exact: true }).click();
     if (i === 0) {
       await expect(mine).toContainText(`Accords : 1 sur 2, de ${people[0]?.name}.`);
       await expect(mine).toContainText("En attente");

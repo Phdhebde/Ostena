@@ -33,7 +33,7 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
   await login(page, userFor(info, 50));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
-  await expect(heading("Vue d'ensemble")).toBeFocused();
+  await expect(heading("Tableau de bord")).toBeFocused();
   await page.getByRole("navigation").getByRole("link", { name: "Passerelles" }).click();
   await expect(heading("Passerelles")).toBeFocused();
   await bothThemes(page);
