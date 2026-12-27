@@ -1,6 +1,6 @@
 // What the pages of the rights compute (ADR-0052, section 5): apart from
 // them, so that it is tested without a browser.
-import type { AccessVerdict, CheckedAccess, Protocol, RightItem } from "./api";
+import type { AccessVerdict, CheckedAccess, NewRight, Protocol, RightItem } from "./api";
 
 export const PROTOCOLS: readonly Protocol[] = ["ssh", "rdp", "vnc", "web"];
 const DAY = 86_400;
@@ -80,26 +80,155 @@ export const holds = (held: readonly string[], functions: readonly string[]): bo
  *  workstation do nothing without the transfer of files. */
 export function toggled(held: readonly string[], functions: readonly string[], on: boolean): string[] {
   if (on) {
-    return unique([...held, ...functions]);
+    return unique([...held, ...functions, ...(functions.includes("drive-redirection") ? ["transfer"] : [])]);
   }
   const out = held.filter((f) => !functions.includes(f));
   return functions.includes("transfer") ? out.filter((f) => f !== "drive-redirection") : out;
 }
 
-/** The ways offered to a destination: each protocol, and all at once. */
-export function ways(protocols: readonly Protocol[], current: readonly Protocol[] = []): string[] {
-  const known = PROTOCOLS.filter((p) => protocols.includes(p));
-  const all: string[] = [...known];
-  for (const more of [known, PROTOCOLS.filter((p) => current.includes(p))]) {
-    const way = more.join("+");
-    if (way !== "" && !all.includes(way)) {
-      all.push(way);
+/** What a session allows, from the least to the most: a choice in one word,
+ *  for whom does not want to read them all. */
+export const LEVELS = ["least", "usual", "wide", "all"] as const;
+export type Level = (typeof LEVELS)[number];
+
+/** Every function of a level, whatever the protocol. */
+export function functionsOf(level: Level): string[] {
+  switch (level) {
+    case "least":
+      return [];
+    case "usual":
+      return [...CLIPBOARD];
+    case "wide":
+      return mainToggles(PROTOCOLS).flatMap((m) => m.functions);
+    case "all":
+      return unique([...functionsOf("wide"), ...fineFunctions(PROTOCOLS)]);
+  }
+}
+
+const sameSet = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((x) => b.includes(x));
+
+/** The levels that differ for these protocols: copying means nothing in a
+ *  terminal, whose clipboard is the one of the workstation. */
+export function levelsFor(protocols: readonly Protocol[]): Level[] {
+  const shown: Level[] = [];
+  let last: string[] | null = null;
+  for (const level of LEVELS) {
+    const own = meaningful(functionsOf(level), protocols);
+    if (last === null || !sameSet(last, own)) {
+      shown.push(level);
+    }
+    last = own;
+  }
+  return shown;
+}
+
+/** The level that `held` is, if it is one of them. */
+export const levelOf = (held: readonly string[], protocols: readonly Protocol[]): Level | undefined =>
+  levelsFor(protocols).find((l) => sameSet(meaningful(functionsOf(l), protocols), meaningful(held, protocols)));
+
+/** The right in place for the same subject, target and effect: giving again
+ *  would only add a line. */
+export const inPlace = (rights: readonly RightItem[], wanted: NewRight): RightItem | undefined =>
+  rights.find(
+    (r) =>
+      r.effect === wanted.effect &&
+      r.subject.id === (wanted.user ?? wanted.user_group) &&
+      r.target.id === (wanted.account ?? wanted.account_group),
+  );
+
+/** The same right with another end, in its place. */
+export function withEnd(r: RightItem, valid_until: number | undefined): NewRight {
+  return {
+    ...(r.subject.kind === "user" ? { user: r.subject.id } : { user_group: r.subject.id }),
+    ...(r.target.kind === "account" ? { account: r.target.id } : { account_group: r.target.id }),
+    protocols: r.protocols,
+    effect: r.effect === "allow" ? "allow" : "deny",
+    ...(r.effect === "allow" ? { functions: r.functions } : {}),
+    ...(r.schedule === undefined ? {} : { schedule: r.schedule }),
+    ...(r.on_request ? { on_request: true } : {}),
+    ...(valid_until === undefined ? {} : { valid_until }),
+    ...(r.max_session_secs === undefined ? {} : { max_session_secs: r.max_session_secs }),
+    replaces: r.id,
+  };
+}
+
+/** One end of the map: who, or where. */
+export interface Node {
+  id: string;
+  kind: "user" | "group" | "account";
+  name: string;
+  hint: string;
+  /** What to draw for a destination. */
+  protocol?: Protocol;
+}
+/** From a row of the left column to a row of the right one. */
+export interface Link {
+  from: number;
+  to: number;
+  effect: "allow" | "deny";
+  /** Not at any moment: hours, or someone who agrees. */
+  partial: boolean;
+}
+
+/** Those who hold these rights, each once, in the order of the list. */
+export function subjectsOf(rights: readonly RightItem[]): Node[] {
+  const all = new Map<string, Node>();
+  for (const { subject: s } of rights) {
+    all.set(s.id, { id: s.id, kind: s.kind, name: s.display_name, hint: s.name });
+  }
+  return [...all.values()];
+}
+
+/** The destinations `subjects` lead to, the most shared first and `most`
+ *  of them, and the links between the two columns. */
+export function mapOf(
+  rights: readonly RightItem[],
+  subjects: readonly Node[],
+  most: number,
+): { targets: Node[]; links: Link[]; others: number } {
+  const rows = new Map(subjects.map((s, i) => [s.id, i]));
+  const led = new Map<string, { node: Node; rights: RightItem[] }>();
+  for (const r of rights) {
+    if (rows.has(r.subject.id)) {
+      const { id, kind, name, display_name, account } = r.target;
+      const one = led.get(id) ?? {
+        node: { id, kind, name: display_name ?? name, hint: account ?? "", ...(r.protocols[0] ? { protocol: r.protocols[0] } : {}) },
+        rights: [],
+      };
+      one.rights.push(r);
+      led.set(id, one);
     }
   }
-  return all;
+  const people = (one: { rights: RightItem[] }) => new Set(one.rights.map((r) => r.subject.id)).size;
+  const sorted = [...led.values()].sort((a, b) => people(b) - people(a));
+  const shown = sorted.slice(0, most);
+  // Near those who go there: the lines cross less.
+  const middle = (one: { rights: RightItem[] }) =>
+    one.rights.reduce((sum, r) => sum + (rows.get(r.subject.id) ?? 0), 0) / one.rights.length;
+  shown.sort((a, b) => middle(a) - middle(b));
+  const links = shown.flatMap((one, to) =>
+    one.rights.map((r) => ({
+      from: rows.get(r.subject.id) ?? 0,
+      to,
+      effect: r.effect === "allow" ? ("allow" as const) : ("deny" as const),
+      partial: r.on_request || r.schedule !== undefined,
+    })),
+  );
+  return { targets: shown.map((one) => one.node), links, others: sorted.length - shown.length };
 }
 
 export const protocolsOf = (way: string): Protocol[] => PROTOCOLS.filter((p) => way.split("+").includes(p));
+
+/** Those chosen on another page, to give them accesses: taken once. */
+let chosen: string[] = [];
+export function choosePeople(ids: readonly string[]): void {
+  chosen = [...ids];
+}
+export function chosenPeople(): string[] {
+  const taken = chosen;
+  chosen = [];
+  return taken;
+}
 
 /** What the address asks of the pages of the rights. */
 export type Page =

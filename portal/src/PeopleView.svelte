@@ -28,6 +28,7 @@
   import type { Key } from "./i18n.svelte";
   import { pagesIn } from "./pages";
   import { ROLES, initialsOf } from "./people";
+  import { choosePeople } from "./rights";
 
   interface Props {
     session: SessionInfo;
@@ -162,6 +163,11 @@
   const local = $derived((groups ?? []).filter((g) => g.local));
   const leaving = $derived(local.filter((g) => everyone.some((p) => p.groups.includes(g.display_name))));
 
+  function give() {
+    choosePeople(everyone.filter((p) => p.state === "active").map((p) => p.id));
+    window.location.hash = "#rights/new";
+  }
+
   async function ask(what: Action) {
     group = "";
     reason = "";
@@ -283,6 +289,9 @@
           <button type="button" class="picked-all" disabled={gathering} onclick={() => void chooseAll()}
             >{t("people.many.all", { total })}</button
           >
+        {/if}
+        {#if session.roles.includes("policy")}
+          <button type="button" onclick={give}><Icon name="path" />{t("people.many.give")}</button>
         {/if}
         <button type="button" onclick={() => void ask("join")}><Icon name="users" />{t("people.join")}</button>
         <button type="button" onclick={() => void ask("leave")}><Icon name="minus" />{t("people.many.leave")}</button>

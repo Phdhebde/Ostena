@@ -2090,6 +2090,16 @@ li.line > .line-go {
   .list-bar {
     position: static;
   }
+
+  /* The bar would hide the lists: it closes the page. */
+  .sum {
+    position: static;
+    padding: 1.5rem;
+  }
+
+  .map-columns {
+    grid-template-columns: minmax(0, 1fr) 3rem minmax(0, 1fr);
+  }
 }
 
 @media (max-width: 40rem) {
@@ -3851,24 +3861,458 @@ form.inline .field {
   fill: #1a1214;
 }
 
-/* ---- The rights, in sentences (ADR-0052) ---- */
+/* ---- Many accesses in one action (ADR-0056) ---- */
 
-.rights-search {
-  flex: 1 1 22rem;
+.give-columns {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  gap: 1rem;
+  align-items: start;
 }
 
-.rights-list .line {
-  padding: 1rem 0.5rem;
+.picker {
+  gap: 1rem;
+  min-width: 0;
 }
 
-.rights-list .line-text {
-  flex: 1 1 11rem;
+.picker-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  min-height: 2.75rem;
 }
 
-.rights-list .to {
+.picker-search {
+  position: relative;
+}
+
+.picker-search .icon {
+  position: absolute;
+  top: 50%;
+  left: 1rem;
+  color: var(--muted);
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+
+.picker-search input {
+  padding-left: 3rem;
+}
+
+.picks {
+  display: flex;
+  max-height: 27rem;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin: 0 -0.5rem;
+  padding: 0.25rem 0.5rem;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  list-style: none;
+}
+
+.pick-one {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 3.75rem;
+  padding: 0.5rem 0.875rem 0.5rem 0.625rem;
+  border: 1.5px solid var(--line);
+  border-radius: 1rem;
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background-color 0.15s;
+}
+
+.pick-one:hover {
+  border-color: var(--border);
+}
+
+.pick-one:has(:checked) {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.pick-one:has(:checked) .face:not(.thing) {
+  background: var(--surface);
+}
+
+.pick-one:has(:focus-visible) {
+  outline: 3px solid var(--focus);
+  outline-offset: 1px;
+}
+
+.pick-one input {
+  flex: none;
+  width: 1.375rem;
+  min-height: 1.375rem;
+  height: 1.375rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.pick-one input:focus-visible {
+  outline: 0;
+}
+
+.pick-text {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  line-height: 1.35;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.pick-text .muted {
+  font-size: 0.875rem;
+  font-weight: 400;
+}
+
+.face.thing {
+  border-radius: 0.75rem;
+  background: var(--pill);
+  color: var(--pill-text);
+}
+
+.face .icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.terms {
+  gap: 1rem;
+}
+
+.options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.options legend {
+  float: left;
+  width: 100%;
+  margin-bottom: 0.25rem;
+  padding: 0;
+  font-weight: 600;
+}
+
+.options + .options {
+  margin-top: 0.5rem;
+}
+
+.option {
+  position: relative;
+  cursor: pointer;
+}
+
+.option input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+}
+
+.option span {
+  display: grid;
+  min-height: 2.75rem;
+  align-items: center;
+  padding: 0.25rem 1rem;
+  border: 1px solid var(--border);
+  border-radius: 1.375rem;
+  font-weight: 500;
+}
+
+.option:hover span {
+  background: var(--sand);
+}
+
+.option input:checked + span {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--accent-text);
+}
+
+.option input[type="checkbox"]:checked + span::before {
+  content: "✓";
+}
+
+.option input[type="checkbox"]:checked + span {
+  grid-template-columns: auto 1fr;
+  gap: 0.5rem;
+}
+
+.option input:focus-visible + span {
+  outline: 3px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.fine summary {
+  min-height: 2.75rem;
   color: var(--accent);
-  transform: rotate(180deg);
+  font-weight: 600;
+  cursor: pointer;
 }
+
+.fine-one {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.fine-one input {
+  flex: none;
+  width: 1.25rem;
+  min-height: 1.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+
+.fine-one span::first-letter {
+  text-transform: uppercase;
+}
+
+/* The sum of what is chosen, always in sight, and never over what has the
+   focus. */
+.give-columns :is(input, summary, select) {
+  scroll-margin-bottom: 9rem;
+}
+
+.sum {
+  position: sticky;
+  align-self: stretch;
+  bottom: 1rem;
+  z-index: 3;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem 2rem;
+  padding: 1.25rem 1.25rem 1.25rem 2rem;
+  border-radius: 1.75rem;
+  background: radial-gradient(40rem 22rem at 80% 120%, #a3264e 0%, #6b1431 45%, #240713 100%);
+  color: #ffffff;
+  box-shadow: 0 16px 40px rgba(20, 8, 12, 0.28);
+  --focus: #ffffff;
+}
+
+.sum-words {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+.sum-line {
+  font-size: clamp(1.125rem, 2vw, 1.75rem);
+  font-weight: 600;
+  letter-spacing: -0.02em;
+}
+
+.sum .sign {
+  color: #f0a3ba;
+}
+
+.sum ul {
+  max-height: 10rem;
+  margin: 0.25rem 0 0;
+  padding-left: 1.25rem;
+  overflow-y: auto;
+}
+
+.sum progress {
+  width: 100%;
+  height: 0.5rem;
+  accent-color: #f0a3ba;
+}
+
+.sum-there {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+  min-height: 2.75rem;
+  cursor: pointer;
+}
+
+.sum-there input {
+  flex: none;
+  width: 1.25rem;
+  min-height: 1.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: #f0a3ba;
+}
+
+.sum button,
+.sum .button {
+  min-height: 3.5rem;
+  padding-inline: 1.75rem;
+  border-color: #ffffff;
+  background: #ffffff;
+  color: #6b1431;
+  font-size: 1.0625rem;
+}
+
+.sum button:disabled {
+  border-color: rgba(255, 255, 255, 0.4);
+  background: transparent;
+  color: rgba(255, 255, 255, 0.75);
+  opacity: 1;
+}
+
+.sum .ghost {
+  background: transparent;
+  color: #ffffff;
+}
+
+/* ---- Who goes where, drawn ---- */
+
+.map {
+  gap: 0.75rem;
+  padding: 1rem;
+}
+
+.map-columns {
+  display: grid;
+  grid-template-columns: minmax(0, 20rem) minmax(4rem, 1fr) minmax(0, 24rem);
+}
+
+.map-side {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+/* The drawing counts on this height: 76 units a row. */
+.map-side li {
+  display: flex;
+  height: 76px;
+  align-items: center;
+}
+
+.map-node {
+  display: flex;
+  width: 100%;
+  height: 64px;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.75rem;
+  padding: 0 1rem 0 0.75rem;
+  border: 1.5px solid transparent;
+  border-radius: 1.125rem;
+  background: transparent;
+  color: var(--text);
+}
+
+button.map-node:hover {
+  background: var(--sand);
+}
+
+.map-node[aria-pressed="true"],
+.map-node.reached {
+  border-color: var(--accent);
+  background: var(--soft);
+}
+
+.map-node[aria-pressed="true"] .face {
+  background: var(--surface);
+}
+
+.map-node strong,
+.map-node .muted {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.map-lines {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+.map-lines path {
+  fill: none;
+  stroke: var(--brick);
+  stroke-width: 1.5;
+  vector-effect: non-scaling-stroke;
+}
+
+.map-lines .partial {
+  stroke-dasharray: 2 7;
+  stroke-linecap: round;
+}
+
+.map-lines .deny {
+  stroke: var(--error);
+}
+
+.map-lines .own {
+  stroke: var(--accent);
+  stroke-width: 4;
+  animation: appear 0.35s both;
+}
+
+.map-lines .own.partial {
+  stroke-dasharray: 1 9;
+}
+
+.map-lines .own.deny {
+  stroke: var(--error);
+}
+
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
+
+.map-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1.5rem;
+  padding: 0.75rem 0.5rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.map-one {
+  padding: 1rem 0 0.5rem;
+}
+
+.ends {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.875rem;
+  font-size: 1.25rem;
+}
+
+.ends > .icon {
+  color: var(--accent);
+}
+
+.edit-access .terms {
+  max-width: 56rem;
+}
+
+/* ---- The rights, in sentences (ADR-0052) ---- */
 
 .give,
 .give > form {
@@ -3889,68 +4333,26 @@ form.inline .field {
   line-height: 1.6;
 }
 
-.give .card,
-.give .advice,
-.give .hours {
+.give .card {
   width: 100%;
 }
 
-.during,
 .hours {
   gap: 0;
   min-width: 0;
   margin: 0;
+  padding: 0;
+  border: 0;
 }
 
-.during legend,
 .hours legend {
   float: left;
   padding: 0 0 0.75rem;
-  font-size: 1.1875rem;
   font-weight: 600;
 }
 
-.during legend + *,
 .hours legend + * {
   clear: both;
-}
-
-.during .review-right {
-  padding: 0.875rem 0;
-  border-top: 1px solid var(--line);
-}
-
-.during details strong {
-  display: inline-block;
-}
-
-.during details strong::first-letter {
-  text-transform: uppercase;
-}
-
-.during details > .field {
-  margin-top: 0.875rem;
-}
-
-.give > form + .card {
-  margin-top: 0.5rem;
-}
-
-.during details {
-  padding-top: 0.875rem;
-  border-top: 1px solid var(--line);
-}
-
-.during summary {
-  min-height: 2.75rem;
-  color: var(--accent);
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.hours {
-  padding: 0;
-  border: 0;
 }
 
 .days {
