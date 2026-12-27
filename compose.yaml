@@ -1,7 +1,7 @@
-# Ostena, complete test environment: PostgreSQL, the core with its portal, a
-# Linux gateway agent, an SSH server and web applications to connect to, test
-# accounts. Tests only (ADR-0027): never for production, never with real
-# secrets.
+# Ostena, complete test environment: PostgreSQL, the core with its portal, the
+# vault, a Linux gateway agent, an SSH server, a desktop and web applications to
+# connect to, a directory, test accounts. Tests only (ADR-0027): never for
+# production, never with real secrets.
 #
 #   docker compose up -d --build                     # everything
 #   ostena-test/comptes.html                         # accounts, passwords, codes
@@ -169,7 +169,8 @@ services:
     # Created again when a setting changes, to read its new configuration.
     environment:
       <<: *settings
-      OSTENA_TEST_VAULT: "1"
+      # Another value when the configuration written by setup gains a section.
+      OSTENA_TEST_CONFIGURATION: "2"
     read_only: true
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
@@ -205,6 +206,7 @@ services:
       srv-test: { condition: service_started }
       apps: { condition: service_started }
       gitea: { condition: service_started }
+      directory: { condition: service_started }
 
   agent:
     <<: *lab
@@ -278,6 +280,29 @@ services:
       - lab:/lab
       # The password that the vault knows, when the container is made again.
       - srv-test:/var/lib/srv-test
+    restart: unless-stopped
+
+  # The directory of a company, by LDAPS: its accounts sign in at the portal
+  # with the password they have here.
+  directory:
+    <<: *lab
+    image: ostena/test-directory:local
+    pull_policy: build
+    build:
+      context: packaging/docker/test
+      target: directory
+      args:
+        OSTENA_CORE_IMAGE: *core-image
+        BASE_IMAGE: ${OSTENA_TEST_BASE_IMAGE:-docker.io/library/ubuntu:24.04}
+    command: ["directory"]
+    networks:
+      default:
+        aliases: [annuaire.ostena.test]
+    volumes:
+      - lab:/lab:ro
+      - directory:/var/lib/ldap
+    depends_on:
+      setup: { condition: service_completed_successfully }
     restart: unless-stopped
 
   # A Linux desktop, by VNC in TLS 1.3 only. Its password is in the vault.
@@ -426,4 +451,5 @@ volumes:
   webiso:
   egress:
   srv-test:
+  directory:
   gitea:

@@ -213,6 +213,11 @@ try {
   }, "banc-lecture-seule");
   await david.context.close();
 
+  // Léa: an account of the LDAPS directory, whose group gives the right.
+  const lea = await person("lea@ostena.test");
+  await tab(lea, "Banc d'essai (proxy)", async (app) => assert.match((await found(app)).ecriture, /^✓/), "banc-annuaire");
+  await lea.context.close();
+
   // No right at all: Emma asks, Paul accepts.
   const emma = await person("emma");
   assert.equal(await emma.page.locator("#destinations li [data-go]").count(), 0);

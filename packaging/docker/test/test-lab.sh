@@ -13,6 +13,7 @@
 #   test-lab unseal                    opens the vault again, sealed by hand
 #   test-lab agent                     the Linux gateway agent
 #   test-lab target                    the SSH target
+#   test-lab directory                 the LDAPS directory
 #   test-lab desktop                   the VNC target
 #   test-lab bench                     the web applications of the project
 #   test-lab user <name> [role]        a user of the portal: password, TOTP
@@ -45,6 +46,10 @@ account=testeur
 first_password=operateur-de-test
 # VNC reads eight characters at most.
 desktop_password=bureau-7
+# The directory: the password of its service account, and of its people.
+base=dc=ostena,dc=test
+bind_password=lecture-de-test
+people_password=annuaire-de-test
 people=/lab/people.tsv
 # What the others may know of the vault: its fingerprint, its SSH authority.
 known=/lab/vault
@@ -196,6 +201,23 @@ issuer = "https://core:8449"
 
 $(vault_section)
 
+# The directory of the company: annuaire/lea, or lea@ostena.test. The members
+# of its group "exploitation" only.
+[core.identity]
+sync_interval_secs = 60
+
+[[core.identity.ldap]]
+name = "annuaire"
+kind = "openldap"
+servers = ["ldaps://annuaire.ostena.test"]
+ca_bundle = "$keys/apps-ca.pem"
+bind_dn = "cn=ostena,$base"
+bind_password = { file = "$keys/directory.password" }
+user_base = "ou=personnes,$base"
+group_base = "ou=groupes,$base"
+suffixes = ["ostena.test"]
+groups = [{ directory = "cn=exploitation,ou=groupes,$base", group = "exploitation" }]
+
 [core.notice]
 fr = "Environnement de test : vos sessions sont enregistrées."
 en = "Test environment: your sessions are recorded."
@@ -205,6 +227,8 @@ socket_dir = "/var/run/postgresql"
 TOML
   chmod 0644 /etc/ostena/ostena.toml.new
   mv /etc/ostena/ostena.toml.new /etc/ostena/ostena.toml
+  install -m 0644 /lab/apps/ca.pem "$keys/apps-ca.pem"
+  printf '%s' "$bind_password" > "$keys/directory.password"
   chown -R 10001:10000 "$keys"
   install -m 0644 "$keys/root.pem" /lab/root.pem
   install -m 0644 "$keys/root.pem" /ceremony/audit.pub /out/
@@ -234,7 +258,7 @@ cmd_vault_link() {
   mv "$config.new" "$config"
 }
 
-vault() { ostena vault "$@"; }
+vault() { ostena vault "$@" --config /vault/vault.toml; }
 vault_state() { vault status --json 2> /dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin)[sys.argv[1]] or "")' "$1" 2> /dev/null; }
 address_of() { getent ahostsv4 "$1" | awk '{ print $1; exit }'; }
 
@@ -289,8 +313,8 @@ cmd_vault() {
   rm -f /vault/run/control.sock
   core_at="$(address_of core || true)"
   vault_config "$core_at"
-  setpriv --reuid=70 --regid=10000 --clear-groups ostena vault db init
-  setpriv --reuid=10002 --regid=10000 --clear-groups ostena vault migrate
+  setpriv --reuid=70 --regid=10000 --clear-groups ostena vault db init --config /vault/vault.toml
+  setpriv --reuid=10002 --regid=10000 --clear-groups ostena vault migrate --config /vault/vault.toml
   trap '[ -z "$pid" ] || kill "$pid" 2> /dev/null; wait; exit 0' TERM INT
   while :; do
     # Not through as_ostena: the signals must reach the vault itself.
@@ -502,6 +526,18 @@ person() {
   esac
   (umask 077; printf '%s\t%s\t%s\t%s\n' "$name" "$password" "$uri" "$purpose" >> "$people")
 }
+# Léa exists in the directory only; the core learns her from there.
+add_directory_people() {
+  local out uri
+  core rule create --user-group exploitation --account-group applications --protocol web --days 365 --max-session-mins 480 \
+    --allow write > /dev/null
+  wait_for 90 "Léa, de l'annuaire" user_exists annuaire/lea
+  out="$(core user totp-enroll annuaire/lea)"
+  uri="$(grep -o 'otpauth://[^ ]*' <<< "$out")"
+  core user totp-enroll annuaire/lea --confirm --stdin <<< "$(code_of "$uri")"
+  (umask 077; printf '%s\t%s\t%s\t%s\n' lea@ostena.test "$people_password" "$uri" \
+    "Son compte vient de l'annuaire de l'entreprise (LDAPS) : applications web, par son groupe." >> "$people")
+}
 code_of() { python3 /opt/ostena-test/accounts.py code "$(sed 's/.*[?&]secret=//; s/&.*//' <<< "$1")"; }
 provision_people() {
   echo "== Comptes de test"
@@ -512,6 +548,7 @@ provision_people() {
   once person-chloe person chloe "Chloé Bernard" "Utilisatrice : tous les accès, avec fichiers et presse-papiers." full
   once person-david person david "David Moreau" "Utilisateur en lecture seule : applications web, sans écrire ni transférer." read
   once person-emma person emma "Emma Roux" "Utilisatrice sans aucun droit. Demandes, Nouvelle demande, autre destination : machine srv-test, compte testeur, Terminal. Paul l'accorde." none
+  once person-lea add_directory_people
   if [ -s "$people" ]; then
     (umask 077; python3 /opt/ostena-test/accounts.py page "$people" "https://$portal:$web_port/" > /out/comptes.html)
     give_out
@@ -720,6 +757,48 @@ CONF
   exec /usr/sbin/sshd -D -e
 }
 
+cmd_directory() {
+  local name
+  install -o openldap -g openldap -m 0600 /lab/apps/apps.key /etc/ldap/server.key
+  cat > /etc/ldap/slapd.conf <<CONF
+include /etc/ldap/schema/core.schema
+include /etc/ldap/schema/cosine.schema
+include /etc/ldap/schema/inetorgperson.schema
+modulepath /usr/lib/ldap
+moduleload back_mdb
+TLSCertificateFile /lab/apps/apps.pem
+TLSCertificateKeyFile /etc/ldap/server.key
+TLSProtocolMin 3.4
+database mdb
+suffix "$base"
+rootdn "cn=admin,$base"
+rootpw $(slappasswd -s "$bind_password")
+directory /var/lib/ldap
+access to attrs=userPassword by anonymous auth by * none
+access to * by dn.exact="cn=ostena,$base" read by * none
+CONF
+  if [ ! -e /var/lib/ldap/data.mdb ]; then
+    {
+      printf 'dn: %s\nobjectClass: organization\nobjectClass: dcObject\no: Entreprise de test\ndc: ostena\n\n' "$base"
+      printf 'dn: cn=ostena,%s\nobjectClass: organizationalRole\nobjectClass: simpleSecurityObject\ncn: ostena\nuserPassword: %s\n\n' \
+        "$base" "$(slappasswd -s "$bind_password")"
+      for name in personnes groupes; do
+        printf 'dn: ou=%s,%s\nobjectClass: organizationalUnit\nou: %s\n\n' "$name" "$base" "$name"
+      done
+      for name in lea:Garnier hugo:Lambert; do
+        printf 'dn: uid=%s,ou=personnes,%s\nobjectClass: inetOrgPerson\nuid: %s\ncn: %s %s\nsn: %s\nmail: %s@ostena.test\nuserPassword: %s\n\n' \
+          "${name%:*}" "$base" "${name%:*}" "$(sed 's/^lea$/Léa/; s/^hugo$/Hugo/' <<< "${name%:*}")" "${name#*:}" \
+          "${name#*:}" "${name%:*}" "$(slappasswd -s "$people_password")"
+      done
+      printf 'dn: cn=exploitation,ou=groupes,%s\nobjectClass: groupOfNames\ncn: exploitation\nmember: uid=lea,ou=personnes,%s\n' \
+        "$base" "$base"
+    } > /tmp/people.ldif
+    slapadd -f /etc/ldap/slapd.conf -l /tmp/people.ldif
+  fi
+  chown -R openldap:openldap /var/lib/ldap
+  exec slapd -d none -h ldaps:/// -f /etc/ldap/slapd.conf -u openldap -g openldap
+}
+
 cmd_desktop() {
   local home=/home/testeur
   install -d -o testeur -g testeur -m 0700 "$home/.vnc" "$home/.icewm"
@@ -778,10 +857,11 @@ case "$command" in
   provision-vault) cmd_provision_vault ;;
   unseal) cmd_unseal ;;
   target) cmd_target ;;
+  directory) cmd_directory ;;
   desktop) cmd_desktop ;;
   bench) exec setpriv --reuid=65534 --regid=65534 --clear-groups --no-new-privs python3 -u /opt/ostena-test/bench.py ;;
   user) cmd_user "$@" ;;
   access) cmd_access "$@" ;;
   code) cmd_code "$@" ;;
-  *) sed -n '6,23p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
+  *) sed -n '6,24p' "$0" | sed 's/^# \{0,1\}//' >&2; exit 2 ;;
 esac

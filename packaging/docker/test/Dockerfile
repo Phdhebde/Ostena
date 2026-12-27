@@ -59,6 +59,13 @@ COPY --chmod=0555 test-lab.sh /usr/local/bin/test-lab
 COPY --chmod=0555 accounts.py bench.py bench.html server-console.py /opt/ostena-test/
 ENTRYPOINT ["/usr/local/bin/test-lab"]
 
+# The directory of a company (OpenLDAP), for the accounts that are not Ostena's.
+FROM lab AS directory
+RUN apt-get update -qq \
+ && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ldap-utils slapd \
+ && rm -rf /var/lib/apt/lists/* /var/lib/ldap/* /etc/ldap/slapd.d \
+ && install -d -o openldap -g openldap -m 0755 /var/run/slapd
+
 # A Linux desktop behind VNC.
 FROM lab AS desktop
 RUN apt-get update -qq \

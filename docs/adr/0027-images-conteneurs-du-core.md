@@ -74,6 +74,13 @@ Le laboratoire ci-dessus demande bash, un binaire et un agent installé ailleurs
 - Un agent s'ajoute par l'assistant du portail (ADR-0053), qui remplace la commande `lab windows-agent`. Le SSH natif du Compose est publié sur 2223, pour laisser 2222 à un agent installé sur le même poste.
 - Le job `docker` ouvre chaque application dans un vrai navigateur (`tests/docker/web-apps.mjs`).
 
+**Coffre, bureau et annuaire (même jour).** L'essai doit montrer le produit entier.
+
+- Le coffre (ADR-0038) a son conteneur et son serveur PostgreSQL : jamais la base ni la configuration du core. L'image PostgreSQL ne change pas ; le service et les migrations du coffre y prennent les noms `ostena` et `ostena_admin`.
+- Il s'initialise et s'ouvre seul, avec ses parts dans son volume, et une étape du Compose fait les validations d'un administrateur (appairages, fiches). C'est contraire à son modèle de menace, et réservé à cet essai ; `mode = "development"`, seul à tolérer l'espace d'échange de Docker Desktop.
+- La rotation exige de connaître l'adresse du core, que Docker choisit après le démarrage du coffre : l'étape `vault` réécrit alors la configuration et relance le service.
+- Un bureau Linux par VNC (VeNCrypt, TLS 1.3) et un annuaire OpenLDAP (LDAPS) sont construits sur le poste à partir de l'image de base. Le RDP reste à un agent Windows.
+
 ## Conséquences
 
 - Un laboratoire complet démarre en moins de deux minutes sur une machine qui n'a que Docker, sans affaiblir `peer`, le WORM ni la séparation des rôles PostgreSQL. Le core tourne en mode production en conteneur.
