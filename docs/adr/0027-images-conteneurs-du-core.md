@@ -66,6 +66,14 @@ Le laboratoire ci-dessus demande bash, un binaire et un agent installé ailleurs
 - Un agent Windows, nécessaire pour RDP, se raccorde à cet environnement depuis sa propre machine.
 - Le job `docker` joue le parcours documenté avec `tests/docker/test-env.py`, jusqu'à une vraie session SSH enregistrée.
 
+**Applications web et comptes (amendement du 2026-12-27).** Un essai doit montrer chaque mode web et chaque rôle sans rien préparer.
+
+- Sont ajoutés des applications tierces, tirées de leur registre et jamais redistribuées par le projet (Grafana, Gitea, Node-RED, nginx), un banc d'essai écrit pour le projet, et le navigateur isolé de l'agent (Chromium de Debian, construit sur le poste). Ce conteneur n'a aucun réseau, mais ses profils seccomp et AppArmor sont levés : Chromium en a besoin pour son propre bac à sable. Pour les essais seulement ; en service, le navigateur isolé s'installe par le paquet de l'agent.
+- Sept comptes sont créés avec un mot de passe tiré au hasard, écrits avec leur secret TOTP dans `ostena-test/comptes.html`. C'est contraire à tout usage réel, et c'est le but : passer d'un rôle à l'autre sans sept téléphones.
+- Le portail et les applications prennent des noms en `.localhost`, que les navigateurs résolvent sans DNS ; `core.web.apps_domain` admet donc `<nom>.localhost`. Ces noms ne quittent jamais le poste.
+- Un agent s'ajoute par l'assistant du portail (ADR-0053), qui remplace la commande `lab windows-agent`. Le SSH natif du Compose est publié sur 2223, pour laisser 2222 à un agent installé sur le même poste.
+- Le job `docker` ouvre chaque application dans un vrai navigateur (`tests/docker/web-apps.mjs`).
+
 ## Conséquences
 
 - Un laboratoire complet démarre en moins de deux minutes sur une machine qui n'a que Docker, sans affaiblir `peer`, le WORM ni la séparation des rôles PostgreSQL. Le core tourne en mode production en conteneur.
