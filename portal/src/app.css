@@ -3949,7 +3949,7 @@ progress::-moz-progress-bar {
   }
 
   .main-nav a {
-    padding-inline: 0.625rem;
+    padding-inline: 0.5rem;
     font-size: 0.9375rem;
     white-space: nowrap;
   }
