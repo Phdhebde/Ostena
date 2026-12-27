@@ -58,4 +58,4 @@ Le titre dit combien de choses sont à voir. Les tâches sont à gauche, les ges
 - La page dit que le journal est signé, pas qu'il est intact : la preuve complète reste `ostena-verify` sur un export.
 - Un compte puissant est reconnu à son nom. Un compte d'administration au nom inhabituel n'est pas compté.
 - Le rapport imprimé n'est pas une pièce scellée.
-- Compter les accès d'un très grand parc prend le temps d'une page de liste (ADR-0058).
+- Mesuré sur 5 000 personnes, 20 000 destinations et 10 000 accès (machine partagée) : 0,6 s pour les nombres, 0,36 s pour la liste des comptes puissants.

@@ -3976,6 +3976,7 @@ const PAGES: &[(&str, &str)] = &[
     ("root", "/api/v1/admin/rights?limit=50&q=equipe%2012"),
     ("root", "/api/v1/admin/rights?limit=50&state=unused"),
     ("root", "/api/v1/admin/rights?limit=1&state=soon"),
+    ("root", "/api/v1/admin/rights?limit=50&state=powerful"),
     ("root", "/api/v1/admin/rights/map"),
     ("root", "/api/v1/admin/rights/choices?of=who&limit=50"),
     (
@@ -3984,5 +3985,10 @@ const PAGES: &[(&str, &str)] = &[
     ),
     ("root", "/api/v1/admin/inventory"),
     ("root", "/api/v1/admin/gateways"),
+    ("root", "/api/v1/security"),
+    (
+        "root",
+        "/api/v1/security/choices?of=places&limit=40&q=serveur%201234",
+    ),
     ("alice", "/api/v1/catalog"),
 ];

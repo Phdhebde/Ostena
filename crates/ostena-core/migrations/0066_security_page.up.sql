@@ -33,13 +33,12 @@ CREATE OR REPLACE FUNCTION listed_rights(now_secs bigint, soon_secs bigint, patt
                         SELECT 1 FROM right_activity v
                          WHERE (v.rule_id = h.id OR v.right_id = h.id)
                            AND v.last_used_day IS NOT NULL)
-               WHEN 'powerful' THEN h.effect = 'allow' AND NOT h.on_request AND EXISTS (
-                        SELECT 1 FROM target_account p
-                         WHERE privileged_account(p.name)
-                           AND (p.id = h.account_id OR EXISTS (
-                                SELECT 1 FROM account_group_member w
-                                 WHERE w.group_id = h.account_group_id
-                                   AND w.account_id = p.id)))
+               -- The groups that hold one are found once, not for each right.
+               WHEN 'powerful' THEN h.effect = 'allow' AND NOT h.on_request
+                    AND (privileged_account(h.account) OR h.account_group_id IN (
+                        SELECT w.group_id FROM account_group_member w
+                          JOIN target_account p ON p.id = w.account_id
+                         WHERE privileged_account(p.name)))
                ELSE true END
            AND plain_text(concat_ws(' ', h.subject, h.subject_name, h.target, h.target_name,
                                     h.account, h.gateway)) LIKE ALL (patterns) $$;
