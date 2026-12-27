@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
 """Plays the test environment (compose.yaml, ADR-0027) as its guide says.
 
-docs/exploitation/docker.md, "Essai en une commande": starts it, creates the
-first administrator at the terminal (password, TOTP), then opens a real SSH
-session to the test server with `ostena login` and OpenSSH, and checks that it
-was recorded. Then: started again, renamed, a Windows agent prepared.
+docs/exploitation/docker.md, "Essai en une commande": starts it, opens every
+web application in a browser with the test accounts (web-apps.mjs), creates an
+administrator at the terminal (password, TOTP), then opens a real SSH session
+to the test server with `ostena login` and OpenSSH, and checks that it was
+recorded. Then: an agent of this machine, outside Docker, joins the core;
+started again; renamed.
 
-    tests/docker/test-env.py <static ostena binary>
+    tests/docker/test-env.py <static ostena binary> [folder of the screenshots]
 
 The images are those of OSTENA_CORE_IMAGE and OSTENA_POSTGRES_IMAGE (by
-default, the ones of the registry). Erases the environment at the end, except
+default, the ones of the registry). The browser is the Playwright of
+portal/e2e (see web-apps.mjs). Erases the environment at the end, except
 with OSTENA_TEST_KEEP=1. Refuses to start if one already exists.
 """
 
@@ -101,24 +104,28 @@ def main():
     run(*DC, "up", "-d", "--build")
     wait_for("agent ready", lambda: "agent.ssh_identity_ready" in logs("agent"))
 
+    run("node", "tests/docker/web-apps.mjs", *sys.argv[2:])
+
     secret = []
 
     def code(seen):
         secret.append(re.search(r"clé : ([A-Z2-7]+)", seen).group(1))
         return totp(secret[0])
 
-    at_terminal([*DC, "run", "--rm", "lab", "user", "alice"],
+    at_terminal([*DC, "run", "--rm", "lab", "user", "nadia"],
                 [("asse", PASSWORD), ("onfirm", PASSWORD), ("Code affiché", code)])
 
     with tempfile.TemporaryDirectory() as home:
         env = {**os.environ, "HOME": home}
         next_step()
-        run(binary, "login", "--core", "localhost:8445", "--root", "ostena-test/root.pem", "--user", "alice",
+        run(binary, "login", "--core", "localhost:8445", "--root", "ostena-test/root.pem", "--user", "nadia",
             "--stdin", "--install-include", env=env, input=f"{PASSWORD}\n{totp(secret[0])}\n")
         # OpenSSH reads the home of the account, not HOME.
         ssh = ["ssh", "-n", "-F", f"{home}/.ssh/config", "testeur@srv-test@127.0.0.1"]
         assert output(*ssh, "id -un; hostname", env=env).split() == ["testeur", "srv-test"]
         wait_for("recording sealed", lambda: "transcript.sealed" in logs("core"))
+
+        outside_agent(binary, Path(home))
 
         # Started again: nothing drawn twice, the same agent, the same rights.
         run(*DC, "down")
@@ -135,13 +142,46 @@ def main():
                    "-CAfile", "ostena-test/root.pem", "-verify_return_error", "-verify_hostname", "essai.lan",
                    stdin=subprocess.DEVNULL) if openssl_is_hybrid() else "Verify return code: 0 (ok)"
     assert "Verify return code: 0 (ok)" in shown, shown
-    assert "alice" in output(*DC, "exec", "-T", "core", "ostena", "core", "user", "list", env=named)
+    assert "nadia" in output(*DC, "exec", "-T", "core", "ostena", "core", "user", "list", env=named)
 
-    text = output(*DC, "run", "--rm", "-T", "lab", "windows-agent", "gw01.essai.lan", "10.9.0.0/24", env=named)
-    digest = hashlib.sha256(base64.b64decode("".join(
-        line for line in (REPO / "ostena-test/root.pem").read_text().splitlines() if "-----" not in line))).hexdigest()
-    assert "COREADDRESS=essai.lan:8443" in text and f"ROOTFINGERPRINT={digest}" in text, text
     print("test environment: ok")
+
+
+def outside_agent(binary, folder):
+    """An agent installed on this machine joins as localhost, with a token."""
+    group = "6f1c7a52-3f0e-4d0b-9a55-0c6f6f2f4a11"
+    core = [*DC, "exec", "-T", "core", "ostena", "core"]
+    run(*core, "group", "add", "mon-poste", "--id", group)
+    (folder / "jeton.txt").write_text(output(*core, "agent", "token", "--group", group, "--out", "-"))
+    (folder / "jeton.txt").chmod(0o600)
+    (folder / "run").mkdir(mode=0o700)
+    config = folder / "agent.toml"
+    config.write_text(f"""mode = "development"
+[agent]
+gateway_group = "{group}"
+core_address = "localhost:8443"
+enrollment_address = "localhost:8444"
+tls_certificate = "{folder}/agent.crt"
+tls_private_key = "{folder}/agent.key"
+tls_core_ca = "{REPO}/ostena-test/root.pem"
+replay_journal = "{folder}/replay.journal"
+control_endpoint = "{folder}/run/agent.sock"
+[[agent.scope.allow]]
+networks = ["192.0.2.0/24"]
+ports = ["22"]
+""")
+    # The core opens the enrolment listener a few seconds after the token.
+    wait_for("agent enrolled", lambda: subprocess.run(
+        [binary, "agent", "enroll", "--timeout", "5", "--config", config, "--token-file", folder / "jeton.txt"],
+        check=False).returncode == 0, 6)
+    with open(folder / "agent.log", "w+") as log:
+        agent = subprocess.Popen([binary, "agent", "run", "--config", config], stdout=log, stderr=log)
+        try:
+            wait_for("agent of this machine connected",
+                     lambda: "agent.core_connected" in (folder / "agent.log").read_text())
+        finally:
+            agent.terminate()
+            agent.wait()
 
 
 def volumes():
@@ -155,7 +195,7 @@ def openssl_is_hybrid():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3):
         sys.exit(__doc__)
     main()
     if os.environ.get("OSTENA_TEST_KEEP") != "1":
