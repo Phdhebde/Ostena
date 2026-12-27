@@ -53,6 +53,7 @@ test("the name of Ostena is one its certificate has", () => {
   assert.equal(hostOf(["localhost", "a.example"], "10.0.0.1"), "a.example");
   assert.equal(hostOf([], "a.example"), "a.example");
   assert.equal(hostOf(["localhost", "*.apps.example"], "127.0.0.1"), "127.0.0.1");
+  assert.equal(hostOf(["core", "localhost", "a.localhost"], "a.localhost"), "localhost");
   assert.ok(certified(["*.example"], "a.example") && !certified(["*.example"], "b.a.example"));
   assert.ok(!certified(["a.example"], "b.example") && !certified(["a"], ""));
   assert.equal(certified(["a.example"], "10.0.0.1"), null);

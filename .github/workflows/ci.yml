@@ -1670,18 +1670,34 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
       # The test environment of the README (compose.yaml), with the images of
-      # this run: started, a first administrator, a real SSH session.
+      # this run: started, its web applications opened in a browser, a real
+      # SSH session, an agent of this machine.
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: portal/.node-version
+      - working-directory: portal/e2e
+        run: |
+          npm ci --ignore-scripts --no-audit --no-fund
+          npx --no-install playwright install --with-deps chromium
+      # As the guide says for Ubuntu: the sandbox of the isolated browser.
+      - run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Test environment, as its guide says
         env:
           OSTENA_CORE_IMAGE: ostena/core:0.0.0
           OSTENA_POSTGRES_IMAGE: ostena/postgres:16
         run: |
           packaging/docker/lab.sh destroy
-          tests/docker/test-env.py bin/ostena
+          tests/docker/test-env.py bin/ostena "$RUNNER_TEMP/web-apps"
       - if: failure()
         run: |
           docker compose -f packaging/docker/compose.yaml --profile siem logs --tail 80 || true
           docker compose logs --tail 80 || true
+      - if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: docker-web-apps
+          path: ${{ runner.temp }}/web-apps
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-images-test-signed

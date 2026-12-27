@@ -1,0 +1,11 @@
+[
+  { "id": "essai", "type": "tab", "label": "Essai" },
+  { "id": "tic", "type": "inject", "z": "essai", "name": "Toutes les 5 s", "props": [{ "p": "payload" }],
+    "repeat": "5", "once": true, "onceDelay": 1, "payload": "", "payloadType": "date", "x": 160, "y": 80,
+    "wires": [["mesure"]] },
+  { "id": "mesure", "type": "function", "z": "essai", "name": "Mesure au hasard",
+    "func": "msg.payload = { temperature: Math.round(180 + Math.random() * 100) / 10 };\nreturn msg;",
+    "outputs": 1, "x": 370, "y": 80, "wires": [["voir"]] },
+  { "id": "voir", "type": "debug", "z": "essai", "name": "Panneau Debug", "active": true, "tosidebar": true,
+    "complete": "payload", "targetType": "msg", "x": 590, "y": 80, "wires": [] }
+]

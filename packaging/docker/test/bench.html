@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="fr">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width">
+<title>Banc d'essai</title>
+<style>
+  body { font: 15px system-ui, sans-serif; margin: 0 auto; max-width: 60rem; padding: 1rem; color: #222; }
+  h1 { font-size: 1.4rem; }
+  h2 { font-size: 1.05rem; margin-top: 1.6rem; }
+  td, th { text-align: left; padding: .35rem .8rem .35rem 0; border-bottom: 1px solid #ddd; vertical-align: top; }
+  .ok { color: #176b35; }
+  .non { color: #a01c1c; }
+  .note { color: #555; }
+  textarea { width: 100%; box-sizing: border-box; }
+  canvas { border: 1px solid #ccc; }
+</style>
+<h1>Banc d'essai des applications web</h1>
+<p>Cette page essaie ce que font les vraies consoles. Ouvrez-la par le proxy, puis en navigateur isolé, avec un
+  compte qui a tous les droits puis avec un compte en lecture seule, et comparez.</p>
+
+<h2>Essais automatiques</h2>
+<table id="essais"></table>
+<p><button id="rejouer">Rejouer</button></p>
+
+<h2>À essayer à la main</h2>
+<table>
+  <tr><td>Fichier reçu</td><td><a id="recevoir" href="/fichier">Télécharger 1 Mio</a> (fonction « download »)</td></tr>
+  <tr><td>Fichier envoyé</td><td><input id="fichier" type="file"> (fonction « upload ») <span id="envoi"></span></td></tr>
+  <tr><td>Presse-papiers</td><td><button id="copier">Copier une phrase</button> <span id="copie"></span>
+    <textarea id="saisie" rows="2" placeholder="Collez ou tapez ici"></textarea></td></tr>
+  <tr><td>Impression</td><td><button id="imprimer">Imprimer la page</button></td></tr>
+  <tr><td>Fenêtre</td><td><a id="onglet" href="/" target="_blank" rel="opener">Ouvrir un second onglet</a></td></tr>
+  <tr><td>Sortie</td><td><a id="dehors" href="/vers-exterieur">Aller vers example.com</a>,
+    <a id="dedans" href="/vers-interne">vers 127.0.0.1</a> : les deux doivent être refusées</td></tr>
+  <tr><td>Fluidité</td><td><canvas id="dessin" width="420" height="90"></canvas><br>
+    <span class="note">Dessinez à la souris ; la courbe suit le pointeur.</span></td></tr>
+</table>
+
+<h2>Ce que voit l'application</h2>
+<pre id="vu"></pre>
+
+<script>
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  const within = (ms, promise) =>
+    Promise.race([promise, new Promise((_, no) => setTimeout(() => no(new Error("sans réponse")), ms))]);
+  async function get(path, options) {
+    const answer = await fetch(path, options);
+    if (!answer.ok) throw new Error(`refusé (${answer.status}) ${(await answer.text()).match(/[A-Z]{3}-E\d{3}/) ?? ""}`);
+    return answer.json();
+  }
+  const echo = () => new Promise((yes, no) => {
+    const socket = new WebSocket(`wss://${location.host}/ws`);
+    socket.onopen = () => socket.send("bonjour");
+    socket.onmessage = (m) => { yes(`écho « ${m.data} »`); socket.close(); };
+    socket.onerror = () => no(new Error("refusé"));
+  });
+  const events = () => new Promise((yes, no) => {
+    const source = new EventSource("/evenements");
+    let count = 0;
+    source.onmessage = () => { if (++count === 3) { source.close(); yes("3 événements"); } };
+    source.onerror = () => { source.close(); no(new Error("coupé")); };
+  });
+  const outside = () => fetch("https://example.com/", { mode: "no-cors" }).then(
+    () => { throw new Error("la page a joint example.com"); }, () => "bloqué, comme attendu");
+
+  const TESTS = [
+    ["lecture", "Requête simple et cookie", async () => (await get("/vu")).cookie ? "cookie gardé" : Promise.reject(new Error("cookie perdu"))],
+    ["ecriture", "Écriture (fonction « write »)", async () => `reçu « ${(await get("/ecrire", { method: "POST", body: "essai" })).recu} »`],
+    ["origine", "Seconde origine de l'application", async () => `il est ${(await get("/vers-api", { credentials: "include" })).heure}`],
+    ["evenements", "Événements du serveur (SSE)", events],
+    ["websocket", "WebSocket (fonction « write »)", echo],
+    ["exterieur", "Appel vers un site extérieur", outside],
+  ];
+  async function play() {
+    $("essais").replaceChildren();
+    await Promise.all(TESTS.map(async ([id, label, test]) => {
+      const row = $("essais").insertRow();
+      row.insertCell().textContent = label;
+      const cell = row.insertCell();
+      cell.id = id;
+      cell.textContent = "…";
+      try {
+        cell.textContent = `✓ ${await within(8000, test())}`;
+        cell.className = "ok";
+      } catch (e) {
+        cell.textContent = `✗ ${e.message}`;
+        cell.className = "non";
+      }
+    }));
+    document.body.dataset.done = "1";
+  }
+  $("rejouer").onclick = play;
+  $("copier").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText("Phrase copiée depuis le banc d'essai");
+      $("copie").textContent = "copiée dans l'application";
+    } catch (e) { $("copie").textContent = `refusé : ${e.message}`; }
+  };
+  $("imprimer").onclick = () => window.print();
+  $("fichier").onchange = async () => {
+    const file = $("fichier").files[0];
+    if (!file) return;
+    $("envoi").textContent = "…";
+    try {
+      const got = await get("/fichier", { method: "POST", body: file, headers: { "Content-Type": "application/octet-stream" } });
+      $("envoi").textContent = `✓ ${got.octets} octets, SHA-256 ${got.sha256.slice(0, 16)}…`;
+    } catch (e) { $("envoi").textContent = `✗ ${e.message}`; }
+  };
+  const pen = $("dessin").getContext("2d");
+  $("dessin").onpointermove = (e) => { pen.fillRect(e.offsetX, e.offsetY, 3, 3); };
+  get("/vu").then((v) => { $("vu").textContent = `hôte demandé : ${v.hote}\nnavigateur : ${v.agent}`; }, () => {});
+  play();
+</script>
+</html>
