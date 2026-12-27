@@ -6,7 +6,9 @@
 //! over. [`expire`] then deletes it, with its record.
 
 use ostena_audit::{EventKind, field};
-use ostena_common::api::administration::{AdminGrant, AdministrationChange, Permission, ScopeKind};
+use ostena_common::api::administration::{
+    AdminGrant, AdministrationChange, Permission, ScopeChoice, ScopeChoices, ScopeKind,
+};
 use ostena_common::api::web::Role;
 use ostena_policy::roles::Separation;
 use ostena_tunnel::Uuid;
@@ -31,6 +33,39 @@ pub fn held(json: Option<&str>) -> Result<Vec<AdminGrant>, CoreError> {
                 .map_err(|e| CoreError::Database(format!("droits d'administration : {e}")))
         },
     )
+}
+
+/// The groups that may limit a grant, by name.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn scopes(pool: &PgPool) -> Result<ScopeChoices, CoreError> {
+    let mut choices = ScopeChoices {
+        people: Vec::new(),
+        machines: Vec::new(),
+    };
+    let rows = sqlx::query!(
+        r#"SELECT id::text AS "id!", coalesce(display_name, name) AS "name!", true AS "people!"
+             FROM user_group
+           UNION ALL
+           SELECT id::text, name, false FROM account_group
+           ORDER BY 2, 1"#
+    )
+    .fetch_all(pool)
+    .await?;
+    for r in rows {
+        let kind = if r.people {
+            &mut choices.people
+        } else {
+            &mut choices.machines
+        };
+        kind.push(ScopeChoice {
+            id: r.id,
+            name: r.name,
+        });
+    }
+    Ok(choices)
 }
 
 /// What limits `role`, if something may.

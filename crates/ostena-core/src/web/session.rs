@@ -229,6 +229,10 @@ impl SessionRecord {
                 .into_iter()
                 .filter(|&p| self.may(p))
                 .collect(),
+            limited: Permission::ALL
+                .into_iter()
+                .filter(|&p| self.limit(p).is_some())
+                .collect(),
             scopes: self
                 .administration
                 .iter()

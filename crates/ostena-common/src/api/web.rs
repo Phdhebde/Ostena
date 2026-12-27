@@ -472,7 +472,10 @@ pub struct SessionInfo {
     pub roles: Vec<Role>,
     /// What the user may do in the administration, sorted (ADR-0057).
     pub permissions: Vec<Permission>,
-    /// The names of the groups that limit it; empty: nothing does.
+    /// Those of them that hold on a group only, sorted; empty: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited: Vec<Permission>,
+    /// The names of the groups that limit them; empty: nothing does.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scopes: Vec<String>,
     /// Last authentication with both factors, Unix seconds.
@@ -1103,6 +1106,7 @@ mod tests {
             display_name: "Alice".into(),
             roles: vec![Role::Admin],
             permissions: vec![Permission::PeopleView],
+            limited: vec![],
             scopes: vec![],
             authenticated_at: 100,
             expires_at: 200,

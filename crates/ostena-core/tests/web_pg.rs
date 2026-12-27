@@ -25,6 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
+use ostena_common::api::administration::ScopeChoices;
 use ostena_common::api::approval::{AccessRequestList, RequestState};
 use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
 use ostena_common::api::gateways::{
@@ -2662,6 +2663,13 @@ fn administration_is_given_in_part() {
         let session = SessionInfo::parse(&reply.body).unwrap();
         assert_eq!(session.scopes, ["Agence Lyon"]);
         assert_eq!(session.permissions.len(), 3);
+        assert_eq!(session.limited, session.permissions);
+        let choices = "/api/v1/admin/scopes";
+        assert_eq!(get(&alice, choices).await.code(), "WEB-E004");
+        let reply = get(&root, choices).await;
+        let choices: ScopeChoices = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(choices.people[0].id, lyon);
+        assert_eq!(choices.machines[0].name, "web");
 
         // They see the people of the group alone, and what goes with it.
         let seen = get(&alice, users).await;

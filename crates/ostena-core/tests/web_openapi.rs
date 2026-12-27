@@ -264,7 +264,9 @@ fn federation_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 
 /// The messages of the administration of the people (ADR-0052).
 fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
-    use ostena_common::api::administration::{AdminGrant, AdministrationChange, Permission};
+    use ostena_common::api::administration::{
+        AdminGrant, AdministrationChange, Permission, ScopeChoice, ScopeChoices,
+    };
     use ostena_common::api::people::{
         Disabling, InvitationAcceptance, InvitationLink, InvitationToken, InvitationView,
         MemberChange, NewPerson, NewUserGroup, PersonAccess, PersonDetail, PersonGroup, PersonItem,
@@ -296,6 +298,8 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "AdministrationChange" => parsed!(AdministrationChange),
         "AdminGrant" => strict::<AdminGrant>(bytes),
         "Permission" => strict::<Permission>(bytes),
+        "ScopeChoice" => strict::<ScopeChoice>(bytes),
+        "ScopeChoices" => strict::<ScopeChoices>(bytes),
         "Disabling" => parsed!(Disabling),
         "UserGroupItem" => strict::<UserGroupItem>(bytes),
         "UserGroupList" => strict::<UserGroupList>(bytes),

@@ -1,7 +1,7 @@
 //! The administration of the people and the links of the invitations
 //! (ADR-0052): from the routes to the store.
 
-use ostena_common::api::administration::AdministrationChange;
+use ostena_common::api::administration::{AdministrationChange, ScopeChoices};
 use ostena_common::api::people::{
     Disabling, InvitationAcceptance, InvitationLink, InvitationToken, MemberChange, NewPerson,
     NewUserGroup, PeopleQuery, PersonDetail, PersonList, UserGroupDetail, UserGroupList,
@@ -36,6 +36,8 @@ pub enum PeopleRequest {
     Enable(Uuid),
     /// All that the person may administer.
     Administration(Uuid, AdministrationChange),
+    /// What may limit it.
+    Scopes,
     /// The groups.
     Groups,
     /// One of them.
@@ -56,6 +58,8 @@ pub enum PeopleAnswer {
     Person(Box<PersonDetail>),
     /// A link to hand over.
     Link(Issued),
+    /// What may limit an administration.
+    Scopes(ScopeChoices),
     /// The groups.
     Groups(UserGroupList),
     /// The page of a group.
@@ -91,6 +95,7 @@ fn parse<B>(
         PeopleRoute::Administration => {
             PeopleRequest::Administration(id()?, AdministrationChange::parse(body).map_err(bad)?)
         }
+        PeopleRoute::Scopes => PeopleRequest::Scopes,
         PeopleRoute::Groups => PeopleRequest::Groups,
         PeopleRoute::Group => PeopleRequest::Group(id()?),
         PeopleRoute::NewGroup => PeopleRequest::NewGroup(NewUserGroup::parse(body).map_err(bad)?),
@@ -120,6 +125,7 @@ pub(super) async fn respond<B: WebBackend>(
     Ok(match answer {
         PeopleAnswer::People(list) => json(StatusCode::OK, &list),
         PeopleAnswer::Person(person) => json(StatusCode::OK, &person),
+        PeopleAnswer::Scopes(choices) => json(StatusCode::OK, &choices),
         PeopleAnswer::Groups(list) => json(StatusCode::OK, &list),
         PeopleAnswer::Group(group) => json(StatusCode::OK, &group),
         PeopleAnswer::Created(created) => json(StatusCode::CREATED, &created),

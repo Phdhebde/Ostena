@@ -5635,6 +5635,34 @@
         }
       }
     },
+    "/api/v1/admin/scopes": {
+      "get": {
+        "operationId": "adminListScopes",
+        "summary": "Les groupes qui peuvent limiter des droits d'administration.",
+        "description": "Par nom : les groupes de personnes pour le rôle admin, les groupes de comptes pour policy et supervisor (ADR-0057).",
+        "x-ostena-permissions": [
+          "roles.give"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les groupes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScopeChoices"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/v1/admin/user-groups": {
       "get": {
         "operationId": "adminListUserGroups",
@@ -6685,6 +6713,14 @@
             },
             "description": "Ce que la personne peut faire dans l'administration."
           },
+          "limited": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "Celles qui ne valent que sur un groupe ; absent : aucune."
+          },
           "scopes": {
             "type": "array",
             "items": {
@@ -6733,6 +6769,10 @@
               "people.view",
               "people.unlock"
             ],
+            "limited": [
+              "people.view",
+              "people.unlock"
+            ],
             "scopes": [
               "Agence Lyon"
             ],
@@ -6770,6 +6810,7 @@
           }
         ],
         "x-ostena-optional": [
+          "limited",
           "scopes"
         ]
       },
@@ -12340,6 +12381,66 @@
           "valid_until",
           "scope",
           "scope_name"
+        ]
+      },
+      "ScopeChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe qui peut limiter des droits d'administration.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "examples": [
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "Agence Lyon"
+          }
+        ]
+      },
+      "ScopeChoices": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les groupes, par nom.",
+        "required": [
+          "people",
+          "machines"
+        ],
+        "properties": {
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScopeChoice"
+            },
+            "description": "Groupes de personnes, pour le rôle admin."
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScopeChoice"
+            },
+            "description": "Groupes de comptes, pour les rôles policy et supervisor."
+          }
+        },
+        "examples": [
+          {
+            "people": [
+              {
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "Agence Lyon"
+              }
+            ],
+            "machines": []
+          }
         ]
       },
       "AdministrationChange": {

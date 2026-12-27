@@ -270,6 +270,9 @@ impl PgWebBackend {
             PeopleRequest::Administration(id, change) => {
                 administration::change(pool, admin, id, &change, self.separation, now).await?;
             }
+            PeopleRequest::Scopes => {
+                return Ok(PeopleAnswer::Scopes(administration::scopes(pool).await?));
+            }
             PeopleRequest::Groups => {
                 return Ok(PeopleAnswer::Groups(groups::list(pool, now).await?));
             }

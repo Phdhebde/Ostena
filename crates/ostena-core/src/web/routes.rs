@@ -78,6 +78,8 @@ pub enum PeopleRoute {
     Enable,
     /// Says all that a person may administer.
     Administration,
+    /// What may limit it.
+    Scopes,
     /// The groups.
     Groups,
     /// A group and its members.
@@ -958,6 +960,12 @@ pub static ROUTES: &[Route] = &[
             Handler::People(PeopleRoute::Administration),
         )
     },
+    route(
+        Verb::Get,
+        "/api/v1/admin/scopes",
+        Access::May(&[Permission::RolesGive]),
+        Handler::People(PeopleRoute::Scopes),
+    ),
     route(
         Verb::Get,
         "/api/v1/admin/user-groups",

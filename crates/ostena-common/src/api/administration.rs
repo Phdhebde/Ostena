@@ -335,6 +335,26 @@ pub fn checked(grants: Vec<AdminGrant>) -> Result<Vec<AdminGrant>, WireError> {
     Ok(out)
 }
 
+/// A group that may limit a grant.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeChoice {
+    /// UUID of the group.
+    pub id: String,
+    /// Its name to read.
+    pub name: String,
+}
+
+/// Core → browser: `GET /api/v1/admin/scopes`, by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScopeChoices {
+    /// The groups of people: they limit the role `admin`.
+    pub people: Vec<ScopeChoice>,
+    /// The groups of accounts: they limit `policy` and `supervisor`.
+    pub machines: Vec<ScopeChoice>,
+}
+
 /// Browser → core: `POST /api/v1/admin/users/{id}/administration`: all that
 /// the person may do from now on, in the place of what they could.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
