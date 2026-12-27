@@ -42,7 +42,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   // The journal is for a role: taken from one's own page, against advice.
   await expect(band("Journal")).toHaveCount(0);
   await page.getByRole("link", { name: "Ouvrir ma page" }).last().click();
-  await page.getByLabel("Lire les journaux et revoir les sessions").click();
+  await page.getByRole("button", { name: /^Confier le rôle Auditeur/ }).click();
   await page.getByRole("button", { name: "Continuer quand même" }).click();
   await expect(page.getByText("Rôle donné.")).toBeFocused();
   await expect(band("Journal")).toBeVisible();

@@ -8,6 +8,7 @@
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
+  import Paged from "./Paged.svelte";
   import { counted, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { initialsOf } from "./people";
@@ -77,7 +78,7 @@
         return;
       }
       try {
-        const answer = await people.list(text, "all");
+        const answer = await people.list(text, "all", 0, 50);
         if (text === search.trim()) {
           const inside = new Set(detail?.members.map((m) => m.id));
           found = answer.people.filter((p) => p.state === "active" && !inside.has(p.id)).slice(0, 8);
@@ -127,17 +128,21 @@
     {:else if groups.length === 0}
       <p class="lead">{t("teams.none")}</p>
     {:else}
-      <ul class="lines">
-        {#each groups as g (g.id)}
-          <li>
-            <a class="line line-go" href={`#teams/${g.id}`} aria-current={g.id === id ? "true" : undefined}>
-              <span class="line-text"><span class="line-name">{g.display_name}</span></span>
-              <span class="muted">{counted("teams.people", g.members)}, {counted("teams.accesses", g.accesses)}</span>
-              <span class="muted">{t(g.local ? "teams.local" : "teams.source")}</span>
-            </a>
-          </li>
-        {/each}
-      </ul>
+      <Paged items={groups} label={t("teams.pages")}>
+        {#snippet children(part)}
+          <ul class="lines">
+            {#each part as g (g.id)}
+              <li>
+                <a class="line line-go" href={`#teams/${g.id}`} aria-current={g.id === id ? "true" : undefined}>
+                  <span class="line-text"><span class="line-name">{g.display_name}</span></span>
+                  <span class="muted">{counted("teams.people", g.members)}, {counted("teams.accesses", g.accesses)}</span>
+                  <span class="muted">{t(g.local ? "teams.local" : "teams.source")}</span>
+                </a>
+              </li>
+            {/each}
+          </ul>
+        {/snippet}
+      </Paged>
     {/if}
   </section>
 
@@ -153,24 +158,28 @@
       {#if detail.members.length === 0}
         <p>{t("teams.empty")}</p>
       {:else}
-        <ul class="rows">
-          {#each detail.members as m (m.id)}
-            <li>
-              <span class={`face small ${m.state === "disabled" ? "off" : ""}`} aria-hidden="true">{initialsOf(m.display_name)}</span>
-              <a class="row-text" href={`#people/${m.id}`}>{m.display_name}</a>
-              {#if m.state === "disabled"}<span class="chip">{t("people.disabled")}</span>{/if}
-              {#if m.source === undefined}
-                <button
-                  type="button"
-                  class="secondary"
-                  disabled={changes.busy}
-                  aria-label={t("teams.removeLabel", { name: m.display_name, group: g.display_name })}
-                  onclick={() => void run(() => people.removeMember(g.id, m.id), "teams.removed")}>{t("admin.remove")}</button
-                >
-              {/if}
-            </li>
-          {/each}
-        </ul>
+        <Paged items={detail.members} label={t("teams.memberPages")}>
+          {#snippet children(part)}
+            <ul class="rows">
+              {#each part as m (m.id)}
+                <li>
+                  <span class={`face small ${m.state === "disabled" ? "off" : ""}`} aria-hidden="true">{initialsOf(m.display_name)}</span>
+                  <a class="row-text" href={`#people/${m.id}`}>{m.display_name}</a>
+                  {#if m.state === "disabled"}<span class="chip">{t("people.disabled")}</span>{/if}
+                  {#if m.source === undefined}
+                    <button
+                      type="button"
+                      class="secondary"
+                      disabled={changes.busy}
+                      aria-label={t("teams.removeLabel", { name: m.display_name, group: g.display_name })}
+                      onclick={() => void run(() => people.removeMember(g.id, m.id), "teams.removed")}>{t("admin.remove")}</button
+                    >
+                  {/if}
+                </li>
+              {/each}
+            </ul>
+          {/snippet}
+        </Paged>
         {#if detail.truncated}<p class="hint">{t("teams.truncated")}</p>{/if}
       {/if}
       {#if g.local}

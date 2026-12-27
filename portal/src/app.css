@@ -2074,6 +2074,54 @@ li.line > .line-go {
   }
 }
 
+@media (max-width: 63.9375rem) {
+  .list-table .wide-only {
+    display: none;
+  }
+
+  .did-when {
+    flex-basis: 100%;
+  }
+
+  .list-table .last .button {
+    padding-inline: 1rem;
+  }
+
+  .list-bar {
+    position: static;
+  }
+}
+
+@media (max-width: 40rem) {
+  .list-card {
+    padding-inline: 0.75rem;
+  }
+
+  .list-table th,
+  .list-table td {
+    padding-right: 0.5rem;
+  }
+
+  .list-go .face {
+    display: none;
+  }
+
+  .list-card {
+    overflow-x: auto;
+  }
+
+  .list-table .last .button {
+    padding: 0;
+    border-color: transparent;
+    text-decoration: underline;
+  }
+
+  .picked {
+    padding: 0.875rem 1rem;
+    border-radius: 1.25rem;
+  }
+}
+
 @media (max-width: 47.9375rem) {
   .siem-table .siem-actor,
   .siem-table .siem-target,
@@ -3073,6 +3121,376 @@ kbd {
   margin-top: 1.875rem;
 }
 
+/* ---- Long lists, their pages, several at once (ADR-0056) ---- */
+
+.list-card {
+  padding: 0.25rem 1.25rem;
+}
+
+.list-table th,
+.list-table td {
+  vertical-align: middle;
+}
+
+.list-table tbody th {
+  color: var(--text);
+  font-size: inherit;
+  font-weight: 400;
+}
+
+.list-table tbody tr {
+  position: relative;
+}
+
+.list-table tbody tr:last-child > * {
+  border-bottom: 0;
+}
+
+.list-table tbody tr:hover {
+  background: linear-gradient(var(--bg), var(--bg)) no-repeat center / calc(100% + 1.5rem) 100%;
+}
+
+.list-table .picked-row,
+.list-table .picked-row:hover {
+  background: var(--soft);
+}
+
+@media (min-width: 64rem) {
+  .people-table td:not(.pick) {
+    white-space: nowrap;
+  }
+}
+
+.view-people .search {
+  max-width: none;
+}
+
+.list-table .pick {
+  width: 3.25rem;
+  padding: 0;
+}
+
+/* The whole cell answers, above the link of the row. */
+.pick label {
+  position: relative;
+  z-index: 1;
+  display: grid;
+  place-items: center start;
+  min-height: 3.5rem;
+  padding-left: 0.5rem;
+  cursor: pointer;
+}
+
+.pick input {
+  width: 1.25rem;
+  min-height: 1.25rem;
+  height: 1.25rem;
+  margin: 0;
+  padding: 0;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.list-go {
+  display: flex;
+  align-items: center;
+  gap: 0.875rem;
+  color: inherit;
+  text-decoration: none;
+}
+
+/* The row opens the page, wherever it is clicked. */
+.list-go::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+}
+
+.list-go:focus-visible {
+  outline: 0;
+}
+
+.list-go:focus-visible::after {
+  outline: 3px solid var(--focus);
+  outline-offset: -3px;
+}
+
+.list-name {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 0.625rem;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+tr:hover .list-name strong {
+  text-decoration: underline;
+}
+
+.list-table .last {
+  padding-right: 0;
+  text-align: right;
+}
+
+.visit::first-letter {
+  text-transform: uppercase;
+}
+
+/* The filters, or what can be done to those chosen: the same room, so that
+   nothing moves under the pointer. */
+.list-bar {
+  position: sticky;
+  top: 0.5rem;
+  z-index: 2;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+  min-height: 3.875rem;
+}
+
+.list-bar .segmented legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
+.picked {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+  padding: 0.5rem 0.5rem 0.5rem 1.25rem;
+  border-radius: 1.875rem;
+  background: var(--pill);
+  color: var(--pill-text);
+  animation: rise 0.2s both;
+  --focus: var(--rose);
+}
+
+.picked button {
+  min-height: 2.75rem;
+  border-color: var(--pill-line);
+  background: transparent;
+  color: inherit;
+}
+
+.picked button:hover {
+  background: var(--pill-line);
+}
+
+.picked .picked-all {
+  margin-right: auto;
+  border-color: transparent;
+  color: #f0a3ba;
+}
+
+.picked-count {
+  margin-right: auto;
+  font-weight: 600;
+}
+
+.picked-count:has(+ .picked-all) {
+  margin-right: 0;
+}
+
+.picked progress {
+  flex: 1 1 12rem;
+  height: 0.5rem;
+  accent-color: #f0a3ba;
+}
+
+.outcome {
+  padding: 1rem 1.25rem;
+  border-radius: 1.25rem;
+  background: var(--good-bg);
+  color: var(--text);
+}
+
+.outcome p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 0.625rem;
+}
+
+.outcome .icon {
+  color: var(--good);
+}
+
+.outcome ul {
+  margin: 0.5rem 0 0;
+  padding-left: 1.25rem;
+}
+
+.pages {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.pages ol {
+  display: flex;
+  align-items: center;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.pages ol > li > * {
+  display: grid;
+  place-items: center;
+  min-width: 2.75rem;
+  min-height: 2.75rem;
+  padding: 0 0.5rem;
+}
+
+.page-number {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text);
+}
+
+.page-number:hover {
+  background: var(--sand);
+}
+
+.page-number[aria-current] {
+  background: var(--pill);
+  color: var(--pill-text);
+}
+
+.pages li:last-child .icon,
+.pages li:first-child .icon {
+  width: 1.125rem;
+  height: 1.125rem;
+}
+
+.pages-size {
+  display: flex;
+  align-items: center;
+  gap: 0.625rem;
+}
+
+.pages-size select {
+  width: auto;
+  min-height: 2.75rem;
+  margin: 0;
+}
+
+/* ---- The page of a person, by tabs ---- */
+
+.who p {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.25rem 0.75rem;
+}
+
+.risky {
+  color: var(--error);
+}
+
+.risky:not(:disabled) {
+  border-color: currentcolor;
+}
+
+.tabs {
+  display: flex;
+  gap: 0.25rem 1.75rem;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+}
+
+.tabs button {
+  flex: none;
+  min-height: 3rem;
+  padding: 0 0.125rem;
+  border: 0;
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  background: transparent;
+  color: var(--muted);
+}
+
+.tabs button:hover {
+  color: var(--text);
+}
+
+.tabs button:focus-visible {
+  outline-offset: -3px;
+}
+
+.tabs [aria-selected="true"] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+}
+
+.tab-count {
+  margin-left: 0.5rem;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+
+.role-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr));
+  gap: 1rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.role-cards > li {
+  justify-content: space-between;
+}
+
+.role-cards .held {
+  border-color: var(--accent);
+}
+
+.role-cards h2 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  font-size: 1.25rem;
+}
+
+.can {
+  flex: 1;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.can li {
+  display: flex;
+  gap: 0.625rem;
+  padding: 0.375rem 0;
+}
+
+.can .icon {
+  flex: none;
+  width: 1.125rem;
+  height: 1.5em;
+  color: var(--muted);
+}
+
+.held .can .icon {
+  color: var(--good);
+}
+
+.did-when {
+  flex: 0 0 11rem;
+}
+
 /* ---- The people (ADR-0052) ---- */
 
 .view-people .heading,
@@ -3131,10 +3549,6 @@ kbd {
 
 .who h1 {
   overflow-wrap: anywhere;
-}
-
-.people-list .line-text {
-  flex: 1 1 11rem;
 }
 
 a.line {

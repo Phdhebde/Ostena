@@ -804,7 +804,7 @@ export const admin = {
 /** An administration role. */
 export type AdminRole = "admin" | "policy" | "audit" | "supervisor";
 
-export type PeopleFilter = "all" | "roles" | "invited" | "disabled";
+export type PeopleFilter = "all" | "roles" | "invited" | "inactive" | "disabled";
 
 /** One person of the list (ADR-0052). Dates in Unix seconds. */
 export interface PersonItem {
@@ -820,6 +820,12 @@ export interface PersonItem {
   ready: boolean;
   invited_until?: number;
   last_login_at?: number;
+}
+
+export interface PersonList {
+  people: PersonItem[];
+  total: number;
+  truncated: boolean;
 }
 
 export interface PersonGroup {
@@ -905,8 +911,9 @@ const gone = (despite: boolean) => (despite ? { despite_advice: true } : {});
 /** The people, their roles and their groups (role admin, ADR-0052): each
  *  change is audited by the core. */
 export const people = {
-  list: (search: string, state: PeopleFilter) => {
-    const query = new URLSearchParams();
+  /** `limit` people (200 at most) after `offset`, and how many match. */
+  list: (search: string, state: PeopleFilter, offset = 0, limit = 200) => {
+    const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
     if (search !== "") {
       query.set("q", search);
     }
@@ -914,8 +921,7 @@ export const people = {
       query.set("state", state);
     }
     // The core reads %20, not the + of a form.
-    const text = query.toString().replaceAll("+", "%20");
-    return read<{ people: PersonItem[]; truncated: boolean }>(text === "" ? USERS : `${USERS}?${text}`);
+    return read<PersonList>(`${USERS}?${query.toString().replaceAll("+", "%20")}`);
   },
   page: (id: string) => read<PersonDetail>(`${USERS}/${encodeURIComponent(id)}`),
   invite: (person: NewPerson, despite: boolean) => create<InvitationLink>(USERS, { ...person, ...gone(despite) }),

@@ -638,7 +638,7 @@ export const en: Record<Key, string> = {
   "device.deniedHint": "It will open no session.",
   "rights.endless": "No end",
   "advice.RVW-E005": "Only one person can review, and some of the rights are their own",
-  "advice.RVW-E005.why": "We recommend that someone else reviews these rights: give them the role \"Give the rights and answer the requests\". You can go on: these answers will be marked \"reviewed by themself\", in the review and in the log.",
+  "advice.RVW-E005.why": "We recommend that someone else reviews these rights: give them the role “Access manager”. You can go on: these answers will be marked \"reviewed by themself\", in the review and in the log.",
   "refusal.CORE-E012.valid_until": "The end of a right is in the future, one year away at most. Choose a closer date, or \"without end\".",
   "advice.goOn": "Go on anyway",
   "advice.POL-E006": "This person could review their own actions",

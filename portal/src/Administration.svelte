@@ -56,11 +56,12 @@
 {:else if shown === "people"}
   {#key page}
     {#if page === ""}
-      <PeopleView {onFailure} />
+      <PeopleView {session} {onFailure} />
     {:else if page === "new"}
       <InviteView {session} {onFailure} />
     {:else}
-      <PersonView id={page} {session} {onSession} {onFailure} />
+      {@const [id = "", part = ""] = page.split(":")}
+      <PersonView {id} {part} {session} {onSession} {onFailure} />
     {/if}
   {/key}
 {:else if shown === "rights"}

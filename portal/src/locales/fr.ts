@@ -638,7 +638,7 @@ export const fr = {
   "device.deniedHint": "Il n'ouvrira aucune session.",
   "rights.endless": "Sans fin",
   "advice.RVW-E005": "Une seule personne peut relire, et une partie des droits sont les siens",
-  "advice.RVW-E005.why": "Nous recommandons qu'une autre personne relise ces droits : donnez-lui le rôle « Donner les droits et répondre aux demandes ». Vous pouvez continuer : ces réponses porteront la mention « relu par soi-même », dans la revue et dans le journal.",
+  "advice.RVW-E005.why": "Nous recommandons qu'une autre personne relise ces droits : donnez-lui le rôle « Gestionnaire des accès ». Vous pouvez continuer : ces réponses porteront la mention « relu par soi-même », dans la revue et dans le journal.",
   "refusal.CORE-E012.valid_until": "La fin d'un droit est dans le futur, à un an au plus. Choisissez une date plus proche, ou « sans fin ».",
   "advice.goOn": "Continuer quand même",
   "advice.POL-E006": "Cette personne pourrait relire ses propres actions",

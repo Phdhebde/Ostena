@@ -6,6 +6,7 @@
   import type { Destination, DestinationList } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
+  import Paged from "./Paged.svelte";
   import Segmented from "./Segmented.svelte";
   import { draftOf } from "./destinations";
   import { counted, t } from "./i18n.svelte";
@@ -76,28 +77,32 @@
   {:else if shown.length === 0}
     <p class="lead">{t("admin.noMatch")}</p>
   {:else}
-    <ul class="lines destinations-list">
-      {#each shown as d (d.id)}
-        <li>
-          <a class="line line-go" href={`#admin/${d.id}`}>
-            <span class="line-text">
-              <span class="line-name">{labelOf(d)}</span>
-              <span class="mono muted">{d.name}</span>
-            </span>
-            <span class="line-text">
-              <span class="mono">{d.settings.host}</span>
-              <span class="muted small">{t("destinations.through", { name: d.settings.group })}</span>
-            </span>
-            <span class="muted served">{d.federated ? t("destinations.federated") : servedBy(d)}</span>
-            {#if d.disabled_at !== undefined}
-              <span class="chip bad">{t("destinations.off")}</span>
-            {:else if !d.accounts.some((a) => a.disabled !== true)}
-              <span class="chip wait">{t("destinations.noAccount")}</span>
-            {/if}
-          </a>
-        </li>
-      {/each}
-    </ul>
+    <Paged items={shown} label={t("destinations.pages")}>
+      {#snippet children(part)}
+        <ul class="lines destinations-list">
+          {#each part as d (d.id)}
+            <li>
+              <a class="line line-go" href={`#admin/${d.id}`}>
+                <span class="line-text">
+                  <span class="line-name">{labelOf(d)}</span>
+                  <span class="mono muted">{d.name}</span>
+                </span>
+                <span class="line-text">
+                  <span class="mono">{d.settings.host}</span>
+                  <span class="muted small">{t("destinations.through", { name: d.settings.group })}</span>
+                </span>
+                <span class="muted served">{d.federated ? t("destinations.federated") : servedBy(d)}</span>
+                {#if d.disabled_at !== undefined}
+                  <span class="chip bad">{t("destinations.off")}</span>
+                {:else if !d.accounts.some((a) => a.disabled !== true)}
+                  <span class="chip wait">{t("destinations.noAccount")}</span>
+                {/if}
+              </a>
+            </li>
+          {/each}
+        </ul>
+      {/snippet}
+    </Paged>
     {#if list.truncated}<p class="hint">{t("destinations.truncated")}</p>{/if}
   {/if}
 </section>
