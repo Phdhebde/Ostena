@@ -131,6 +131,13 @@ struct RoleItem {
     role: String,
     granted_at: i64,
     granted_by: String,
+    /// These permissions of the role alone; absent: the whole role
+    /// (ADR-0057).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    permissions: Option<Vec<String>>,
+    /// Its end, Unix seconds; absent: none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    valid_until: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -739,7 +746,8 @@ async fn account(
     .collect();
 
     let held_roles: Vec<RoleItem> = sqlx::query!(
-        r#"SELECT role, extract(epoch FROM granted_at)::bigint AS "granted_at!", granted_by
+        r#"SELECT role, extract(epoch FROM granted_at)::bigint AS "granted_at!", granted_by,
+                  permissions, valid_until
            FROM user_role WHERE user_id = $1::text::uuid ORDER BY role"#,
         id,
     )
@@ -750,6 +758,8 @@ async fn account(
         role: r.role,
         granted_at: r.granted_at,
         granted_by: r.granted_by,
+        permissions: r.permissions,
+        valid_until: r.valid_until,
     })
     .collect();
 

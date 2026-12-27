@@ -78,6 +78,7 @@ use crate::grant_keys::GrantAuthority;
 use crate::identity::oidc::OidcProviders;
 use crate::identity::saml::SamlProviders;
 use crate::observation::Observations;
+use crate::people::administration;
 use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
@@ -522,8 +523,8 @@ impl PgWebBackend {
                       s.revoked_at IS NOT NULL AS "revoked!",
                       w.source, w.authenticated_at, w.last_activity_at,
                       w.second_factor_pending, w.identity_source, w.idp_subject, w.idp_session,
-                      ARRAY(SELECT role FROM user_role r WHERE r.user_id = s.user_id
-                            ORDER BY role) AS "roles!"
+                      (SELECT a.held FROM user_administration a
+                       WHERE a.user_id = s.user_id) AS administration
                FROM web_session w
                JOIN login_session s ON s.id = w.login_session_id
                JOIN app_user u ON u.id = s.user_id
@@ -539,14 +540,12 @@ impl PgWebBackend {
             .source
             .parse()
             .map_err(|_| CoreError::Database(format!("source invalide : {}", row.source)))?;
-        let mut roles: Vec<Role> = row.roles.iter().filter_map(|r| Role::parse(r)).collect();
-        roles.sort();
         Ok(Some(SessionRecord {
             login_session: uuid(&row.id)?,
             user: uuid(&row.user)?,
             username: row.name,
             display_name: row.display_name,
-            roles,
+            administration: administration::held(row.administration.as_deref())?,
             source,
             expires_at: u64_of(row.expires_at),
             authenticated_at: u64_of(row.authenticated_at),
@@ -981,7 +980,7 @@ impl WebBackend for PgWebBackend {
         peer: SocketAddr,
     ) {
         let roles = session
-            .roles
+            .roles()
             .iter()
             .map(|r| r.as_str())
             .collect::<Vec<_>>()
@@ -1078,6 +1077,11 @@ impl WebBackend for PgWebBackend {
                 code = e.code(),
                 "{e}"
             );
+        }
+        // The administration given until an instant (ADR-0057): already
+        // without effect.
+        if let Err(e) = administration::expire(self.auth.pool(), now).await {
+            tracing::warn!(event = "user.role_expiry_failed", code = e.code(), "{e}");
         }
         // The reviews of the emergency accesses still to be made (ADR-0039).
         if let Some(emergencies) = &self.emergencies
@@ -1432,8 +1436,12 @@ impl WebBackend for PgWebBackend {
         self.access_sessions_of(session).await
     }
 
-    async fn live_sessions(&self, filter: Option<String>) -> Result<LiveSessionList, WebError> {
-        self.sessions_in_progress(filter).await
+    async fn live_sessions(
+        &self,
+        session: &SessionRecord,
+        filter: Option<String>,
+    ) -> Result<LiveSessionList, WebError> {
+        self.sessions_in_progress(session, filter).await
     }
 
     async fn cut_session(

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM app_user u JOIN admin_permission r ON r.user_id = u.id\n                          WHERE u.id = $1::text::uuid AND u.state = 'active'\n                            AND r.permission = 'passwords.approve') AS \"holds!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "holds!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "026014ab5649f4bcb39d24d3142fd9b6a49824f0e8d85aea7ed8cf6d315344c8"
+}

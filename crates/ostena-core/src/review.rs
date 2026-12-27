@@ -325,7 +325,8 @@ pub(crate) async fn last_administrators(
                 admins AS (SELECT u.id, count(h.source) AS has,
                                   count(h.source) FILTER (WHERE l.source IS NULL) AS keeps
                              FROM app_user u
-                             JOIN user_role o ON o.user_id = u.id AND o.role = 'admin'
+                             JOIN admin_permission o ON o.user_id = u.id
+                                                    AND o.permission = 'roles.give'
                              JOIN held_right h ON h.user_id = u.id AND h.valid_until > $3
                              LEFT JOIN losing l ON l.user_id = u.id AND l.source = h.source
                             WHERE u.state = 'active'

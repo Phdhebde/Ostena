@@ -1256,6 +1256,9 @@ pub mod field {
     /// Whether a campaign keeps, at its deadline, the rights nobody
     /// answered about.
     pub const KEEP_UNANSWERED: &str = "keep_unanswered";
+    /// The permissions of a role given in part, comma separated; absent:
+    /// the whole role (ADR-0057).
+    pub const PERMISSIONS: &str = "permissions";
     /// Campaigns deleted by the retention.
     pub const PURGED_REVIEWS: &str = "purged_reviews";
     /// Emergency accesses purged, with their reviews (ADR-0039).
@@ -1313,6 +1316,7 @@ pub mod field {
         SPARED,
         KEPT,
         KEEP_UNANSWERED,
+        PERMISSIONS,
         PURGED_REVIEWS,
         PURGED_EMERGENCIES,
         SCIM_CLIENT,

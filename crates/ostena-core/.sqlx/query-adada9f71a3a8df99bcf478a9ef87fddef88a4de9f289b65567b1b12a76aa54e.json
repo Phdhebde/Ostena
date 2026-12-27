@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT g.id::text AS \"id!\", g.name,\n                  ARRAY(SELECT DISTINCT a.name FROM account_group_member m\n                         JOIN target_account a ON a.id = m.account_id\n                         WHERE m.group_id = g.id) AS \"accounts!\"\n           FROM account_group g ORDER BY g.name LIMIT $1",
+  "query": "SELECT g.id::text AS \"id!\", g.name,\n                  ARRAY(SELECT DISTINCT a.name FROM account_group_member m\n                         JOIN target_account a ON a.id = m.account_id\n                         WHERE m.group_id = g.id) AS \"accounts!\"\n           FROM account_group g\n           WHERE $2::text IS NULL OR g.id = $2::text::uuid ORDER BY g.name LIMIT $1",
   "describe": {
     "columns": [
       {
@@ -29,7 +29,8 @@
     ],
     "parameters": {
       "Left": [
-        "Int8"
+        "Int8",
+        "Text"
       ]
     },
     "nullable": [
@@ -38,5 +39,5 @@
       null
     ]
   },
-  "hash": "ef671f2ad944fcb91ae093e99e3752b4bfa0d97d3238c5aa7baa61e3f25f8adc"
+  "hash": "adada9f71a3a8df99bcf478a9ef87fddef88a4de9f289b65567b1b12a76aa54e"
 }

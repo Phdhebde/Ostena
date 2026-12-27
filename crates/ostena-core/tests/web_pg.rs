@@ -2425,7 +2425,7 @@ fn people_are_administered_from_the_portal() {
         let new = |advice: &str| {
             format!(
                 r#"{{"name":"lea.martin","display_name":"Léa Martin","groups":["{group}"],
-                    "roles":["admin","audit"]{advice}}}"#
+                    "administration":[{{"role":"admin"}},{{"role":"audit"}}]{advice}}}"#
             )
         };
         let reply = post(Some(&root), users, &new("")).await;
@@ -2553,23 +2553,24 @@ fn people_are_administered_from_the_portal() {
             .execute(&f.pool)
             .await
             .unwrap_err();
-        let off =
-            |role: &str, advice: &str| format!(r#"{{"role":"{role}","granted":false{advice}}}"#);
-        let roles = format!("{page}/roles");
-        let reply = post(Some(&root), &roles, &off("admin", "")).await;
+        let left = r#"{"administration":[{"role":"audit"}]}"#;
+        let roles = format!("{page}/administration");
+        let reply = post(Some(&root), &roles, left).await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
         let own_page = format!("{users}/{}", info.user);
         let reply = get(&root, &own_page).await;
         let me = serde_json::from_slice::<PersonDetail>(&reply.body).unwrap();
         assert!(me.own && me.last_admin);
-        let roles = format!("{own_page}/roles");
+        let roles = format!("{own_page}/administration");
         assert_eq!(
-            post(Some(&root), &roles, &off("admin", "")).await.code(),
+            post(Some(&root), &roles, r#"{"administration":[]}"#)
+                .await
+                .code(),
             "ADV-E001"
         );
-        let despite = off("admin", r#","despite_advice":true"#);
+        let despite = r#"{"administration":[],"despite_advice":true}"#;
         assert_eq!(
-            post(Some(&root), &roles, &despite).await.status,
+            post(Some(&root), &roles, despite).await.status,
             StatusCode::NO_CONTENT
         );
         assert_eq!(get(&root, users).await.code(), "WEB-E004");
@@ -2578,6 +2579,274 @@ fn people_are_administered_from_the_portal() {
             record.field("advice"),
             Some(&Value::Text("ADV-E001".into()))
         );
+        f.end().await;
+    });
+}
+
+/// ADR-0057: a role in part, limited to a group, until an instant: what it
+/// opens, what stays shut, and what it can never lead to.
+#[test]
+fn administration_is_given_in_part() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_administration").await else {
+            return;
+        };
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (root, root_info) = f.login("root", "127.0.0.1").await;
+        let (alice, alice_info) = f.login("alice", "127.0.0.1").await;
+        let (_, paul_info) = f.login("paul", "127.0.0.1").await;
+        let users = "/api/v1/admin/users";
+        let groups = "/api/v1/admin/user-groups";
+        let rights = "/api/v1/admin/rights";
+        let reply = post(&root, groups, r#"{"display_name":"Agence Lyon"}"#).await;
+        let lyon = Created::parse(&reply.body).unwrap().id;
+        let member = format!(r#"{{"user":"{}"}}"#, paul_info.user);
+        post(&root, &format!("{groups}/{lyon}/members"), &member).await;
+        inventory::create_account_group(&f.pool, "web")
+            .await
+            .unwrap();
+        inventory::add_account_group_member(&f.pool, "web", "srv-lab01", "backup")
+            .await
+            .unwrap();
+        let web: String = sqlx::query_scalar("SELECT id::text FROM account_group")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        let page = |id: &str, action: &str| format!("{users}/{id}{action}");
+        let give = async |grants: &str| {
+            let body = format!(r#"{{"administration":[{grants}]}}"#);
+            post(&root, &page(&alice_info.user, "/administration"), &body).await
+        };
+
+        // Support for the people of Lyon, for a day.
+        let until = now() + 86_400;
+        let reply = give(&format!(
+            r#"{{"role":"admin","permissions":["people.invite","people.unlock"],
+                 "scope":"{lyon}","valid_until":{until}}}"#
+        ))
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        let record = last_record(&f.pool, "user.role_granted").await;
+        assert_eq!(
+            record.field("permissions"),
+            Some(&Value::Text(
+                "people.view,people.invite,people.unlock".into()
+            ))
+        );
+        assert_eq!(record.field("valid_until"), Some(&Value::U64(until)));
+        assert_eq!(
+            record.field("user_group"),
+            Some(&Value::Text("agence-lyon".into()))
+        );
+        // Said again: nothing changes, nothing is written.
+        let written = audit_count(&f.pool, "user.role_granted").await;
+        give(&format!(
+            r#"{{"role":"admin","permissions":["people.unlock","people.invite"],
+                 "scope":"{lyon}","valid_until":{until}}}"#
+        ))
+        .await;
+        assert_eq!(audit_count(&f.pool, "user.role_granted").await, written);
+        let reply = f.get(&alice, "127.0.0.1").await;
+        let session = SessionInfo::parse(&reply.body).unwrap();
+        assert_eq!(session.scopes, ["Agence Lyon"]);
+        assert_eq!(session.permissions.len(), 3);
+
+        // They see the people of the group alone, and what goes with it.
+        let seen = get(&alice, users).await;
+        let seen: PersonList = serde_json::from_slice(&seen.body).unwrap();
+        assert_eq!((seen.total, seen.people[0].name.as_str()), (1, "paul"));
+        let theirs = get(&alice, &page(&paul_info.user, "")).await;
+        assert_eq!(theirs.status, StatusCode::OK);
+        let hidden = get(&alice, &page(&root_info.user, "")).await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+        for shut in [
+            groups,
+            "/api/v1/login-sessions",
+            "/api/v1/admin/destinations",
+            rights,
+            "/api/v1/audit/access-sessions",
+            "/api/v1/supervision/sessions",
+        ] {
+            assert_eq!(get(&alice, shut).await.code(), "WEB-E004", "{shut}");
+        }
+        for (path, body) in [
+            (page(&paul_info.user, "/disable"), "{}"),
+            (
+                page(&alice_info.user, "/administration"),
+                r#"{"administration":[{"role":"admin"}]}"#,
+            ),
+        ] {
+            assert_eq!(post(&alice, &path, body).await.code(), "WEB-E004");
+        }
+        // Whoever they invite joins the group, with nothing to administer.
+        let new = |more: &str| format!(r#"{{"name":"lea","display_name":"Léa"{more}}}"#);
+        let elsewhere = r#","groups":["3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"]"#;
+        for more in [r#","administration":[{"role":"audit"}]"#, elsewhere] {
+            assert_eq!(post(&alice, users, &new(more)).await.code(), "WEB-E004");
+        }
+        let (lea, _) = link_of(&post(&alice, users, &new("")).await);
+        let reply = get(&alice, &page(&lea, "")).await;
+        let detail: PersonDetail = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(detail.person.groups, ["Agence Lyon"]);
+
+        // The account of someone who administers is out of their reach: a
+        // new link would give it to them.
+        link_of(&post(&alice, &page(&paul_info.user, "/invitation"), "").await);
+        let body = r#"{"administration":[{"role":"policy","permissions":["accesses.view"]}]}"#;
+        let target = page(&paul_info.user, "/administration");
+        assert_eq!(
+            post(&root, &target, body).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let refused = post(&alice, &page(&paul_info.user, "/invitation"), "").await;
+        assert_eq!(
+            (refused.status, refused.code().as_str()),
+            (StatusCode::FORBIDDEN, "PPL-E007")
+        );
+
+        // The accesses of one group of machines.
+        let reply = give(&format!(
+            r#"{{"role":"policy","permissions":["accesses.give","accesses.withdraw",
+                 "requests.answer"],"scope":"{web}"}}"#
+        ))
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(get(&alice, users).await.code(), "WEB-E004", "replaced");
+        let list = async || {
+            let reply = get(&alice, rights).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<RightList>(&reply.body)
+                .unwrap()
+                .rights
+        };
+        assert!(list().await.is_empty(), "the right on root is elsewhere");
+        let reply = get(&alice, &format!("{rights}/choices")).await;
+        let choices: RightChoices = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(choices.account_groups.len(), 1);
+        let accounts: Vec<_> = choices.accounts.iter().map(|a| &a.account).collect();
+        assert_eq!(accounts, ["backup"]);
+        let account = |name: &'static str| {
+            let pool = &f.pool;
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT id::text FROM target_account WHERE name = $1",
+                )
+                .bind(name)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            }
+        };
+        let on = |target: &str, more: &str| {
+            format!(
+                r#"{{"user":"{}",{target},"protocols":["ssh"],"effect":"allow","valid_until":{}{more}}}"#,
+                paul_info.user,
+                now() + 3600
+            )
+        };
+        let (backup, other) = (account("backup").await, account("root").await);
+        let reply = post(&alice, rights, &on(&format!(r#""account":"{other}""#), "")).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+        let old: String = sqlx::query_scalar("SELECT id::text FROM access_right")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        let instead = format!(r#","replaces":"{old}""#);
+        let body = on(&format!(r#""account":"{backup}""#), &instead);
+        assert_eq!(
+            post(&alice, rights, &body).await.status,
+            StatusCode::NOT_FOUND
+        );
+        let take = post(&alice, &format!("{rights}/{old}/revoke"), "").await;
+        assert_eq!(take.status, StatusCode::NOT_FOUND);
+        for target in [
+            format!(r#""account":"{backup}""#),
+            format!(r#""account_group":"{web}""#),
+        ] {
+            let reply = post(&alice, rights, &on(&target, "")).await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        }
+        assert_eq!(list().await.len(), 2);
+        // The requests on the other machines are unknown to them.
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let ask = r#"{"resource":"srv-lab01","account":"root","protocol":"ssh","duration_secs":3600,"reason":"Remplacer un disque"}"#;
+        let asked = post(&paul, "/api/v1/access-requests", ask).await;
+        assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.code());
+        let asked = Created::parse(&asked.body).unwrap().id;
+        let waiting = get(&alice, "/api/v1/approvals").await;
+        let waiting = AccessRequestList::parse(&waiting.body);
+        assert_eq!(waiting.unwrap().requests, []);
+        let approve = format!("/api/v1/approvals/{asked}/approve");
+        assert_eq!(
+            post(&alice, &approve, "{}").await.status,
+            StatusCode::NOT_FOUND
+        );
+        inventory::add_account_group_member(&f.pool, "web", "srv-lab01", "root")
+            .await
+            .unwrap();
+        let reply = post(&alice, &approve, "{}").await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+
+        // Past its end, it opens nothing, then goes with its record.
+        let over = give(r#"{"role":"audit","valid_until":1}"#).await;
+        assert_eq!(over.code(), "CORE-E012");
+        give(&format!(r#"{{"role":"audit","valid_until":{until}}}"#)).await;
+        let sessions = "/api/v1/audit/access-sessions";
+        assert_eq!(get(&alice, sessions).await.status, StatusCode::OK);
+        sqlx::query("UPDATE user_role SET valid_until = 1 WHERE role = 'audit'")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(get(&alice, sessions).await.code(), "WEB-E004");
+        let gone = ostena_core::people::administration::expire(&f.pool, now()).await;
+        assert_eq!(gone.unwrap(), 1);
+        let record = last_record(&f.pool, "user.role_revoked").await;
+        assert_eq!(record.field("valid_until"), Some(&Value::U64(1)));
+
+        // Whoever only gives permissions for a time is not the one left.
+        let own = page(&root_info.user, "/administration");
+        let short = format!(r#"{{"administration":[{{"role":"admin","valid_until":{until}}}]}}"#);
+        assert_eq!(post(&root, &own, &short).await.code(), "ADV-E001");
+        f.end().await;
+    });
+}
+
+/// Every permission of this core is known to its base, and no other.
+#[test]
+fn the_base_knows_every_permission() {
+    use ostena_common::api::administration::Permission;
+    block_on(async {
+        let Some(f) = fixture("web_pg_permissions").await else {
+            return;
+        };
+        for role in [Role::Policy, Role::Audit, Role::Supervisor] {
+            inventory::grant_role(&f.pool, "paul", role, Separation::CumulationAllowed)
+                .await
+                .unwrap();
+        }
+        // `root` holds `admin`, `paul` the three others.
+        let known: Vec<String> = sqlx::query_scalar(
+            "SELECT permission FROM admin_permission ORDER BY permission COLLATE \"C\"",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        let mut all = Permission::ALL.map(Permission::as_str);
+        all.sort_unstable();
+        assert_eq!(known, all);
         f.end().await;
     });
 }

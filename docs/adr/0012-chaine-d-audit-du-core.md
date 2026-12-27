@@ -8,6 +8,7 @@
 - **Révision** : 2026-11-27, horodatage RFC 3161 des têtes (jalon M2, PR 11b) : `audit.head_timestamped`, `audit.timestamp_failed`, `AUD-E021`, `AUD-W009`, `TSP-E001` à `TSP-E007`
 - **Révision** : 2026-11-27, export syslog TLS en OCSF (jalon M2, PR 11c) : `audit.forwarded`, `audit.forward_failed`, `SYS-E001`, `SYS-E002`, `AUD-E022`, `CFG-V021`
 - **Révision** : 2026-11-27, file chiffrée des bilans de session de l'agent (jalon M2, PR 11d) : `agent.reports_lost` (accordant), messages `report_ack` et `reports_lost` du tunnel (ADR-0008)
+- **Révision** : 2026-12-27, champs `permissions`, `valid_until` et groupe du périmètre de `user.role_granted` et `user.role_revoked` ([ADR-0057](0057-droits-d-administration-en-detail.md))
 - **Révision** : 2026-11-26, événements du portail et classes (`web_session.*`, `user.role_granted`, `user.role_revoked`), champ `channel` des connexions (jalon M2, PR 8a, ADR-0020)
 - **Révision** : 2026-11-27, demande d'accès du portail : `access.web_granted` (accordant), `access.web_refused` (au mieux) (jalon M2, PR 8b, ADR-0020)
 - **Révision** : 2026-11-30, autorisation de poste : `device.requested` et `device.approved` (accordants), `device.denied` (protecteur), champ `device_request` (jalon M2, PR 15b, ADR-0021)

@@ -10,6 +10,7 @@
   - 2026-12-24 : une règle suspendue pour une personne ne vaut plus pour elle (ADR-0040, section 10, migration 39). Le rôle `policy` revoit les droits, le rôle `admin` ouvre les campagnes et rétablit.
   - 2026-12-26 : le cumul de rôles est déconseillé et non plus interdit ; un accord nominatif, audité, le permet compte par compte (`user_role.accepted`, migration 59, [ADR-0052](0052-administration-des-personnes-et-des-droits.md)).
   - 2026-12-27 : l'usage d'un cumul n'est plus écrit à chaque lecture, mais une fois par session de connexion et par rôle ; chaque modification reste écrite.
+  - 2026-12-27 : un rôle se donne aussi en partie, sur un seul groupe et jusqu'à une date (migration 64, [ADR-0057](0057-droits-d-administration-en-detail.md)). Chaque route demande une permission, et non plus un rôle.
 - **Date** : 2026-11-26
 
 ## Contexte

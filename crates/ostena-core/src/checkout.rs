@@ -387,7 +387,7 @@ async fn counted(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<Uuid>, CheckoutError> 
     let people = sqlx::query_scalar!(
         r#"SELECT a.approver_id::text AS "id!" FROM password_checkout_approval a
              JOIN app_user u ON u.id = a.approver_id AND u.state = 'active'
-             JOIN user_role r ON r.user_id = u.id AND r.role = 'policy'
+             JOIN admin_permission r ON r.user_id = u.id AND r.permission = 'passwords.approve'
             WHERE a.checkout_id = $1::text::uuid ORDER BY a.approved_at, u.id"#,
         id.to_string(),
     )
@@ -401,9 +401,9 @@ async fn counted(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<Uuid>, CheckoutError> 
 
 async fn holds_policy(tx: &mut Tx<'_>, person: Uuid) -> Result<bool, CheckoutError> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN user_role r ON r.user_id = u.id
+        r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN admin_permission r ON r.user_id = u.id
                           WHERE u.id = $1::text::uuid AND u.state = 'active'
-                            AND r.role = 'policy') AS "holds!""#,
+                            AND r.permission = 'passwords.approve') AS "holds!""#,
         person.to_string(),
     )
     .fetch_one(&mut **tx)
@@ -1380,8 +1380,9 @@ async fn list(
                           WHERE v.checkout_id = c.id
                             AND (c.ended_at IS NOT NULL
                                  OR (w.state = 'active'
-                                     AND EXISTS (SELECT 1 FROM user_role x
-                                                  WHERE x.user_id = w.id AND x.role = 'policy')))
+                                     AND EXISTS (SELECT 1 FROM admin_permission x
+                                                  WHERE x.user_id = w.id
+                                                    AND x.permission = 'passwords.approve')))
                           ORDER BY v.approved_at DESC, w.name LIMIT $5) l) p ON true
             WHERE CASE WHEN $1::text IS NOT NULL THEN c.user_id = $1::text::uuid
                        ELSE c.state = 'pending' AND c.expires_at > $3 AND u.state = 'active'

@@ -13,10 +13,8 @@ use hyper::StatusCode;
 use ostena_audit::{EventKind, field};
 use ostena_common::api::people::{
     INACTIVE_DAYS, MAX_LISTED_GROUPS, PeopleFilter, PeopleQuery, PersonGroup, PersonItem,
-    PersonState, RoleChange, SignIn,
+    PersonState, SignIn,
 };
-use ostena_common::api::web::Role;
-use ostena_policy::roles::Separation;
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
@@ -25,6 +23,7 @@ use crate::inventory::{self, Admin, Disabling};
 use crate::name_mac::NameMac;
 use crate::store::i64_of;
 
+pub mod administration;
 pub mod groups;
 pub mod invitations;
 
@@ -45,17 +44,21 @@ pub enum PeopleCode {
     SourceGroup,
     /// The account is disabled.
     DisabledAccount,
+    /// The person administers Ostena: only someone who gives permissions
+    /// changes their account (ADR-0057).
+    Administrator,
 }
 
 impl PeopleCode {
     /// Every code.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::InvalidLink,
         Self::WrongCode,
         Self::WeakPassword,
         Self::SourceAccount,
         Self::SourceGroup,
         Self::DisabledAccount,
+        Self::Administrator,
     ];
 
     /// The stable code.
@@ -67,6 +70,7 @@ impl PeopleCode {
             Self::SourceAccount => "PPL-E004",
             Self::SourceGroup => "PPL-E005",
             Self::DisabledAccount => "PPL-E006",
+            Self::Administrator => "PPL-E007",
         }
     }
 
@@ -75,6 +79,7 @@ impl PeopleCode {
         match self {
             Self::InvalidLink => StatusCode::NOT_FOUND,
             Self::WeakPassword => StatusCode::BAD_REQUEST,
+            Self::Administrator => StatusCode::FORBIDDEN,
             Self::WrongCode | Self::SourceAccount | Self::SourceGroup | Self::DisabledAccount => {
                 StatusCode::CONFLICT
             }
@@ -99,6 +104,9 @@ impl PeopleCode {
             Self::SourceAccount => "ce compte dépend de son annuaire ou de son fournisseur",
             Self::SourceGroup => "ce groupe suit les règles d'un annuaire ou d'un fournisseur",
             Self::DisabledAccount => "ce compte est désactivé : réactivez-le d'abord",
+            Self::Administrator => {
+                "cette personne administre Ostena : il faut le droit de confier des droits"
+            }
         }
     }
 }
@@ -193,20 +201,21 @@ const fn filter_name(filter: PeopleFilter) -> &'static str {
     }
 }
 
-/// The people that match `query`, or the only one of UUID `only`, and how
-/// many match in all (zero past the last one). The destinations are left at
+/// The people that match `query`, or the only one of UUID `only`, among
+/// the members of the group `within` if given, and how many match in all (zero past the last one). The destinations are left at
 /// zero: the caller has the policy.
 async fn read(
     pool: &PgPool,
     query: &PeopleQuery,
     only: Option<Uuid>,
+    within: Option<&str>,
     now: u64,
 ) -> Result<(Vec<PersonItem>, u64), CoreError> {
     let rows = sqlx::query!(
         r#"SELECT u.id::text AS "id!", u.name, u.display_name, u.source,
                   u.state = 'active' AS "active!",
-                  ARRAY(SELECT r.role FROM user_role r WHERE r.user_id = u.id
-                        ORDER BY r.role) AS "roles!",
+                  (SELECT a.held FROM user_administration a
+                   WHERE a.user_id = u.id) AS administration,
                   ARRAY(SELECT COALESCE(g.display_name, g.name)
                         FROM user_group_member m JOIN user_group g ON g.id = m.group_id
                         WHERE m.user_id = u.id ORDER BY 1 LIMIT 500) AS "groups!",
@@ -225,6 +234,9 @@ async fn read(
            FROM app_user u
            WHERE u.erased_at IS NULL
              AND ($4::text IS NULL OR u.id = $4::text::uuid)
+             AND ($8::text IS NULL OR EXISTS (SELECT 1 FROM user_group_member s
+                                              WHERE s.user_id = u.id
+                                                AND s.group_id = $8::text::uuid))
              AND ($1::text IS NULL
                   OR position(lower($1) IN lower(u.name)) > 0
                   OR position(lower($1) IN lower(u.display_name)) > 0
@@ -234,7 +246,7 @@ async fn read(
                                AND position(lower($1)
                                             IN lower(COALESCE(g.display_name, g.name))) > 0))
              AND CASE $2::text
-                 WHEN 'roles' THEN EXISTS (SELECT 1 FROM user_role r WHERE r.user_id = u.id)
+                 WHEN 'roles' THEN EXISTS (SELECT 1 FROM admin_permission r WHERE r.user_id = u.id)
                  WHEN 'invited' THEN EXISTS (SELECT 1 FROM user_invitation i
                                              WHERE i.user_id = u.id AND i.expires_at > $3)
                  WHEN 'inactive' THEN u.state = 'active' AND GREATEST(
@@ -252,6 +264,7 @@ async fn read(
         i64::from(query.limit),
         i64::from(query.offset),
         i64_of(now.saturating_sub(u64::from(INACTIVE_DAYS) * 86_400)),
+        within,
     )
     .fetch_all(pool)
     .await?;
@@ -262,28 +275,33 @@ async fn read(
     let secs = |t: Option<i64>| t.and_then(|t| u64::try_from(t).ok());
     let people = rows
         .into_iter()
-        .map(|r| PersonItem {
-            id: r.id,
-            name: r.name,
-            display_name: r.display_name,
-            source: (r.source != "local").then_some(r.source),
-            state: if r.active {
-                PersonState::Active
-            } else {
-                PersonState::Disabled
-            },
-            roles: r.roles.iter().filter_map(|r| Role::parse(r)).collect(),
-            groups: r.groups,
-            destinations: 0,
-            ready: r.ready,
-            invited_until: secs(r.invited_until),
-            last_login_at: secs(r.last_login_at),
+        .map(|r| {
+            let administration = administration::held(r.administration.as_deref())?;
+            Ok(PersonItem {
+                id: r.id,
+                name: r.name,
+                display_name: r.display_name,
+                source: (r.source != "local").then_some(r.source),
+                state: if r.active {
+                    PersonState::Active
+                } else {
+                    PersonState::Disabled
+                },
+                roles: administration.iter().map(|g| g.role).collect(),
+                administration,
+                groups: r.groups,
+                destinations: 0,
+                ready: r.ready,
+                invited_until: secs(r.invited_until),
+                last_login_at: secs(r.last_login_at),
+            })
         })
-        .collect();
+        .collect::<Result<Vec<_>, CoreError>>()?;
     Ok((people, total))
 }
 
-/// The people that match `query`, and how many match in all. Their
+/// The people that match `query`, among the members of the group `within`
+/// if given, and how many match in all. Their
 /// destinations are left at zero.
 ///
 /// # Errors
@@ -292,9 +310,10 @@ async fn read(
 pub async fn list(
     pool: &PgPool,
     query: &PeopleQuery,
+    within: Option<&str>,
     now: u64,
 ) -> Result<(Vec<PersonItem>, u64), CoreError> {
-    let (people, total) = read(pool, query, None, now).await?;
+    let (people, total) = read(pool, query, None, within, now).await?;
     if people.is_empty() && query.offset > 0 {
         // Past the last one: the total is on the rows.
         let first = PeopleQuery {
@@ -302,7 +321,7 @@ pub async fn list(
             limit: 1,
             ..query.clone()
         };
-        return Ok((people, read(pool, &first, None, now).await?.1));
+        return Ok((people, read(pool, &first, None, within, now).await?.1));
     }
     Ok((people, total))
 }
@@ -332,7 +351,7 @@ pub struct Page {
 ///
 /// [`CoreError::NotFound`], [`CoreError::Database`].
 pub async fn page(pool: &PgPool, id: Uuid, now: u64) -> Result<Page, CoreError> {
-    let (mut people, _) = read(pool, &PeopleQuery::default(), Some(id), now).await?;
+    let (mut people, _) = read(pool, &PeopleQuery::default(), Some(id), None, now).await?;
     let person = people
         .pop()
         .ok_or_else(|| CoreError::NotFound(format!("utilisateur {id}")))?;
@@ -389,7 +408,8 @@ pub async fn page(pool: &PgPool, id: Uuid, now: u64) -> Result<Page, CoreError> 
     })
 }
 
-/// Whether `id` is the only active account with the role `admin`.
+/// Whether `id` is the only active account that gives the permissions of
+/// the administration, without end.
 ///
 /// # Errors
 ///
@@ -398,7 +418,9 @@ pub async fn is_last_admin(pool: &PgPool, id: Uuid) -> Result<bool, CoreError> {
     Ok(sqlx::query_scalar!(
         r#"SELECT count(*) = 1 AND bool_and(u.id = $1::text::uuid) AS "last!"
            FROM user_role r JOIN app_user u ON u.id = r.user_id
-           WHERE r.role = 'admin' AND u.state = 'active'"#,
+           WHERE r.role = 'admin' AND r.valid_until IS NULL
+             AND (r.permissions IS NULL OR 'roles.give' = ANY (r.permissions))
+             AND u.state = 'active'"#,
         id.to_string(),
     )
     .fetch_one(pool)
@@ -420,39 +442,6 @@ async fn last_admin_advice(
     } else {
         Err(PeopleError::Advice(LAST_ADMIN))
     }
-}
-
-/// Gives a role to the person `id`, or takes it back.
-///
-/// # Errors
-///
-/// [`PeopleError::Advice`] without `despite_advice` (`POL-E006`,
-/// `ADV-E001`), [`PeopleError::Core`].
-pub async fn change_role(
-    pool: &PgPool,
-    admin: Admin,
-    id: Uuid,
-    change: RoleChange,
-    separation: Separation,
-) -> Result<(), PeopleError> {
-    let RoleChange {
-        role,
-        granted,
-        despite_advice,
-    } = change;
-    let account = account(pool, id).await?;
-    if granted {
-        inventory::grant_role_by(pool, admin, &account.name, role, separation, despite_advice)
-            .await?;
-        return Ok(());
-    }
-    let advice = if role == Role::Admin {
-        last_admin_advice(pool, &account, despite_advice).await?
-    } else {
-        None
-    };
-    inventory::revoke_role_by(pool, admin, &account.name, role, advice).await?;
-    Ok(())
 }
 
 /// Disables the person `id`: see [`inventory::disable_user_by`].

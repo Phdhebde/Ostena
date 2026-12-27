@@ -149,8 +149,9 @@ pub async fn invite(
         separation,
         despite_advice: person.despite_advice,
     };
-    for role in &person.roles {
-        events.extend(roles.insert(&mut tx, id, &person.name, *role).await?);
+    super::administration::check_ends(&person.administration, now)?;
+    for role in &person.administration {
+        events.extend(roles.insert(&mut tx, id, &person.name, role).await?);
     }
     let (issued, event) = issue(&mut tx, admin, &actor, id, &person.name, factors, now).await?;
     events.push(event);

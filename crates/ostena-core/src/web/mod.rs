@@ -1025,7 +1025,7 @@ async fn handle<B: WebBackend>(
     }
     let mut session = match route.access {
         Access::Public => None,
-        Access::Session | Access::Role(_) => {
+        Access::Session | Access::May(_) => {
             Some(authenticate(request.headers(), shared, peer, now).await?)
         }
     };
@@ -1040,13 +1040,17 @@ async fn handle<B: WebBackend>(
     {
         return Err(WebCode::SecondFactor.into());
     }
-    if let (Access::Role(role), Some(s)) = (route.access, &session) {
-        if !s.roles.contains(&role) {
-            return Err(WebCode::Role.into());
-        }
+    if let (Access::May(permissions), Some(s)) = (route.access, &session) {
+        // A permission limited to a group only opens what keeps to it
+        // (ADR-0057): the other routes never look at the limit.
+        let role = permissions
+            .iter()
+            .find(|&&p| s.may(p) && (s.limit(p).is_none() || route.handler.keeps_to_a_scope()))
+            .ok_or(WebCode::Role)?
+            .role();
         // The use of a cumulated role is recorded (ADR-0022): every change,
         // and the first reading of a login session under each role.
-        if cumulates(&s.roles)
+        if cumulates(&s.roles())
             && (!reads(route) || shared.cumulated.first(s.login_session, role.as_str()))
         {
             let used = format!("{} {}", route.method.method(), route.path);
@@ -1971,7 +1975,7 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
         .await?;
     // The audit role read the session of another user: a use of the role,
     // recorded if it is cumulated (ADR-0022).
-    if file.by_audit && cumulates(&session.roles) {
+    if file.by_audit && cumulates(&session.roles()) {
         c.shared.backend.role_cumulation_used(
             session,
             ostena_common::api::web::Role::Audit,
@@ -2054,7 +2058,10 @@ async fn supervision<B: WebBackend>(
     if handler == Handler::LiveSessions {
         let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
             .map_err(|e| WebError::body(&e))?;
-        return Ok(json(StatusCode::OK, &backend.live_sessions(filter).await?));
+        return Ok(json(
+            StatusCode::OK,
+            &backend.live_sessions(c.session()?, filter).await?,
+        ));
     }
     let id = c.params.id.ok_or_else(access_session_unknown)?;
     if handler == Handler::WatchedWindow {

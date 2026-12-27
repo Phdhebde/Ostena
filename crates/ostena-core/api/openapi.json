@@ -351,7 +351,9 @@
       "get": {
         "operationId": "listLoginSessions",
         "summary": "Les sessions de connexion ouvertes (ostena login et portail).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "responses": {
           "200": {
             "description": "Les sessions ni révoquées ni expirées, les plus récentes d'abord, 500 au plus.",
@@ -377,7 +379,9 @@
         "operationId": "revokeLoginSession",
         "summary": "Révoque une session de connexion.",
         "description": "Les agents coupent tout de suite les sessions ouvertes avec elle. Exige une authentification de moins de 5 minutes (WEB-E007). Révoquer une session révoquée ne change rien.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.disable"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -2052,7 +2056,9 @@
         "operationId": "listAuditSessions",
         "summary": "Les sessions de tous les utilisateurs, pour le rôle audit, les plus récentes d'abord.",
         "description": "100 au plus, chacune avec l'identifiant de son utilisateur (`user`). Sert la page « Sessions (audit) » du portail : le rejeu de la session d'un autre utilisateur passe par GET /api/v1/access-sessions/{id}/recording avec un motif (reason, plan M3, R8), écrit dans recording.viewed. Lire la liste n'écrit rien dans la chaîne d'audit ; l'usage du rôle audit cumulé avec un autre est consigné (admin.role_cumulation_used).",
-        "x-ostena-role": "audit",
+        "x-ostena-permissions": [
+          "sessions.replay"
+        ],
         "parameters": [
           {
             "name": "q",
@@ -2093,7 +2099,9 @@
         "operationId": "readJournal",
         "summary": "Lit le journal : ce qui a été fait, par qui, sur quoi.",
         "description": "Le dernier enregistrement d'abord, 100 au plus ; `next` donne la suite. Les filtres d'une même facette s'ajoutent, ceux de facettes différentes se cumulent, et `not` exclut. Avec `summary`, la réponse compte aussi : la frise et les valeurs de chaque facette, sur 20 000 enregistrements au plus (`complete`). Avec `after`, seulement ce qui est arrivé depuis. Une réponse peut être vide avec un `next` : ce qu'on cherche est plus loin, `reached` dit jusqu'où elle a regardé. Sans `background`, ce que le core et les passerelles font seuls et sans cesse, et les lectures du journal, sont laissés de côté. Les identifiants portent le nom d'aujourd'hui ; un nom effacé est absent (ADR-0036). Rien n'est rendu sans l'événement `audit.journal_read` (ADR-0055) ; une réponse vide à `after` ne l'écrit pas. Ce journal se lit, il ne prouve rien : la preuve est l'export signé, vérifié par `ostena-verify`.",
-        "x-ostena-role": "audit",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2176,7 +2184,9 @@
         "operationId": "listLiveSessions",
         "summary": "Les sessions en cours de tous les utilisateurs, pour le rôle supervisor, les plus récentes d'abord.",
         "description": "500 au plus (`truncated` au-delà : préciser le filtre). Lire la liste n'écrit rien dans la chaîne d'audit (ADR-0045).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.view"
+        ],
         "parameters": [
           {
             "name": "q",
@@ -2217,7 +2227,9 @@
         "operationId": "cutSession",
         "summary": "Coupe une session en cours, sans avertissement.",
         "description": "L'ordre est écrit avec l'événement d'audit access.session_cut (protecteur), puis envoyé à l'agent, qui coupe aussitôt. Il est répété tant que la fin n'est pas rapportée, et la session ne se reprend pas. Couper une session déjà coupée réussit sans rien écrire. L'utilisateur garde son droit : il peut ouvrir une autre session (ADR-0045).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.cut"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2270,7 +2282,9 @@
         "operationId": "tellSession",
         "summary": "Montre un message à l'utilisateur d'une session en cours.",
         "description": "Le texte est écrit dans access.session_message_sent (accordant) avant d'être envoyé, une seule fois et sans accusé. Les clients natifs RDP et VNC et les applications web ne peuvent rien afficher (SUP-E002).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.message"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2322,7 +2336,9 @@
         "operationId": "watchSession",
         "summary": "Commence l'observation d'une session en cours.",
         "description": "L'observation est écrite dans access.session_observed (accordant), puis annoncée à la personne par l'agent, avant que rien ne soit montré. Elle dure tant que la page lit ce qui suit, au plus 25 s sans demande. Une observation déjà en cours pour cette session de connexion réussit sans rien écrire. Quatre observations au plus par session de connexion, trente-deux pour tout le core (ADR-0045, section 5).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.observe"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2386,7 +2402,9 @@
         "operationId": "getWatchedWindow",
         "summary": "Ce que montre une session observée, depuis une position.",
         "description": "L'enregistrement en cours d'écriture, déchiffré, depuis from (le début sans ce paramètre) : 4 Mio au plus. S'il n'y a rien de nouveau, la réponse attend 10 s au plus, puis part vide avec la même position. L'en-tête Ostena-Recording-Next donne la position suivante ; il est absent une fois la session finie et tout lu, ce qui termine l'observation. Chaque demande la prolonge.",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.observe"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2473,7 +2491,9 @@
         "operationId": "unwatchSession",
         "summary": "Termine l'observation d'une session.",
         "description": "La fin est écrite dans access.session_observation_ended, et la personne est prévenue. Une observation déjà terminée réussit sans rien écrire.",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.observe"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2586,7 +2606,9 @@
         "operationId": "adminInventory",
         "summary": "L'inventaire minimal : groupes de passerelles, ressources et comptes, groupes de comptes.",
         "description": "Triés par nom, 500 éléments au plus par liste (`truncated` au-delà : les commandes du core listent tout). Lire n'est pas audité.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
         "responses": {
           "200": {
             "description": "L'inventaire.",
@@ -2612,7 +2634,9 @@
         "operationId": "adminAddResource",
         "summary": "Ajoute une ressource, avec la clé d'hôte SSH épinglée de la cible.",
         "description": "L'hôte passe le contrôle de périmètre à l'ouverture ; ici il est seulement analysé. La clé est une ligne de clé publique OpenSSH ECDSA P-256 (`ssh_host_ecdsa_key.pub`) ; une valeur invalide est refusée en WEB-E006 sur le champ. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2661,7 +2685,9 @@
         "operationId": "adminSetResourceDisplayName",
         "summary": "Fixe ou efface le nom affiché d'une ressource.",
         "description": "Le portail montre ce nom à la place du nom technique ; il ne sert ni à décider ni à joindre la cible. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit (`resource.display_name_set`) avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2703,7 +2729,9 @@
         "operationId": "adminAddAccount",
         "summary": "Ajoute un compte à une ressource.",
         "description": "Le compte reste sans droit tant qu'aucune règle ne le vise. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2752,7 +2780,9 @@
         "operationId": "adminAddAccountGroup",
         "summary": "Crée un groupe de comptes.",
         "description": "Le groupe naît vide. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2801,7 +2831,9 @@
         "operationId": "adminAddAccountGroupMember",
         "summary": "Ajoute un compte à un groupe de comptes.",
         "description": "Les règles qui visent le groupe s'appliquent au compte dès le rechargement de la politique. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2841,7 +2873,9 @@
         "operationId": "adminRemoveAccountGroupMember",
         "summary": "Retire un compte d'un groupe de comptes.",
         "description": "Retirer ne fait que reprendre des droits : pas d'authentification récente exigée. Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2990,7 +3024,9 @@
         "operationId": "listApprovals",
         "summary": "Les demandes en attente des autres utilisateurs, à décider.",
         "description": "Jamais celles de l'appelant, ni celles qu'il a déjà approuvées. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "requests.answer"
+        ],
         "responses": {
           "200": {
             "description": "Les demandes en attente.",
@@ -3015,8 +3051,10 @@
       "post": {
         "operationId": "approveAccessRequest",
         "summary": "Approuve une demande ; la dernière approbation exigée crée sa règle.",
-        "description": "Par une personne qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base), et une seule fois par personne (APR-E015). Quand deux approbations sont exigées (ADR-0039), la première laisse la demande en attente : événement accordant `access_request.approval_added`. La dernière compte les approbations des personnes encore actives et encore dotées du rôle, relit l'exigence (elle ne peut que monter), puis crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou dernière approbation, durée demandée), liée à la demande : événement accordant `access_request.approved`. Une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007), à chaque approbation. Pas d'enregistrement, pas d'approbation.",
-        "x-ostena-role": "policy",
+        "description": "Par une personne qui tient la permission de le faire (rôle policy), jamais le demandeur (APR-E006, contrainte en base), et une seule fois par personne (APR-E015). Quand deux approbations sont exigées (ADR-0039), la première laisse la demande en attente : événement accordant `access_request.approval_added`. La dernière compte les approbations des personnes encore actives et encore dotées du rôle, relit l'exigence (elle ne peut que monter), puis crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou dernière approbation, durée demandée), liée à la demande : événement accordant `access_request.approved`. Une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007), à chaque approbation. Pas d'enregistrement, pas d'approbation.",
+        "x-ostena-permissions": [
+          "requests.answer"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3068,8 +3106,10 @@
       "post": {
         "operationId": "denyAccessRequest",
         "summary": "Refuse une demande, avec un motif.",
-        "description": "Par une personne qui tient le rôle policy, jamais le demandeur. Un seul refus termine la demande, même déjà approuvée une fois, y compris par la même personne. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
-        "x-ostena-role": "policy",
+        "description": "Par une personne qui tient la permission de le faire (rôle policy), jamais le demandeur. Un seul refus termine la demande, même déjà approuvée une fois, y compris par la même personne. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
+        "x-ostena-permissions": [
+          "requests.answer"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3191,7 +3231,7 @@
       "post": {
         "operationId": "endEmergencyAccess",
         "summary": "Met fin à un accès d'urgence avant son terme.",
-        "description": "Par la personne qui l'a ouvert, ou par une personne qui tient le rôle policy. Les sessions ouvertes sont coupées. La revue reste à faire. Le corps est ignoré (`{}`). Événement `emergency.ended`.",
+        "description": "Par la personne qui l'a ouvert, ou par une personne qui tient la permission de le faire (rôle policy). Les sessions ouvertes sont coupées. La revue reste à faire. Le corps est ignoré (`{}`). Événement `emergency.ended`.",
         "parameters": [
           {
             "name": "id",
@@ -3230,7 +3270,9 @@
         "operationId": "listEmergencyReviews",
         "summary": "Les accès d'urgence des autres utilisateurs, à revoir.",
         "description": "Jamais ceux de l'appelant. 100 au plus : d'abord ceux qui restent à revoir, puis les plus récents.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "emergency.review"
+        ],
         "responses": {
           "200": {
             "description": "Les accès d'urgence.",
@@ -3255,8 +3297,10 @@
       "post": {
         "operationId": "reviewEmergencyAccess",
         "summary": "Revoit un accès d'urgence terminé.",
-        "description": "Par une personne qui tient le rôle policy, jamais celle qui l'a ouvert (EMG-E010, contrainte en base), une seule fois. La note est obligatoire. Un verdict `not_justified` ne retire aucun droit : il est journalisé en échec, de gravité élevée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `emergency.reviewed` : pas d'enregistrement, pas de revue.",
-        "x-ostena-role": "policy",
+        "description": "Par une personne qui tient la permission de le faire (rôle policy), jamais celle qui l'a ouvert (EMG-E010, contrainte en base), une seule fois. La note est obligatoire. Un verdict `not_justified` ne retire aucun droit : il est journalisé en échec, de gravité élevée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `emergency.reviewed` : pas d'enregistrement, pas de revue.",
+        "x-ostena-permissions": [
+          "emergency.review"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3309,7 +3353,9 @@
         "operationId": "listVaultAccounts",
         "summary": "Les comptes dont le secret est au coffre, et leur état (ADR-0038).",
         "description": "256 au plus, par ressource puis compte. L'état vient du coffre à chaque appel : rotation, incident, affichage permis, jamais rien de la valeur. Si le coffre ne répond pas, les comptes sont listés sans état et `unavailable` porte le code.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "vault.view"
+        ],
         "responses": {
           "200": {
             "description": "Les comptes.",
@@ -3528,7 +3574,9 @@
         "operationId": "listCheckoutApprovals",
         "summary": "Les demandes des autres qui attendent une décision.",
         "description": "Ni celles de l'utilisateur, ni celles qu'il a déjà approuvées.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "passwords.approve"
+        ],
         "responses": {
           "200": {
             "description": "Les demandes en attente.",
@@ -3554,7 +3602,9 @@
         "operationId": "approveCheckout",
         "summary": "Approuve la demande d'une autre personne.",
         "description": "Jamais la sienne (CKO-E013, contrainte en base). La dernière approbation nécessaire rend l'affichage possible pendant une heure. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `checkout.approved` ou `checkout.approval_added`.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "passwords.approve"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3607,7 +3657,9 @@
         "operationId": "denyCheckout",
         "summary": "Refuse la demande d'une autre personne, avec un motif.",
         "description": "Motif obligatoire (CKO-E016). Événement `checkout.denied`.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "passwords.approve"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3658,7 +3710,9 @@
       "get": {
         "operationId": "adminListSchedules",
         "summary": "Les fenêtres horaires, par nom (ADR-0031).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "responses": {
           "200": {
             "description": "Les fenêtres.",
@@ -3682,7 +3736,9 @@
         "operationId": "adminAddSchedule",
         "summary": "Crée une fenêtre horaire.",
         "description": "Une fenêtre n'est jamais modifiée : on en crée une autre et une règle qui la nomme (`ostena core rule create --schedule`). Fuseau vérifié contre la base IANA embarquée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_schedule.created`, acteur `user:<id>`, canal `web`.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.give"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -3727,8 +3783,10 @@
       "get": {
         "operationId": "listReviews",
         "summary": "Les campagnes de revue ouvertes que l'appelant décide.",
-        "description": "Campagnes ouvertes à toute personne qui tient le rôle policy, ou qui la nomment (ADR-0040, section 10). `undecided` ne compte pas les droits de l'appelant, qu'une autre personne décide. Le portail la sonde en arrière-plan.",
-        "x-ostena-role": "policy",
+        "description": "Campagnes ouvertes à toute personne qui tient la permission de le faire (rôle policy), ou qui la nomment (ADR-0040, section 10). `undecided` ne compte pas les droits de l'appelant, qu'une autre personne décide. Le portail la sonde en arrière-plan.",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "responses": {
           "200": {
             "description": "Les campagnes.",
@@ -3754,7 +3812,9 @@
         "operationId": "listReviewRights",
         "summary": "Les droits d'une campagne encore à décider.",
         "description": "Un droit est une règle d'autorisation (ou un droit direct) pour une personne. 200 au plus par page, dans un ordre stable, sans ceux de l'appelant ; `next` donne le paramètre `after` de la page suivante. Une campagne close, échue ou qui n'est pas à l'appelant répond RVW-E001.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3808,7 +3868,9 @@
         "operationId": "confirmReviewRights",
         "summary": "Confirme des droits.",
         "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Le droit reste tel quel et compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Un événement accordant `right.confirmed` par droit.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3861,7 +3923,9 @@
         "operationId": "withdrawReviewRights",
         "summary": "Retire des droits.",
         "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Chaque droit est suspendu aussitôt pour sa seule personne, dont les sessions ouvertes se terminent ; un administrateur peut le rétablir. Un événement protecteur `right.suspended` par droit (origine review).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3913,7 +3977,9 @@
         "operationId": "adminListDestinations",
         "summary": "Les destinations, avec tous leurs réglages.",
         "description": "Celles qui sont désactivées aussi, par nom, 1 000 au plus.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
         "responses": {
           "200": {
             "description": "Les destinations.",
@@ -3937,7 +4003,9 @@
         "operationId": "adminCreateDestination",
         "summary": "Crée une destination et ses comptes.",
         "description": "Tout ou rien. `field` nomme le réglage refusé. Événements `resource.created` et `target_account.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -3980,7 +4048,9 @@
         "operationId": "adminTestDestination",
         "summary": "Fait essayer une cible par les passerelles d'un groupe.",
         "description": "Chaque machine reliée essaie, et dit à quelle étape elle s'arrête et ce que la cible présente. Aucune session n'est ouverte, aucun mot de passe n'est envoyé. La cible n'a pas besoin d'être déjà une destination. Réponse en 20 secondes au plus. Événement `resource.tested`, écrit avant l'essai.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -4025,7 +4095,9 @@
         "operationId": "adminChangeDestination",
         "summary": "Remplace les réglages d'une destination.",
         "description": "Tous à la fois ; son nom ne change jamais. Les sessions ouvertes continuent, les suivantes suivent les nouveaux réglages. Événement `resource.changed`, qui nomme ce qui a changé. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4078,7 +4150,9 @@
         "operationId": "adminDisableDestination",
         "summary": "Désactive une destination.",
         "description": "Personne ne l'ouvre plus et ses sessions se terminent ; ses droits restent, pour le jour où elle revient. Événement protecteur `resource.disabled`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4111,7 +4185,9 @@
         "operationId": "adminEnableDestination",
         "summary": "Réactive une destination.",
         "description": "Ses droits encore valables l'ouvrent à nouveau. Événement `resource.enabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4148,7 +4224,9 @@
         "operationId": "adminDeleteDestination",
         "summary": "Supprime une destination qui n'a jamais servi.",
         "description": "Pour défaire une erreur : une destination ouverte une fois, ou nommée par un droit, reste, et se désactive (409). Événement `resource.deleted`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4188,7 +4266,9 @@
         "operationId": "adminSetDestinationAccountState",
         "summary": "Désactive ou réactive un compte d'une destination.",
         "description": "Désactivé, personne ne l'ouvre plus et ses sessions se terminent. Événements `target_account.disabled` et `target_account.enabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4238,7 +4318,9 @@
         "operationId": "adminSetDestinationAccountCustody",
         "summary": "Confie le mot de passe d'un compte aux passerelles, au coffre ou à LAPS.",
         "description": "Dès la prochaine session, sans repli de l'un à l'autre : la fiche du coffre se crée avant. LAPS demande une destination RDP en mode Restricted Admin, avec son nom DNS, hors d'une ferme (400, `field` : `custody`). Événement `target_account.custody_set`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4288,7 +4370,10 @@
         "operationId": "adminListGateways",
         "summary": "Les groupes de passerelles et leurs machines.",
         "description": "Chaque groupe avec ce qu'il peut joindre et ses machines, sans celles qui sont révoquées ; `link` dit comment une machine est reliée maintenant.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage",
+          "machines.view"
+        ],
         "responses": {
           "200": {
             "description": "Les groupes.",
@@ -4312,7 +4397,9 @@
         "operationId": "adminCreateGatewayGroup",
         "summary": "Crée un groupe de passerelles.",
         "description": "Avec ses réseaux permis, ou sans : il ne joint alors rien. Un réseau très large est déconseillé, pas refusé : l'audit garde le conseil dans `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -4358,7 +4445,9 @@
         "operationId": "adminGatewaySetup",
         "summary": "De quoi une nouvelle machine rejoint Ostena.",
         "description": "Le certificat de la racine et son empreinte, les noms du certificat du core et ses ports. Rien de secret.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "responses": {
           "200": {
             "description": "Les éléments de la commande.",
@@ -4387,7 +4476,9 @@
         "operationId": "adminNameGatewayGroup",
         "summary": "Change le nom d'un groupe et ses noms SSH.",
         "description": "Les noms SSH sont ceux que l'on donne à son client pour l'accès direct ; les clés d'hôte des machines sont certifiées à nouveau. Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4440,7 +4531,9 @@
         "operationId": "adminSetGatewayScope",
         "summary": "Remplace ce qu'un groupe peut joindre.",
         "description": "Envoyé aussitôt aux machines reliées. `from_version` est la version lue : si elle a changé entre-temps, rien n'est écrit (409). Un réseau très large est écrit avec `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4493,7 +4586,9 @@
         "operationId": "adminIssueGatewayToken",
         "summary": "Un jeton pour une nouvelle machine.",
         "description": "Il ne sert qu'une fois et n'est montré qu'ici : la base n'en garde que l'empreinte. Événement `enroll.token_issued`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4550,7 +4645,9 @@
         "operationId": "adminNameGatewayMachine",
         "summary": "Donne un nom à une machine.",
         "description": "Sans nom, retire celui qu'elle avait. Événement `agent.renamed`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4599,7 +4696,9 @@
         "operationId": "adminRevokeGatewayMachine",
         "summary": "Révoque une machine.",
         "description": "Son lien et ses sessions se ferment, son certificat n'est plus accepté. Pour qu'elle revienne, il faut l'enrôler à nouveau. Événement protecteur `agent.revoked`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4632,7 +4731,9 @@
         "operationId": "adminListRights",
         "summary": "Qui peut aller où.",
         "description": "Les règles (ADR-0022) et les droits de l'ADR-0014, ni retirés ni finis, sans les accès passagers d'une approbation ou d'une urgence ; 1 000 au plus, par personne ou groupe, puis destination.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "responses": {
           "200": {
             "description": "Les droits.",
@@ -4656,7 +4757,9 @@
         "operationId": "adminGiveRight",
         "summary": "Donne un droit, ou en remplace un.",
         "description": "Une règle ne change pas : avec `replaces`, la nouvelle est créée et l'ancienne retirée dans la même transaction. Sans blocage, l'audit garde le conseil passé outre dans `advice` : compte très privilégié sans accord préalable (ADV-E002), droit sans fin (ADV-E003). Événements `access_rule.created` et, pour un remplacement, `access_rule.revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.give"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -4702,7 +4805,9 @@
         "operationId": "adminRightChoices",
         "summary": "De quoi un droit est fait.",
         "description": "Les personnes actives, les groupes, les comptes des destinations en service et les fenêtres d'accès ; 2 000 au plus par liste.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "responses": {
           "200": {
             "description": "Les choix.",
@@ -4728,7 +4833,9 @@
         "operationId": "adminCheckAccess",
         "summary": "Cette personne peut-elle aller là ?",
         "description": "Interroge le décideur qui ouvre les sessions, pour chaque compte et protocole de la destination, et nomme le droit qui décide. N'ouvre rien.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -4773,7 +4880,9 @@
         "operationId": "adminTakeRightBack",
         "summary": "Retire un droit.",
         "description": "Aucune nouvelle session ne s'ouvre par ce droit, et celles qu'il autorisait seul se ferment. Événement protecteur `access_rule.revoked` (ou `right.revoked`).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.withdraw"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4806,7 +4915,9 @@
         "operationId": "adminListReviews",
         "summary": "Toutes les campagnes de revue.",
         "description": "100 au plus, les plus récentes d'abord, closes comprises tant qu'elles sont conservées (core.retention.sessions_days).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "responses": {
           "200": {
             "description": "Les campagnes.",
@@ -4830,7 +4941,9 @@
         "operationId": "adminOpenReview",
         "summary": "Ouvre une campagne de revue des droits.",
         "description": "La liste à confirmer est celle des accès en vigueur à l'instant de l'ouverture, reconstruite par l'historique des droits et figée. À l'échéance, un droit non confirmé est suspendu. Refusée sans relecteur possible pour chaque droit (RVW-E005 ; avec `despite_advice`, le seul relecteur relit aussi ses propres droits), si un relecteur nommé ne convient pas (RVW-E006), sans droit à revoir (RVW-E009), si une campagne est ouverte sur le même périmètre (RVW-E010), au-delà de 200 000 droits ou de 10 campagnes ouvertes (RVW-E011), pour un groupe inconnu (RVW-E013). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.opened`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -4879,7 +4992,9 @@
         "operationId": "adminExtendReview",
         "summary": "Repousse l'échéance d'une campagne.",
         "description": "À 90 jours au plus de l'instant présent (RVW-E012). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.extended`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4932,7 +5047,9 @@
         "operationId": "adminCancelReview",
         "summary": "Annule une campagne.",
         "description": "Aucun droit non décidé n'est suspendu ; ceux qu'un relecteur a retirés le restent. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.cancelled`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4972,7 +5089,9 @@
         "operationId": "adminListSuspendedRights",
         "summary": "Les droits suspendus et les droits inutilisés.",
         "description": "Suspendus par un relecteur, à une échéance ou faute d'usage, les plus récents d'abord ; puis ceux signalés inutilisés depuis core.rights_review.dormant_after_days, encore en vigueur. 500 au plus de chaque, avec leur nombre.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "responses": {
           "200": {
             "description": "Les droits.",
@@ -4998,7 +5117,9 @@
         "operationId": "adminRestoreRight",
         "summary": "Rétablit un droit suspendu.",
         "description": "Jamais le sien (RVW-E004). Le droit compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `right.restored`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -5135,7 +5256,9 @@
         "operationId": "adminListUsers",
         "summary": "Les personnes.",
         "description": "Par nom à lire et par pages : `limit` personnes à partir de `offset`, et leur nombre en tout (`total`). Les comptes effacés n'y sont pas.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "parameters": [
           {
             "name": "q",
@@ -5213,7 +5336,9 @@
         "operationId": "adminInviteUser",
         "summary": "Invite une personne : son compte et le lien pour choisir son mot de passe.",
         "description": "Crée le compte, ses groupes et ses rôles, et un lien valable trois jours et une fois, en une transaction. Des rôles incompatibles demandent `despite_advice` (POL-E006). Événements accordants `user.created`, `user_group.member_added`, `user.role_granted`, `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.invite"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -5262,7 +5387,9 @@
         "operationId": "adminGetUser",
         "summary": "Une personne : où elle peut aller, ses rôles, ses groupes, sa connexion.",
         "description": "Les accès sont ceux que la politique décide à cet instant, 500 au plus. Aucun secret, aucune empreinte.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -5302,7 +5429,9 @@
         "operationId": "adminRenewInvitation",
         "summary": "Un nouveau lien de connexion.",
         "description": "Remplace le lien précédent. Le mot de passe et l'application actuels restent valables jusqu'à ce que le lien serve. Refusé pour un compte d'annuaire ou de fournisseur (PPL-E004) et pour un compte désactivé (PPL-E006). Événement accordant `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.unlock"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5349,7 +5478,9 @@
         "operationId": "adminDisableUser",
         "summary": "Désactive une personne.",
         "description": "Coupe ses sessions, efface ses facteurs et son invitation ; ses rôles, groupes et droits sont gardés. Le dernier compte qui administre demande `despite_advice` (ADV-E001). Événement protecteur `user.disabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.disable"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5402,7 +5533,9 @@
         "operationId": "adminEnableUser",
         "summary": "Réactive une personne.",
         "description": "Avec ses rôles, groupes et droits. Un compte créé dans Ostena reçoit un nouveau lien (201), un compte de source n'en a pas besoin (204). Refusé si la source l'a elle-même désactivé (PPL-E004). Événements accordants `user.enabled`, `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.disable"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5447,12 +5580,14 @@
         }
       }
     },
-    "/api/v1/admin/users/{id}/roles": {
+    "/api/v1/admin/users/{id}/administration": {
       "post": {
-        "operationId": "adminChangeRole",
-        "summary": "Donne ou retire un rôle dans Ostena.",
-        "description": "Un rôle incompatible avec un autre du même compte demande `despite_advice` (POL-E006), comme le retrait du dernier compte qui administre (ADV-E001) ; l'audit garde alors le code dans `advice`. Événement accordant `user.role_granted` ou protecteur `user.role_revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "operationId": "adminChangeAdministration",
+        "summary": "Dit tout ce qu'une personne peut gérer dans Ostena.",
+        "description": "Remplace ce qu'elle pouvait gérer (ADR-0057) ; une liste vide retire tout. Des rôles incompatibles demandent `despite_advice` (POL-E006), comme la perte du dernier compte qui confie des droits sans date de fin (ADV-E001) ; l'audit garde alors le code dans `advice`. Une fin passée est refusée (CORE-E012), un groupe inconnu aussi (CORE-E013). Événements : accordant `user.role_granted`, protecteur `user.role_revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "roles.give"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5470,7 +5605,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RoleChange"
+                "$ref": "#/components/schemas/AdministrationChange"
               }
             }
           }
@@ -5505,7 +5640,9 @@
         "operationId": "adminListUserGroups",
         "summary": "Les groupes de personnes.",
         "description": "500 au plus, par nom à lire.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "responses": {
           "200": {
             "description": "Les groupes.",
@@ -5529,7 +5666,9 @@
         "operationId": "adminAddUserGroup",
         "summary": "Crée un groupe de personnes.",
         "description": "Son nom pour les commandes et les règles vient du nom à lire. Nom déjà pris : CORE-E012. Événement accordant `user_group.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "groups.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -5575,7 +5714,9 @@
         "operationId": "adminGetUserGroup",
         "summary": "Un groupe et ses membres.",
         "description": "500 membres au plus, par nom à lire.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -5615,7 +5756,9 @@
         "operationId": "adminAddUserGroupMember",
         "summary": "Met une personne dans un groupe.",
         "description": "Elle reçoit aussitôt les accès du groupe. Refusé pour un groupe alimenté par une source (PPL-E005). Événement accordant `user_group.member_added`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "groups.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5668,7 +5811,9 @@
         "operationId": "adminRemoveUserGroupMember",
         "summary": "Retire une personne d'un groupe.",
         "description": "Elle perd aussitôt les accès du groupe ; ses sessions ouvertes sous ces accès se ferment. Refusé pour une appartenance donnée par une source (PPL-E005). Événement protecteur `user_group.member_removed`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "groups.change"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -5817,7 +5962,7 @@
         }
       },
       "Forbidden": {
-        "description": "WEB-E004 : rôle insuffisant ; WEB-E011 : authentification de plus de 5 minutes d'une session ouverte par une source d'identité, sans facteur local à redemander (reconnexion par la source) ; WEB-E002, WEB-E003 : voir CrossSite.",
+        "description": "WEB-E004 : permission d'administration manquante, ou limitée à un groupe là où il faut la tenir partout (ADR-0057) ; PPL-E007 : le compte visé administre, et l'appelant ne donne pas les droits d'administration ; WEB-E011 : authentification de plus de 5 minutes d'une session ouverte par une source d'identité, sans facteur local à redemander (reconnexion par la source) ; WEB-E002, WEB-E003 : voir CrossSite.",
         "content": {
           "application/json": {
             "schema": {
@@ -6502,6 +6647,7 @@
           "username",
           "display_name",
           "roles",
+          "permissions",
           "authenticated_at",
           "expires_at",
           "idle_expires_at",
@@ -6529,7 +6675,22 @@
             "items": {
               "$ref": "#/components/schemas/Role"
             },
-            "description": "Triés."
+            "description": "Triés ; entiers ou en partie."
+          },
+          "permissions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "Ce que la personne peut faire dans l'administration."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Noms des groupes qui le limitent ; absent : rien ne le limite."
           },
           "authenticated_at": {
             "type": "integer",
@@ -6568,6 +6729,13 @@
             "roles": [
               "admin"
             ],
+            "permissions": [
+              "people.view",
+              "people.unlock"
+            ],
+            "scopes": [
+              "Agence Lyon"
+            ],
             "authenticated_at": 1800000000,
             "expires_at": 1800028800,
             "idle_expires_at": 1800000900,
@@ -6580,6 +6748,7 @@
             "username": "bob",
             "display_name": "Bob",
             "roles": [],
+            "permissions": [],
             "authenticated_at": 1800000000,
             "expires_at": 1800003600,
             "idle_expires_at": 1800000900,
@@ -6592,12 +6761,16 @@
             "username": "entra/jdupont",
             "display_name": "Jean Dupont",
             "roles": [],
+            "permissions": [],
             "authenticated_at": 1800000000,
             "expires_at": 1800028800,
             "idle_expires_at": 1800000900,
             "second_factor_pending": true,
             "identity_source": "entra"
           }
+        ],
+        "x-ostena-optional": [
+          "scopes"
         ]
       },
       "LoginSessionItem": {
@@ -10675,7 +10848,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Relecteurs nommés ; vide : toute personne qui tient le rôle policy."
+            "description": "Relecteurs nommés ; vide : toute personne qui tient la permission de le faire (rôle policy)."
           },
           "rights": {
             "type": "integer",
@@ -11689,7 +11862,15 @@
             "items": {
               "$ref": "#/components/schemas/Role"
             },
-            "description": "Rôles dans Ostena."
+            "description": "Rôles en vigueur dans Ostena, entiers ou en partie."
+          },
+          "administration": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/AdminGrant"
+            },
+            "description": "Ce qu'elle peut gérer dans Ostena ; absent : rien."
           },
           "groups": {
             "type": "array",
@@ -11728,6 +11909,14 @@
               "admin",
               "policy"
             ],
+            "administration": [
+              {
+                "role": "admin"
+              },
+              {
+                "role": "policy"
+              }
+            ],
             "groups": [
               "Équipe systèmes"
             ],
@@ -11763,7 +11952,8 @@
         "x-ostena-optional": [
           "source",
           "invited_until",
-          "last_login_at"
+          "last_login_at",
+          "administration"
         ]
       },
       "PersonList": {
@@ -11805,6 +11995,14 @@
                 "roles": [
                   "admin",
                   "policy"
+                ],
+                "administration": [
+                  {
+                    "role": "admin"
+                  },
+                  {
+                    "role": "policy"
+                  }
                 ],
                 "groups": [
                   "Équipe systèmes"
@@ -11982,12 +12180,13 @@
             },
             "description": "Groupes à rejoindre."
           },
-          "roles": {
+          "administration": {
             "type": "array",
+            "maxItems": 4,
             "items": {
-              "$ref": "#/components/schemas/Role"
+              "$ref": "#/components/schemas/AdminGrant"
             },
-            "description": "Rôles dans Ostena."
+            "description": "Ce qu'elle peut gérer dans Ostena ; absent : rien."
           },
           "despite_advice": {
             "type": "boolean",
@@ -12005,16 +12204,20 @@
             "groups": [
               "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
             ],
-            "roles": [
-              "admin",
-              "audit"
+            "administration": [
+              {
+                "role": "admin"
+              },
+              {
+                "role": "audit"
+              }
             ],
             "despite_advice": true
           }
         ],
         "x-ostena-optional": [
           "groups",
-          "roles",
+          "administration",
           "despite_advice"
         ]
       },
@@ -12049,21 +12252,111 @@
           }
         ]
       },
-      "RoleChange": {
+      "Permission": {
+        "type": "string",
+        "description": "Une sorte d'action de l'administration (ADR-0057). Chacune fait partie d'un seul rôle.",
+        "enum": [
+          "people.view",
+          "people.invite",
+          "people.unlock",
+          "people.disable",
+          "groups.change",
+          "roles.give",
+          "machines.view",
+          "machines.change",
+          "machines.accounts",
+          "gateways.manage",
+          "vault.view",
+          "reviews.launch",
+          "accesses.view",
+          "accesses.give",
+          "accesses.withdraw",
+          "requests.answer",
+          "passwords.approve",
+          "emergency.review",
+          "reviews.answer",
+          "journal.read",
+          "sessions.replay",
+          "sessions.view",
+          "sessions.observe",
+          "sessions.message",
+          "sessions.cut"
+        ],
+        "examples": [
+          "accesses.give"
+        ]
+      },
+      "AdminGrant": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Un rôle à donner ou à retirer.",
+        "description": "Un rôle, entier ou en partie.",
         "required": [
-          "role",
-          "granted"
+          "role"
         ],
         "properties": {
           "role": {
             "$ref": "#/components/schemas/Role"
           },
-          "granted": {
-            "type": "boolean",
-            "description": "Donné, ou retiré."
+          "permissions": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "Ces permissions du rôle seulement ; celles de lecture qui vont avec sont ajoutées. Absent : le rôle entier, avec ce qu'il contiendra plus tard."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin, secondes Unix ; absent : sans fin."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Uuid",
+            "description": "Le groupe auquel il se limite : de personnes pour admin, de comptes pour policy et supervisor. Seulement avec des permissions qui se limitent : people.*, accesses.*, requests.answer, sessions.* sauf sessions.replay. Absent : tout."
+          },
+          "scope_name": {
+            "type": "string",
+            "description": "Nom à lire de ce groupe, en réponse seulement."
+          }
+        },
+        "examples": [
+          {
+            "role": "policy"
+          },
+          {
+            "role": "policy",
+            "permissions": [
+              "accesses.view",
+              "accesses.give"
+            ],
+            "valid_until": 1800600000,
+            "scope": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "scope_name": "serveurs-web"
+          }
+        ],
+        "x-ostena-optional": [
+          "permissions",
+          "valid_until",
+          "scope",
+          "scope_name"
+        ]
+      },
+      "AdministrationChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Tout ce qu'une personne peut gérer désormais.",
+        "required": [
+          "administration"
+        ],
+        "properties": {
+          "administration": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/AdminGrant"
+            },
+            "description": "Chaque rôle une fois ; vide : plus rien."
           },
           "despite_advice": {
             "type": "boolean",
@@ -12072,12 +12365,26 @@
         },
         "examples": [
           {
-            "role": "policy",
-            "granted": true
+            "administration": [
+              {
+                "role": "admin",
+                "permissions": [
+                  "people.view",
+                  "people.unlock"
+                ],
+                "scope": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+              }
+            ]
           },
           {
-            "role": "audit",
-            "granted": true,
+            "administration": [
+              {
+                "role": "admin"
+              },
+              {
+                "role": "audit"
+              }
+            ],
             "despite_advice": true
           }
         ],
@@ -12509,6 +12816,14 @@
               "roles": [
                 "admin",
                 "policy"
+              ],
+              "administration": [
+                {
+                  "role": "admin"
+                },
+                {
+                  "role": "policy"
+                }
               ],
               "groups": [
                 "Équipe systèmes"

@@ -10,6 +10,7 @@ use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use ostena_common::api::administration::{AdminGrant, Permission};
 use ostena_common::api::portal::{
     RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy, VncSecurity, WebMode,
 };
@@ -203,10 +204,55 @@ pub(crate) fn user_erase(path: &Path, name: &str, reason: &str) -> ExitCode {
     }))
 }
 
+/// The options of `ostena core user role-grant`.
+pub(crate) struct RoleGrantArgs {
+    /// Give an incompatible role despite the advice (ADR-0052).
+    pub despite_advice: bool,
+    /// These permissions of the role alone (ADR-0057); empty: all.
+    pub permissions: Vec<String>,
+    /// The name of the group it is limited to.
+    pub scope: Option<String>,
+    /// Days until its end.
+    pub days: Option<u32>,
+}
+
+impl RoleGrantArgs {
+    /// What is given of `role`, but for its scope.
+    fn of(&self, role: Role) -> Result<AdminGrant, String> {
+        let permissions = self
+            .permissions
+            .iter()
+            .map(|p| {
+                Permission::parse(p).ok_or_else(|| {
+                    let all: Vec<_> = Permission::ALL
+                        .into_iter()
+                        .filter(|p| p.role() == role)
+                        .map(Permission::as_str)
+                        .collect();
+                    format!(
+                        "permission « {} » inconnue ; pour ce rôle : {}",
+                        p.escape_debug(),
+                        all.join(", ")
+                    )
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(AdminGrant {
+            permissions: (!permissions.is_empty()).then_some(permissions),
+            valid_until: self.days.map(|d| now() + u64::from(d) * 86_400),
+            ..AdminGrant::whole(role)
+        })
+    }
+}
+
 /// `ostena core user role-grant|role-revoke`: a role of the portal
-/// (ADR-0020). `grant` says whether an incompatible role is given despite
-/// the advice (ADR-0052); `None` takes the role back.
-pub(crate) fn user_role(path: &Path, name: &str, role: &str, grant: Option<bool>) -> ExitCode {
+/// (ADR-0020). `grant` says how it is given; `None` takes the role back.
+pub(crate) fn user_role(
+    path: &Path,
+    name: &str,
+    role: &str,
+    grant: Option<RoleGrantArgs>,
+) -> ExitCode {
     init_admin_logging(path);
     let Some(role) = Role::parse(role) else {
         return fail(&format!(
@@ -214,17 +260,29 @@ pub(crate) fn user_role(path: &Path, name: &str, role: &str, grant: Option<bool>
             role.escape_debug()
         ));
     };
+    let part = match grant.as_ref().map(|g| g.of(role)).transpose() {
+        Ok(part) => part,
+        Err(e) => return fail(&e),
+    };
     done(admin_core(path, async move |pool, core| {
-        let changed = if let Some(despite_advice) = grant {
+        let changed = if let (Some(mut part), Some(args)) = (part, &grant) {
+            if let Some(group) = &args.scope {
+                part.scope = Some(inventory::scope_id(&pool, role, group).await?);
+            }
+            let part = part
+                .checked()
+                .map_err(|e| CoreError::Invalid(e.to_string()))?;
             let separation = ostena_core::policy::separation(&core.admin);
             let admin = inventory::Admin::Database;
-            inventory::grant_role_by(&pool, admin, name, role, separation, despite_advice).await?
+            inventory::grant_role_by(&pool, admin, name, &part, separation, args.despite_advice)
+                .await?
         } else {
             inventory::revoke_role(&pool, name, role).await?
         };
+        let given = grant.is_some();
         let roles = inventory::user_roles(&pool, name).await?;
         let list: Vec<_> = roles.iter().map(|r| r.as_str()).collect();
-        let what = match (grant.is_some(), changed) {
+        let what = match (given, changed) {
             (true, true) => "rôle accordé",
             (true, false) => "rôle déjà accordé",
             (false, true) => "rôle retiré",

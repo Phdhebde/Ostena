@@ -69,13 +69,13 @@ fn every_route_is_described_and_nothing_else() {
                 "{at}: only the default security or none"
             );
         }
-        // Role.
-        let role = operation.get("x-ostena-role").and_then(Value::as_str);
+        // The permissions, one of which is enough.
+        let permissions = operation.get("x-ostena-permissions").cloned();
         let expected = match route.access {
-            Access::Role(r) => Some(r.as_str()),
+            Access::May(p) => Some(serde_json::to_value(p).unwrap()),
             _ => None,
         };
-        assert_eq!(role, expected, "{at}: role");
+        assert_eq!(permissions, expected, "{at}: permissions");
         // Fresh authentication.
         let fresh = operation
             .get("x-ostena-fresh-authentication")
@@ -264,10 +264,11 @@ fn federation_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 
 /// The messages of the administration of the people (ADR-0052).
 fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::administration::{AdminGrant, AdministrationChange, Permission};
     use ostena_common::api::people::{
         Disabling, InvitationAcceptance, InvitationLink, InvitationToken, InvitationView,
         MemberChange, NewPerson, NewUserGroup, PersonAccess, PersonDetail, PersonGroup, PersonItem,
-        PersonList, PersonState, RoleChange, SignIn, UserGroupDetail, UserGroupItem, UserGroupList,
+        PersonList, PersonState, SignIn, UserGroupDetail, UserGroupItem, UserGroupList,
         UserGroupMember,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
@@ -292,7 +293,9 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "PersonDetail" => strict::<PersonDetail>(bytes),
         "NewPerson" => parsed!(NewPerson),
         "InvitationLink" => strict::<InvitationLink>(bytes),
-        "RoleChange" => parsed!(RoleChange),
+        "AdministrationChange" => parsed!(AdministrationChange),
+        "AdminGrant" => strict::<AdminGrant>(bytes),
+        "Permission" => strict::<Permission>(bytes),
         "Disabling" => parsed!(Disabling),
         "UserGroupItem" => strict::<UserGroupItem>(bytes),
         "UserGroupList" => strict::<UserGroupList>(bytes),

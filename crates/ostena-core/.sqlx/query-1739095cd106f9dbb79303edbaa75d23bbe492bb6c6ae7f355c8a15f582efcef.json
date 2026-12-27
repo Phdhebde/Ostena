@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT q.requester_id::text AS \"requester!\", q.account_id::text AS \"account!\",\n                      q.protocol, q.functions, q.starts_at, q.duration_secs, q.state,\n                      q.expires_at, q.approvals_required, q.ticket,\n                      u.state = 'active' AS \"active!\"\n               FROM access_request q JOIN app_user u ON u.id = q.requester_id\n               WHERE q.id = $1::text::uuid FOR UPDATE OF q",
+  "query": "SELECT q.requester_id::text AS \"requester!\", q.account_id::text AS \"account!\",\n                      q.protocol, q.functions, q.starts_at, q.duration_secs, q.state,\n                      q.expires_at, q.approvals_required, q.ticket,\n                      u.state = 'active' AS \"active!\"\n               FROM access_request q JOIN app_user u ON u.id = q.requester_id\n               WHERE q.id = $1::text::uuid\n                 -- Unknown to who is limited to other accounts (ADR-0057).\n                 AND EXISTS (SELECT 1 FROM admin_permission h\n                              WHERE h.user_id = $2::text::uuid\n                                AND h.permission = 'requests.answer'\n                                AND (h.account_group_id IS NULL\n                                     OR (h.account_group_id, q.account_id) IN (\n                                         SELECT group_id, account_id FROM account_group_member)))\n               FOR UPDATE OF q",
   "describe": {
     "columns": [
       {
@@ -112,6 +112,7 @@
     ],
     "parameters": {
       "Left": [
+        "Text",
         "Text"
       ]
     },
@@ -129,5 +130,5 @@
       null
     ]
   },
-  "hash": "325d89ccad4c270789149c0e2a3cc6d3f4de813f4d1aa62bc800828f1fff2c4f"
+  "hash": "1739095cd106f9dbb79303edbaa75d23bbe492bb6c6ae7f355c8a15f582efcef"
 }

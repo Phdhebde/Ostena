@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM access_session s\n               JOIN access_grant g ON g.jti = s.jti\n               JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account\n               JOIN account_group_member w ON w.account_id = a.id\n               WHERE s.id = $1::text::uuid AND w.group_id = $2::text::uuid) AS \"in!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "in!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "06319fc96b3f2c60b20e4ed620aec2fd767d84e2a11b4d7a513e2ad6d1e49f65"
+}

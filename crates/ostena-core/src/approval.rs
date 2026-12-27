@@ -415,7 +415,7 @@ async fn counted_approvers(
     .await?;
     let counted = sqlx::query_scalar!(
         r#"SELECT u.id::text AS "id!" FROM app_user u
-           JOIN user_role r ON r.user_id = u.id AND r.role = 'policy'
+           JOIN admin_permission r ON r.user_id = u.id AND r.permission = 'requests.answer'
            WHERE u.id = ANY($1::text[]::uuid[]) AND u.state = 'active'
            ORDER BY u.id"#,
         &people,
@@ -820,9 +820,9 @@ impl Approvals {
         now: u64,
     ) -> Result<Pending, ApprovalError> {
         let holds = sqlx::query_scalar!(
-            r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN user_role r ON r.user_id = u.id
+            r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN admin_permission r ON r.user_id = u.id
                               WHERE u.id = $1::text::uuid AND u.state = 'active'
-                                AND r.role = 'policy') AS "holds!""#,
+                                AND r.permission = 'requests.answer') AS "holds!""#,
             approver.to_string()
         )
         .fetch_one(&mut **tx)
@@ -836,8 +836,17 @@ impl Approvals {
                       q.expires_at, q.approvals_required, q.ticket,
                       u.state = 'active' AS "active!"
                FROM access_request q JOIN app_user u ON u.id = q.requester_id
-               WHERE q.id = $1::text::uuid FOR UPDATE OF q"#,
-            id.to_string()
+               WHERE q.id = $1::text::uuid
+                 -- Unknown to who is limited to other accounts (ADR-0057).
+                 AND EXISTS (SELECT 1 FROM admin_permission h
+                              WHERE h.user_id = $2::text::uuid
+                                AND h.permission = 'requests.answer'
+                                AND (h.account_group_id IS NULL
+                                     OR (h.account_group_id, q.account_id) IN (
+                                         SELECT group_id, account_id FROM account_group_member)))
+               FOR UPDATE OF q"#,
+            id.to_string(),
+            approver.to_string(),
         )
         .fetch_optional(&mut **tx)
         .await?
@@ -1314,13 +1323,21 @@ async fn select(
                      WHERE v.request_id = q.id
                        AND (q.state <> 'pending'
                             OR (w.state = 'active'
-                                AND EXISTS (SELECT 1 FROM user_role x
-                                            WHERE x.user_id = w.id AND x.role = 'policy')))
+                                AND EXISTS (SELECT 1 FROM admin_permission x
+                                            WHERE x.user_id = w.id
+                                              AND x.permission = 'requests.answer')))
                      ORDER BY v.approved_at DESC, w.name LIMIT $6) l) p ON true
            WHERE $5::bool OR CASE WHEN $1::text IS NOT NULL THEN q.requester_id = $1::text::uuid
                       ELSE q.state = 'pending' AND q.expires_at > $3
                            AND ($2::text IS NULL
                                 OR (q.requester_id <> $2::text::uuid
+                                    AND EXISTS (SELECT 1 FROM admin_permission h
+                                                WHERE h.user_id = $2::text::uuid
+                                                  AND h.permission = 'requests.answer'
+                                                  AND (h.account_group_id IS NULL
+                                                       OR (h.account_group_id, q.account_id) IN (
+                                                           SELECT group_id, account_id
+                                                             FROM account_group_member)))
                                     AND NOT EXISTS (SELECT 1 FROM access_request_approval m
                                                     WHERE m.request_id = q.id
                                                       AND m.approver_id = $2::text::uuid)))
