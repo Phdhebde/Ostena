@@ -2403,14 +2403,12 @@ fn people_are_administered_from_the_portal() {
         // Away for three months: only from accounts old enough.
         assert_eq!(list("?state=inactive").await.len(), 0);
         // The service cannot write the past: the owner of the base does.
-        sqlx::raw_sql(
-            "BEGIN; SET LOCAL ROLE NONE;
-             UPDATE app_user SET created_at = now() - interval '91 days';
-             COMMIT",
-        )
-        .execute(&f.pool)
-        .await
-        .unwrap();
+        let owner = f.db.owner_pool().await;
+        sqlx::query("UPDATE app_user SET created_at = now() - interval '91 days'")
+            .execute(&owner)
+            .await
+            .unwrap();
+        owner.close().await;
         let away = list("?state=inactive").await;
         assert_eq!(
             away.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
