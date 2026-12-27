@@ -44,9 +44,16 @@ Les fonctions de garde des approbations, des affichages de mots de passe et des 
 ### 6. API et commandes
 
 - `POST /api/v1/admin/users/{id}/administration` remplace la route des rôles : la page envoie **tout** ce que la personne doit gérer, en une transaction. Une réponse perdue se rejoue sans effet double.
-- `GET /api/v1/session` donne les permissions et les noms des périmètres, pour que le menu ne montre que ce qui s'ouvre. Le core décide toujours.
+- `GET /api/v1/session` donne les permissions, celles qui ne valent que sur un groupe (`limited`) et les noms des périmètres, pour que le menu ne montre que ce qui s'ouvre. Le core décide toujours.
+- `GET /api/v1/admin/scopes` donne les groupes de personnes et de comptes qui peuvent servir de périmètre, à qui a `roles.give`.
 - `ostena core user role-grant <nom> <rôle>` donne toujours le rôle entier ; `--permission`, `--scope` et `--days` en donnent une partie.
 - Audit : `user.role_granted` et `user.role_revoked` portent les permissions, la fin et le groupe.
+
+### 7. Le portail
+
+- **Administrateurs** : qui peut gérer quoi, sur quel groupe et jusqu'à quand. Une seule page, « Que peut gérer X ? », donne, change et retire : un rôle prêt d'un clic, le détail dessous, et une phrase qui dit en clair ce que la personne pourra faire.
+- Choisir un groupe retire les actions qui valent toujours partout, et la page nomme ce qu'elle a retiré.
+- Une page dont on n'a pas le droit dit lequel manque. Qui a `roles.give` se l'ajoute là, pour une heure, la journée ou sans fin, et continue ; les autres lisent à qui le demander.
 
 ## Conséquences
 
