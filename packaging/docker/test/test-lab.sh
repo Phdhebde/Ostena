@@ -42,6 +42,10 @@ core() { as_ostena ostena core "$@"; }
 # The network of this container, that the agent and the target share.
 network() { ip -4 route show dev eth0 scope link | awk 'NR == 1 { print $1 }'; }
 address() { ip -4 -o addr show dev eth0 | awk 'NR == 1 { sub("/.*", "", $4); print $4 }'; }
+# Docker makes ostena-test as root: on Linux, the owner of the repository could
+# neither read the page of the accounts nor erase it. Docker Desktop has no
+# owner to change.
+give_out() { chown -R --reference=/host/compose.yaml /out 2> /dev/null || true; }
 wait_for() { # <seconds> <what> <command...>
   local left="$1" what="$2"; shift 2
   until "$@" > /dev/null 2>&1; do
@@ -189,6 +193,7 @@ TOML
   chown -R 10001:10000 "$keys"
   install -m 0644 "$keys/root.pem" /lab/root.pem
   install -m 0644 "$keys/root.pem" /ceremony/audit.pub /out/
+  give_out
 }
 
 # The certificates of the web applications: an authority of their own, that
@@ -378,7 +383,7 @@ provision_people() {
   once person-emma person emma "Emma Roux" "Utilisatrice sans aucun droit. Demandes, Nouvelle demande, autre destination : machine srv-test, compte testeur, Terminal. Paul l'accorde." none
   if [ -s "$people" ]; then
     (umask 077; python3 /opt/ostena-test/accounts.py page "$people" "https://$portal:$web_port/" > /out/comptes.html)
-    chown --reference=/out /out/comptes.html
+    give_out
   fi
 }
 

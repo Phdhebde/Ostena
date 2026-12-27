@@ -80,6 +80,8 @@ services:
       - ceremony:/ceremony
       - lab:/lab
       - ./ostena-test:/out
+      # Its owner gets what is written in ostena-test.
+      - ./compose.yaml:/host/compose.yaml:ro
 
   # On its Unix socket only, without any network.
   postgres:
@@ -154,6 +156,8 @@ services:
       - pg-socket:/var/run/postgresql
       - lab:/lab
       - ./ostena-test:/out
+      # Its owner gets what is written in ostena-test.
+      - ./compose.yaml:/host/compose.yaml:ro
     depends_on:
       core: { condition: service_started }
       srv-test: { condition: service_started }
