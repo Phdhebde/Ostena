@@ -168,11 +168,15 @@ impl PgWebBackend {
         let factors = self.auth.factors();
         let link = |issued| Ok(PeopleAnswer::Link(issued));
         match request {
-            PeopleRequest::List(search, filter) => {
-                let (mut people, truncated) =
-                    people::list(pool, search.as_deref(), filter, now).await?;
+            PeopleRequest::List(query) => {
+                let (mut people, total) = people::list(pool, &query, now).await?;
                 self.count_destinations(&mut people).await?;
-                return Ok(PeopleAnswer::People(PersonList { people, truncated }));
+                let after = u64::from(query.offset) + people.len() as u64;
+                return Ok(PeopleAnswer::People(PersonList {
+                    truncated: !people.is_empty() && after < total,
+                    people,
+                    total,
+                }));
             }
             // Answered by the caller.
             PeopleRequest::Page(_) => {}

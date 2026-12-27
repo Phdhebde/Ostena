@@ -5134,7 +5134,7 @@
       "get": {
         "operationId": "adminListUsers",
         "summary": "Les personnes.",
-        "description": "200 au plus, par nom à lire ; au-delà, `truncated`. Les comptes effacés n'y sont pas.",
+        "description": "Par nom à lire et par pages : `limit` personnes à partir de `offset`, et leur nombre en tout (`total`). Les comptes effacés n'y sont pas.",
         "x-ostena-role": "admin",
         "parameters": [
           {
@@ -5151,14 +5151,39 @@
             "name": "state",
             "in": "query",
             "required": false,
-            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, ou désactivées.",
+            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, actives mais sans connexion depuis 90 jours, ou désactivées.",
             "schema": {
               "type": "string",
               "enum": [
                 "roles",
                 "invited",
+                "inactive",
                 "disabled"
               ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Personnes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Personnes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
             }
           }
         ],
@@ -11724,6 +11749,7 @@
         "description": "Des personnes.",
         "required": [
           "people",
+          "total",
           "truncated"
         ],
         "properties": {
@@ -11735,9 +11761,14 @@
             },
             "description": "Par nom à lire."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -11760,6 +11791,7 @@
                 "last_login_at": 1800000000
               }
             ],
+            "total": 1,
             "truncated": false
           }
         ]
