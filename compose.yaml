@@ -1,16 +1,17 @@
 # Ostena, complete test environment: PostgreSQL, the core with its portal, a
-# Linux gateway agent and an SSH server to connect to. Tests only (ADR-0027):
-# never for production, never with real secrets.
+# Linux gateway agent, an SSH server and web applications to connect to, test
+# accounts. Tests only (ADR-0027): never for production, never with real
+# secrets.
 #
 #   docker compose up -d --build                     # everything
-#   docker compose run --rm lab user <name>          # first administrator
-#   https://localhost:8446/                          # the portal
+#   ostena-test/comptes.html                         # accounts, passwords, codes
+#   https://ostena.localhost:8446/                   # the portal
 #   docker compose down -v                           # erase everything
 #
 # Guide: docs/exploitation/docker.md. Settings, in a file .env beside this
-# one: OSTENA_HOST, the name by which browsers and other machines reach this
-# one (default localhost), and the ports below. RDP needs an agent on a
-# Windows Server: docker compose run --rm lab windows-agent <name> <network>.
+# one: OSTENA_HOST and OSTENA_APPS_DOMAIN, the names by which other machines
+# reach this one, and the ports below. RDP needs an agent on a Windows
+# machine, which the portal prepares (Administration, Passerelles).
 name: ostena-test
 
 x-core-image: &core-image ${OSTENA_CORE_IMAGE:-ghcr.io/phdhebde/ostena-core:main}
@@ -21,11 +22,45 @@ x-lab: &lab
   # several times at once, and Docker may refuse it.
   pull_policy: never
   environment: &settings
-    OSTENA_HOST: ${OSTENA_HOST:-localhost}
+    OSTENA_HOST: ${OSTENA_HOST:-}
+    OSTENA_APPS_DOMAIN: ${OSTENA_APPS_DOMAIN:-apps.localhost}
+    OSTENA_DIRECT_HOST: ${OSTENA_DIRECT_HOST:-grafana.localhost}
+    OSTENA_DIRECT_PORT: ${OSTENA_DIRECT_PORT:-8447}
     OSTENA_WEB_PORT: ${OSTENA_WEB_PORT:-8446}
-    OSTENA_SSH_PORT: ${OSTENA_SSH_PORT:-2222}
-    OSTENA_TUNNEL_PORT: ${OSTENA_TUNNEL_PORT:-8443}
-    OSTENA_ENROLL_PORT: ${OSTENA_ENROLL_PORT:-8444}
+    OSTENA_SSH_PORT: ${OSTENA_SSH_PORT:-2223}
+
+# Grafana, three times: the way in differs. Nothing kept: what counts is
+# provisioned at each start.
+x-grafana: &grafana
+  image: ${OSTENA_TEST_GRAFANA_IMAGE:-docker.io/grafana/grafana:13.4.1}
+  volumes:
+    - ./packaging/docker/test/grafana/provisioning:/etc/grafana/provisioning:ro
+    - lab:/lab:ro
+  restart: unless-stopped
+x-grafana-settings: &grafana-settings
+  GF_ANALYTICS_CHECK_FOR_UPDATES: "false"
+  GF_ANALYTICS_CHECK_FOR_PLUGIN_UPDATES: "false"
+  GF_ANALYTICS_REPORTING_ENABLED: "false"
+  GF_PLUGINS_PREINSTALL_DISABLED: "true"
+  GF_NEWS_NEWS_FEED_ENABLED: "false"
+  GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/grafana/provisioning/dashboards/salle.json
+  GF_AUTH_DISABLE_LOGIN_FORM: "true"
+  GF_LOG_LEVEL: warn
+# Those that trust Ostena, in OpenID Connect (ADR-0047).
+x-grafana-ostena: &grafana-ostena
+  <<: *grafana-settings
+  GF_AUTH_OAUTH_AUTO_LOGIN: "true"
+  GF_AUTH_GENERIC_OAUTH_ENABLED: "true"
+  GF_AUTH_GENERIC_OAUTH_NAME: Ostena
+  GF_AUTH_GENERIC_OAUTH_SCOPES: openid
+  GF_AUTH_GENERIC_OAUTH_USE_PKCE: "true"
+  GF_AUTH_GENERIC_OAUTH_AUTH_URL: https://${OSTENA_HOST:-ostena.localhost}:${OSTENA_WEB_PORT:-8446}/api/v1/federation/oidc/authorize
+  GF_AUTH_GENERIC_OAUTH_TOKEN_URL: https://core:8449/api/v1/federation/oidc/token
+  GF_AUTH_GENERIC_OAUTH_API_URL: https://core:8449/api/v1/federation/oidc/userinfo
+  GF_AUTH_GENERIC_OAUTH_TLS_CLIENT_CA: /lab/root.pem
+  GF_AUTH_GENERIC_OAUTH_LOGIN_ATTRIBUTE_PATH: preferred_username
+  GF_AUTH_GENERIC_OAUTH_NAME_ATTRIBUTE_PATH: name
+  GF_AUTH_GENERIC_OAUTH_ROLE_ATTRIBUTE_PATH: role
 
 services:
   # Root, keys, certificates and configuration.
@@ -34,6 +69,7 @@ services:
     pull_policy: build
     build:
       context: packaging/docker/test
+      target: lab
       args:
         OSTENA_CORE_IMAGE: *core-image
         BASE_IMAGE: ${OSTENA_TEST_BASE_IMAGE:-docker.io/library/ubuntu:24.04}
@@ -109,7 +145,7 @@ services:
     stop_grace_period: 30s
     restart: unless-stopped
 
-  # The gateway group, the test server in the inventory, the token of the agent.
+  # The gateway group, the inventory, the accounts, the token of the agent.
   provision:
     <<: *lab
     command: ["provision"]
@@ -121,6 +157,8 @@ services:
     depends_on:
       core: { condition: service_started }
       srv-test: { condition: service_started }
+      apps: { condition: service_started }
+      gitea: { condition: service_started }
 
   agent:
     <<: *lab
@@ -129,10 +167,38 @@ services:
     volumes:
       - agent:/var/lib/ostena-agent
       - lab:/lab
+      - webiso:/run/ostena-webiso
+      - egress:/run/ostena-egress
     ports:
-      - "${OSTENA_SSH_PORT:-2222}:2222/tcp"      # native SSH
+      # Native SSH. Not 2222: an agent installed on this machine opens it.
+      - "${OSTENA_SSH_PORT:-2223}:2222/tcp"
     depends_on:
       provision: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # The isolated browser of the agent (ADR-0013): Chromium, without network,
+  # that makes a sandbox for each session. Docker forbids by default what a
+  # sandbox is made of, hence the options.
+  webiso:
+    image: ostena/test-browser:local
+    pull_policy: build
+    build:
+      context: packaging/docker/test
+      target: browser
+      args:
+        OSTENA_CORE_IMAGE: *core-image
+        BROWSER_BASE_IMAGE: ${OSTENA_TEST_BROWSER_BASE_IMAGE:-docker.io/library/debian:12-slim}
+    init: true
+    network_mode: none
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+      - seccomp=unconfined
+      - apparmor=unconfined
+      - systempaths=unconfined
+    volumes:
+      - webiso:/run/ostena-webiso
+      - egress:/run/ostena-egress
     restart: unless-stopped
 
   # The server to connect to, as testeur, with the key of the agent only.
@@ -149,7 +215,109 @@ services:
       - lab:/lab
     restart: unless-stopped
 
-  # docker compose run --rm lab user <name> | windows-agent <name> <network>
+  # HTTPS in front of the web applications: the only one that the agent sees.
+  apps:
+    image: ${OSTENA_TEST_NGINX_IMAGE:-docker.io/library/nginx:1.31.11-alpine}
+    networks:
+      default:
+        aliases:
+          - grafana.ostena.test
+          - grafana-sso.ostena.test
+          - gitea.ostena.test
+          - node-red.ostena.test
+          - node-red-isole.ostena.test
+          - banc.ostena.test
+          - banc-api.ostena.test
+          - console-ancienne.ostena.test
+    volumes:
+      - ./packaging/docker/test/apps.conf:/etc/nginx/nginx.conf:ro
+      - lab:/lab:ro
+    ports:
+      - "${OSTENA_DIRECT_PORT:-8447}:8447/tcp"   # Grafana in direct access
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # The project's own: a test bench and an old console.
+  bench:
+    <<: *lab
+    command: ["bench"]
+    init: true
+    depends_on:
+      setup: { condition: service_completed_successfully }
+    restart: unless-stopped
+
+  # The agent says who comes, in a header.
+  grafana:
+    <<: *grafana
+    environment:
+      <<: *grafana-settings
+      GF_SERVER_ROOT_URL: https://grafana.ostena.test/
+      GF_AUTH_PROXY_ENABLED: "true"
+      GF_AUTH_PROXY_HEADER_NAME: X-WEBAUTH-USER
+      GF_AUTH_PROXY_HEADERS: Role:X-WEBAUTH-ROLE
+
+  # Ostena says who comes: through the agent, then without it.
+  grafana-sso:
+    <<: *grafana
+    environment:
+      <<: *grafana-ostena
+      GF_SERVER_ROOT_URL: https://grafana-sso.ostena.test/
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID__FILE: /lab/federation/grafana-sso.id
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET__FILE: /lab/federation/grafana-sso.secret
+    depends_on: &after-provision
+      provision: { condition: service_completed_successfully }
+  grafana-direct:
+    <<: *grafana
+    environment:
+      <<: *grafana-ostena
+      GF_SERVER_ROOT_URL: https://${OSTENA_DIRECT_HOST:-grafana.localhost}:${OSTENA_DIRECT_PORT:-8447}/
+      GF_AUTH_GENERIC_OAUTH_CLIENT_ID__FILE: /lab/federation/grafana-direct.id
+      GF_AUTH_GENERIC_OAUTH_CLIENT_SECRET__FILE: /lab/federation/grafana-direct.secret
+    depends_on: *after-provision
+
+  # A login form with an account that only the agent knows.
+  gitea:
+    image: ${OSTENA_TEST_GITEA_IMAGE:-docker.io/gitea/gitea:28.5.0-rootless}
+    environment:
+      GITEA__server__ROOT_URL: https://gitea.ostena.test/
+      GITEA__server__DISABLE_SSH: "true"
+      GITEA__server__OFFLINE_MODE: "true"
+      GITEA__database__DB_TYPE: sqlite3
+      GITEA__security__INSTALL_LOCK: "true"
+      GITEA__service__DISABLE_REGISTRATION: "true"
+      GITEA__log__LEVEL: warn
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        /usr/local/bin/docker-setup.sh
+        gitea migrate > /dev/null
+        gitea admin user create --admin --username demo --password gitea-de-test \
+          --email demo@ostena.test --must-change-password=false || true
+        exec gitea web
+    volumes:
+      - gitea:/var/lib/gitea
+    init: true
+    restart: unless-stopped
+
+  # A graphical editor that lives on its WebSocket.
+  node-red:
+    image: ${OSTENA_TEST_NODE_RED_IMAGE:-docker.io/nodered/node-red:5.0.10-minimal}
+    environment:
+      NODE_RED_ENABLE_PROJECTS: "false"
+      # Neither telemetry nor the question about it.
+      NODE_RED_DISABLE_TELEMETRY: "true"
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        [ -e /data/.essai ] || { cp /seed/flows.json /data/flows.json && touch /data/.essai; }
+        exec ./entrypoint.sh
+    volumes:
+      - ./packaging/docker/test/node-red:/seed:ro
+    init: true
+    restart: unless-stopped
+
+  # docker compose run --rm lab user <name> | access <name> | code <name>
   lab:
     <<: *lab
     profiles: [tools]
@@ -163,3 +331,6 @@ volumes:
   pg-socket:
   state:
   agent:
+  webiso:
+  egress:
+  gitea:

@@ -1,0 +1,5 @@
+# Isolated browser of the test environment (compose.yaml, ADR-0027).
+mode = "development"
+
+[webiso]
+max_sessions = 6
