@@ -33,7 +33,7 @@ Garanti par le logiciel (vérifiable dans le code et les ADR cités) :
 - **consultation des enregistrements** réservée à la personne elle-même et au rôle `audit`, tracée (`recording.viewed`), avec un motif obligatoire pour la session d'autrui ;
 - **droit d'accès** outillé (`ostena audit user-export`, tracé par `user.data_exported`) ;
 - **sessions en cours** visibles du rôle `supervisor`, qui peut écrire à la personne, observer sa session (elle en est avertie) et la couper ; chaque acte est tracé, avec sa raison ([ADR-0045](../adr/0045-supervision-des-sessions-en-direct.md)) ;
-- **accès passés** consultables par le rôle `audit` seulement, consultation tracée (`ostena audit access-at`, `access_history.read`, [ADR-0040](../adr/0040-historique-des-droits.md)) ;
+- **accès passés** consultables par le rôle `audit` seulement, consultation tracée (`ostena audit access-at`, page Sécurité du portail, `access_history.read`, [ADR-0040](../adr/0040-historique-des-droits.md)) ;
 - **effacement des comptes** : facteurs supprimés à la désactivation, compte effacé après `accounts_days` ou par `ostena core user erase` ([ADR-0033](../adr/0033-conservation-et-purge.md), § 7) ;
 - **aucun nom dans la chaîne d'audit** : des références, dont les noms s'effacent avec le compte ([ADR-0036](../adr/0036-pseudonymes-de-la-chaine-d-audit.md)) ; les enregistrements antérieurs à la migration 45 gardent les leurs jusqu'au retrait de leur époque ;
 - **export SIEM sans nom** par défaut ; noms en clair sur option explicite (`core.audit.siem_names`).

@@ -63,3 +63,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0057](0057-droits-d-administration-en-detail.md) | Droits d'administration en détail : par action, par groupe, pour un temps | Accepté |
 | [0058](0058-longues-listes.md) | Longues listes : le core cherche, filtre et découpe | Accepté |
 | [0059](0059-coffre-dans-le-portail.md) | Le coffre dans le portail : suivre les comptes, changer un mot de passe maintenant | Accepté |
+| [0060](0060-page-securite-et-tableau-de-bord-vivant.md) | Page Sécurité : où en est-on, qui avait accès à quoi, rapport à imprimer ; sessions en cours dessinées au tableau de bord | Accepté |
