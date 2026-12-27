@@ -8,6 +8,7 @@
   import type { SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
+  import LiveScene from "./LiveScene.svelte";
   import { counted, formatCount, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { stepsOf, tasksOf } from "./overview";
@@ -92,7 +93,9 @@
 
 <section class="stack overview" aria-labelledby="titre-overview">
   <div class="heading">
-    <h1 id="titre-overview" tabindex="-1">{t("title.overview")}</h1>
+    <h1 id="titre-overview" tabindex="-1">
+      {known === null || error !== null ? t("title.overview") : tasks.length > 0 ? counted("overview.count", tasks.length) : steps.length > 0 ? t("overview.start") : t("overview.calm")}
+    </h1>
     <button type="button" class="secondary" onclick={() => void load()}>{t("vault.refresh")}</button>
   </div>
   {#if error}<ErrorNote code={error} /><p class="muted">{t("overview.partial")}</p>{/if}
@@ -123,6 +126,7 @@
       </section>
     {/if}
 
+    <div class="overview-day">
     <section aria-labelledby="titre-afaire">
       <h2 id="titre-afaire">{t("overview.tasks")}</h2>
       {#if tasks.length === 0}
@@ -156,6 +160,9 @@
         <li><a href="#gateways/new"><Icon name="gate" />{t("overview.addGateway")}</a></li>
       </ul>
     </section>
+    </div>
+
+    {#if may(session, "sessions.view")}<LiveScene {onFailure} />{/if}
 
     <section aria-labelledby="titre-etat">
       <h2 id="titre-etat">{t("overview.state")}</h2>

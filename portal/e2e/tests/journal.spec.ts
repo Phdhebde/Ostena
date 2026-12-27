@@ -34,7 +34,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await page.goto("/");
   await login(page, me);
   await band("Administration").click();
-  await expect(heading("Tableau de bord")).toBeFocused();
+  await expect(page.locator("#titre-overview")).toBeFocused();
   await expect(heading("À faire", 2)).toBeVisible();
   await expect(page.getByRole("link", { name: /Passerelles reliées/ })).toBeVisible();
   await everywhere(page);
@@ -153,6 +153,22 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await band("Tableau de bord").click();
   await expect(page.getByRole("link", { name: /attend un coffre absent/ })).toBeVisible();
   await everywhere(page);
+  // Where security stands, then who could open the target now (ADR-0060).
+  await band("Sécurité").click();
+  await expect(heading("Où en est la sécurité ?")).toBeFocused();
+  await expect(page.getByRole("rowheader", { name: /Qui peut tout administrer/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Imprimer le rapport" })).toBeVisible();
+  await everywhere(page);
+  await page.getByRole("searchbox", { name: "Qui avait accès à…" }).fill(resource);
+  await page.locator(".finder").getByRole("button", { name: new RegExp(`${resource}\\b`) }).first().click();
+  await page.getByLabel("À ce moment").fill(await page.getByLabel("À ce moment").getAttribute("max") ?? "");
+  await page.getByRole("button", { name: "Répondre", exact: true }).click();
+  await expect(page.locator("#titre-alors")).toBeFocused();
+  await everywhere(page);
+  await band("Journal").click();
+  await page.getByLabel("Montrer aussi l'activité automatique").check();
+  await page.getByRole("button", { name: "Consultations", exact: true }).click();
+  await expect(row("Historique des droits consulté").first()).toContainText(me.name);
   // The advice on the roles of one person is a 409.
   await clean(page, [/409/]);
 });

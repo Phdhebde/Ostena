@@ -28,7 +28,7 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await login(page, userFor(info, 45));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
-  await expect(heading("Tableau de bord")).toBeFocused();
+  await expect(page.locator("#titre-overview")).toBeFocused();
   await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(heading("Utilisateurs")).toBeFocused();
   // By pages: the list of the tests is longer than one.

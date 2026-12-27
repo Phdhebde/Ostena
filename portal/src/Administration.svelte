@@ -26,6 +26,7 @@
   import PersonView from "./PersonView.svelte";
   import RightsView from "./RightsView.svelte";
   import ReviewsView from "./ReviewsView.svelte";
+  import SecurityView from "./SecurityView.svelte";
   import SessionsView from "./SessionsView.svelte";
   import SupervisionView from "./SupervisionView.svelte";
   import SuspendedView from "./SuspendedView.svelte";
@@ -92,8 +93,8 @@
   {#key page}<AuditView about={page} {onFailure} />{/key}
 {:else if shown === "people"}
   {#key page}
-    {#if page === "" || page === "expired"}
-      <PeopleView expired={page === "expired"} {session} {onFailure} />
+    {#if page === "" || page === "expired" || page === "inactive"}
+      <PeopleView first={page === "" ? null : page} {session} {onFailure} />
     {:else if page === "new"}
       <InviteView {session} {onFailure} />
     {:else}
@@ -148,6 +149,8 @@
   <ReviewsView {session} {onFailure} {onChange} />
 {:else if shown === "emergencies"}
   <EmergenciesView {session} {onFailure} {onChange} />
+{:else if shown === "security"}
+  <SecurityView {session} {onFailure} />
 {:else if shown === "live"}
   <SupervisionView me={session} {onFailure} />
 {:else if shown === "audit"}

@@ -80,6 +80,7 @@
     "campaigns",
     "suspended",
     "vault",
+    "security",
     "help",
   ] as const;
   type View = (typeof VIEWS)[number];

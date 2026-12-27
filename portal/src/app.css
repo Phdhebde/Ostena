@@ -2224,6 +2224,292 @@ li.line > .line-go {
   letter-spacing: -0.02em;
 }
 
+/* What is to be seen, and what is done most, side by side. */
+.overview-day {
+  display: grid;
+  gap: 1.5rem;
+}
+
+.overview-day > section {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.overview-day .quick {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+@media (min-width: 80rem) {
+  .overview-day {
+    grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr);
+    align-items: start;
+  }
+}
+
+/* The sessions in progress: a line through the bastion for each. */
+.scene {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.scene-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.scene h2 {
+  font-size: clamp(1.5rem, 2.2vw, 2rem);
+  letter-spacing: -0.03em;
+}
+
+.scene-rows {
+  position: relative;
+}
+
+.scene-rows ul {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.scene-rows li {
+  display: grid;
+  min-height: 72px;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 1rem;
+}
+
+.scene-who,
+.scene-where {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+.scene-who > span:last-child,
+.scene-where > span:last-child {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.scene-rows strong,
+.scene-rows small {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.scene-rows small,
+.scene-more {
+  color: #ecd9df;
+  font-size: 0.875rem;
+}
+
+.scene-sign {
+  display: grid;
+  width: 2.75rem;
+  height: 2.75rem;
+  flex: none;
+  border-radius: 50%;
+  background: rgb(255 255 255 / 14%);
+  place-items: center;
+}
+
+.scene-where .scene-sign {
+  border-radius: 0.875rem;
+}
+
+.scene-lines,
+.scene-heart {
+  display: none;
+}
+
+@media (min-width: 64rem) {
+  .scene-rows li {
+    grid-template-columns: 16rem minmax(0, 1fr) 16rem;
+  }
+
+  .scene-rows .scene-where {
+    grid-column: 3;
+  }
+
+  .scene-lines {
+    position: absolute;
+    top: 0;
+    left: 17rem;
+    display: block;
+    width: calc(100% - 34rem);
+    height: 100%;
+  }
+
+  .scene-lines path {
+    fill: none;
+    vector-effect: non-scaling-stroke;
+  }
+
+  .scene-lines .bed {
+    stroke: rgb(255 255 255 / 14%);
+    stroke-width: 7;
+  }
+
+  .scene-lines .flow {
+    animation: flow 1.6s linear infinite;
+    stroke: #f4a9bf;
+    stroke-dasharray: 5 9;
+    stroke-linecap: round;
+    stroke-width: 2;
+  }
+
+  .scene-heart {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    display: grid;
+    width: 8.5rem;
+    height: 8.5rem;
+    border-radius: 50%;
+    background: #3a0d1e;
+    transform: translate(-50%, -50%);
+    place-items: center;
+  }
+
+  .scene-heart .ring {
+    width: 5.5rem;
+    height: 5.5rem;
+  }
+}
+
+@keyframes flow {
+  to {
+    stroke-dashoffset: -28;
+  }
+}
+
+/* The security page, and the report it prints. */
+.questions td:last-child {
+  text-align: right;
+}
+
+.questions .list-name {
+  flex-direction: column;
+}
+
+.questions .chip,
+.past .segmented span {
+  white-space: nowrap;
+}
+
+/* On a narrow screen, the answer and its link go below the question. */
+@media (max-width: 47.9375rem) {
+  .questions thead {
+    display: none;
+  }
+
+  .questions tr {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0.75rem 0;
+    border-bottom: 1px solid var(--line);
+  }
+
+  .questions tr > * {
+    padding: 0.25rem 0;
+    border: 0;
+  }
+
+  .list-table.questions tr > th {
+    width: auto;
+    max-width: none;
+    flex: 0 0 100%;
+  }
+}
+
+.past {
+  gap: 1.5rem;
+}
+
+.past form,
+.past-answer {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.past-ask {
+  display: grid;
+  gap: 1rem;
+}
+
+@media (min-width: 64rem) {
+  .past-ask {
+    grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) auto;
+    align-items: start;
+  }
+
+  .past-ask > button {
+    margin-top: 1.75rem;
+  }
+}
+
+.print-only {
+  display: none;
+}
+
+/* What prints is the report, on white, without the controls. */
+@media print {
+  body {
+    background: #ffffff;
+  }
+
+  .skip,
+  .top,
+  .side,
+  .dock,
+  .main-nav,
+  .past .pages label,
+  .report .ring,
+  .report button,
+  .report .no-print {
+    display: none;
+  }
+
+  .print-only {
+    display: block;
+  }
+
+  .report .band {
+    overflow: visible;
+    padding: 0;
+    border-radius: 0;
+    background: none;
+    color: #000000;
+  }
+
+  .report .band .lead {
+    color: #000000;
+  }
+
+  .report .list-table .wide-only {
+    display: table-cell;
+  }
+
+  .report tr {
+    break-inside: avoid;
+  }
+}
+
 .excerpt {
   display: flex;
   flex-direction: column;
