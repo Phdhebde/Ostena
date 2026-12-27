@@ -21,7 +21,9 @@ use ostena_vault::sheet::{Destination, Kind, Scope, Sheet, Stage};
 use ostena_vault::vault::{Options, RotationOptions, Vault};
 
 const OLD: &str = "canary-0ld-password";
-const RETRY: Duration = Duration::from_millis(30);
+/// Never reached: a slow machine would otherwise try again within one call of
+/// `rotate_due`. [`Bench::round`] ends the wait itself.
+const RETRY: Duration = Duration::from_hours(1);
 
 struct Bench {
     db: TestDb,
@@ -71,9 +73,10 @@ impl Bench {
             .unwrap();
     }
 
-    /// One look at what is due, once the last wait is over.
+    /// One look at what is due, the last wait being over.
     async fn round(&self) {
-        tokio::time::sleep(RETRY * 6).await;
+        self.sql("UPDATE rotation SET not_before = now() WHERE not_before > now()")
+            .await;
         self.vault.rotate_due(&self.target).await.unwrap();
     }
 

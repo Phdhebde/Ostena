@@ -1,0 +1,7 @@
+# Random data drawn by Grafana itself: nothing to install, nothing real.
+apiVersion: 1
+datasources:
+  - name: Test
+    uid: test
+    type: grafana-testdata-datasource
+    isDefault: true

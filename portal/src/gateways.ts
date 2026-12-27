@@ -82,8 +82,12 @@ export function commandOf(j: Joining, setup: Pick<GatewaySetup, "version" | "roo
 }
 
 /** The name proposed for Ostena: the one of the page if a machine accepts
- *  it, else the first that is not the machine itself. */
+ *  it, else the first that is not the machine itself. A browser takes every
+ *  `*.localhost` for its own machine, the other programs only `localhost`. */
 export function hostOf(names: readonly string[], page: string): string {
+  if (page.endsWith(".localhost") && names.includes("localhost")) {
+    return "localhost";
+  }
   return certified(names, page) ? page : (names.find((n) => n !== "localhost" && !n.startsWith("*.")) ?? page);
 }
 

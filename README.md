@@ -22,12 +22,11 @@ Il faut Docker avec `docker compose` (Docker Desktop sous Windows ou macOS, ou D
 ```bash
 git clone https://github.com/Phdhebde/Ostena.git && cd Ostena
 docker compose up -d --build
-docker compose run --rm lab user alice   # premier administrateur : mot de passe, puis code TOTP
 ```
 
-Ouvrez ensuite <https://localhost:8446/>, acceptez le certificat de test, connectez-vous et ouvrez **Serveur de test** : la session SSH passe par le bastion et elle est enregistrée. `docker compose down -v` efface tout.
+Ouvrez ensuite `ostena-test/comptes.html`, qui donne les mots de passe et les codes de sept comptes de test, puis <https://ostena.localhost:8446/>. Acceptez le certificat de test, connectez-vous avec `chloe` et ouvrez **Serveur de test** : la session SSH passe par le bastion et elle est enregistrée. `docker compose down -v` efface tout.
 
-Cet environnement contient le core, son portail, PostgreSQL, un agent Linux et un serveur SSH de test. **RDP n'y est pas** : il demande un agent sur un Windows Server, à [raccorder à cet environnement](docs/exploitation/docker.md#ajouter-un-agent-windows-rdp). Il ne sert qu'aux essais : pour une installation réelle, suivez le [guide d'installation](docs/guide-installation.md).
+Cet environnement contient le core, son portail, PostgreSQL, un agent Linux, un serveur SSH et des applications web (Grafana, Gitea, Node-RED, banc d'essai) pour chaque mode : proxy, navigateur isolé, connexion par Ostena. Le [guide](docs/exploitation/docker.md#essai-en-une-commande) dit quoi essayer avec chaque compte. **RDP n'y est pas** : il demande un agent sur une machine Windows, à [raccorder à cet environnement](docs/exploitation/docker.md#installer-un-agent-sur-son-poste). Il ne sert qu'aux essais : pour une installation réelle, suivez le [guide d'installation](docs/guide-installation.md).
 
 ## Ce que fait Ostena
 

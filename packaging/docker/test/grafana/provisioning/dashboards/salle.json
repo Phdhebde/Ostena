@@ -1,0 +1,27 @@
+{
+  "uid": "salle",
+  "title": "Salle de test",
+  "schemaVersion": 39,
+  "refresh": "5s",
+  "time": { "from": "now-15m", "to": "now" },
+  "panels": [
+    {
+      "id": 1, "type": "timeseries", "title": "En direct (WebSocket)",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 9 },
+      "datasource": { "type": "grafana-testdata-datasource", "uid": "test" },
+      "targets": [{ "refId": "A", "scenarioId": "live", "channel": "random-2s-stream" }]
+    },
+    {
+      "id": 2, "type": "timeseries", "title": "Charge des machines",
+      "gridPos": { "x": 0, "y": 9, "w": 16, "h": 9 },
+      "datasource": { "type": "grafana-testdata-datasource", "uid": "test" },
+      "targets": [{ "refId": "A", "scenarioId": "random_walk", "seriesCount": 4 }]
+    },
+    {
+      "id": 3, "type": "gauge", "title": "Température",
+      "gridPos": { "x": 16, "y": 9, "w": 8, "h": 9 },
+      "datasource": { "type": "grafana-testdata-datasource", "uid": "test" },
+      "targets": [{ "refId": "A", "scenarioId": "random_walk", "min": 18, "max": 40 }]
+    }
+  ]
+}

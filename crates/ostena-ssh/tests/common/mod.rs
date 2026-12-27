@@ -14,6 +14,7 @@
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
@@ -64,9 +65,15 @@ impl Drop for Dir {
     }
 }
 
-/// A fresh directory for `name`.
+/// A fresh directory for `name`. Numbered: two tests of one process that use
+/// the same name would erase the files of each other.
 pub fn dir(name: &str) -> Dir {
-    let dir = std::env::temp_dir().join(format!("ostena-ssh-{name}-{}", std::process::id()));
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "ostena-ssh-{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     Dir(dir)
