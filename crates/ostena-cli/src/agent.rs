@@ -255,7 +255,12 @@ pub(crate) fn status_json(config: &Path, pid: Option<u32>) -> ExitCode {
             Ok(ServiceState::Other(_)) => ("other", None),
         }
     };
-    let mut out = serde_json::json!({ "service": state, "configured": config.exists() });
+    // Enrolled: without its certificate, the agent has yet to join the core.
+    let enrolled = read(config)
+        .ok()
+        .and_then(|c| c.agent)
+        .is_some_and(|a| a.tls_certificate.exists());
+    let mut out = serde_json::json!({ "service": state, "enrolled": enrolled });
     if let Some(expected) = expected {
         let runtime = match tokio::runtime::Builder::new_current_thread()
             .enable_all()

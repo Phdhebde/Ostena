@@ -137,7 +137,7 @@ fn agent_status_reports_a_state() {
         .expect("binary must run");
     assert!(output.status.success(), "{output:?}");
     let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert!(status["service"].is_string() && status["configured"].is_boolean());
+    assert!(status["service"].is_string() && status["enrolled"].is_boolean());
 }
 
 /// Kills the agent when the test ends, even on panic, so that an orphan
