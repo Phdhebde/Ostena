@@ -160,7 +160,26 @@ export async function still(page: Page) {
 export async function quit(page: Page, name: string) {
   await page.getByRole("button", { name: `Quitter ${name}` }).click();
   await expect(home(page)).toBeFocused();
-  await expect(page.getByText(`Vous avez quitté ${name}.`)).toBeVisible();
+  await expect(page.getByText(`Session fermée : ${name}`)).toBeVisible();
+}
+
+/** What waits, as the bell says it: opened, then its entry. */
+export async function belled(page: Page, entry: RegExp) {
+  await page.getByRole("button", { name: /^Notifications, \d+ chose/ }).click();
+  return page.getByRole("region", { name: "Ce qui vous attend" }).getByRole("link", { name: entry });
+}
+
+/** A page of the administration, by its menu. */
+export async function administer(page: Page, entry: string | RegExp) {
+  const menu = page.getByRole("navigation", { name: "Administration" });
+  if ((await menu.count()) === 0) {
+    await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  }
+  const link = menu.getByRole("link", typeof entry === "string" ? { name: entry, exact: true } : { name: entry });
+  // The administration opens on the first page of the person: maybe this one.
+  if ((await link.getAttribute("aria-current")) === null) {
+    await link.click();
+  }
 }
 
 /** Forces a theme, from the page of the account. */
@@ -213,4 +232,13 @@ export async function cutAndBack(page: Page, screen: string, during: () => Promi
   await restore(page);
   await expect(sessionStatus(page)).toContainText("Session ouverte", { timeout: 10_000 });
   await expect(page.locator(".session .away")).toHaveCount(0);
+}
+
+/** Chooses in a field that searches: what is typed, then the first answer
+ *  that shows `shown`; the choice takes the place of the search. */
+export async function choose(page: Page, label: string, search: string, shown = search) {
+  const field = page.getByRole("group", { name: label, exact: true });
+  await field.getByRole("searchbox").fill(search);
+  await field.getByRole("listitem").getByRole("button").filter({ hasText: shown }).first().click();
+  await expect(field.getByRole("button", { name: /^Changer/ })).toBeFocused();
 }

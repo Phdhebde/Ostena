@@ -65,7 +65,8 @@ pub struct Supervisor<'a> {
 }
 
 /// The sessions in progress at `now` whose user, resource, display name or
-/// `account@resource` contains `filter` (case ignored): those that need a
+/// `account@resource` contains `filter` (case ignored), on the accounts of
+/// the group `within` alone if given: those that need a
 /// supervisor, then the others, most recent first. Whether one waits is
 /// filled by the caller, who knows the observations.
 ///
@@ -75,6 +76,7 @@ pub struct Supervisor<'a> {
 pub async fn live(
     pool: &PgPool,
     filter: Option<&str>,
+    within: Option<&str>,
     now: u64,
 ) -> Result<LiveSessionList, CoreError> {
     let rows = sqlx::query!(
@@ -94,6 +96,11 @@ pub async fn live(
                   OR strpos(lower(u.name), lower($2)) > 0
                   OR strpos(lower(g.account || '@' || r.name), lower($2)) > 0
                   OR strpos(lower(r.display_name), lower($2)) > 0)
+             AND ($5::text IS NULL OR EXISTS (
+                     SELECT 1 FROM target_account a
+                     JOIN account_group_member w ON w.account_id = a.id
+                      WHERE a.resource_id = g.resource_id AND a.name = g.account
+                        AND w.group_id = $5::text::uuid))
            ORDER BY (g.rights & $4) <> 0 DESC, s.opened_at DESC, s.id
            LIMIT $3"#,
         i64_of(now.saturating_sub(OLDEST_SECS)),
@@ -101,6 +108,7 @@ pub async fn live(
         i64_of(MAX_LIVE_SESSIONS as u64 + 1),
         // Never lost past the limit: they wait for a supervisor.
         i32::try_from(Rights::SUPERVISED.bits()).unwrap_or(0),
+        within,
     )
     .fetch_all(pool)
     .await?;
@@ -133,6 +141,26 @@ pub async fn live(
         sessions,
         truncated,
     })
+}
+
+/// Whether the session `id` is on an account of the group `group`.
+///
+/// # Errors
+///
+/// [`CoreError::Database`].
+pub async fn is_within(pool: &PgPool, group: &str, id: Uuid) -> Result<bool, CoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (
+               SELECT 1 FROM access_session s
+               JOIN access_grant g ON g.jti = s.jti
+               JOIN target_account a ON a.resource_id = g.resource_id AND a.name = g.account
+               JOIN account_group_member w ON w.account_id = a.id
+               WHERE s.id = $1::text::uuid AND w.group_id = $2::text::uuid) AS "in!""#,
+        id.to_string(),
+        group,
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Whether the rights of a grant, as stored, ask for a supervisor.
@@ -190,7 +218,7 @@ pub async fn still_supervises(
         r#"SELECT EXISTS (
                SELECT 1 FROM login_session l
                JOIN app_user u ON u.id = l.user_id AND u.disabled_at IS NULL
-               JOIN user_role r ON r.user_id = u.id AND r.role = 'supervisor'
+               JOIN admin_permission r ON r.user_id = u.id AND r.permission = 'sessions.observe'
                WHERE l.id = $1::text::uuid AND l.user_id = $2::text::uuid
                  AND l.revoked_at IS NULL AND l.expires_at > $3) AS "holds!""#,
         login.to_string(),

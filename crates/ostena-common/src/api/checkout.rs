@@ -1,5 +1,5 @@
 //! Messages of the vault in the portal (`/api/v1/vault`, ADR-0038,
-//! section 13): the accounts kept there and where they stand, the requests
+//! section 13): the requests
 //! to see a password, their approvals, and the envelope that only the page
 //! that asked can open.
 //!
@@ -19,8 +19,6 @@ use crate::ticket::{MAX_FORMAT_TEXT, MAX_FORMATS, is_ticket};
 pub const MAX_LISTED_CHECKOUTS: usize = 100;
 /// Most accounts whose password a person may ask for, in one list.
 pub const MAX_REQUESTABLE: usize = 64;
-/// Most accounts of the vault in one list.
-pub const MAX_VAULT_ACCOUNTS: usize = 256;
 /// Largest response of a list.
 pub const MAX_CHECKOUTS_BODY: usize = 1024 * 1024;
 /// The key of the page: 65 bytes.
@@ -371,98 +369,6 @@ impl ShownPassword {
     }
 }
 
-/// Where the secret of an account stands at the vault.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VaultAccountStatus {
-    /// No sheet in use covers it: its sessions are refused.
-    Absent,
-    /// Its sheet does not authenticate.
-    Altered,
-    /// Its secret serves.
-    Ready,
-    /// Its password is being changed.
-    Rotating,
-    /// Its target refuses the passwords kept: an administrator of the vault
-    /// must act.
-    Incident,
-}
-
-/// What the vault says of an account: never anything of its value.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VaultAccountState {
-    /// Where it stands.
-    pub status: VaultAccountStatus,
-    /// SSH certificates, and no password.
-    pub certificate: bool,
-    /// The vault changes this password by itself.
-    pub rotation: bool,
-    /// Since when the password is in use, Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub changed_at: Option<u64>,
-    /// Changed at this age, days.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub every_days: Option<u32>,
-    /// Failures in a row of its rotation.
-    pub failures: u32,
-    /// The password may be shown, and is changed this long after, minutes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub shown_for_mins: Option<u32>,
-    /// It was shown, and changes at this time, Unix seconds.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub rotates_at: Option<u64>,
-}
-
-/// An account whose secret is at the vault.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VaultAccount {
-    /// The resource.
-    pub resource: String,
-    /// The display name of the resource, when it has one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub display_name: Option<String>,
-    /// The account on the resource.
-    pub account: String,
-    /// What the vault says of it; absent if it did not answer.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub state: Option<VaultAccountState>,
-}
-
-/// Core → browser: `GET /api/v1/vault/accounts` (role `admin`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct VaultAccountList {
-    /// This core has a vault (`[core.vault]`).
-    pub configured: bool,
-    /// Why the vault did not answer (stable code), if it did not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unavailable: Option<String>,
-    /// At most [`MAX_VAULT_ACCOUNTS`], by resource then account.
-    pub accounts: Vec<VaultAccount>,
-    /// There are more.
-    pub truncated: bool,
-}
-
-impl VaultAccountList {
-    /// Parses and checks a response body.
-    ///
-    /// # Errors
-    ///
-    /// [`WireError`].
-    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
-        let list: Self = parse_bounded(body, MAX_CHECKOUTS_BODY)?;
-        if list.accounts.len() > MAX_VAULT_ACCOUNTS {
-            return Err(WireError::Field("accounts", "256 comptes au plus"));
-        }
-        list.accounts
-            .iter()
-            .try_for_each(|a| check_target(&a.resource, &a.account))?;
-        Ok(list)
-    }
-}
-
 /// What the parsers accept serialises and parses back to the same value
 /// (fuzz target `web_messages`).
 pub fn fuzz(data: &[u8]) {
@@ -480,7 +386,6 @@ pub fn fuzz(data: &[u8]) {
         ShownPassword::parse,
         CheckoutList::parse,
         RequestableList::parse,
-        VaultAccountList::parse,
     );
 }
 

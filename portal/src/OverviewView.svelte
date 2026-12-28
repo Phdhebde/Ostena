@@ -2,12 +2,14 @@
   // The home page of the administration (ADR-0055): the first steps while
   // some are left, then what asks for someone. It reads the lists of the
   // other pages, and says when one of them could not be read.
+  import { may } from "./admin-nav";
   import { onMount } from "svelte";
   import { adminReviews, destinations, gateways, people, rights, vault } from "./api";
   import type { SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
-  import { counted, t } from "./i18n.svelte";
+  import LiveScene from "./LiveScene.svelte";
+  import { counted, formatCount, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { stepsOf, tasksOf } from "./overview";
   import type { Known, Step } from "./overview";
@@ -29,6 +31,25 @@
     right: "#rights/new",
   };
 
+  // The core counts, whatever there is (ADR-0058): the first ones, by name.
+  const FEW = { limit: 3 };
+  async function machinesKnown() {
+    const [all, bare, kept] = await Promise.all([destinations.list({ limit: 1 }), destinations.list(FEW, "bare"), destinations.list(FEW, "vault")]);
+    return {
+      total: all.total,
+      bare: { total: bare.total, first: bare.destinations },
+      vault: { total: kept.total, first: kept.destinations },
+    };
+  }
+  async function peopleKnown() {
+    const [all, expired, roles] = await Promise.all([people.list("", "all", 0, 1), people.list("", "expired", 0, 3), people.list("", "roles")]);
+    return { total: all.total, expired: { total: expired.total, first: expired.people }, roles: roles.people };
+  }
+  async function rightsKnown() {
+    const [all, soon] = await Promise.all([rights.list({ limit: 1 }), rights.list(FEW, { filter: "soon" })]);
+    return { total: all.total, soon: { total: soon.total, first: soon.rights } };
+  }
+
   async function load() {
     error = null;
     /** One list that fails hides its own tasks only, and is told. */
@@ -40,22 +61,22 @@
         return null;
       }
     }
-    const policy = session.roles.includes("policy");
     const [g, d, p, r, v, c, s] = await Promise.all([
-      list(gateways.list()),
-      list(destinations.list()),
-      list(people.list("", "all")),
-      policy ? list(rights.list()) : null,
-      list(vault.accounts()),
-      list(adminReviews.list()),
-      list(adminReviews.suspended()),
+      may(session, "gateways.manage") ? list(gateways.list()) : null,
+      may(session, "machines.view") ? list(machinesKnown()) : null,
+      may(session, "people.view") ? list(peopleKnown()) : null,
+      may(session, "accesses.view") ? list(rightsKnown()) : null,
+      may(session, "vault.view") ? list(vault.summary()) : null,
+      may(session, "reviews.launch") ? list(adminReviews.list()) : null,
+      may(session, "reviews.launch") ? list(adminReviews.suspended()) : null,
     ]);
     now = Math.floor(Date.now() / 1000);
     known = {
       gateways: g,
-      destinations: d?.destinations ?? null,
-      people: p?.people ?? null,
-      rights: r?.rights ?? null,
+      destinations: d,
+      gives: may(session, "roles.give"),
+      people: p,
+      rights: r,
       vault: v,
       reviews: c,
       suspended: s,
@@ -72,7 +93,9 @@
 
 <section class="stack overview" aria-labelledby="titre-overview">
   <div class="heading">
-    <h1 id="titre-overview" tabindex="-1">{t("title.overview")}</h1>
+    <h1 id="titre-overview" tabindex="-1">
+      {known === null || error !== null ? t("title.overview") : tasks.length > 0 ? counted("overview.count", tasks.length) : steps.length > 0 ? t("overview.start") : t("overview.calm")}
+    </h1>
     <button type="button" class="secondary" onclick={() => void load()}>{t("vault.refresh")}</button>
   </div>
   {#if error}<ErrorNote code={error} /><p class="muted">{t("overview.partial")}</p>{/if}
@@ -100,12 +123,10 @@
             </li>
           {/each}
         </ol>
-        {#if !session.roles.includes("policy")}
-          <p class="hint">{t("overview.rightsElsewhere")} <a href={`#people/${session.user}`}>{t("overview.ownPage")}</a></p>
-        {/if}
       </section>
     {/if}
 
+    <div class="overview-day">
     <section aria-labelledby="titre-afaire">
       <h2 id="titre-afaire">{t("overview.tasks")}</h2>
       {#if tasks.length === 0}
@@ -118,7 +139,7 @@
                 <span class="line-text">
                   <span class="line-name">{counted(`overview.${task.kind}`, task.count)}</span>
                   <span class="muted small">
-                    {#if task.names.length > 0}{task.names.join(", ")}{task.count > task.names.length ? "…" : ""}.{/if}
+                    {#if task.names.length > 0}{task.names.join(", ")}{task.count > task.names.length ? "…" : "."}{/if}
                     {t(`overview.${task.kind}.why` as Key)}
                   </span>
                 </span>
@@ -130,17 +151,30 @@
       {/if}
     </section>
 
+    <section aria-labelledby="titre-raccourcis">
+      <h2 id="titre-raccourcis">{t("overview.quick")}</h2>
+      <ul class="quick">
+        <li><a href="#people/new"><Icon name="user" />{t("people.invite")}</a></li>
+        <li><a href="#rights/new"><Icon name="path" />{t("rights.give")}</a></li>
+        <li><a href="#admin/new"><Icon name="server" />{t("overview.addMachine")}</a></li>
+        <li><a href="#gateways/new"><Icon name="gate" />{t("overview.addGateway")}</a></li>
+      </ul>
+    </section>
+    </div>
+
+    {#if may(session, "sessions.view")}<LiveScene {onFailure} />{/if}
+
     <section aria-labelledby="titre-etat">
       <h2 id="titre-etat">{t("overview.state")}</h2>
       <ul class="tallies">
         {#if known.people !== null}
-          <li><a href="#people"><strong>{known.people.length}</strong>{t("title.people")}</a></li>
+          <li><a href="#people"><strong>{formatCount(known.people.total)}</strong>{t("title.people")}</a></li>
         {/if}
         {#if known.rights !== null}
-          <li><a href="#rights"><strong>{known.rights.length}</strong>{t("title.rights")}</a></li>
+          <li><a href="#rights"><strong>{formatCount(known.rights.total)}</strong>{t("overview.accesses")}</a></li>
         {/if}
         {#if known.destinations !== null}
-          <li><a href="#admin"><strong>{known.destinations.length}</strong>{t("admin.resources")}</a></li>
+          <li><a href="#admin"><strong>{formatCount(known.destinations.total)}</strong>{t("admin.resources")}</a></li>
         {/if}
         {#if known.gateways !== null}
           <li>
@@ -150,9 +184,6 @@
           </li>
         {/if}
       </ul>
-      {#if !session.roles.includes("audit")}
-        <p class="hint">{t("overview.journalElsewhere")} <a href={`#people/${session.user}`}>{t("overview.ownPage")}</a></p>
-      {/if}
     </section>
   {/if}
 </section>

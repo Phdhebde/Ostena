@@ -261,9 +261,9 @@ async fn holds_policy(tx: &mut Tx<'_>, person: Uuid) -> Result<bool, CoreError> 
     .fetch_optional(&mut **tx)
     .await?;
     Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN user_role r ON r.user_id = u.id
+        r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN admin_permission r ON r.user_id = u.id
                           WHERE u.id = $1::text::uuid AND u.state = 'active'
-                            AND r.role = 'policy') AS "holds!""#,
+                            AND r.permission = 'emergency.review') AS "holds!""#,
         person.to_string(),
     )
     .fetch_one(&mut **tx)

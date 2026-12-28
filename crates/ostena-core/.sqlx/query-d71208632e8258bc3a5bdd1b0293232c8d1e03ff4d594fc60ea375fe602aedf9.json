@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.id::text AS \"id!\" FROM app_user u\n           JOIN admin_permission r ON r.user_id = u.id AND r.permission = 'reviews.answer'\n           WHERE u.state = 'active' AND (cardinality($1::text[]) = 0 OR u.name = ANY($1))\n           ORDER BY u.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d71208632e8258bc3a5bdd1b0293232c8d1e03ff4d594fc60ea375fe602aedf9"
+}

@@ -32,7 +32,7 @@
 
   onMount(async () => {
     try {
-      const { groups } = await destinations.list();
+      const { groups } = await destinations.list({ limit: 1 });
       gateways = groups;
       if (groups.length === 1) {
         draft.group = groups[0] ?? "";

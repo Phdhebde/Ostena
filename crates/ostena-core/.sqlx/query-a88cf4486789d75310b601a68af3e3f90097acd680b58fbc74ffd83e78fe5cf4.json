@@ -1,0 +1,60 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.display_name AS \"person!\", c.ended_at AS \"shown_at!\", c.rotates_at,\n                      ARRAY(SELECT w.display_name\n                              FROM password_checkout_approval v\n                              JOIN app_user w ON w.id = v.approver_id\n                             WHERE v.checkout_id = c.id\n                             ORDER BY v.approved_at, w.name) AS \"approvers!\"\n                 FROM password_checkout c JOIN app_user u ON u.id = c.user_id\n                WHERE c.account_id = $1::text::uuid AND c.state = 'shown'\n                  AND c.ended_at IS NOT NULL\n                ORDER BY c.ended_at DESC, c.id LIMIT $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "person!",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "app_user",
+            "name": "display_name"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "shown_at!",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "ended_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "rotates_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "password_checkout",
+            "name": "rotates_at"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "approvers!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      true,
+      null
+    ]
+  },
+  "hash": "a88cf4486789d75310b601a68af3e3f90097acd680b58fbc74ffd83e78fe5cf4"
+}

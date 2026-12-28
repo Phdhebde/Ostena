@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT (SELECT name FROM app_user\n                    WHERE id = $1::text::uuid AND erased_at IS NULL) AS person,\n                  (SELECT name FROM resource WHERE id = $2::text::uuid) AS place",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "person",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "place",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "d21b8de649cd74abfc7c89134ed6b79950baf980b8ad03630ada9343342428f9"
+}

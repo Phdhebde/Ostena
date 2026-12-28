@@ -1,10 +1,12 @@
 //! The administration of the people and the links of the invitations
 //! (ADR-0052): from the routes to the store.
 
+use ostena_common::api::administration::{AdministrationChange, ScopeChoices};
+use ostena_common::api::listing::Part;
 use ostena_common::api::people::{
     Disabling, InvitationAcceptance, InvitationLink, InvitationToken, MemberChange, NewPerson,
-    NewUserGroup, PeopleFilter, PersonDetail, PersonList, RoleChange, UserGroupDetail,
-    UserGroupList, people_query,
+    NewUserGroup, PeopleQuery, PersonAccessList, PersonDetail, PersonList, UserGroupDetail,
+    UserGroupList, UserGroupsQuery,
 };
 use ostena_common::api::portal::Created;
 use ostena_common::api::web::WireError;
@@ -23,9 +25,11 @@ use crate::people::invitations::Issued;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PeopleRequest {
     /// Those that match.
-    List(Option<String>, PeopleFilter),
+    List(PeopleQuery),
     /// One of them.
     Page(Uuid),
+    /// Where they may go.
+    Accesses(Uuid, Part),
     /// A new account.
     Invite(NewPerson),
     /// A new link.
@@ -34,12 +38,14 @@ pub enum PeopleRequest {
     Disable(Uuid, Disabling),
     /// Logins again.
     Enable(Uuid),
-    /// A role given or taken back.
-    Role(Uuid, RoleChange),
-    /// The groups.
-    Groups,
-    /// One of them.
-    Group(Uuid),
+    /// All that the person may administer.
+    Administration(Uuid, AdministrationChange),
+    /// What may limit it.
+    Scopes,
+    /// The groups that match.
+    Groups(UserGroupsQuery),
+    /// One of them, and some of its members.
+    Group(Uuid, Part),
     /// A new group.
     NewGroup(NewUserGroup),
     /// Into the group.
@@ -54,8 +60,12 @@ pub enum PeopleAnswer {
     People(PersonList),
     /// The page of a person.
     Person(Box<PersonDetail>),
+    /// Where a person may go.
+    Accesses(PersonAccessList),
     /// A link to hand over.
     Link(Issued),
+    /// What may limit an administration.
+    Scopes(ScopeChoices),
     /// The groups.
     Groups(UserGroupList),
     /// The page of a group.
@@ -73,24 +83,27 @@ fn parse<B>(
     body: &[u8],
 ) -> Result<PeopleRequest, WebError> {
     let bad = |e: WireError| WebError::body(&e);
+    let query = c.query.as_deref();
+    let part = || Part::parse(query, []).map(|(part, [])| part).map_err(bad);
     let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
     let member = || {
         let change = MemberChange::parse(body).map_err(bad)?;
         Uuid::parse(&change.user).ok_or_else(|| WebError::from(WebCode::NotFound))
     };
     Ok(match route {
-        PeopleRoute::List => {
-            let (search, filter) = people_query(c.query.as_deref()).map_err(bad)?;
-            PeopleRequest::List(search, filter)
-        }
+        PeopleRoute::List => PeopleRequest::List(PeopleQuery::parse(query).map_err(bad)?),
         PeopleRoute::Page => PeopleRequest::Page(id()?),
+        PeopleRoute::Accesses => PeopleRequest::Accesses(id()?, part()?),
         PeopleRoute::Invite => PeopleRequest::Invite(NewPerson::parse(body).map_err(bad)?),
         PeopleRoute::Renew => PeopleRequest::Renew(id()?),
         PeopleRoute::Disable => PeopleRequest::Disable(id()?, Disabling::parse(body).map_err(bad)?),
         PeopleRoute::Enable => PeopleRequest::Enable(id()?),
-        PeopleRoute::Role => PeopleRequest::Role(id()?, RoleChange::parse(body).map_err(bad)?),
-        PeopleRoute::Groups => PeopleRequest::Groups,
-        PeopleRoute::Group => PeopleRequest::Group(id()?),
+        PeopleRoute::Administration => {
+            PeopleRequest::Administration(id()?, AdministrationChange::parse(body).map_err(bad)?)
+        }
+        PeopleRoute::Scopes => PeopleRequest::Scopes,
+        PeopleRoute::Groups => PeopleRequest::Groups(UserGroupsQuery::parse(query).map_err(bad)?),
+        PeopleRoute::Group => PeopleRequest::Group(id()?, part()?),
         PeopleRoute::NewGroup => PeopleRequest::NewGroup(NewUserGroup::parse(body).map_err(bad)?),
         PeopleRoute::AddMember => PeopleRequest::AddMember(id()?, member()?),
         PeopleRoute::RemoveMember => PeopleRequest::RemoveMember(id()?, member()?),
@@ -118,6 +131,8 @@ pub(super) async fn respond<B: WebBackend>(
     Ok(match answer {
         PeopleAnswer::People(list) => json(StatusCode::OK, &list),
         PeopleAnswer::Person(person) => json(StatusCode::OK, &person),
+        PeopleAnswer::Accesses(list) => json(StatusCode::OK, &list),
+        PeopleAnswer::Scopes(choices) => json(StatusCode::OK, &choices),
         PeopleAnswer::Groups(list) => json(StatusCode::OK, &list),
         PeopleAnswer::Group(group) => json(StatusCode::OK, &group),
         PeopleAnswer::Created(created) => json(StatusCode::CREATED, &created),

@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.id::text AS \"id!\", g.name, array_agg(a.name ORDER BY a.name) AS \"accounts!\"\n             FROM target_account a JOIN account_group_member m ON m.account_id = a.id\n             JOIN account_group g ON g.id = m.group_id\n            WHERE a.resource_id = $1::text::uuid GROUP BY g.id, g.name ORDER BY g.name",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "accounts!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "cf9c9f33d03eddc431a7f5bf32ac5c17aca3867cb0488b2a3689de7e8e8ab690"
+}

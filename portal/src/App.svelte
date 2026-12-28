@@ -16,11 +16,14 @@
     supervision,
     vault,
   } from "./api";
-  import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Protocol, Provider, RequestState, SessionInfo } from "./api";
+  import type { AccessGrant, CatalogAccess, CatalogItem, Desktop, Notice, Permission, Protocol, Provider, RequestState, SessionInfo } from "./api";
   import AccountView from "./AccountView.svelte";
-  import ApprovalsView from "./ApprovalsView.svelte";
+  import { ADMIN_VIEWS, entriesOf, may, opens } from "./admin-nav";
+  import type { AdminView } from "./admin-nav";
+  import AdminNav from "./AdminNav.svelte";
+  import Bell from "./Bell.svelte";
+  import type { News } from "./Bell.svelte";
   import DeviceView from "./DeviceView.svelte";
-  import EmergenciesView from "./EmergenciesView.svelte";
   import EmergencyDialog from "./EmergencyDialog.svelte";
   import type { Urgent } from "./EmergencyDialog.svelte";
   import ErrorNote from "./ErrorNote.svelte";
@@ -36,14 +39,12 @@
   import Passage from "./Passage.svelte";
   import RequestForm from "./RequestForm.svelte";
   import RequestsView from "./RequestsView.svelte";
-  import ReviewsView from "./ReviewsView.svelte";
   import Ring from "./Ring.svelte";
   import SessionView from "./SessionView.svelte";
   import type { Ending } from "./gateway";
   import HelpView from "./HelpView.svelte";
   import SearchView from "./SearchView.svelte";
   import SessionsView from "./SessionsView.svelte";
-  import SupervisionView from "./SupervisionView.svelte";
   import { openOnes } from "./checkouts";
   import { toReview } from "./emergencies";
   import { endingMessage, refusalMessage, t } from "./i18n.svelte";
@@ -71,6 +72,7 @@
     "journal",
     "people",
     "teams",
+    "administrators",
     "rights",
     "admin",
     "gateways",
@@ -78,6 +80,7 @@
     "campaigns",
     "suspended",
     "vault",
+    "security",
     "help",
   ] as const;
   type View = (typeof VIEWS)[number];
@@ -104,37 +107,12 @@
   /** The link of an invitation (ADR-0052), before any session. */
   let invited = $state<string | null>(invitationOf(window.location.hash));
 
-  // The views of a role only: the core refuses them anyway (WEB-E004,
-  // APR-E011).
-  const has = (role: string) => session?.roles.includes(role) ?? false;
-  function allowed(v: View): boolean {
-    switch (v) {
-      case "overview":
-      case "people":
-      case "teams":
-      case "admin":
-      case "gateways":
-      case "groups":
-      case "campaigns":
-      case "suspended":
-      case "vault":
-        return has("admin");
-      // An administrator without the role is told how to take it.
-      case "rights":
-        return has("admin") || has("policy");
-      case "approvals":
-      case "reviews":
-      case "emergencies":
-        return has("policy");
-      case "live":
-        return has("supervisor");
-      case "audit":
-      case "journal":
-        return has("audit");
-      default:
-        return true;
-    }
-  }
+  // The pages of the administration open with a permission; who may give
+  // permissions reaches them all, and is told what is missing (ADR-0057).
+  // The core refuses the others anyway (WEB-E004).
+  const inAdmin = (v: View): v is View & AdminView => ADMIN_VIEWS.has(v);
+  const has = (permission: Permission) => may(session, permission);
+  const allowed = (v: View): boolean => !inAdmin(v) || has("roles.give") || opens(session, v);
   let shown = $derived<View>(allowed(view) ? view : "home");
   /** The pages of the administration, loaded with the first one shown. */
   let Administration = $state.raw<typeof import("./Administration.svelte").default | null>(null);
@@ -163,25 +141,15 @@
    *  of the others that wait for the user (ADR-0038, section 13). */
   let passwords = $state(false);
   let asked = $state(0);
-  // A review is an occasion, not a habit: its entry comes with one.
+  /** What the user can do for themselves; the rest is one entry, the
+   *  administration, with its own menu. */
+  const admin = $derived(entriesOf(session));
   let nav = $derived<View[]>([
     "home",
+    ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
     "requests",
     "sessions",
-    ...(has("supervisor") ? (["live"] as const) : []),
-    ...(has("policy") ? (["approvals"] as const) : []),
-    ...(has("policy") && (reviewing > 0 || shown === "reviews") ? (["reviews"] as const) : []),
-    ...(has("policy") && (urgent > 0 || shown === "emergencies") ? (["emergencies"] as const) : []),
-    ...(passwords || shown === "passwords" ? (["passwords"] as const) : []),
-    ...(has("admin")
-      ? (["admin"] as const)
-      : [...(has("policy") ? (["rights"] as const) : []), ...(has("audit") ? (["journal"] as const) : [])]),
   ]);
-  const inAdmin = (v: View) => v === "overview" || v === "journal" || v === "people" || v === "teams" || v === "rights" || v === "admin" || v === "gateways" || v === "groups" || v === "campaigns" || v === "suspended" || v === "vault";
-  /** The pages of the administration this person may open. */
-  const band = $derived((["overview", "people", "rights", "campaigns", "admin", "gateways", "vault", "journal"] as const).filter(allowed));
-  /** The entry of the administration a view belongs to. */
-  const bandOf = (v: View): View => (v === "teams" ? "people" : v === "groups" ? "admin" : v === "suspended" ? "rights" : v);
   /** The entry of the navigation a view belongs to. */
   let section = $derived<View>(
     shown === "request" ? "requests" : shown === "search" ? "sessions" : shown,
@@ -202,7 +170,33 @@
     alert?: boolean;
   }
   let waiting = $state(0);
+  /** The answers to the requests of the user, until their page is opened. */
+  let answers = $state<string[]>([]);
   let flash = $state<Flash | null>(null);
+  /** Said, then gone: a message waits longer when it has a link to follow,
+   *  and a refusal stays until it is closed. */
+  let held = $state(false);
+  $effect(() => {
+    const message = flash;
+    if (message === null || message.alert === true || held) {
+      return;
+    }
+    const timer = window.setTimeout(() => (flash = null), message.link === undefined ? 10_000 : 60_000);
+    return () => window.clearTimeout(timer);
+  });
+  /** What waits for the user, behind the bell. */
+  let news = $derived<News[]>([
+    ...(unwatched > 0 ? [{ view: "live", icon: "eye", key: "bell.unwatched", count: unwatched } as const] : []),
+    ...(urgent > 0 ? [{ view: "emergencies", icon: "alert", key: "bell.urgent", count: urgent } as const] : []),
+    ...(waiting > 0 ? [{ view: "approvals", icon: "inbox", key: "bell.waiting", count: waiting } as const] : []),
+    ...(asked > 0 ? [{ view: "passwords", icon: "key", key: "bell.asked", count: asked } as const] : []),
+    ...(reviewing > 0 ? [{ view: "reviews", icon: "check", key: "bell.reviewing", count: reviewing } as const] : []),
+  ]);
+  $effect(() => {
+    if (shown === "requests" || shown === "passwords") {
+      answers = [];
+    }
+  });
   let known: Map<string, RequestState> | null = null;
   /** The requests of the user to see a password that can be used. */
   let usable: Set<string> | null = null;
@@ -310,8 +304,12 @@
       return;
     }
     try {
-      if ((await currentSession()) === null && open) {
+      const now = await currentSession();
+      if (now === null && open) {
         await ended();
+      } else if (now !== null && String(now.permissions) !== String(session?.permissions)) {
+        // Given meanwhile, or over: the menu follows.
+        session = now;
       }
     } catch {
       // Unreachable: the next action will say it.
@@ -332,6 +330,7 @@
     }
     try {
       const mine = await accessRequests(true);
+      // What waited before this page was opened is behind the bell only.
       const previous = known;
       known = new Map(mine.map((r) => [r.id, r.state]));
       const r = previous === null ? undefined : mine.find((m) => previous.get(m.id) === "pending" && m.state !== "pending");
@@ -339,30 +338,34 @@
       if (r !== undefined) {
         decisions += 1;
       }
-      if (has("policy")) {
+      if (message !== null && shown !== "requests") {
+        answers = [message, ...answers].slice(0, 5);
+      }
+      if (has("requests.answer")) {
         const count = (await approvals(true)).length;
         if (count > waiting && previous !== null && message === null) {
           message = t("notice.waiting", { count });
         }
         waiting = count;
-        const rights = remaining(await reviews(true));
-        if (rights > 0 && reviewing === 0 && message === null && shown !== "reviews") {
-          message = t("notice.reviewing", { count: rights });
-        }
-        reviewing = rights;
+      }
+      if (has("reviews.answer")) {
+        // A check has weeks to be answered: the bell is enough.
+        reviewing = remaining(await reviews(true));
+      }
+      if (has("emergency.review")) {
         const opened = toReview(await emergencyReviews(true)).length;
-        if (opened > urgent && shown !== "emergencies") {
+        if (opened > urgent && previous !== null && shown !== "emergencies") {
           // Before any other notice: someone went in without approver.
           message = t("notice.emergency", { count: opened });
         }
         urgent = opened;
       }
       message = (await pollPasswords()) ?? message;
-      if (has("supervisor")) {
+      if (has("sessions.view")) {
         const count = (await supervision.live("", true)).sessions.filter(
           (s) => s.waiting === true && !s.cut && s.user !== session?.username,
         ).length;
-        if (count > unwatched && shown !== "live") {
+        if (count > unwatched && previous !== null && shown !== "live") {
           message = t("notice.unwatched", { count });
         }
         unwatched = count;
@@ -395,9 +398,9 @@
       message = t("notice.password", { target: nameOf(fresh) });
       decisions += 1;
     }
-    if (has("policy")) {
+    if (has("passwords.approve")) {
       const count = (await vault.toApprove(true)).checkouts.length;
-      if (count > asked && shown !== "passwords") {
+      if (count > asked && before !== null && shown !== "passwords") {
         message = t("notice.passwordAsked", { count });
       }
       asked = count;
@@ -415,6 +418,7 @@
     passwords = false;
     asked = 0;
     usable = null;
+    answers = [];
     flash = null;
     draft = null;
     emergency = null;
@@ -767,76 +771,32 @@
     onCancel={() => void signOut()}
   />
 {:else}
-  <div class="shell" inert={passage !== null || front !== null} hidden={front !== null && passage === null}>
-    {#if inAdmin(shown)}
-      <header class="admin-band">
-        <Ring /><span class="admin-title">{t("title.admin")}</span>
-        <nav aria-label={t("title.admin")}>
-          {#each band as v (v)}
-            <a href={`#${v}`} aria-current={bandOf(shown) === v ? "page" : undefined}
-              >{t(v === "admin" ? "admin.resources" : (`title.${v}` as Key))}</a
-            >
-          {/each}
-        </nav>
-        <a class="leave" href="#home"><Icon name="back" />{t("admin.leave")}</a>
-      </header>
-    {:else}
-      <header class="top">
-        <a class="brand" href="#home" aria-label={t("app.home")}><Ring /><span class="name">ostena</span></a>
-        <nav class="main-nav" aria-label={t("app.nav")}>
-          {#each nav as v (v)}
-            <a href={v === "admin" ? "#overview" : `#${v}`} aria-current={section === v ? "page" : undefined}>
-              {t(`title.${v}` as Key)}{#if v === "approvals" && waiting > 0}
-                <span class="badge">{waiting}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
-              {:else if v === "reviews" && reviewing > 0}
-                <span class="badge">{reviewing}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
-              {:else if v === "passwords" && asked > 0}
-                <span class="badge">{asked}<span class="visually-hidden">&nbsp;{t("nav.waiting")}</span></span>
-              {:else if v === "live" && unwatched > 0}
-                <span class="badge">{unwatched}<span class="visually-hidden">&nbsp;{t("nav.unwatched")}</span></span>
-              {:else if v === "emergencies" && urgent > 0}
-                <span class="badge">{urgent}<span class="visually-hidden">&nbsp;{t("nav.reviewing")}</span></span>
-              {/if}
-            </a>
-          {/each}
-        </nav>
-        <a class="round help" href="#help" aria-label={t("title.help")} aria-current={shown === "help" ? "page" : undefined}>
+  <div class={`shell ${shown === "home" ? "on-scene" : inAdmin(shown) ? "in-admin" : ""}`} inert={passage !== null || front !== null} hidden={front !== null && passage === null}>
+    <header class="top">
+      <a class="brand" href="#home" aria-label={t("app.home")}><Ring /><span class="name">ostena</span></a>
+      <nav class="main-nav" aria-label={t("app.nav")}>
+        {#each nav as v (v)}
+          <a href={`#${v}`} aria-current={section === v ? "page" : undefined}>{t(`title.${v}` as Key)}</a>
+        {/each}
+        {#if admin.length > 0}
+          <a href={`#${admin[0]?.view}`} aria-current={inAdmin(shown) ? "true" : undefined}>{t("title.admin")}</a>
+        {/if}
+      </nav>
+      <div class="top-end">
+        <a class="round" href="#help" aria-label={t("title.help")} aria-current={shown === "help" ? "page" : undefined}>
           <Icon name="help" />
         </a>
+        <Bell {news} {answers} />
         <a class="avatar" href="#account">
           <span aria-hidden="true">{initials}</span>
           <span class="visually-hidden">{t("app.account", { name: session.display_name })}</span>
         </a>
-      </header>
+      </div>
+    </header>
+    {#if inAdmin(shown)}
+      <AdminNav {shown} entries={admin} counts={{ live: unwatched, emergencies: urgent, approvals: waiting, reviews: reviewing }} />
     {/if}
     <main id="contenu" class={`view-${shown}`} tabindex="-1">
-      {#if flash}
-        <div class={`flash ${flash.alert ? "bad" : ""}`} role={flash.alert ? "alert" : "status"}>
-          <p>
-            {flash.text}
-            {#if flash.link}
-              {t(flash.link.once ? "web.nothing" : "web.nothing.start")}
-              <a href={flash.link.href} target="_blank" rel="noopener noreferrer">{flash.link.label}</a>
-            {/if}
-          </p>
-          {#if flash.again}
-            {@const again = flash.again}
-            <button type="button" class="secondary" onclick={() => void go(again, centre())}>{t("session.again")}</button>
-          {/if}
-          <button type="button" class="round" aria-label={t("notice.dismiss")} onclick={() => (flash = null)}>
-            <Icon name="close" />
-          </button>
-        </div>
-      {/if}
-      {#each waitingLive as l (l.id)}
-        <button type="button" class="now" onclick={() => (front = l.id)}>
-          <span class="now-text">
-            <span class="recorded">{t("sessions.now")}</span>
-            <span class="now-name">{l.target.name}</span>
-          </span>
-          <span class="tile-call">{t("session.again")}</span>
-        </button>
-      {/each}
       {#if shown === "home"}
         <HomeView
           {firstName}
@@ -862,22 +822,12 @@
             }}
           />
         {/key}
-      {:else if shown === "approvals"}
-        <ApprovalsView {session} onFailure={failed} onChange={() => void poll()} />
-      {:else if shown === "reviews"}
-        <ReviewsView {session} onFailure={failed} onChange={() => void poll()} />
-      {:else if shown === "emergencies"}
-        <EmergenciesView {session} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "passwords"}
         <PasswordsView {session} {decisions} onFailure={failed} onChange={() => void poll()} />
       {:else if shown === "sessions"}
         <SessionsView onFailure={failed} />
       {:else if shown === "search"}
-        <SearchView audit={has("audit")} me={session.username} onFailure={failed} />
-      {:else if shown === "live"}
-        <SupervisionView onFailure={failed} />
-      {:else if shown === "audit"}
-        {#key page}<SessionsView audit about={page} me={session.username} onFailure={failed} />{/key}
+        <SearchView audit={has("sessions.replay")} me={session.username} onFailure={failed} />
       {:else if shown === "help"}
         <HelpView onFailure={failed} />
       {:else if shown === "device"}
@@ -892,14 +842,60 @@
           />
         {/key}
       {:else if shown === "account"}
-        <AccountView {session} admin={has("admin")} audit={has("audit")} onSignOut={signOut} onFailure={failed} />
-      {:else if Administration !== null}
-        <Administration {shown} {page} {session} onSession={(s) => (session = s)} onFailure={failed} />
+        <AccountView {session} admin={has("people.view")} audit={has("sessions.replay")} onSignOut={signOut} onFailure={failed} />
+      {:else if Administration !== null && inAdmin(shown)}
+        <Administration
+          {shown}
+          {page}
+          {session}
+          onSession={(s) => (session = s)}
+          onChange={() => void poll()}
+          onFailure={failed}
+        />
       {/if}
       {#if error}
         <ErrorNote code={error} />
       {/if}
     </main>
+    <div class="dock">
+      {#if waitingLive.length > 0}
+        <div class="dock-live">
+          {#each waitingLive as l (l.id)}
+            <button type="button" class="now" onclick={() => (front = l.id)}>
+              <span class="recorded">{t("sessions.now")}</span>
+              <span class="now-name">{l.target.name}</span>
+              <span class="now-go">{t("session.again")}</span>
+            </button>
+          {/each}
+        </div>
+      {/if}
+      {#if flash}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class={`toast ${flash.alert ? "bad" : ""}`}
+          role={flash.alert ? "alert" : "status"}
+          onmouseenter={() => (held = true)}
+          onmouseleave={() => (held = false)}
+          onfocusin={() => (held = true)}
+          onfocusout={() => (held = false)}
+        >
+          <p>
+            {flash.text}
+            {#if flash.link}
+              {t(flash.link.once ? "web.nothing" : "web.nothing.start")}
+              <a href={flash.link.href} target="_blank" rel="noopener noreferrer">{flash.link.label}</a>
+            {/if}
+          </p>
+          {#if flash.again}
+            {@const again = flash.again}
+            <button type="button" class="toast-go" onclick={() => void go(again, centre())}>{t("session.reopen")}</button>
+          {/if}
+          <button type="button" class="round" aria-label={t("notice.dismiss")} onclick={() => (flash = null)}>
+            <Icon name="close" />
+          </button>
+        </div>
+      {/if}
+    </div>
   </div>
 
   {#if emergency !== null}

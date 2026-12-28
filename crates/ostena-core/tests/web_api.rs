@@ -168,7 +168,7 @@ fn every_route_refuses_what_it_must() {
                 }
                 assert_eq!(stub.effects(), before, "{at}: no effect without a session");
             }
-            if let Access::Role(_) = route.access {
+            if let Access::May(_) = route.access {
                 let before = stub.effects();
                 let reply = f.send(request(method, &path, Some(&user), &body)).await;
                 assert_eq!(reply.status, StatusCode::FORBIDDEN, "{at}");

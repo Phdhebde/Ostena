@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_role (user_id, role, granted_by, accepted, permissions,\n                                    valid_until, user_group_id, account_group_id)\n             VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7::text::uuid, $8::text::uuid)\n             ON CONFLICT (user_id, role) DO UPDATE\n             SET accepted = user_role.accepted OR EXCLUDED.accepted,\n                 granted_by = EXCLUDED.granted_by, permissions = EXCLUDED.permissions,\n                 valid_until = EXCLUDED.valid_until, user_group_id = EXCLUDED.user_group_id,\n                 account_group_id = EXCLUDED.account_group_id\n             WHERE (EXCLUDED.accepted AND NOT user_role.accepted)\n                OR (EXCLUDED.permissions, EXCLUDED.valid_until, EXCLUDED.user_group_id,\n                    EXCLUDED.account_group_id)\n                   IS DISTINCT FROM (user_role.permissions, user_role.valid_until,\n                                     user_role.user_group_id, user_role.account_group_id)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bool",
+        "TextArray",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0693b031e575f4ac893afc653e112e573799858eb11cb9020c94d28140cdcd80"
+}

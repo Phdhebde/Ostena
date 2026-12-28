@@ -1,0 +1,39 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 'person' AS \"kind!\", name AS \"name!\", display_name AS \"display_name!\"\n             FROM app_user WHERE name = ANY ($1) AND erased_at IS NULL\n           UNION ALL\n           SELECT 'place', name, display_name FROM resource\n            WHERE name = ANY ($2) AND display_name IS NOT NULL\n           UNION ALL\n           SELECT 'group', name, display_name FROM user_group\n            WHERE name = ANY ($3) AND display_name IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "display_name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "733e88200dd5b8307a720a17a4cfeba072ceaca434b975fed3245767f4cc0573"
+}

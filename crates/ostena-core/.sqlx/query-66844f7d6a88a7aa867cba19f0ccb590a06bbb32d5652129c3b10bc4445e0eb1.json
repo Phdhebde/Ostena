@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT g.id::text AS \"id!\", g.name,\n                  ARRAY(SELECT DISTINCT a.name FROM account_group_member m\n                         JOIN target_account a ON a.id = m.account_id\n                         WHERE m.group_id = g.id) AS \"accounts!\"\n           FROM account_group g\n           WHERE ($4::text IS NULL OR g.id = $4::text::uuid)\n             AND ($5::text IS NULL OR g.id = $5::text::uuid)\n             AND plain_text(g.name) LIKE ALL ($1)\n           ORDER BY g.name LIMIT $2 OFFSET $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "accounts!",
+        "type_info": "TextArray",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "66844f7d6a88a7aa867cba19f0ccb590a06bbb32d5652129c3b10bc4445e0eb1"
+}

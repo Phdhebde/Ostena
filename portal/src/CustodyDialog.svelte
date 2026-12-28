@@ -5,6 +5,7 @@
   import { onMount } from "svelte";
   import { gateways, vault } from "./api";
   import type { Destination, DestinationAccount } from "./api";
+  import Command from "./Command.svelte";
   import { sheetCommandOf } from "./destinations";
   import Icon from "./Icon.svelte";
   import Segmented from "./Segmented.svelte";
@@ -14,18 +15,19 @@
   interface Props {
     destination: Destination;
     account: DestinationAccount;
+    /** Proposed first; who keeps it now otherwise. */
+    first?: Custody;
     onChoose: (custody: Custody) => void;
     onClose: () => void;
     onFailure: (e: unknown) => string | null;
   }
-  let { destination, account, onChoose, onClose, onFailure }: Props = $props();
+  let { destination, account, first, onChoose, onClose, onFailure }: Props = $props();
 
   let dialog: HTMLDialogElement;
   // svelte-ignore state_referenced_locally
-  let custody = $state<Custody>(account.custody);
+  let custody = $state<Custody>(first ?? account.custody);
   let configured = $state<boolean | null>(null);
   let group = $state("");
-  let copied = $state<boolean | null>(null);
   /** LAPS keeps the local accounts of Windows machines only. */
   const choices = $derived<Custody[]>(
     destination.settings.rdp === undefined && account.custody !== "laps" ? ["local", "vault"] : ["local", "vault", "laps"],
@@ -34,21 +36,13 @@
 
   onMount(() => {
     dialog.showModal();
-    Promise.all([vault.accounts(), gateways.list()])
+    Promise.all([vault.summary(), gateways.list()])
       .then(([state, list]) => {
         configured = state.configured;
         group = list.groups.find((g) => g.name === destination.settings.group)?.id ?? "";
       })
       .catch((e: unknown) => onFailure(e));
   });
-  async function copy() {
-    try {
-      await navigator.clipboard.writeText(command ?? "");
-      copied = true;
-    } catch {
-      copied = false;
-    }
-  }
 </script>
 
 <dialog class="confirm wide-confirm" bind:this={dialog} aria-labelledby="titre-gardien" onclose={onClose}>
@@ -68,27 +62,19 @@
       onChange={(c) => (custody = c)}
     />
     <p class="muted">{t(`custody.${custody}.why`)}</p>
-    {#if custody === "vault" && account.custody !== "vault"}
+    {#if custody === "vault"}
       {#if configured === false}
         <div class="advice"><Icon name="help" /><div><p>{t("custody.noVault")}</p></div></div>
       {/if}
       <p>{t("custody.first")}</p>
       {#if command !== null}
-        <div class="copy-box command">
-          <pre translate="no">{command}</pre>
-          <button type="button" class="secondary" onclick={() => void copy()}
-            ><Icon name={copied === true ? "check" : "copy"} />{t("people.copy")}</button
-          >
-        </div>
-        <p class={copied === null ? "visually-hidden" : "muted"} role="status">
-          {copied === null ? "" : t(copied ? "gateways.copied" : "passwords.notCopied")}
-        </p>
+        <Command text={command} />
       {/if}
-      <p class="muted">{t("custody.then")}</p>
+      {#if account.custody !== "vault"}<p class="muted">{t("custody.then")}</p>{/if}
     {:else if custody === "local" && account.custody !== "local"}
       <p>{t("custody.back")}</p>
     {/if}
-    <button type="submit" class="wide" disabled={custody === account.custody}>{t("custody.confirm")}</button>
-    <button type="button" class="link wide" onclick={() => dialog.close()}>{t("common.cancel")}</button>
+    {#if custody !== account.custody}<button type="submit" class="wide">{t("custody.confirm")}</button>{/if}
+    <button type="button" class="link wide" onclick={() => dialog.close()}>{t(custody === account.custody ? "common.close" : "common.cancel")}</button>
   </form>
 </dialog>

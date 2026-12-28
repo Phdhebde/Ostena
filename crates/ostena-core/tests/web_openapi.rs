@@ -69,13 +69,13 @@ fn every_route_is_described_and_nothing_else() {
                 "{at}: only the default security or none"
             );
         }
-        // Role.
-        let role = operation.get("x-ostena-role").and_then(Value::as_str);
+        // The permissions, one of which is enough.
+        let permissions = operation.get("x-ostena-permissions").cloned();
         let expected = match route.access {
-            Access::Role(r) => Some(r.as_str()),
+            Access::May(p) => Some(serde_json::to_value(p).unwrap()),
             _ => None,
         };
-        assert_eq!(role, expected, "{at}: role");
+        assert_eq!(permissions, expected, "{at}: permissions");
         // Fresh authentication.
         let fresh = operation
             .get("x-ostena-fresh-authentication")
@@ -198,6 +198,7 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             return emergency_round_trip(name, bytes)
                 .or_else(|| review_round_trip(name, bytes))
                 .or_else(|| vault_round_trip(name, bytes))
+                .or_else(|| security_round_trip(name, bytes))
                 .or_else(|| supervision_round_trip(name, bytes))
                 .or_else(|| search_round_trip(name, bytes))
                 .or_else(|| federation_round_trip(name, bytes))
@@ -264,11 +265,14 @@ fn federation_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 
 /// The messages of the administration of the people (ADR-0052).
 fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::administration::{
+        AdminGrant, AdministrationChange, Permission, ScopeChoice, ScopeChoices,
+    };
     use ostena_common::api::people::{
         Disabling, InvitationAcceptance, InvitationLink, InvitationToken, InvitationView,
-        MemberChange, NewPerson, NewUserGroup, PersonAccess, PersonDetail, PersonGroup, PersonItem,
-        PersonList, PersonState, RoleChange, SignIn, UserGroupDetail, UserGroupItem, UserGroupList,
-        UserGroupMember,
+        MemberChange, NewPerson, NewUserGroup, PersonAccess, PersonAccessList, PersonDetail,
+        PersonGroup, PersonItem, PersonList, PersonState, SignIn, UserGroupDetail, UserGroupItem,
+        UserGroupList, UserGroupMember,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
@@ -287,12 +291,17 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "PersonItem" => strict::<PersonItem>(bytes),
         "PersonList" => strict::<PersonList>(bytes),
         "PersonGroup" => strict::<PersonGroup>(bytes),
+        "PersonAccessList" => strict::<PersonAccessList>(bytes),
         "PersonAccess" => strict::<PersonAccess>(bytes),
         "SignIn" => strict::<SignIn>(bytes),
         "PersonDetail" => strict::<PersonDetail>(bytes),
         "NewPerson" => parsed!(NewPerson),
         "InvitationLink" => strict::<InvitationLink>(bytes),
-        "RoleChange" => parsed!(RoleChange),
+        "AdministrationChange" => parsed!(AdministrationChange),
+        "AdminGrant" => strict::<AdminGrant>(bytes),
+        "Permission" => strict::<Permission>(bytes),
+        "ScopeChoice" => strict::<ScopeChoice>(bytes),
+        "ScopeChoices" => strict::<ScopeChoices>(bytes),
         "Disabling" => parsed!(Disabling),
         "UserGroupItem" => strict::<UserGroupItem>(bytes),
         "UserGroupList" => strict::<UserGroupList>(bytes),
@@ -311,13 +320,18 @@ fn people_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 fn rights_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::rights::{
         AccessAnswer, AccessQuestion, AccessVerdict, AccountChoice, AccountGroupChoice,
-        CheckedAccess, NamedChoice, NewRight, RightChoices, RightEffect, RightItem, RightList,
-        RightSubject, RightTarget,
+        CheckedAccess, MapLink, MapNode, MapNodeKind, NamedChoice, NewRight, RightChoices,
+        RightEffect, RightItem, RightList, RightSubject, RightTarget, RightsBetween, RightsMap,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
     }
     Some(match name {
+        "MapNodeKind" => strict::<MapNodeKind>(bytes),
+        "MapNode" => strict::<MapNode>(bytes),
+        "MapLink" => strict::<MapLink>(bytes),
+        "RightsMap" => strict::<RightsMap>(bytes),
+        "RightsBetween" => serde_json::to_value(RightsBetween::parse(bytes).unwrap()).unwrap(),
         "RightEffect" => strict::<RightEffect>(bytes),
         "RightSubject" => strict::<RightSubject>(bytes),
         "RightTarget" => strict::<RightTarget>(bytes),
@@ -365,14 +379,24 @@ fn journal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the administration of the destinations (ADR-0054).
 fn destinations_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::destinations::{
-        AccountState, CustodyChange, Destination, DestinationAccount, DestinationList,
-        DestinationSettings, DestinationTest, MachineTest, NewDestination, RemoteApplication,
-        TestReport,
+        AccountGroup, AccountGroupDetail, AccountGroupList, AccountMembership, AccountState,
+        CustodyChange, Destination, DestinationAccount, DestinationDetail, DestinationList,
+        DestinationNames, DestinationSettings, DestinationTest, GroupedAccount, MachineTest,
+        NewDestination, RemoteApplication, TestReport,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
     }
     Some(match name {
+        "AccountMembership" => strict::<AccountMembership>(bytes),
+        "DestinationDetail" => strict::<DestinationDetail>(bytes),
+        "DestinationNames" => {
+            serde_json::to_value(DestinationNames::parse(bytes).unwrap()).unwrap()
+        }
+        "AccountGroup" => strict::<AccountGroup>(bytes),
+        "AccountGroupList" => strict::<AccountGroupList>(bytes),
+        "GroupedAccount" => strict::<GroupedAccount>(bytes),
+        "AccountGroupDetail" => strict::<AccountGroupDetail>(bytes),
         "RemoteApplication" => strict::<RemoteApplication>(bytes),
         "DestinationAccount" => strict::<DestinationAccount>(bytes),
         "Destination" => strict::<Destination>(bytes),
@@ -468,12 +492,46 @@ fn supervision_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     })
 }
 
+/// The messages of the security page (ADR-0060).
+fn security_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::history::StateAt;
+    use ostena_common::api::security::{
+        AccessCounts, AdministratorCounts, EmergencyCounts, JournalSeal, PastAccess, PastChoice,
+        PastChoices, PastEntry, PastQuestion, PeopleCounts, ReviewCounts, SecurityState,
+        SessionCounts, VaultCounts,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "PastQuestion" => serde_json::to_value(PastQuestion::parse(bytes).unwrap()).unwrap(),
+        "AccessCounts" => strict::<AccessCounts>(bytes),
+        "AdministratorCounts" => strict::<AdministratorCounts>(bytes),
+        "EmergencyCounts" => strict::<EmergencyCounts>(bytes),
+        "JournalSeal" => strict::<JournalSeal>(bytes),
+        "PastAccess" => strict::<PastAccess>(bytes),
+        "PastChoice" => strict::<PastChoice>(bytes),
+        "PastChoices" => strict::<PastChoices>(bytes),
+        "PastEntry" => strict::<PastEntry>(bytes),
+        "PeopleCounts" => strict::<PeopleCounts>(bytes),
+        "ReviewCounts" => strict::<ReviewCounts>(bytes),
+        "SecurityState" => strict::<SecurityState>(bytes),
+        "SessionCounts" => strict::<SessionCounts>(bytes),
+        "StateAt" => strict::<StateAt>(bytes),
+        "VaultCounts" => strict::<VaultCounts>(bytes),
+        _ => return None,
+    })
+}
+
 /// The messages of the vault (ADR-0038, section 13).
 fn vault_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::checkout::{
         CheckoutItem, CheckoutList, CheckoutState, NewCheckout, RequestableAccount,
-        RequestableList, ShowCheckout, ShownPassword, VaultAccount, VaultAccountList,
-        VaultAccountState, VaultAccountStatus,
+        RequestableList, ShowCheckout, ShownPassword,
+    };
+    use ostena_common::api::vault::{
+        ChangeOrder, ChangeOutcome, ChangeReport, ChangeResult, SeenPassword, VaultAccount,
+        VaultAccountDetail, VaultAccountList, VaultAccountState, VaultAccountStatus, VaultSummary,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
@@ -494,9 +552,14 @@ fn vault_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
             serde_json::to_value(item).unwrap()
         }
         "RequestableList" => serde_json::to_value(RequestableList::parse(bytes).unwrap()).unwrap(),
-        "VaultAccountList" => {
-            serde_json::to_value(VaultAccountList::parse(bytes).unwrap()).unwrap()
-        }
+        "ChangeOrder" => serde_json::to_value(ChangeOrder::parse(bytes).unwrap()).unwrap(),
+        "ChangeOutcome" => strict::<ChangeOutcome>(bytes),
+        "ChangeReport" => strict::<ChangeReport>(bytes),
+        "ChangeResult" => strict::<ChangeResult>(bytes),
+        "SeenPassword" => strict::<SeenPassword>(bytes),
+        "VaultAccountList" => strict::<VaultAccountList>(bytes),
+        "VaultAccountDetail" => strict::<VaultAccountDetail>(bytes),
+        "VaultSummary" => strict::<VaultSummary>(bytes),
         "CheckoutState" => strict::<CheckoutState>(bytes),
         "RequestableAccount" => strict::<RequestableAccount>(bytes),
         "VaultAccount" => strict::<VaultAccount>(bytes),

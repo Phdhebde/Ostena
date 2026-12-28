@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM account_group_member\n                          WHERE group_id = $1::text::uuid\n                            AND account_id = $2::text::uuid) AS \"in!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "in!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b633258ae24934e35898bf276f5cd988eeceec4b629bcc524509c6775b69358c"
+}

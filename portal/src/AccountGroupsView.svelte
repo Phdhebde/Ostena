@@ -1,14 +1,19 @@
 <script lang="ts">
-  // The groups of accounts (ADR-0020), for the role admin: a right is given
+  // The groups of accounts (ADR-0020), for who may see the machines: a right is given
   // to the whole group. The core audits every change.
   import { onMount, tick } from "svelte";
-  import { admin, inventory } from "./api";
-  import type { AccountGroupMember, InventoryView, SessionInfo } from "./api";
+  import { may } from "./admin-nav";
+  import { admin, destinations } from "./api";
+  import type { AccountGroup, AccountGroupMember, AccountRef, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
+  import type { Choice } from "./choices";
+  import Finder from "./Finder.svelte";
+  import ListPages from "./ListPages.svelte";
+  import { Listing } from "./listing.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
-  import { t } from "./i18n.svelte";
+  import { counted, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
 
   interface Props {
@@ -16,46 +21,72 @@
     onFailure: (e: unknown) => string | null;
   }
   let { session, onFailure }: Props = $props();
+  const keeps = $derived(may(session, "machines.accounts"));
   const changes = new Changes((e) => onFailure(e));
 
-  let view = $state.raw<InventoryView | null>(null);
-  let error = $state<string | null>(null);
+  const groups = new Listing<AccountGroup>(
+    async (part) => {
+      const found = await admin.accountGroups(part);
+      return { items: found.groups, total: found.total };
+    },
+    (e) => onFailure(e),
+  );
+  let group = $state.raw<AccountGroup | null>(null);
+  const members = new Listing<AccountRef & { display_name?: string }>(
+    async (part) => {
+      const found = await admin.accountGroup(group?.id ?? "", part);
+      group = found.group;
+      return { items: found.members, total: found.total };
+    },
+    (e) => onFailure(e),
+  );
   /** The last change belongs to the panel, not to the list. */
   let inPanel = $state(false);
-  let selected = $state<string | null>(null);
   let groupName = $state("");
-  let member = $state("");
+  type Account = Choice & { ref: AccountRef };
+  let member = $state.raw<Account | null>(null);
 
-  let group = $derived(view?.account_groups.find((g) => g.name === selected) ?? null);
-  // Every account of the inventory out of the group, for its members.
-  let others = $derived(
-    (view?.resources ?? [])
-      .flatMap((r) => r.accounts.map((a) => ({ resource: r.name, account: a, key: `${a}@${r.name}` })))
-      .filter((a) => !(group?.members ?? []).some((m) => m.resource === a.resource && m.account === a.account)),
-  );
+  /** The accounts of the destinations that answer to the search. */
+  async function findAccounts(search: string) {
+    const { destinations: found, total } = await destinations.list({ search, limit: 40 });
+    const choices = found.flatMap((d) =>
+      d.accounts.map(
+        (a): Account => ({
+          id: `${a.name}@${d.name}`,
+          name: d.settings.display_name ?? d.name,
+          hint: `${a.name}@${d.name}`,
+          icon: "server",
+          ref: { resource: d.name, account: a.name },
+        }),
+      ),
+    );
+    return { choices, more: total > found.length };
+  }
 
-  onMount(async () => {
-    try {
-      view = await inventory();
-    } catch (e) {
-      error = onFailure(e);
-    }
+  onMount(() => {
+    void groups.load();
+    return () => {
+      groups.stop();
+      members.stop();
+    };
   });
 
   async function run(panel: boolean, change: () => Promise<void>, message: Key) {
     inPanel = panel;
     await changes.run(async () => {
       await change();
-      view = await inventory();
+      await Promise.all([groups.load(), group === null ? undefined : members.load()]);
       changes.done = t(message);
       await tick();
       document.getElementById("admin-result")?.focus();
     });
   }
-  async function choose(name: string) {
-    selected = name;
-    member = "";
+  async function choose(one: AccountGroup) {
+    group = one;
+    members.search = "";
+    member = null;
     changes.error = null;
+    await members.restart();
     await tick();
     document.getElementById("titre-panel")?.focus();
   }
@@ -67,21 +98,21 @@
       async () => {
         await admin.addAccountGroup(name);
         groupName = "";
-        selected = name;
+        const made = await admin.accountGroups({ search: name });
+        group = made.groups.find((g) => g.name === name) ?? null;
       },
       "admin.done.group",
     );
   }
   function addMember(event: SubmitEvent) {
     event.preventDefault();
-    const target = others.find((a) => a.key === member);
-    if (target !== undefined && group !== null) {
-      const m: AccountGroupMember = { group: group.name, resource: target.resource, account: target.account };
+    if (member !== null && group !== null) {
+      const m: AccountGroupMember = { group: group.name, ...member.ref };
       void run(
         true,
         async () => {
           await admin.addMember(m);
-          member = "";
+          member = null;
         },
         "admin.done.member",
       );
@@ -94,26 +125,42 @@
     <a class="back" href="#admin"><Icon name="back" />{t("admin.resources")}</a>
     <h1 id="titre-groups" tabindex="-1">{t("admin.groups")}</h1>
     <p id="admin-result" class={changes.done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{changes.done}</p>
-    {#if error}<ErrorNote code={error} />{/if}
+    {#if groups.error}<ErrorNote code={groups.error} />{/if}
     {#if !inPanel}<ChangeNotes {changes} {session} {onFailure} />{/if}
-    {#if view === null}
-      <p class="muted">{error === null ? t("admin.loading") : ""}</p>
+    {#if groups.total > groups.size || groups.search !== ""}
+      <div class="search">
+        <label class="visually-hidden" for="account-groups-search">{t("teams.search")}</label>
+        <Icon name="search" />
+        <input
+          id="account-groups-search"
+          type="search"
+          maxlength="64"
+          autocomplete="off"
+          placeholder={t("teams.search")}
+          bind:value={groups.search}
+          oninput={() => groups.typed()}
+        />
+      </div>
+    {/if}
+    {#if groups.items === null}
+      <p class="muted">{groups.error === null ? t("admin.loading") : ""}</p>
     {:else}
-      {#if view.truncated}<p class="hint">{t("admin.truncated")}</p>{/if}
-      {#if view.account_groups.length === 0}
-        <p class="lead">{t("admin.noGroup")}</p>
+      {#if groups.items.length === 0}
+        <p class="lead">{t(groups.search.trim() === "" ? "admin.noGroup" : "admin.noMatch")}</p>
       {:else}
         <ul class="lines">
-          {#each view.account_groups as g (g.name)}
+          {#each groups.items as g (g.id)}
             <li>
-              <button type="button" class="line line-go" aria-pressed={g.name === selected} onclick={() => void choose(g.name)}>
+              <button type="button" class="line line-go" aria-pressed={g.id === group?.id} onclick={() => void choose(g)}>
                 <span class="line-text mono">{g.name}</span>
-                <span class="muted">{t("admin.memberCount", { count: g.members.length })}</span>
+                <span class="muted">{counted("admin.memberCount", g.members)}</span>
               </button>
             </li>
           {/each}
         </ul>
+        <ListPages list={groups} label={t("teams.pages")} />
       {/if}
+      {#if keeps}
       <form class="inline-form" aria-label={t("admin.addGroup")} onsubmit={addGroup}>
         <div class="field">
           <label for="group-name">{t("admin.addGroup")}</label>
@@ -132,6 +179,7 @@
         </div>
         <button type="submit" class="secondary" disabled={changes.busy}><Icon name="plus" />{t("admin.create")}</button>
       </form>
+      {/if}
     {/if}
   </section>
 
@@ -141,37 +189,55 @@
       <h2 id="titre-panel" class="mono" tabindex="-1">{g.name}</h2>
       {#if inPanel}<ChangeNotes {changes} {session} {onFailure} />{/if}
       <p class="muted">{t("admin.groupIntro")}</p>
-      {#if g.members.length === 0}
-        <p>{t("admin.noMember")}</p>
+      {#if members.error}<ErrorNote code={members.error} />{/if}
+      {#if g.members > members.size}
+        <div class="field">
+          <label for="group-accounts-search">{t("admin.memberSearch")}</label>
+          <input
+            id="group-accounts-search"
+            type="search"
+            maxlength="64"
+            autocomplete="off"
+            bind:value={members.search}
+            oninput={() => members.typed()}
+          />
+        </div>
+      {/if}
+      {#if (members.items ?? []).length === 0}
+        <p>{t(members.search.trim() === "" ? "admin.noMember" : "admin.noMatch")}</p>
       {:else}
         <ul class="rows">
-          {#each g.members as m (`${m.account}@${m.resource}`)}
+          {#each members.items ?? [] as m (`${m.account}@${m.resource}`)}
             <li>
               <span class="row-text mono">{m.account}@{m.resource}</span>
               <button
                 type="button"
                 class="secondary"
-                disabled={changes.busy}
+                disabled={changes.busy || !keeps}
                 aria-label={t("admin.removeLabel", { account: m.account, resource: m.resource, group: g.name })}
-                onclick={() => void run(true, () => admin.removeMember({ group: g.name, ...m }), "admin.done.removed")}
+                onclick={() => void run(true, () => admin.removeMember({ group: g.name, resource: m.resource, account: m.account }), "admin.done.removed")}
                 >{t("admin.remove")}</button
               >
             </li>
           {/each}
         </ul>
+        <ListPages list={members} label={t("admin.memberPages")} />
       {/if}
+      {#if keeps}
       <form aria-label={t("admin.addMember")} onsubmit={addMember}>
-        <div class="field">
-          <label for="member-account">{t("admin.addMember")}</label>
-          <select id="member-account" class="mono" required bind:value={member}>
-            <option value="" disabled>{t("admin.choose")}</option>
-            {#each others as a (a.key)}
-              <option value={a.key}>{a.key}</option>
-            {/each}
-          </select>
-        </div>
-        <button type="submit" disabled={changes.busy}><Icon name="plus" />{t("admin.addMemberAction")}</button>
+        {#key g.id}
+          <Finder
+            label={t("admin.addMember")}
+            placeholder={t("destinations.search")}
+            find={findAccounts}
+            chosen={member}
+            onChange={(m) => (member = m)}
+            {onFailure}
+          />
+        {/key}
+        <button type="submit" disabled={changes.busy || member === null}><Icon name="plus" />{t("admin.addMemberAction")}</button>
       </form>
+      {/if}
     </section>
   {/if}
 </div>

@@ -3,7 +3,7 @@
 // once the authentication is older than five minutes (WEB-E007), then adds
 // and removes a member. Zero request elsewhere, zero CSP violation, axe.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, database, home, login, sql, userFor, watch } from "./common";
+import { axe, clean, database, home, login, sql, userFor, watch, choose } from "./common";
 import { totp } from "./totp.mjs";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
@@ -34,7 +34,7 @@ test("administration : groupe de comptes, authentification récente, membres", a
   await expect(home(page)).toBeVisible();
 
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
-  await expect(page.getByRole("heading", { name: "Vue d'ensemble", level: 1 })).toBeFocused();
+  await expect(page.locator("#titre-overview")).toBeFocused();
   await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
   await expect(page.getByRole("heading", { name: "Utilisateurs", level: 1 })).toBeFocused();
   await page.getByRole("link", { name: "Destinations", exact: true }).click();
@@ -74,8 +74,8 @@ test("administration : groupe de comptes, authentification récente, membres", a
   if (resource !== "" && account !== "") {
     // A member, then its removal (which needs no recent authentication).
     await page.getByRole("button", { name: new RegExp(`^${group} `) }).click();
-    await page.locator("#member-account").selectOption(`${account}@${resource}`);
-    await page.getByRole("form", { name: "Ajouter un compte" }).getByRole("button").click();
+    await choose(page, "Ajouter un compte", resource, `${account}@${resource}`);
+    await page.getByRole("form", { name: "Ajouter un compte" }).getByRole("button", { name: "Ajouter au groupe" }).click();
     await expect(page.getByRole("status").filter({ hasText: "Compte ajouté au groupe." })).toBeVisible();
     const remove = page.getByRole("button", { name: `Retirer ${account}@${resource} du groupe ${group}` });
     await expect(remove).toBeVisible();

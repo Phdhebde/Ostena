@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { expect, test } from "@playwright/test";
 import type { Locator } from "@playwright/test";
-import { axe, clean, cutAndBack, cuttable, enter, home, login, origin, quit, sessionStatus, tile, userFor, watch } from "./common";
+import { administer, axe, clean, cutAndBack, cuttable, enter, home, login, origin, quit, sessionStatus, tile, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_ISOLATED_RESOURCE ?? "";
 const sha256 = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
@@ -119,7 +119,7 @@ test("catalogue : une application s'ouvre dans le navigateur isolé", async ({ b
   await watch(other, second);
   await second.goto("/");
   await login(second, userFor(info, 41));
-  await second.getByRole("link", { name: "En cours", exact: true }).click();
+  await administer(second, "Sessions en cours");
   const line = second.locator("main li").filter({ hasText: user.name });
   await line.getByRole("button", { name: `Observer la session de ${user.name} sur ${resource}` }).click();
   const why = second.getByRole("dialog", { name: `Observer la session de ${user.name} sur ${resource} ?` });

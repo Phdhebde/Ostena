@@ -7,8 +7,8 @@
 //! canonical UUID), never a wildcard.
 
 use hyper::Method;
+use ostena_common::api::administration::Permission;
 use ostena_common::api::review::MAX_DECISION_BODY;
-use ostena_common::api::web::Role;
 use ostena_tunnel::Uuid;
 
 use crate::federation::listener::ServerRoute;
@@ -55,8 +55,9 @@ pub enum Access {
     Public,
     /// A valid browser session.
     Session,
-    /// A valid browser session whose user has the role.
-    Role(Role),
+    /// A valid browser session whose user holds one of these permissions
+    /// (ADR-0057).
+    May(&'static [Permission]),
 }
 
 /// The administration of the people (`/api/v1/admin/users`,
@@ -67,6 +68,8 @@ pub enum PeopleRoute {
     List,
     /// A person.
     Page,
+    /// Where they may go.
+    Accesses,
     /// Invites a person: a new account and its link.
     Invite,
     /// A new link for a person.
@@ -75,8 +78,10 @@ pub enum PeopleRoute {
     Disable,
     /// Enables a person again.
     Enable,
-    /// Gives or takes back an administration role.
-    Role,
+    /// Says all that a person may administer.
+    Administration,
+    /// What may limit it.
+    Scopes,
     /// The groups.
     Groups,
     /// A group and its members.
@@ -94,6 +99,10 @@ pub enum PeopleRoute {
 pub enum RightsRoute {
     /// Who may go where.
     List,
+    /// The same, gathered.
+    Map,
+    /// Those in place between some people and some accounts.
+    InPlace,
     /// What a right may be made of.
     Choices,
     /// Gives a right, or puts it in the place of another one.
@@ -104,11 +113,43 @@ pub enum RightsRoute {
     Check,
 }
 
+/// The security page (`/api/v1/security`, ADR-0060).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityRoute {
+    /// How things stand, in numbers.
+    State,
+    /// The people or the destinations that a question may be about.
+    Choices,
+    /// Who had access to what at a past instant.
+    Past,
+}
+
+/// The accounts of the vault (`/api/v1/vault/accounts`, ADR-0059).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VaultRoute {
+    /// Those it keeps, and where they stand.
+    List,
+    /// The same, counted.
+    Summary,
+    /// One of them, and who saw its password.
+    Account,
+    /// Orders to change their passwords.
+    Change,
+}
+
 /// The administration of the destinations (`/api/v1/admin/destinations`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DestinationsRoute {
     /// The destinations, the disabled ones included.
     List,
+    /// One of them, and what changes it.
+    Page,
+    /// Which names are taken.
+    Known,
+    /// The groups of accounts.
+    Groups,
+    /// One of them, and some of its accounts.
+    Group,
     /// Creates one, with its accounts.
     Create,
     /// Has the gateways of a group try a target.
@@ -310,8 +351,10 @@ pub enum Handler {
     EmergencyReviews,
     /// Reviews an emergency access of someone else.
     ReviewEmergency,
-    /// The accounts of the vault and where they stand (ADR-0038).
-    VaultAccounts,
+    /// The security page, for who may read the journal (ADR-0060).
+    Security(SecurityRoute),
+    /// The accounts of the vault, for the role `admin` (ADR-0059).
+    Vault(VaultRoute),
     /// The accounts whose password the user may ask to see.
     Requestable,
     /// The requests of the user to see a password (ADR-0038, section 13).
@@ -352,6 +395,34 @@ pub enum Handler {
     AdminSuspendedRights,
     /// Gives a suspended right back.
     AdminRestoreRight,
+}
+
+impl Handler {
+    /// Whether it reads the scope of the permission used and keeps to it
+    /// (ADR-0057, section 4). Every other one is refused to a permission
+    /// limited to a group.
+    pub const fn keeps_to_a_scope(self) -> bool {
+        matches!(
+            self,
+            Self::People(
+                PeopleRoute::List
+                    | PeopleRoute::Page
+                    | PeopleRoute::Invite
+                    | PeopleRoute::Renew
+                    | PeopleRoute::Disable
+                    | PeopleRoute::Enable
+            ) | Self::Rights(_)
+                | Self::Approvals
+                | Self::Approve
+                | Self::Deny
+                | Self::LiveSessions
+                | Self::CutSession
+                | Self::TellSession
+                | Self::WatchSession
+                | Self::WatchedWindow
+                | Self::UnwatchSession
+        )
+    }
 }
 
 /// One route.
@@ -461,7 +532,7 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/login-sessions",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::PeopleView]),
         Handler::ListLoginSessions,
     ),
     Route {
@@ -469,7 +540,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Delete,
             "/api/v1/login-sessions/{id}",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::PeopleDisable]),
             Handler::RevokeLoginSession,
         )
     },
@@ -737,7 +808,7 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/audit/access-sessions",
-        Access::Role(Role::Audit),
+        Access::May(&[Permission::SessionsReplay]),
         Handler::AuditSessions,
     ),
     // What was done on this core (ADR-0055): a `POST`, so that what is
@@ -745,8 +816,27 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Post,
         "/api/v1/audit/journal",
-        Access::Role(Role::Audit),
+        Access::May(&[Permission::JournalRead]),
         Handler::Journal,
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/security",
+        Access::May(&[Permission::JournalRead]),
+        Handler::Security(SecurityRoute::State),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/security/choices",
+        Access::May(&[Permission::JournalRead]),
+        Handler::Security(SecurityRoute::Choices),
+    ),
+    // Names people, and is recorded: a `POST`.
+    route(
+        Verb::Post,
+        "/api/v1/security/access-at",
+        Access::May(&[Permission::JournalRead]),
+        Handler::Security(SecurityRoute::Past),
     ),
     // In the recordings of the user, or of everyone for the audit role with
     // a reason: the backend decides (ADR-0046).
@@ -762,19 +852,19 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/supervision/sessions",
-        Access::Role(Role::Supervisor),
+        Access::May(&[Permission::SessionsView]),
         Handler::LiveSessions,
     ),
     route(
         Verb::Post,
         "/api/v1/supervision/sessions/{id}/cut",
-        Access::Role(Role::Supervisor),
+        Access::May(&[Permission::SessionsCut]),
         Handler::CutSession,
     ),
     route(
         Verb::Post,
         "/api/v1/supervision/sessions/{id}/message",
-        Access::Role(Role::Supervisor),
+        Access::May(&[Permission::SessionsMessage]),
         Handler::TellSession,
     ),
     // An observation shows, and lasts: the page asks for what follows until
@@ -782,25 +872,25 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Post,
         "/api/v1/supervision/sessions/{id}/watch",
-        Access::Role(Role::Supervisor),
+        Access::May(&[Permission::SessionsObserve]),
         Handler::WatchSession,
     ),
     route(
         Verb::Get,
         "/api/v1/supervision/sessions/{id}/watch",
-        Access::Role(Role::Supervisor),
+        Access::May(&[Permission::SessionsObserve]),
         Handler::WatchedWindow,
     ),
     route(
         Verb::Delete,
         "/api/v1/supervision/sessions/{id}/watch",
-        Access::Role(Role::Supervisor),
+        Access::May(&[Permission::SessionsObserve]),
         Handler::UnwatchSession,
     ),
     route(
         Verb::Get,
         "/api/v1/admin/inventory",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::MachinesView]),
         Handler::AdminInventory,
     ),
     // A change that grants needs an authentication of less than five
@@ -810,7 +900,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/resources",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesChange]),
             Handler::AdminAddResource,
         )
     },
@@ -820,7 +910,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/resource-display-names",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesChange]),
             Handler::AdminDisplayName,
         )
     },
@@ -829,7 +919,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/accounts",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesAccounts]),
             Handler::AdminAddAccount,
         )
     },
@@ -838,7 +928,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/account-groups",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesAccounts]),
             Handler::AdminAddAccountGroup,
         )
     },
@@ -847,14 +937,14 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/account-group-members",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesAccounts]),
             Handler::AdminAddMember,
         )
     },
     route(
         Verb::Delete,
         "/api/v1/admin/account-group-members",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::MachinesAccounts]),
         Handler::AdminRemoveMember,
     ),
     // The link of an invitation (ADR-0052): its token is the proof, and the
@@ -875,7 +965,7 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/admin/users",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::PeopleView]),
         Handler::People(PeopleRoute::List),
     ),
     Route {
@@ -883,14 +973,14 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/users",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::PeopleInvite]),
             Handler::People(PeopleRoute::Invite),
         )
     },
     route(
         Verb::Get,
         "/api/v1/admin/users/{id}",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::PeopleView]),
         Handler::People(PeopleRoute::Page),
     ),
     Route {
@@ -898,7 +988,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/users/{id}/invitation",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::PeopleUnlock]),
             Handler::People(PeopleRoute::Renew),
         )
     },
@@ -907,7 +997,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/users/{id}/disable",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::PeopleDisable]),
             Handler::People(PeopleRoute::Disable),
         )
     },
@@ -916,7 +1006,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/users/{id}/enable",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::PeopleDisable]),
             Handler::People(PeopleRoute::Enable),
         )
     },
@@ -924,15 +1014,27 @@ pub static ROUTES: &[Route] = &[
         fresh: true,
         ..route(
             Verb::Post,
-            "/api/v1/admin/users/{id}/roles",
-            Access::Role(Role::Admin),
-            Handler::People(PeopleRoute::Role),
+            "/api/v1/admin/users/{id}/administration",
+            Access::May(&[Permission::RolesGive]),
+            Handler::People(PeopleRoute::Administration),
         )
     },
     route(
         Verb::Get,
+        "/api/v1/admin/users/{id}/accesses",
+        Access::May(&[Permission::PeopleView]),
+        Handler::People(PeopleRoute::Accesses),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/scopes",
+        Access::May(&[Permission::RolesGive]),
+        Handler::People(PeopleRoute::Scopes),
+    ),
+    route(
+        Verb::Get,
         "/api/v1/admin/user-groups",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::PeopleView]),
         Handler::People(PeopleRoute::Groups),
     ),
     Route {
@@ -940,14 +1042,14 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/user-groups",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::GroupsChange]),
             Handler::People(PeopleRoute::NewGroup),
         )
     },
     route(
         Verb::Get,
         "/api/v1/admin/user-groups/{id}",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::PeopleView]),
         Handler::People(PeopleRoute::Group),
     ),
     Route {
@@ -955,14 +1057,14 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/user-groups/{id}/members",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::GroupsChange]),
             Handler::People(PeopleRoute::AddMember),
         )
     },
     route(
         Verb::Post,
         "/api/v1/admin/user-groups/{id}/members/remove",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::GroupsChange]),
         Handler::People(PeopleRoute::RemoveMember),
     ),
     // The rights (ADR-0052, section 5): the role `policy`. Taking one back
@@ -970,13 +1072,25 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/admin/rights",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::AccessesView]),
         Handler::Rights(RightsRoute::List),
     ),
     route(
         Verb::Get,
+        "/api/v1/admin/rights/map",
+        Access::May(&[Permission::AccessesView]),
+        Handler::Rights(RightsRoute::Map),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/rights/in-place",
+        Access::May(&[Permission::AccessesView]),
+        Handler::Rights(RightsRoute::InPlace),
+    ),
+    route(
+        Verb::Get,
         "/api/v1/admin/rights/choices",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::AccessesView]),
         Handler::Rights(RightsRoute::Choices),
     ),
     Route {
@@ -984,20 +1098,20 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/rights",
-            Access::Role(Role::Policy),
+            Access::May(&[Permission::AccessesGive]),
             Handler::Rights(RightsRoute::Give),
         )
     },
     route(
         Verb::Post,
         "/api/v1/admin/rights/check",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::AccessesView]),
         Handler::Rights(RightsRoute::Check),
     ),
     route(
         Verb::Post,
         "/api/v1/admin/rights/{id}/revoke",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::AccessesWithdraw]),
         Handler::Rights(RightsRoute::TakeBack),
     ),
     // The destinations (ADR-0054): what grants or changes where people go
@@ -1005,22 +1119,46 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/admin/destinations",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::MachinesView]),
         Handler::Destinations(DestinationsRoute::List),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/destinations/{id}",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Page),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/destinations/known",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Known),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/account-groups",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Groups),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/account-groups/{id}",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Group),
     ),
     Route {
         fresh: true,
         ..route(
             Verb::Post,
             "/api/v1/admin/destinations",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesChange]),
             Handler::Destinations(DestinationsRoute::Create),
         )
     },
     route(
         Verb::Post,
         "/api/v1/admin/destinations/test",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::MachinesChange]),
         Handler::Destinations(DestinationsRoute::Test),
     ),
     Route {
@@ -1028,14 +1166,14 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/destinations/{id}",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesChange]),
             Handler::Destinations(DestinationsRoute::Change),
         )
     },
     route(
         Verb::Post,
         "/api/v1/admin/destinations/{id}/disable",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::MachinesChange]),
         Handler::Destinations(DestinationsRoute::Disable),
     ),
     Route {
@@ -1043,7 +1181,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/destinations/{id}/enable",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesChange]),
             Handler::Destinations(DestinationsRoute::Enable),
         )
     },
@@ -1052,7 +1190,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/destinations/{id}/delete",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesChange]),
             Handler::Destinations(DestinationsRoute::Delete),
         )
     },
@@ -1061,7 +1199,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/destinations/{id}/accounts/state",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesAccounts]),
             Handler::Destinations(DestinationsRoute::AccountState),
         )
     },
@@ -1070,7 +1208,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/destinations/{id}/accounts/custody",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::MachinesAccounts]),
             Handler::Destinations(DestinationsRoute::Custody),
         )
     },
@@ -1079,13 +1217,13 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/admin/gateways",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::GatewaysManage, Permission::MachinesView]),
         Handler::Gateways(GatewaysRoute::List),
     ),
     route(
         Verb::Get,
         "/api/v1/admin/gateways/setup",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::GatewaysManage]),
         Handler::Gateways(GatewaysRoute::Setup),
     ),
     Route {
@@ -1093,7 +1231,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/gateways",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::GatewaysManage]),
             Handler::Gateways(GatewaysRoute::Create),
         )
     },
@@ -1102,7 +1240,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/gateways/{id}/names",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::GatewaysManage]),
             Handler::Gateways(GatewaysRoute::Names),
         )
     },
@@ -1111,7 +1249,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/gateways/{id}/scope",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::GatewaysManage]),
             Handler::Gateways(GatewaysRoute::Scope),
         )
     },
@@ -1120,20 +1258,20 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/gateways/{id}/tokens",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::GatewaysManage]),
             Handler::Gateways(GatewaysRoute::Token),
         )
     },
     route(
         Verb::Post,
         "/api/v1/admin/gateway-machines/{id}/name",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::GatewaysManage]),
         Handler::Gateways(GatewaysRoute::NameMachine),
     ),
     route(
         Verb::Post,
         "/api/v1/admin/gateway-machines/{id}/revoke",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::GatewaysManage]),
         Handler::Gateways(GatewaysRoute::RevokeMachine),
     ),
     // Access requests (ADR-0031, § 8): any user asks and withdraws; the
@@ -1161,7 +1299,7 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/approvals",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::RequestsAnswer]),
         Handler::Approvals,
     ),
     Route {
@@ -1169,14 +1307,14 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/approvals/{id}/approve",
-            Access::Role(Role::Policy),
+            Access::May(&[Permission::RequestsAnswer]),
             Handler::Approve,
         )
     },
     route(
         Verb::Post,
         "/api/v1/approvals/{id}/deny",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::RequestsAnswer]),
         Handler::Deny,
     ),
     // Emergency accesses (ADR-0039, section 11): whoever a rule covers opens
@@ -1207,7 +1345,7 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/emergency-reviews",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::EmergencyReview]),
         Handler::EmergencyReviews,
     ),
     Route {
@@ -1215,7 +1353,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/emergency-reviews/{id}",
-            Access::Role(Role::Policy),
+            Access::May(&[Permission::EmergencyReview]),
             Handler::ReviewEmergency,
         )
     },
@@ -1225,9 +1363,31 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/vault/accounts",
-        Access::Role(Role::Admin),
-        Handler::VaultAccounts,
+        Access::May(&[Permission::VaultView]),
+        Handler::Vault(VaultRoute::List),
     ),
+    route(
+        Verb::Get,
+        "/api/v1/vault/summary",
+        Access::May(&[Permission::VaultView]),
+        Handler::Vault(VaultRoute::Summary),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/vault/accounts/{id}",
+        Access::May(&[Permission::VaultView]),
+        Handler::Vault(VaultRoute::Account),
+    ),
+    // The vault does it with its own rules; the core only asks (ADR-0059).
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/vault/accounts/change",
+            Access::May(&[Permission::MachinesAccounts]),
+            Handler::Vault(VaultRoute::Change),
+        )
+    },
     route(
         Verb::Get,
         "/api/v1/vault/requestable",
@@ -1267,7 +1427,7 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/vault/checkout-approvals",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::PasswordsApprove]),
         Handler::CheckoutApprovals,
     ),
     Route {
@@ -1275,20 +1435,20 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/vault/checkout-approvals/{id}/approve",
-            Access::Role(Role::Policy),
+            Access::May(&[Permission::PasswordsApprove]),
             Handler::ApproveCheckout,
         )
     },
     route(
         Verb::Post,
         "/api/v1/vault/checkout-approvals/{id}/deny",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::PasswordsApprove]),
         Handler::DenyCheckout,
     ),
     route(
         Verb::Get,
         "/api/v1/admin/schedules",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::AccessesView]),
         Handler::AdminSchedules,
     ),
     Route {
@@ -1296,7 +1456,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/schedules",
-            Access::Role(Role::Policy),
+            Access::May(&[Permission::AccessesGive]),
             Handler::AdminAddSchedule,
         )
     },
@@ -1309,7 +1469,7 @@ pub static ROUTES: &[Route] = &[
     route(
         Verb::Get,
         "/api/v1/reviews",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::ReviewsAnswer]),
         Handler::Reviews,
     ),
     Route {
@@ -1317,7 +1477,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/reviews/{id}/withdraw",
-            Access::Role(Role::Policy),
+            Access::May(&[Permission::ReviewsAnswer]),
             Handler::ReviewWithdraw,
         )
     },
@@ -1327,20 +1487,20 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/reviews/{id}/confirm",
-            Access::Role(Role::Policy),
+            Access::May(&[Permission::ReviewsAnswer]),
             Handler::ReviewConfirm,
         )
     },
     route(
         Verb::Get,
         "/api/v1/reviews/{id}/rights",
-        Access::Role(Role::Policy),
+        Access::May(&[Permission::ReviewsAnswer]),
         Handler::ReviewRights,
     ),
     route(
         Verb::Get,
         "/api/v1/admin/reviews",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::ReviewsLaunch]),
         Handler::AdminReviews,
     ),
     Route {
@@ -1348,7 +1508,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/reviews",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::ReviewsLaunch]),
             Handler::AdminOpenReview,
         )
     },
@@ -1357,7 +1517,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/reviews/{id}/extend",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::ReviewsLaunch]),
             Handler::AdminExtendReview,
         )
     },
@@ -1366,14 +1526,14 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/reviews/{id}/cancel",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::ReviewsLaunch]),
             Handler::AdminCancelReview,
         )
     },
     route(
         Verb::Get,
         "/api/v1/admin/suspended-rights",
-        Access::Role(Role::Admin),
+        Access::May(&[Permission::ReviewsLaunch]),
         Handler::AdminSuspendedRights,
     ),
     Route {
@@ -1381,7 +1541,7 @@ pub static ROUTES: &[Route] = &[
         ..route(
             Verb::Post,
             "/api/v1/admin/suspended-rights/restore",
-            Access::Role(Role::Admin),
+            Access::May(&[Permission::ReviewsLaunch]),
             Handler::AdminRestoreRight,
         )
     },

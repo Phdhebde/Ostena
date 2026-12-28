@@ -25,6 +25,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
+use ostena_common::api::administration::ScopeChoices;
 use ostena_common::api::approval::{AccessRequestList, RequestState};
 use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
 use ostena_common::api::gateways::{
@@ -2380,6 +2381,41 @@ fn people_are_administered_from_the_portal() {
         assert!(everyone[0].ready && everyone[0].last_login_at.is_some());
         assert_eq!(list("?state=roles").await[0].roles, [Role::Admin]);
         assert_eq!(list("?q=PAU").await.len(), 1);
+        // By pages, with the total of them all, past the last one too.
+        let part = async |query: &str| {
+            let reply = get(&root, &format!("{users}{query}")).await;
+            let list: PersonList = serde_json::from_slice(&reply.body).unwrap();
+            let names: Vec<_> = list.people.into_iter().map(|p| p.name).collect();
+            (names, list.total, list.truncated)
+        };
+        assert_eq!(
+            part("?limit=2").await,
+            (vec!["alice".into(), "paul".into()], 3, true)
+        );
+        assert_eq!(
+            part("?limit=2&offset=2").await,
+            (vec!["root".into()], 3, false)
+        );
+        assert_eq!(part("?limit=2&offset=4").await, (vec![], 3, false));
+        assert_eq!(
+            get(&root, &format!("{users}?limit=0")).await.code(),
+            "WEB-E006"
+        );
+        // Away for three months: only from accounts old enough.
+        assert_eq!(list("?state=inactive").await.len(), 0);
+        // The service cannot write the past: the owner of the base does.
+        let owner = f.db.owner_pool().await;
+        sqlx::query("UPDATE app_user SET created_at = now() - interval '91 days'")
+            .execute(&owner)
+            .await
+            .unwrap();
+        owner.close().await;
+        let away = list("?state=inactive").await;
+        assert_eq!(
+            away.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+            ["paul"],
+            "alice and root logged in"
+        );
 
         // A group, then a person in it, with two roles advised against.
         let reply = post(Some(&root), groups, r#"{"display_name":"Équipe systèmes"}"#).await;
@@ -2390,7 +2426,7 @@ fn people_are_administered_from_the_portal() {
         let new = |advice: &str| {
             format!(
                 r#"{{"name":"lea.martin","display_name":"Léa Martin","groups":["{group}"],
-                    "roles":["admin","audit"]{advice}}}"#
+                    "administration":[{{"role":"admin"}},{{"role":"audit"}}]{advice}}}"#
             )
         };
         let reply = post(Some(&root), users, &new("")).await;
@@ -2518,23 +2554,24 @@ fn people_are_administered_from_the_portal() {
             .execute(&f.pool)
             .await
             .unwrap_err();
-        let off =
-            |role: &str, advice: &str| format!(r#"{{"role":"{role}","granted":false{advice}}}"#);
-        let roles = format!("{page}/roles");
-        let reply = post(Some(&root), &roles, &off("admin", "")).await;
+        let left = r#"{"administration":[{"role":"audit"}]}"#;
+        let roles = format!("{page}/administration");
+        let reply = post(Some(&root), &roles, left).await;
         assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
         let own_page = format!("{users}/{}", info.user);
         let reply = get(&root, &own_page).await;
         let me = serde_json::from_slice::<PersonDetail>(&reply.body).unwrap();
         assert!(me.own && me.last_admin);
-        let roles = format!("{own_page}/roles");
+        let roles = format!("{own_page}/administration");
         assert_eq!(
-            post(Some(&root), &roles, &off("admin", "")).await.code(),
+            post(Some(&root), &roles, r#"{"administration":[]}"#)
+                .await
+                .code(),
             "ADV-E001"
         );
-        let despite = off("admin", r#","despite_advice":true"#);
+        let despite = r#"{"administration":[],"despite_advice":true}"#;
         assert_eq!(
-            post(Some(&root), &roles, &despite).await.status,
+            post(Some(&root), &roles, despite).await.status,
             StatusCode::NO_CONTENT
         );
         assert_eq!(get(&root, users).await.code(), "WEB-E004");
@@ -2543,6 +2580,281 @@ fn people_are_administered_from_the_portal() {
             record.field("advice"),
             Some(&Value::Text("ADV-E001".into()))
         );
+        f.end().await;
+    });
+}
+
+/// ADR-0057: a role in part, limited to a group, until an instant: what it
+/// opens, what stays shut, and what it can never lead to.
+#[test]
+fn administration_is_given_in_part() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_administration").await else {
+            return;
+        };
+        let post = async |cookie: &str, path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(cookie), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (root, root_info) = f.login("root", "127.0.0.1").await;
+        let (alice, alice_info) = f.login("alice", "127.0.0.1").await;
+        let (_, paul_info) = f.login("paul", "127.0.0.1").await;
+        let users = "/api/v1/admin/users";
+        let groups = "/api/v1/admin/user-groups";
+        let rights = "/api/v1/admin/rights";
+        let reply = post(&root, groups, r#"{"display_name":"Agence Lyon"}"#).await;
+        let lyon = Created::parse(&reply.body).unwrap().id;
+        let member = format!(r#"{{"user":"{}"}}"#, paul_info.user);
+        post(&root, &format!("{groups}/{lyon}/members"), &member).await;
+        inventory::create_account_group(&f.pool, "web")
+            .await
+            .unwrap();
+        inventory::add_account_group_member(&f.pool, "web", "srv-lab01", "backup")
+            .await
+            .unwrap();
+        let web: String = sqlx::query_scalar("SELECT id::text FROM account_group")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        let page = |id: &str, action: &str| format!("{users}/{id}{action}");
+        let give = async |grants: &str| {
+            let body = format!(r#"{{"administration":[{grants}]}}"#);
+            post(&root, &page(&alice_info.user, "/administration"), &body).await
+        };
+
+        // Support for the people of Lyon, for a day.
+        let until = now() + 86_400;
+        let reply = give(&format!(
+            r#"{{"role":"admin","permissions":["people.invite","people.unlock"],
+                 "scope":"{lyon}","valid_until":{until}}}"#
+        ))
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        let record = last_record(&f.pool, "user.role_granted").await;
+        assert_eq!(
+            record.field("permissions"),
+            Some(&Value::Text(
+                "people.view,people.invite,people.unlock".into()
+            ))
+        );
+        assert_eq!(record.field("valid_until"), Some(&Value::U64(until)));
+        assert_eq!(
+            record.field("user_group"),
+            Some(&Value::Text("agence-lyon".into()))
+        );
+        // Said again: nothing changes, nothing is written.
+        let written = audit_count(&f.pool, "user.role_granted").await;
+        give(&format!(
+            r#"{{"role":"admin","permissions":["people.unlock","people.invite"],
+                 "scope":"{lyon}","valid_until":{until}}}"#
+        ))
+        .await;
+        assert_eq!(audit_count(&f.pool, "user.role_granted").await, written);
+        let reply = f.get(&alice, "127.0.0.1").await;
+        let session = SessionInfo::parse(&reply.body).unwrap();
+        assert_eq!(session.scopes, ["Agence Lyon"]);
+        assert_eq!(session.permissions.len(), 3);
+        assert_eq!(session.limited, session.permissions);
+        let choices = "/api/v1/admin/scopes";
+        assert_eq!(get(&alice, choices).await.code(), "WEB-E004");
+        let reply = get(&root, choices).await;
+        let choices: ScopeChoices = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(choices.people[0].id, lyon);
+        assert_eq!(choices.machines[0].name, "web");
+
+        // They see the people of the group alone, and what goes with it.
+        let seen = get(&alice, users).await;
+        let seen: PersonList = serde_json::from_slice(&seen.body).unwrap();
+        assert_eq!((seen.total, seen.people[0].name.as_str()), (1, "paul"));
+        let theirs = get(&alice, &page(&paul_info.user, "")).await;
+        assert_eq!(theirs.status, StatusCode::OK);
+        let hidden = get(&alice, &page(&root_info.user, "")).await;
+        assert_eq!(hidden.status, StatusCode::NOT_FOUND);
+        for shut in [
+            groups,
+            "/api/v1/login-sessions",
+            "/api/v1/admin/destinations",
+            rights,
+            "/api/v1/audit/access-sessions",
+            "/api/v1/supervision/sessions",
+        ] {
+            assert_eq!(get(&alice, shut).await.code(), "WEB-E004", "{shut}");
+        }
+        for (path, body) in [
+            (page(&paul_info.user, "/disable"), "{}"),
+            (
+                page(&alice_info.user, "/administration"),
+                r#"{"administration":[{"role":"admin"}]}"#,
+            ),
+        ] {
+            assert_eq!(post(&alice, &path, body).await.code(), "WEB-E004");
+        }
+        // Whoever they invite joins the group, with nothing to administer.
+        let new = |more: &str| format!(r#"{{"name":"lea","display_name":"Léa"{more}}}"#);
+        let elsewhere = r#","groups":["3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"]"#;
+        for more in [r#","administration":[{"role":"audit"}]"#, elsewhere] {
+            assert_eq!(post(&alice, users, &new(more)).await.code(), "WEB-E004");
+        }
+        let (lea, _) = link_of(&post(&alice, users, &new("")).await);
+        let reply = get(&alice, &page(&lea, "")).await;
+        let detail: PersonDetail = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(detail.person.groups, ["Agence Lyon"]);
+
+        // The account of someone who administers is out of their reach: a
+        // new link would give it to them.
+        link_of(&post(&alice, &page(&paul_info.user, "/invitation"), "").await);
+        let body = r#"{"administration":[{"role":"policy","permissions":["accesses.view"]}]}"#;
+        let target = page(&paul_info.user, "/administration");
+        assert_eq!(
+            post(&root, &target, body).await.status,
+            StatusCode::NO_CONTENT
+        );
+        let refused = post(&alice, &page(&paul_info.user, "/invitation"), "").await;
+        assert_eq!(
+            (refused.status, refused.code().as_str()),
+            (StatusCode::FORBIDDEN, "PPL-E007")
+        );
+
+        // The accesses of one group of machines.
+        let reply = give(&format!(
+            r#"{{"role":"policy","permissions":["accesses.give","accesses.withdraw",
+                 "requests.answer"],"scope":"{web}"}}"#
+        ))
+        .await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        assert_eq!(get(&alice, users).await.code(), "WEB-E004", "replaced");
+        let list = async || {
+            let reply = get(&alice, rights).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<RightList>(&reply.body)
+                .unwrap()
+                .rights
+        };
+        assert!(list().await.is_empty(), "the right on root is elsewhere");
+        let reply = get(&alice, &format!("{rights}/choices")).await;
+        let choices: RightChoices = serde_json::from_slice(&reply.body).unwrap();
+        assert_eq!(choices.account_groups.len(), 1);
+        let accounts: Vec<_> = choices.accounts.iter().map(|a| &a.account).collect();
+        assert_eq!(accounts, ["backup"]);
+        let account = |name: &'static str| {
+            let pool = &f.pool;
+            async move {
+                sqlx::query_scalar::<_, String>(
+                    "SELECT id::text FROM target_account WHERE name = $1",
+                )
+                .bind(name)
+                .fetch_one(pool)
+                .await
+                .unwrap()
+            }
+        };
+        let on = |target: &str, more: &str| {
+            format!(
+                r#"{{"user":"{}",{target},"protocols":["ssh"],"effect":"allow","valid_until":{}{more}}}"#,
+                paul_info.user,
+                now() + 3600
+            )
+        };
+        let (backup, other) = (account("backup").await, account("root").await);
+        let reply = post(&alice, rights, &on(&format!(r#""account":"{other}""#), "")).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND);
+        let old: String = sqlx::query_scalar("SELECT id::text FROM access_right")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+        let instead = format!(r#","replaces":"{old}""#);
+        let body = on(&format!(r#""account":"{backup}""#), &instead);
+        assert_eq!(
+            post(&alice, rights, &body).await.status,
+            StatusCode::NOT_FOUND
+        );
+        let take = post(&alice, &format!("{rights}/{old}/revoke"), "").await;
+        assert_eq!(take.status, StatusCode::NOT_FOUND);
+        for target in [
+            format!(r#""account":"{backup}""#),
+            format!(r#""account_group":"{web}""#),
+        ] {
+            let reply = post(&alice, rights, &on(&target, "")).await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        }
+        assert_eq!(list().await.len(), 2);
+        // The requests on the other machines are unknown to them.
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let ask = r#"{"resource":"srv-lab01","account":"root","protocol":"ssh","duration_secs":3600,"reason":"Remplacer un disque"}"#;
+        let asked = post(&paul, "/api/v1/access-requests", ask).await;
+        assert_eq!(asked.status, StatusCode::CREATED, "{}", asked.code());
+        let asked = Created::parse(&asked.body).unwrap().id;
+        let waiting = get(&alice, "/api/v1/approvals").await;
+        let waiting = AccessRequestList::parse(&waiting.body);
+        assert_eq!(waiting.unwrap().requests, []);
+        let approve = format!("/api/v1/approvals/{asked}/approve");
+        assert_eq!(
+            post(&alice, &approve, "{}").await.status,
+            StatusCode::NOT_FOUND
+        );
+        inventory::add_account_group_member(&f.pool, "web", "srv-lab01", "root")
+            .await
+            .unwrap();
+        let reply = post(&alice, &approve, "{}").await;
+        assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+
+        // Past its end, it opens nothing, then goes with its record.
+        let over = give(r#"{"role":"audit","valid_until":1}"#).await;
+        assert_eq!(over.code(), "CORE-E012");
+        give(&format!(r#"{{"role":"audit","valid_until":{until}}}"#)).await;
+        let sessions = "/api/v1/audit/access-sessions";
+        assert_eq!(get(&alice, sessions).await.status, StatusCode::OK);
+        sqlx::query("UPDATE user_role SET valid_until = 1 WHERE role = 'audit'")
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(get(&alice, sessions).await.code(), "WEB-E004");
+        let gone = ostena_core::people::administration::expire(&f.pool, now()).await;
+        assert_eq!(gone.unwrap(), 1);
+        let record = last_record(&f.pool, "user.role_revoked").await;
+        assert_eq!(record.field("valid_until"), Some(&Value::U64(1)));
+
+        // Whoever only gives permissions for a time is not the one left.
+        let own = page(&root_info.user, "/administration");
+        let short = format!(r#"{{"administration":[{{"role":"admin","valid_until":{until}}}]}}"#);
+        assert_eq!(post(&root, &own, &short).await.code(), "ADV-E001");
+        f.end().await;
+    });
+}
+
+/// Every permission of this core is known to its base, and no other.
+#[test]
+fn the_base_knows_every_permission() {
+    use ostena_common::api::administration::Permission;
+    block_on(async {
+        let Some(f) = fixture("web_pg_permissions").await else {
+            return;
+        };
+        for role in [Role::Policy, Role::Audit, Role::Supervisor] {
+            inventory::grant_role(&f.pool, "paul", role, Separation::CumulationAllowed)
+                .await
+                .unwrap();
+        }
+        // `root` holds `admin`, `paul` the three others.
+        let known: Vec<String> = sqlx::query_scalar(
+            "SELECT permission FROM admin_permission ORDER BY permission COLLATE \"C\"",
+        )
+        .fetch_all(&f.pool)
+        .await
+        .unwrap();
+        let mut all = Permission::ALL.map(Permission::as_str);
+        all.sort_unstable();
+        assert_eq!(known, all);
         f.end().await;
     });
 }
@@ -3096,11 +3408,119 @@ fn destinations_are_administered_from_the_portal() {
     });
 }
 
+/// How things stand, and who had access to what (ADR-0060).
+#[test]
+fn the_security_page_counts_and_goes_back_in_time() {
+    use ostena_common::api::history::StateAt;
+    use ostena_common::api::security::{PastAccess, PastChoices, SecurityState};
+    block_on(async {
+        let Some(f) = fixture("web_pg_security").await else {
+            return;
+        };
+        assert!(
+            inventory::grant_role(&f.pool, "paul", Role::Audit, Separation::Strict)
+                .await
+                .unwrap()
+        );
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (paul, _) = f.login("paul", "127.0.0.1").await;
+        let call = async |cookie: &str, verb: &str, path: &str, body: &str| {
+            let request = if body.is_empty() {
+                bare(verb, path, Some(cookie))
+            } else {
+                request(verb, path, Some(cookie), body)
+            };
+            f.connect("127.0.0.1").await.send(request).await
+        };
+        let state = "/api/v1/security";
+        assert_eq!(call(&root, "GET", state, "").await.code(), "WEB-E004");
+        let read = async || {
+            let reply = call(&paul, "GET", state, "").await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<SecurityState>(&reply.body).unwrap()
+        };
+        let now_is = read().await;
+        assert_eq!(
+            (now_is.administrators.full, now_is.administrators.total),
+            (1, 2)
+        );
+        assert_eq!((now_is.people.active, now_is.people.inactive), (3, 0));
+        // Alice goes to root@srv-lab01, without an approval, and never went.
+        let accesses = &now_is.accesses;
+        assert_eq!(
+            (accesses.total, accesses.unused, accesses.powerful),
+            (1, 1, 1)
+        );
+        assert_eq!(now_is.sessions.ended, 0);
+        assert!(!now_is.vault.configured && !now_is.vault.answered);
+        assert_eq!(now_is.journal.incidents, 0);
+        // The names of the database and those of the advice are the same.
+        for name in [
+            "root",
+            "CORP\\Administrator",
+            "sa@corp",
+            "lea",
+            "rooted",
+            "",
+        ] {
+            let known: bool = sqlx::query_scalar("SELECT privileged_account($1)")
+                .bind(name)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+            assert_eq!(known, ostena_core::rights::is_privileged(name), "{name}");
+        }
+
+        // Who had access to the server, now that the right is there.
+        let choices = async |query: &str| {
+            let reply = call(&paul, "GET", &format!("{state}/choices?{query}"), "").await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<PastChoices>(&reply.body).unwrap()
+        };
+        let place = choices("of=places&q=LAB01").await.choices.remove(0);
+        assert_eq!((place.name.as_str(), place.disabled), ("srv-lab01", false));
+        assert!(choices("of=people&limit=2").await.truncated);
+        let person = choices("of=people&q=alice").await.choices.remove(0);
+        let past = format!("{state}/access-at");
+        // A change made in the second of the instant is not in the answer.
+        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        let ask = async |body: String| call(&paul, "POST", &past, &body).await;
+        for asked in [
+            format!(r#"{{"at":{},"place":"{}"}}"#, now(), place.id),
+            format!(r#"{{"at":{},"person":"{}"}}"#, now(), person.id),
+        ] {
+            let reply = ask(asked).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            let answer: PastAccess = serde_json::from_slice(&reply.body).unwrap();
+            assert!(answer.known && !answer.truncated);
+            assert_eq!(answer.entries.len(), 1);
+            let one = &answer.entries[0];
+            assert_eq!((&*one.person, &*one.account), ("alice", "root"));
+            assert_eq!(one.protocols, ["ssh"]);
+            assert!(one.group.is_none() && one.until.is_some() && !one.emergency);
+        }
+        let record = last_record(&f.pool, "access_history.read").await;
+        assert_eq!(record.outcome, ostena_audit::Outcome::Success);
+        assert_eq!(audit_count(&f.pool, "access_history.read").await, 2);
+        // Before the history: not known, rather than nobody.
+        let long_ago = ask(format!(r#"{{"at":1000,"place":"{}"}}"#, place.id)).await;
+        let long_ago: PastAccess = serde_json::from_slice(&long_ago.body).unwrap();
+        assert!(!long_ago.known && long_ago.entries.is_empty());
+        assert_ne!(long_ago.place, Some(StateAt::Active));
+        let later = format!(r#"{{"at":{},"place":"{}"}}"#, now() + 3_600, place.id);
+        assert_eq!(ask(later).await.status, StatusCode::BAD_REQUEST);
+        let nobody = "00000000-0000-4000-8000-000000000000";
+        let nobody = format!(r#"{{"at":{},"person":"{nobody}"}}"#, now());
+        assert_eq!(ask(nobody).await.status, StatusCode::NOT_FOUND);
+        f.end().await;
+    });
+}
+
 /// The journal, and an account handed to the vault (ADR-0055).
 #[test]
 #[allow(clippy::too_many_lines, reason = "one journey, in order")]
 fn the_journal_is_read_from_the_portal() {
-    use ostena_common::api::destinations::{AccountCustody, DestinationList};
+    use ostena_common::api::destinations::{AccountCustody, DestinationList, DestinationsQuery};
     use ostena_common::api::journal::{JournalAnswer, JournalFacet, JournalTopic, MAX_ENTRIES};
     block_on(async {
         let Some(f) = fixture("web_pg_journal").await else {
@@ -3159,9 +3579,10 @@ fn the_journal_is_read_from_the_portal() {
             StatusCode::NOT_FOUND
         );
         assert_eq!(audit_count(&f.pool, "target_account.custody_set").await, 1);
-        let kept = ostena_core::destinations::list(&f.pool, std::num::NonZeroU32::MAX)
+        let kept = ostena_core::destinations::list(&f.pool, &DestinationsQuery::default())
             .await
-            .unwrap();
+            .unwrap()
+            .0;
         let kept = kept.iter().flat_map(|d| &d.accounts);
         assert!(
             kept.clone()
@@ -3279,3 +3700,295 @@ fn the_journal_is_read_from_the_portal() {
         f.end().await;
     });
 }
+
+/// ADR-0058: the server searches, filters, cuts and gathers the lists.
+#[test]
+fn long_lists_are_served_by_pages() {
+    use serde_json::{Value as Json, json};
+    block_on(async {
+        let Some(f) = fixture("web_pg_long_lists").await else {
+            return;
+        };
+        inventory::grant_role(&f.pool, "root", Role::Policy, Separation::CumulationAllowed)
+            .await
+            .unwrap();
+        inventory::create_account_group(&f.pool, "reseau")
+            .await
+            .unwrap();
+        inventory::add_account_group_member(&f.pool, "reseau", "srv-lab01", "backup")
+            .await
+            .unwrap();
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let read = async |reply: web_stub::Reply| -> Json {
+            assert!(reply.status.is_success(), "{}", reply.code());
+            serde_json::from_slice(&reply.body).unwrap()
+        };
+        let get = async |path: &str| {
+            let path = format!("/api/v1/admin/{path}");
+            let mut connection = f.connect("127.0.0.1").await;
+            connection.send(bare("GET", &path, Some(&root))).await
+        };
+        let post = async |path: &str, body: Json| {
+            let path = format!("/api/v1/admin/{path}");
+            let mut connection = f.connect("127.0.0.1").await;
+            let body = body.to_string();
+            connection
+                .send(request("POST", &path, Some(&root), &body))
+                .await
+        };
+        let sizes = |list: &Json, of: &str| {
+            let shown = list[of].as_array().unwrap().len();
+            (
+                shown,
+                list["total"].as_u64().unwrap(),
+                list["truncated"] == true,
+            )
+        };
+
+        // The words of a search: any order, neither case nor accents.
+        let who = read(get("rights/choices?of=who&q=ALICE").await).await;
+        let alice = who["people"][0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(who["accounts"], json!([]));
+        let places = read(get("rights/choices?of=where&q=lab01%20backup").await).await;
+        let backup = places["accounts"][0]["id"].as_str().unwrap().to_owned();
+        assert_eq!(places["accounts"].as_array().unwrap().len(), 1);
+        let group = read(get("account-groups?q=R%C3%89SEAU").await).await;
+        assert_eq!(sizes(&group, "groups"), (1, 1, false));
+        let machines = group["groups"][0]["id"].as_str().unwrap().to_owned();
+        // `%` and `_` are letters like the others.
+        let none = read(get("account-groups?q=%25").await).await;
+        assert_eq!(sizes(&none, "groups"), (0, 0, false));
+
+        // Two more accesses, beside the one the fixture gives to alice.
+        let team = read(post("user-groups", json!({"display_name": "Équipe réseau"})).await).await;
+        let team = team["id"].as_str().unwrap().to_owned();
+        let members = format!("user-groups/{team}/members");
+        post(&members, json!({"user": alice})).await;
+        let soon = now() + 86_400;
+        for right in [
+            json!({"user": alice, "account": backup, "protocols": ["ssh"], "effect": "allow",
+                   "valid_until": soon}),
+            json!({"user_group": team, "account_group": machines, "protocols": ["ssh"],
+                   "effect": "allow"}),
+        ] {
+            let reply = post("rights", right).await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        }
+        for (query, sized) in [
+            ("", (3, 3, false)),
+            ("?limit=2", (2, 3, true)),
+            ("?limit=2&offset=2", (1, 3, false)),
+            ("?limit=2&offset=8", (0, 3, false)),
+            ("?state=soon", (2, 2, false)),
+            ("?state=single", (2, 2, false)),
+            ("?q=equipe%20reseau", (1, 1, false)),
+            (&format!("?from={team}"), (1, 1, false)),
+            (&format!("?from={alice}&to={backup}"), (1, 1, false)),
+        ] {
+            let list = read(get(&format!("rights{query}")).await).await;
+            assert_eq!(sizes(&list, "rights"), sized, "{query}");
+        }
+        assert_eq!(
+            get("rights?state=other").await.status,
+            StatusCode::BAD_REQUEST
+        );
+        let between = json!({"from": [team, alice], "to": [backup]});
+        let already = read(post("rights/in-place", between).await).await;
+        assert_eq!(sizes(&already, "rights"), (1, 1, false));
+
+        // Gathered: whoever holds accesses of their own, then the group.
+        let map = read(get("rights/map").await).await;
+        assert_eq!(map["total"], 3);
+        let row = |side: &str, at: usize| {
+            let end = &map[side][at];
+            (
+                end["kind"].clone(),
+                end["count"].clone(),
+                end["rights"].clone(),
+            )
+        };
+        assert_eq!(row("from", 0), (json!("people"), json!(1), json!(2)));
+        assert_eq!(row("from", 1), (json!("user_group"), json!(1), json!(1)));
+        assert_eq!(row("to", 0), (json!("gateway"), json!(2), json!(2)));
+        assert_eq!(row("to", 1), (json!("account_group"), json!(1), json!(1)));
+        assert_eq!(
+            map["links"],
+            json!([{"from": 0, "to": 0, "rights": 2}, {"from": 1, "to": 1, "rights": 1}])
+        );
+        let gateway = map["to"][0]["id"].as_str().unwrap();
+        let behind = read(get(&format!("rights?to={gateway}")).await).await;
+        assert_eq!(sizes(&behind, "rights"), (2, 2, false));
+
+        // A person, a group, a destination: what they hold, by pages.
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let accesses = format!("users/{alice}/accesses");
+        let where_to = read(get(&format!("{accesses}?limit=1")).await).await;
+        assert_eq!(sizes(&where_to, "accesses"), (1, 2, true));
+        let where_to = read(get(&format!("{accesses}?q=backup")).await).await;
+        assert_eq!(sizes(&where_to, "accesses"), (1, 1, false));
+        let nobody = "users/00000000-0000-4000-8000-000000000001/accesses";
+        assert_eq!(get(nobody).await.status, StatusCode::NOT_FOUND);
+        let people = read(get(&format!("user-groups/{team}?q=nobody")).await).await;
+        assert_eq!(sizes(&people, "members"), (0, 0, false));
+        let held = read(get(&format!("account-groups/{machines}")).await).await;
+        assert_eq!(held["members"][0]["account"], "backup");
+        for (query, found) in [
+            ("?q=lab01", 1),
+            ("?state=on", 1),
+            ("?state=off", 0),
+            ("?state=bare", 0),
+        ] {
+            let list = read(get(&format!("destinations{query}")).await).await;
+            assert_eq!(list["total"], found, "{query}");
+        }
+        let list = read(get("destinations").await).await;
+        let id = list["destinations"][0]["id"].as_str().unwrap();
+        let page = read(get(&format!("destinations/{id}")).await).await;
+        assert_eq!(page["destination"], list["destinations"][0]);
+        assert_eq!(page["memberships"][0]["accounts"], json!(["backup"]));
+        let names = json!({"names": ["srv-lab01", "srv-new"]});
+        let known = read(post("destinations/known", names).await).await;
+        assert_eq!(known["names"], json!(["srv-lab01"]));
+        f.end().await;
+    });
+}
+
+/// 5 000 people in 60 groups, 20 000 machines behind 12 groups of gateways,
+/// 25 000 accounts in 150 groups, 10 000 accesses: one in ten from group to
+/// group, the others from a person to an account.
+const MANY: &str = "
+    ALTER TABLE user_group_member DISABLE TRIGGER USER;
+    ALTER TABLE account_group_member DISABLE TRIGGER USER;
+    ALTER TABLE access_rule DISABLE TRIGGER USER;
+    INSERT INTO app_user (id, name, display_name)
+        SELECT md5('u' || i)::uuid, 'user' || i,
+               (ARRAY['Camille','Dominique','Sacha','Alix','Charlie'])[i % 5 + 1]
+                   || ' Personne ' || i
+        FROM generate_series(1, 5000) i;
+    INSERT INTO user_group (id, name, display_name)
+        SELECT md5('ug' || i)::uuid, 'team' || i, 'Equipe ' || i FROM generate_series(1, 60) i;
+    INSERT INTO user_group_member (group_id, user_id, source)
+        SELECT md5('ug' || (i % 60 + 1))::uuid, md5('u' || i)::uuid, 'local'
+        FROM generate_series(1, 5000) i;
+    INSERT INTO gateway_group (id, name)
+        SELECT md5('gw' || i)::uuid, 'site' || i FROM generate_series(1, 12) i;
+    INSERT INTO resource (id, name, host, port, gateway_group, ssh_host_p256_public, display_name)
+        SELECT md5('r' || i)::uuid, 'srv' || i, '10.' || i / 65536 || '.' || i / 256 % 256 || '.'
+               || i % 256, 22, md5('gw' || (i % 12 + 1))::uuid,
+               decode('04' || repeat('11', 64), 'hex'), 'Serveur ' || i
+        FROM generate_series(1, 20000) i;
+    INSERT INTO target_account (id, resource_id, name)
+        SELECT md5('a' || i)::uuid, md5('r' || ((i - 1) % 20000 + 1))::uuid,
+               CASE WHEN i > 20000 THEN 'root' ELSE 'ops' END
+        FROM generate_series(1, 25000) i;
+    INSERT INTO account_group (id, name, created_by)
+        SELECT md5('ag' || i)::uuid, 'machines' || i, 'test' FROM generate_series(1, 150) i;
+    INSERT INTO account_group_member (group_id, account_id, added_by)
+        SELECT md5('ag' || (i % 150 + 1))::uuid, md5('a' || i)::uuid, 'test'
+        FROM generate_series(1, 25000) i;
+    INSERT INTO access_rule (id, user_id, user_group_id, account_id, account_group_id, protocols,
+                             effect, max_session_secs, valid_from, valid_until, created_by)
+        SELECT md5('ar' || i)::uuid,
+               CASE WHEN i % 10 > 0 THEN md5('u' || (i % 5000 + 1))::uuid END,
+               CASE WHEN i % 10 = 0 THEN md5('ug' || (i / 10 % 60 + 1))::uuid END,
+               CASE WHEN i % 10 > 0 THEN md5('a' || (i * 7 % 25000 + 1))::uuid END,
+               CASE WHEN i % 10 = 0 THEN md5('ag' || (i / 10 * 7 % 150 + 1))::uuid END,
+               '{ssh}', 'allow', 28800, extract(epoch FROM now())::bigint - 86400,
+               extract(epoch FROM now())::bigint + 86400 * (i % 300 + 1), 'test'
+        FROM generate_series(1, 10000) i;
+    INSERT INTO right_activity (user_id, rule_id, last_used_day)
+        SELECT u.user_id, r.id, extract(epoch FROM now())::int / 86400 - r.n % 60
+        FROM (SELECT id, user_id, user_group_id, row_number() OVER ()::int AS n FROM access_rule) r
+        CROSS JOIN LATERAL (SELECT r.user_id WHERE r.user_id IS NOT NULL
+                            UNION ALL
+                            SELECT m.user_id FROM user_group_member m
+                            WHERE m.group_id = r.user_group_id) u
+        WHERE r.n % 4 > 0;
+    ALTER TABLE user_group_member ENABLE TRIGGER USER;
+    ALTER TABLE account_group_member ENABLE TRIGGER USER;
+    ALTER TABLE access_rule ENABLE TRIGGER USER;
+    ANALYZE;";
+
+/// What each page of the administration waits for on a large core
+/// (ADR-0058): `cargo test -p ostena-core --release --test web_pg --
+/// --ignored --nocapture large_core`.
+#[test]
+#[ignore = "measure, on demand"]
+fn the_pages_of_a_large_core() {
+    block_on(async {
+        let Some(f) = fixture("web_pg_large_core").await else {
+            return;
+        };
+        let owner = f.db.owner_pool().await;
+        sqlx::raw_sql(MANY).execute(&owner).await.unwrap();
+        owner.close().await;
+        for role in [Role::Policy, Role::Audit, Role::Supervisor] {
+            inventory::grant_role(&f.pool, "root", role, Separation::CumulationAllowed)
+                .await
+                .unwrap();
+        }
+        let started = std::time::Instant::now();
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        println!("policy loaded in {:?}", started.elapsed());
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        for (who, path) in PAGES {
+            let cookie = if *who == "root" { &root } else { &alice };
+            let mut connection = f.connect("127.0.0.1").await;
+            let mut times = Vec::new();
+            let mut size = 0;
+            for _ in 0..5 {
+                let started = std::time::Instant::now();
+                let reply = connection.send(bare("GET", path, Some(cookie))).await;
+                times.push(started.elapsed());
+                assert_eq!(reply.status, StatusCode::OK, "{path}: {}", reply.code());
+                size = reply.body.len();
+            }
+            times.sort();
+            println!(
+                "{:>7.1} ms (at most {:>7.1})  {:>8} B  {path}",
+                times[2].as_secs_f64() * 1e3,
+                times[4].as_secs_f64() * 1e3,
+                size
+            );
+        }
+        f.end().await;
+    });
+}
+
+const PAGES: &[(&str, &str)] = &[
+    ("root", "/api/v1/admin/users?limit=50"),
+    ("root", "/api/v1/admin/users?limit=50&offset=4900"),
+    ("root", "/api/v1/admin/users?limit=200"),
+    ("root", "/api/v1/admin/users?limit=50&q=personne%2042"),
+    ("root", "/api/v1/admin/users?limit=1&state=expired"),
+    ("root", "/api/v1/admin/user-groups?limit=50"),
+    ("root", "/api/v1/admin/destinations?limit=50"),
+    ("root", "/api/v1/admin/destinations?limit=50&offset=19900"),
+    (
+        "root",
+        "/api/v1/admin/destinations?limit=50&q=serveur%201999",
+    ),
+    ("root", "/api/v1/admin/destinations?limit=1&state=bare"),
+    ("root", "/api/v1/admin/account-groups?limit=50"),
+    ("root", "/api/v1/admin/rights?limit=50"),
+    ("root", "/api/v1/admin/rights?limit=50&offset=9900"),
+    ("root", "/api/v1/admin/rights?limit=50&q=equipe%2012"),
+    ("root", "/api/v1/admin/rights?limit=50&state=unused"),
+    ("root", "/api/v1/admin/rights?limit=1&state=soon"),
+    ("root", "/api/v1/admin/rights?limit=50&state=powerful"),
+    ("root", "/api/v1/admin/rights/map"),
+    ("root", "/api/v1/admin/rights/choices?of=who&limit=50"),
+    (
+        "root",
+        "/api/v1/admin/rights/choices?of=where&limit=50&q=serveur%201234",
+    ),
+    ("root", "/api/v1/admin/inventory"),
+    ("root", "/api/v1/admin/gateways"),
+    ("root", "/api/v1/security"),
+    (
+        "root",
+        "/api/v1/security/choices?of=places&limit=40&q=serveur%201234",
+    ),
+    ("alice", "/api/v1/catalog"),
+];

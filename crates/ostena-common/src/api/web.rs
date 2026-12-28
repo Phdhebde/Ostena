@@ -11,6 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::administration::Permission;
 use super::login::{
     MAX_PASSWORD, MAX_TOTP, is_account, is_resource, is_username, is_uuid, opt_secret_from_string,
     opt_secret_to_string, secret_from_string, secret_len, secret_to_string,
@@ -467,8 +468,16 @@ pub struct SessionInfo {
     pub username: String,
     /// The display name.
     pub display_name: String,
-    /// The roles of the user, sorted.
+    /// The roles of the user, held whole or in part, sorted.
     pub roles: Vec<Role>,
+    /// What the user may do in the administration, sorted (ADR-0057).
+    pub permissions: Vec<Permission>,
+    /// Those of them that hold on a group only, sorted; empty: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub limited: Vec<Permission>,
+    /// The names of the groups that limit them; empty: nothing does.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub scopes: Vec<String>,
     /// Last authentication with both factors, Unix seconds.
     pub authenticated_at: u64,
     /// End of the session whatever the activity, Unix seconds.
@@ -1002,6 +1011,8 @@ pub fn fuzz(data: &[u8]) {
     super::approval::fuzz(data);
     super::emergency::fuzz(data);
     super::checkout::fuzz(data);
+    super::security::fuzz(data);
+    super::vault::fuzz(data);
     crate::ticket::fuzz_answer(data);
     super::review::fuzz(data);
     super::people::fuzz(data);
@@ -1096,6 +1107,9 @@ mod tests {
             username: "alice".into(),
             display_name: "Alice".into(),
             roles: vec![Role::Admin],
+            permissions: vec![Permission::PeopleView],
+            limited: vec![],
+            scopes: vec![],
             authenticated_at: 100,
             expires_at: 200,
             idle_expires_at: 150,

@@ -48,6 +48,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("access_right.revoked_at", &["UPDATE"]),
     ("access_right.revoked_by", &["UPDATE"]),
     ("access_session", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
+    ("admin_permission", &["SELECT"]),
     ("agent", &["INSERT", "SELECT", "UPDATE"]),
     ("agent_certificate", &["INSERT", "SELECT", "UPDATE"]),
     ("agent_ssh", &["INSERT", "SELECT", "UPDATE"]),
@@ -63,6 +64,8 @@ const EXPECTED: &[(&str, &[&str])] = &[
     // made, nor the date of a use can be changed.
     ("dormant_right", &["DELETE", "INSERT", "SELECT"]),
     ("held_right", &["SELECT"]),
+    // What the pages of the rights list (ADR-0058).
+    ("listed_right", &["SELECT"]),
     ("review_campaign", &["DELETE", "INSERT", "SELECT"]),
     ("review_campaign.closed_at", &["UPDATE"]),
     ("review_campaign.deadline_at", &["UPDATE"]),
@@ -212,6 +215,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("target_account", &["DELETE", "INSERT", "SELECT"]),
     ("target_account.disabled_at", &["UPDATE"]),
     ("target_account.secret_source", &["UPDATE"]),
+    ("user_administration", &["SELECT"]),
     ("user_credential", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("user_group", &["INSERT", "SELECT"]),
     ("user_group_member", &["DELETE", "INSERT", "SELECT"]),
@@ -219,6 +223,11 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("user_invitation", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("user_role", &["DELETE", "INSERT", "SELECT"]),
     ("user_role.accepted", &["UPDATE"]),
+    ("user_role.account_group_id", &["UPDATE"]),
+    ("user_role.granted_by", &["UPDATE"]),
+    ("user_role.permissions", &["UPDATE"]),
+    ("user_role.user_group_id", &["UPDATE"]),
+    ("user_role.valid_until", &["UPDATE"]),
     // Portal sessions that go on over another core (ADR-0041, section 9):
     // digests only.
     ("web_app_cookie", &["INSERT", "SELECT", "UPDATE"]),

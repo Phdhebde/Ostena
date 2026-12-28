@@ -19,7 +19,10 @@ use std::time::Duration;
 
 use common::{TestDb, block_on};
 use ostena_audit::{Record, Value, field};
-use ostena_common::api::checkout::{CheckoutState, NewCheckout, VaultAccountStatus};
+use ostena_common::api::checkout::{CheckoutState, NewCheckout};
+use ostena_common::api::vault::{
+    ChangeOrder, ChangeOutcome as Outcome, VaultAccountStatus, VaultFilter, VaultQuery,
+};
 use ostena_common::api::web::Role;
 use ostena_common::secret::SecretBytes;
 use ostena_core::audit::{self, Recorder};
@@ -39,7 +42,7 @@ use ostena_grant::{Checkout as Order, Issuer, KeySet, Kid, ResourceId, SignedChe
 use ostena_policy::Protocol;
 use ostena_policy::roles::Separation;
 use ostena_tunnel::Uuid;
-use ostena_vault_proto::checkout::{AccountState, AccountStatus, Display};
+use ostena_vault_proto::checkout::{AccountState, AccountStatus, ChangeOutcome, Display};
 use ostena_vault_proto::message::{Answer, PeerRequest};
 use ostena_vault_proto::{Id, LinkError};
 use sqlx::PgPool;
@@ -64,6 +67,8 @@ struct Vault {
     keys: KeySet,
     mood: Mutex<Mood>,
     orders: Mutex<Vec<Order>>,
+    /// How many accounts each order of change named.
+    changes: Mutex<Vec<usize>>,
 }
 
 impl Vault {
@@ -99,6 +104,19 @@ impl Vault {
                     })
                     .collect(),
             }),
+            PeerRequest::Change { accounts } => {
+                self.changes.lock().unwrap().push(accounts.len());
+                Ok(Answer::Changes {
+                    outcomes: accounts
+                        .iter()
+                        .map(|a| match a.account.as_str() {
+                            "lost" => ChangeOutcome::Blocked,
+                            "hidden" => ChangeOutcome::NoRotation,
+                            _ => ChangeOutcome::Ordered,
+                        })
+                        .collect(),
+                })
+            }
             PeerRequest::Checkout { order } => {
                 let signed = SignedCheckout {
                     order: Order {
@@ -210,6 +228,7 @@ async fn fixture(test: &str, enabled: bool) -> Option<Fixture> {
         keys,
         mood: Mutex::new(Mood::Serves),
         orders: Mutex::default(),
+        changes: Mutex::default(),
     });
     let door: Door = {
         let vault = vault.clone();
@@ -491,16 +510,17 @@ fn who_may_ask_is_who_may_use_the_account() {
         let none = f.checkouts.requestable(f.people["bob"], t).await.unwrap();
         assert!(none.available && none.accounts.is_empty());
 
+        let every = VaultQuery::default();
         // The administrator sees them all, with what the vault says.
-        let all = f.checkouts.accounts().await.unwrap();
-        assert_eq!(all.accounts.len(), 5);
+        let all = f.checkouts.accounts(&every).await.unwrap();
+        assert_eq!((all.accounts.len(), all.total), (5, 5));
         let lost = all.accounts.iter().find(|a| a.account == "lost").unwrap();
         assert_eq!(
             lost.state.as_ref().unwrap().status,
             VaultAccountStatus::Incident
         );
         f.mood(Mood::Silent);
-        let blind = f.checkouts.accounts().await.unwrap();
+        let blind = f.checkouts.accounts(&every).await.unwrap();
         assert_eq!(blind.unavailable.as_deref(), Some("CKO-E021"));
         assert!(blind.accounts.len() == 5 && blind.accounts.iter().all(|a| a.state.is_none()));
         f.mood(Mood::Serves);
@@ -700,8 +720,83 @@ fn nothing_is_shown_unless_the_core_says_so() {
         let offered = f.checkouts.requestable(f.people["alice"], t).await;
         assert_eq!(offered.unwrap().accounts, []);
         // The accounts are still followed.
-        assert_eq!(f.checkouts.accounts().await.unwrap().accounts.len(), 5);
+        let all = f.checkouts.accounts(&VaultQuery::default()).await.unwrap();
+        assert_eq!(all.accounts.len(), 5);
         assert!(f.policies.version().is_some());
+        f.end().await;
+    });
+}
+
+/// The page of the vault (ADR-0059): searched, counted, and a change
+/// ordered, recorded in the chain of the core before it leaves.
+#[test]
+fn the_accounts_of_the_vault_are_followed_and_changed() {
+    block_on(async {
+        let Some(f) = fixture("checkout_kept", true).await else {
+            return;
+        };
+        let t = now();
+        let ask = |query: &str| VaultQuery::parse(Some(query)).unwrap();
+        let found = f.checkouts.accounts(&ask("q=SRV%20lost")).await.unwrap();
+        assert_eq!((found.accounts.len(), found.total), (1, 1));
+        let lost = found.accounts[0].id.clone();
+        let page = f.checkouts.accounts(&ask("limit=2&offset=1")).await;
+        let page = page.unwrap();
+        assert_eq!((page.accounts.len(), page.total), (2, 5));
+        assert!(page.truncated);
+
+        let summary = f.checkouts.summary().await.unwrap();
+        assert_eq!((summary.total, summary.counted), (5, 5));
+        assert_eq!((summary.attention, summary.manual), (1, 1));
+        let odd = f.checkouts.accounts(&ask("state=attention")).await.unwrap();
+        assert!(odd.total == 1 && odd.accounts[0].id == lost);
+        let seen = VaultQuery {
+            filter: VaultFilter::Seen,
+            ..VaultQuery::default()
+        };
+        assert_eq!(f.checkouts.accounts(&seen).await.unwrap().total, 0);
+
+        // Who saw the password of an account.
+        let id = f.ask("alice", "root", t).await.unwrap();
+        assert!(f.approve("polly", id, t).await.unwrap());
+        f.show("alice", id, t).await.unwrap();
+        let root = f.checkouts.accounts(&ask("q=root")).await.unwrap().accounts[0]
+            .id
+            .clone();
+        let detail = f
+            .checkouts
+            .account(Uuid::parse(&root).unwrap())
+            .await
+            .unwrap();
+        assert_eq!(detail.account.account, "root");
+        assert_eq!(detail.seen.len(), 1);
+        assert_eq!(detail.seen[0].approvers.len(), 1);
+        assert!(detail.seen[0].rotates_at.is_some());
+        let nobody = "00000000-0000-4000-8000-0000000000ff";
+        assert!(
+            f.checkouts
+                .account(Uuid::parse(nobody).unwrap())
+                .await
+                .is_err()
+        );
+
+        // What the vault answers comes back for each, in order.
+        let order = ChangeOrder {
+            accounts: vec![lost, nobody.to_owned(), root],
+        };
+        let report = f.checkouts.change(f.people["percy"], &order).await.unwrap();
+        let outcomes: Vec<Outcome> = report.results.iter().map(|r| r.outcome).collect();
+        assert_eq!(
+            outcomes,
+            [Outcome::Blocked, Outcome::Absent, Outcome::Ordered]
+        );
+        assert_eq!(*f.vault.changes.lock().unwrap(), [2]);
+        assert_eq!(f.records("vault.rotation_ordered").await.len(), 2);
+        f.mood(Mood::Silent);
+        assert_eq!(
+            code(f.checkouts.change(f.people["percy"], &order).await),
+            CheckoutCode::VaultUnavailable
+        );
         f.end().await;
     });
 }

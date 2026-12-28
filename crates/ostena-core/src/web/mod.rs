@@ -37,8 +37,10 @@ pub mod portal;
 pub mod resume;
 pub mod rights;
 pub mod routes;
+pub mod security;
 pub mod session;
 pub mod sso;
+pub mod vault;
 pub mod webauthn;
 
 use std::collections::HashSet;
@@ -1025,7 +1027,7 @@ async fn handle<B: WebBackend>(
     }
     let mut session = match route.access {
         Access::Public => None,
-        Access::Session | Access::Role(_) => {
+        Access::Session | Access::May(_) => {
             Some(authenticate(request.headers(), shared, peer, now).await?)
         }
     };
@@ -1040,13 +1042,17 @@ async fn handle<B: WebBackend>(
     {
         return Err(WebCode::SecondFactor.into());
     }
-    if let (Access::Role(role), Some(s)) = (route.access, &session) {
-        if !s.roles.contains(&role) {
-            return Err(WebCode::Role.into());
-        }
+    if let (Access::May(permissions), Some(s)) = (route.access, &session) {
+        // A permission limited to a group only opens what keeps to it
+        // (ADR-0057): the other routes never look at the limit.
+        let role = permissions
+            .iter()
+            .find(|&&p| s.may(p) && (s.limit(p).is_none() || route.handler.keeps_to_a_scope()))
+            .ok_or(WebCode::Role)?
+            .role();
         // The use of a cumulated role is recorded (ADR-0022): every change,
         // and the first reading of a login session under each role.
-        if cumulates(&s.roles)
+        if cumulates(&s.roles())
             && (!reads(route) || shared.cumulated.first(s.login_session, role.as_str()))
         {
             let used = format!("{} {}", route.method.method(), route.path);
@@ -1517,6 +1523,8 @@ async fn run<B: WebBackend>(
         Handler::AcceptInvitation => people::accept(&c, body).await,
         Handler::People(route) => people::respond(route, &c, body).await,
         Handler::Rights(route) => rights::respond(route, &c, body).await,
+        Handler::Security(route) => security::respond(route, &c, body).await,
+        Handler::Vault(route) => vault::respond(route, &c, body).await,
         Handler::Destinations(route) => destinations::respond(route, &c, body).await,
         Handler::Gateways(route) => gateways::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
@@ -1617,8 +1625,7 @@ async fn run<B: WebBackend>(
         | Handler::EndEmergency
         | Handler::EmergencyReviews
         | Handler::ReviewEmergency => emergency_view(route.handler, &c, body).await,
-        Handler::VaultAccounts
-        | Handler::Requestable
+        Handler::Requestable
         | Handler::Checkouts
         | Handler::CreateCheckout
         | Handler::CancelCheckout
@@ -1734,7 +1741,6 @@ async fn vault_view<B: WebBackend>(
     let session = c.session()?;
     let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
     match handler {
-        Handler::VaultAccounts => Ok(json(StatusCode::OK, &backend.vault_accounts().await?)),
         Handler::Requestable => Ok(json(StatusCode::OK, &backend.requestable(session).await?)),
         Handler::Checkouts | Handler::CheckoutApprovals => {
             let others = handler == Handler::CheckoutApprovals;
@@ -1971,7 +1977,7 @@ async fn recording<B: WebBackend>(c: &Context<'_, B>) -> Result<Response<Full<By
         .await?;
     // The audit role read the session of another user: a use of the role,
     // recorded if it is cumulated (ADR-0022).
-    if file.by_audit && cumulates(&session.roles) {
+    if file.by_audit && cumulates(&session.roles()) {
         c.shared.backend.role_cumulation_used(
             session,
             ostena_common::api::web::Role::Audit,
@@ -2054,7 +2060,10 @@ async fn supervision<B: WebBackend>(
     if handler == Handler::LiveSessions {
         let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
             .map_err(|e| WebError::body(&e))?;
-        return Ok(json(StatusCode::OK, &backend.live_sessions(filter).await?));
+        return Ok(json(
+            StatusCode::OK,
+            &backend.live_sessions(c.session()?, filter).await?,
+        ));
     }
     let id = c.params.id.ok_or_else(access_session_unknown)?;
     if handler == Handler::WatchedWindow {
@@ -2297,10 +2306,15 @@ fn csp_report<B>(c: &Context<'_, B>, body: &[u8]) -> Result<Response<Full<Bytes>
     Ok(empty(StatusCode::NO_CONTENT))
 }
 
-/// Whether a call of `route` only reads. The search of the journal is a
-/// `POST` that changes nothing, and has a record of its own.
+/// Whether a call of `route` only reads. The search of the journal and the
+/// question about a past instant are `POST` that change nothing, and have a
+/// record of their own.
 fn reads(route: &Route) -> bool {
-    route.method == routes::Verb::Get || route.handler == Handler::Journal
+    route.method == routes::Verb::Get
+        || matches!(
+            route.handler,
+            Handler::Journal | Handler::Security(routes::SecurityRoute::Past)
+        )
 }
 
 /// Whether `roles` hold incompatible administration roles (ADR-0022): the

@@ -10,6 +10,7 @@
 use std::num::NonZeroU16;
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::administration::{AdminGrant, ScopeKind};
 use ostena_common::api::portal::{
     MAX_DISPLAY_NAME, RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, VncCredentials, VncLegacy,
     VncSecurity, WebAuth, WebMode, is_display_name, is_sha256_hex,
@@ -27,6 +28,7 @@ use crate::erasure;
 use crate::error::CoreError;
 use crate::functions::Functions;
 use crate::name_mac::NameMac;
+use crate::people::administration::limited_by;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
 mod farms;
@@ -75,7 +77,7 @@ fn invalid(message: impl Into<String>) -> CoreError {
     CoreError::Invalid(message.into())
 }
 
-fn admin_event(kind: EventKind, actor: String) -> Event {
+pub(crate) fn admin_event(kind: EventKind, actor: String) -> Event {
     Event::new(kind, Outcome::Success, ActorKind::Admin, actor)
 }
 
@@ -600,9 +602,9 @@ pub(crate) async fn revoke_logins(
     Ok(sessions)
 }
 
-/// Gives `role` to the user `name` (portal, ADR-0020). Giving a role the
-/// user has changes nothing. Returns whether it was given now. A role
-/// incompatible with one the user holds is refused under strict
+/// Gives the whole role `role` to the user `name` (portal, ADR-0020). Giving
+/// a role the user has changes nothing. Returns whether it was given now. A
+/// role incompatible with one the user holds is refused under strict
 /// `separation` (ADR-0022).
 ///
 /// # Errors
@@ -615,10 +617,12 @@ pub async fn grant_role(
     role: Role,
     separation: Separation,
 ) -> Result<bool, CoreError> {
-    grant_role_by(pool, Admin::Database, name, role, separation, false).await
+    let whole = AdminGrant::whole(role);
+    grant_role_by(pool, Admin::Database, name, &whole, separation, false).await
 }
 
-/// [`grant_role`], by `admin`. With `despite_advice`, an incompatible role
+/// Gives `grant` to the user `name`, by `admin`, in the place of what they
+/// held of its role (ADR-0057). With `despite_advice`, an incompatible role
 /// is given all the same, marked as accepted and recorded with the code of
 /// the advice (ADR-0052, section 1).
 ///
@@ -629,7 +633,7 @@ pub async fn grant_role_by(
     pool: &PgPool,
     admin: Admin,
     name: &str,
-    role: Role,
+    grant: &AdminGrant,
     separation: Separation,
     despite_advice: bool,
 ) -> Result<bool, CoreError> {
@@ -642,13 +646,32 @@ pub async fn grant_role_by(
         separation,
         despite_advice,
     };
-    let Some(event) = given.insert(&mut tx, id, name, role).await? else {
+    let Some(event) = given.insert(&mut tx, id, name, grant).await? else {
         tx.rollback().await?;
         return Ok(false);
     };
     commit_granting(tx, event).await?;
-    tracing::info!(event = "user.role_granted", user = %id, role = role.as_str());
+    tracing::info!(event = "user.role_granted", user = %id, role = grant.role.as_str());
     Ok(true)
+}
+
+/// The group named `name` that may limit `role` (ADR-0057): of people for
+/// `admin`, of accounts for the others.
+///
+/// # Errors
+///
+/// [`CoreError::NotFound`], [`CoreError::Database`].
+pub async fn scope_id(pool: &PgPool, role: Role, name: &str) -> Result<String, CoreError> {
+    let people = limited_by(role) == Some(ScopeKind::People);
+    sqlx::query_scalar!(
+        r#"SELECT id::text AS "id!" FROM user_group WHERE $2 AND name = $1
+           UNION ALL SELECT id::text FROM account_group WHERE NOT $2 AND name = $1"#,
+        name,
+        people,
+    )
+    .fetch_optional(pool)
+    .await?
+    .ok_or_else(|| CoreError::NotFound(format!("groupe {name}")))
 }
 
 /// How roles are given in a transaction of the caller.
@@ -660,16 +683,17 @@ pub(crate) struct RoleGrant {
 }
 
 impl RoleGrant {
-    /// Gives `role` to `id`, named `name`, or accepts the cumulation of a
-    /// role they had. Returns the record to write; `None` if nothing
-    /// changes.
+    /// Gives `grant` to `id`, named `name`, in the place of what they held
+    /// of its role, or accepts the cumulation of a role they had. Returns
+    /// the record to write; `None` if nothing changes.
     pub(crate) async fn insert(
         &self,
         tx: &mut Tx<'_>,
         id: Uuid,
         name: &str,
-        role: Role,
+        grant: &AdminGrant,
     ) -> Result<Option<Event>, CoreError> {
+        let role = grant.role;
         // Separate administration roles (ADR-0022), `POL-E006`.
         let checked =
             crate::policy::check_role_grant(&mut *tx, id, role.as_str(), self.separation).await;
@@ -678,15 +702,38 @@ impl RoleGrant {
             Err(CoreError::Policy { code, .. }) if self.despite_advice => Some(code),
             Err(e) => return Err(e),
         };
+        let (people, accounts) = match limited_by(role) {
+            Some(ScopeKind::People) => (grant.scope.as_deref(), None),
+            Some(ScopeKind::Machines) => (None, grant.scope.as_deref()),
+            None => (None, None),
+        };
+        let scope_name = scope_name(tx, people, accounts).await?;
+        let permissions: Option<Vec<String>> = grant
+            .permissions
+            .as_ref()
+            .map(|p| p.iter().map(|p| p.as_str().to_owned()).collect());
         let granted = sqlx::query!(
-            "INSERT INTO user_role (user_id, role, granted_by, accepted)
-             VALUES ($1::text::uuid, $2, $3, $4)
-             ON CONFLICT (user_id, role) DO UPDATE SET accepted = true
-             WHERE EXCLUDED.accepted AND NOT user_role.accepted",
+            "INSERT INTO user_role (user_id, role, granted_by, accepted, permissions,
+                                    valid_until, user_group_id, account_group_id)
+             VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7::text::uuid, $8::text::uuid)
+             ON CONFLICT (user_id, role) DO UPDATE
+             SET accepted = user_role.accepted OR EXCLUDED.accepted,
+                 granted_by = EXCLUDED.granted_by, permissions = EXCLUDED.permissions,
+                 valid_until = EXCLUDED.valid_until, user_group_id = EXCLUDED.user_group_id,
+                 account_group_id = EXCLUDED.account_group_id
+             WHERE (EXCLUDED.accepted AND NOT user_role.accepted)
+                OR (EXCLUDED.permissions, EXCLUDED.valid_until, EXCLUDED.user_group_id,
+                    EXCLUDED.account_group_id)
+                   IS DISTINCT FROM (user_role.permissions, user_role.valid_until,
+                                     user_role.user_group_id, user_role.account_group_id)",
             id.to_string(),
             role.as_str(),
             self.actor,
             advice.is_some(),
+            permissions.as_deref() as Option<&[String]>,
+            grant.valid_until.map(i64_of),
+            people,
+            accounts,
         )
         .execute(&mut **tx)
         .await?
@@ -695,17 +742,53 @@ impl RoleGrant {
         if !granted {
             return Ok(None);
         }
-        let event = self
+        let mut event = self
             .admin
             .event(EventKind::UserRoleGranted, self.actor.clone())
             .uuid(field::USER_ID, id.to_bytes())
             .text(field::NAME, name)
             .text(field::ROLE, role.as_str());
+        if let Some(permissions) = permissions {
+            event = event.text(field::PERMISSIONS, permissions.join(","));
+        }
+        if let Some(until) = grant.valid_until {
+            event = event.u64(field::VALID_UNTIL, until);
+        }
+        if let Some(group) = scope_name {
+            let named = if people.is_some() {
+                field::USER_GROUP
+            } else {
+                field::ACCOUNT_GROUP
+            };
+            event = event.text(named, truncate(&group));
+        }
         Ok(Some(match advice {
             Some(code) => event.text(field::ADVICE, code),
             None => event,
         }))
     }
+}
+
+/// The name of the group of people `people` or of accounts `accounts`, for
+/// the record.
+async fn scope_name(
+    tx: &mut Tx<'_>,
+    people: Option<&str>,
+    accounts: Option<&str>,
+) -> Result<Option<String>, CoreError> {
+    if people.is_none() && accounts.is_none() {
+        return Ok(None);
+    }
+    sqlx::query_scalar!(
+        r#"SELECT name AS "name!" FROM user_group WHERE id = $1::text::uuid
+           UNION ALL SELECT name FROM account_group WHERE id = $2::text::uuid"#,
+        people,
+        accounts,
+    )
+    .fetch_optional(&mut **tx)
+    .await?
+    .map(Some)
+    .ok_or_else(|| CoreError::NotFound("groupe du périmètre".into()))
 }
 
 /// Takes `role` from the user `name`; the browser sessions open see it at

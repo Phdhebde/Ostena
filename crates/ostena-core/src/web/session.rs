@@ -14,6 +14,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use hyper::body::Bytes;
 use hyper::header::{COOKIE, HeaderMap};
+use ostena_common::api::administration::{AdminGrant, Permission};
 use ostena_common::api::portal::{
     AccessSessionList, AccountGroupMember, AccountRef, Catalog, Created, InventoryView,
     NewAccountGroup, NewResource, ResourceDisplayName,
@@ -34,7 +35,7 @@ use ostena_common::api::approval::{
     AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
 };
 use ostena_common::api::checkout::{
-    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword, VaultAccountList,
+    CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword,
 };
 use ostena_common::api::device::{DeviceDecisionRequest, DeviceInfo};
 use ostena_common::api::emergency::{EmergencyList, EmergencyReview, NewEmergency};
@@ -52,7 +53,9 @@ use super::gateway::{GatewayStream, Relayed};
 use super::gateways::{GatewaysAnswer, GatewaysRequest};
 use super::people::{PeopleAnswer, PeopleRequest};
 use super::rights::{RightsAnswer, RightsRequest};
+use super::security::{SecurityAnswer, SecurityRequest};
 use super::sso::{self, Callback, SamlPost};
+use super::vault::{VaultAnswer, VaultRequest};
 use crate::api::ApiError;
 
 /// A sealed recording served to the portal.
@@ -159,8 +162,8 @@ pub struct SessionRecord {
     pub username: String,
     /// The display name.
     pub display_name: String,
-    /// The roles of the user, sorted.
-    pub roles: Vec<Role>,
+    /// What the user may administer now, by role (ADR-0057).
+    pub administration: Vec<AdminGrant>,
     /// The source it is bound to ([`crate::api::source_of`]).
     pub source: IpAddr,
     /// End whatever the activity, Unix seconds.
@@ -194,6 +197,28 @@ impl SessionRecord {
             .min(self.expires_at)
     }
 
+    /// The roles held, whole or in part, sorted.
+    pub fn roles(&self) -> Vec<Role> {
+        let mut roles: Vec<Role> = self.administration.iter().map(|g| g.role).collect();
+        roles.sort_unstable();
+        roles
+    }
+
+    /// Whether the user holds `permission`, on everything or on a group:
+    /// see [`SessionRecord::limit`].
+    pub fn may(&self, permission: Permission) -> bool {
+        self.administration.iter().any(|g| g.has(permission))
+    }
+
+    /// The group (UUID) that limits `permission`, if one does.
+    pub fn limit(&self, permission: Permission) -> Option<&str> {
+        self.administration
+            .iter()
+            .find(|g| g.has(permission))?
+            .scope
+            .as_deref()
+    }
+
     /// What `GET /api/v1/session` answers.
     pub fn info(&self, idle_secs: u64) -> SessionInfo {
         SessionInfo {
@@ -201,7 +226,20 @@ impl SessionRecord {
             user: self.user.to_string(),
             username: self.username.clone(),
             display_name: self.display_name.clone(),
-            roles: self.roles.clone(),
+            roles: self.roles(),
+            permissions: Permission::ALL
+                .into_iter()
+                .filter(|&p| self.may(p))
+                .collect(),
+            limited: Permission::ALL
+                .into_iter()
+                .filter(|&p| self.limit(p).is_some())
+                .collect(),
+            scopes: self
+                .administration
+                .iter()
+                .filter_map(|g| g.scope_name.clone())
+                .collect(),
             authenticated_at: self.authenticated_at,
             expires_at: self.expires_at,
             idle_expires_at: self.idle_expires_at(idle_secs),
@@ -441,9 +479,10 @@ pub trait WebBackend: Send + Sync + 'static {
     /// [`Self::audit_sessions`] (role `supervisor`, ADR-0045).
     fn live_sessions(
         &self,
+        session: &SessionRecord,
         filter: Option<String>,
     ) -> impl Future<Output = Result<LiveSessionList, WebError>> + Send {
-        let _ = filter;
+        let _ = (session, filter);
         std::future::ready(Ok(LiveSessionList {
             sessions: vec![],
             truncated: false,
@@ -730,8 +769,26 @@ pub trait WebBackend: Send + Sync + 'static {
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
-    /// The accounts of the vault and where they stand (ADR-0038).
-    fn vault_accounts(&self) -> impl Future<Output = Result<VaultAccountList, WebError>> + Send {
+    /// Reads the accounts of the vault, or orders to change their passwords,
+    /// as the holder of the role `admin` of `session` (ADR-0059).
+    fn vault(
+        &self,
+        session: &SessionRecord,
+        request: VaultRequest,
+    ) -> impl Future<Output = Result<VaultAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// How things stand, and who had access to what, for the reader of the
+    /// journal of `session` (ADR-0060).
+    fn security(
+        &self,
+        session: &SessionRecord,
+        request: SecurityRequest,
+        peer: SocketAddr,
+    ) -> impl Future<Output = Result<SecurityAnswer, WebError>> + Send {
+        let _ = (session, request, peer);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
@@ -1262,7 +1319,7 @@ mod tests {
             user: Uuid::from_bytes([2; 16]),
             username: "alice".into(),
             display_name: "Alice".into(),
-            roles: vec![],
+            administration: vec![],
             source: "192.0.2.1".parse().unwrap(),
             expires_at: 10_000,
             authenticated_at: 1_000,

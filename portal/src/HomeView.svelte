@@ -9,6 +9,7 @@
   import AccessDetails from "./AccessDetails.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
+  import type { IconName } from "./Icon.svelte";
   import Ring from "./Ring.svelte";
   import { keepTitle } from "./focus";
   import { formatWhen, t } from "./i18n.svelte";
@@ -32,17 +33,17 @@
   let { firstName, visits, nativeNotice, onOpen, onRequest, onEmergency, onFailure }: Props = $props();
 
   /** Beyond these, a compact list: a page of tiles stays readable. */
-  const MAX_TILES = 12;
+  const MAX_TILES = 15;
+  const ICONS: Record<Protocol, IconName> = { ssh: "terminal", rdp: "screen", vnc: "screen", web: "globe" };
 
   let list = $state<Catalog | null>(null);
   let requests = $state<AccessRequestItem[]>([]);
-  let known = $state(false);
   let query = $state("");
   let searched = "";
   let error = $state<string | null>(null);
   let details = $state<CatalogItem | null>(null);
   let returnTo: HTMLElement | null = null;
-  let recent: { resource: string; account: string }[] = [];
+  let recent = $state.raw<{ resource: string; account: string }[]>([]);
   let later: number | undefined;
 
   onMount(load);
@@ -65,7 +66,6 @@
       ]);
       recent = sessions;
       requests = mine;
-      known = items.items.some((i) => sessions.some((s) => techOf(s) === techOf(i)));
       error = null;
       await keepTitle("titre-home", () => {
         list = { ...items, items: byLastUse(items.items, recent) };
@@ -76,7 +76,14 @@
   }
 
   let shown = $derived((list?.items ?? []).filter((i) => matches(i, query)));
-  // The large tile: the last destination used, open now, first of the page.
+  let empty = $derived(list !== null && list.items.length === 0 && query === "");
+  /** The last destinations used that open here, one click away. */
+  let again = $derived(
+    (list?.items ?? [])
+      .filter((i) => mainAccess(i)?.browser === true && recent.some((s) => techOf(s) === techOf(i)))
+      .slice(0, 3),
+  );
+  // The bordeaux tile: the last destination used, open now, first of the page.
   let hero = $derived(query.trim() === "" ? (shown.find((i) => mainAccess(i)?.browser === true) ?? null) : null);
   let ordered = $derived(hero === null ? shown : [hero, ...shown.filter((i) => i !== hero)]);
   // The technical name too, where the name alone does not tell two apart.
@@ -230,75 +237,100 @@
   >
 {/snippet}
 
-{#if list !== null && list.items.length === 0 && query === ""}
-  <div class="centre">
-    <Ring kind="drawn" />
-    <h1 id="titre-home" tabindex="-1">{t("home.welcome", { name: firstName })}</h1>
-    <p class="lead">{t("home.empty")}</p>
-    <a class="button" href="#request">{t("home.first")}</a>
-  </div>
-{:else}
-  <h1 id="titre-home" tabindex="-1">{t("home.title", { name: firstName })}</h1>
-  <form class="search" role="search" onsubmit={enter}>
-    <label class="visually-hidden" for="home-search">{t("home.search")}</label>
-    <Icon name="search" />
-    <input
-      id="home-search"
-      type="search"
-      maxlength="64"
-      autocomplete="off"
-      autocapitalize="none"
-      spellcheck="false"
-      placeholder={t("home.searchHint")}
-      bind:value={query}
-      oninput={typed}
-    />
-  </form>
-  {#if error}<ErrorNote code={error} />{/if}
-  <p class="visually-hidden" role="status">
-    {#if list === null}{error === null ? t("home.loading") : ""}{:else if query.trim() !== ""}{t("home.count", {
-        count: shown.length,
-      })}{/if}
-  </p>
-  <div id="destinations">
-    {#if list !== null && shown.length === 0}
-      <p class="lead">{t("home.none")} <a href="#request">{t("home.noneRequest")}</a></p>
+<div class="scene">
+  <Ring kind="big" waves />
+  <div class="scene-words">
+    {#if empty}
+      <h1 id="titre-home" tabindex="-1">{t("home.welcome", { name: firstName })}</h1>
+      <p class="lead">{t("home.empty")}</p>
+      <a class="button" href="#request">{t("home.first")}</a>
+    {:else}
+      <h1 id="titre-home" tabindex="-1">{t("home.title", { name: firstName })}</h1>
+      <form class="search" role="search" onsubmit={enter}>
+        <label class="visually-hidden" for="home-search">{t("home.search")}</label>
+        <Icon name="search" />
+        <input
+          id="home-search"
+          type="search"
+          maxlength="64"
+          autocomplete="off"
+          autocapitalize="none"
+          spellcheck="false"
+          placeholder={t("home.searchHint")}
+          bind:value={query}
+          oninput={typed}
+        />
+      </form>
+      {#if again.length > 0}
+        <ul class="again" aria-label={t("home.resume")}>
+          {#each again as item (techOf(item))}
+            <li>
+              <button type="button" onclick={(e) => go(item, mainAccess(item), e)}>
+                <Icon name={ICONS[mainAccess(item)?.protocol ?? "ssh"]} />{nameOf(item)}
+                {#if twice.has(nameOf(item))}<span class="mono">{techOf(item)}</span>{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {/if}
     {/if}
-    <ul class="tiles">
-      {#each ordered.slice(0, MAX_TILES) as item (techOf(item))}
-        {@const access = mainAccess(item)}
-        <li class={item === hero ? "tile hero" : `tile ${look(item)}`}>
-          <button type="button" class="tile-go" data-go onclick={(e) => go(item, access, e)}>
-            {#if item === hero}
-              <Ring />
-              <span class="tile-kicker">{t(known ? "home.resume" : "home.start")}</span>
-              {@render words(item)}
-              <span class="tile-call">{t("home.go")}</span>
-            {:else}
-              {@render art(look(item))}
-              {@render words(item)}
-            {/if}
-          </button>
-          {@render more(item)}
-        </li>
-      {/each}
-    </ul>
-    {#if ordered.length > MAX_TILES}
-      <h2>{t("home.others")}</h2>
-      <ul class="lines">
-        {#each ordered.slice(MAX_TILES) as item (techOf(item))}
-          <li class="line">
-            <button type="button" class="line-go" data-go onclick={(e) => go(item, mainAccess(item), e)}>
-              {@render words(item)}
+  </div>
+</div>
+{#if !empty}
+  <div class="places">
+    {#if error}<ErrorNote code={error} />{/if}
+    <p class="visually-hidden" role="status">
+      {#if list === null}{error === null ? t("home.loading") : ""}{:else if query.trim() !== ""}{t("home.count", {
+          count: shown.length,
+        })}{/if}
+    </p>
+    <div id="destinations">
+      {#if list !== null && shown.length === 0}
+        <p class="lead">{t("home.none")} <a href="#request">{t("home.noneRequest")}</a></p>
+      {/if}
+      <ul class="tiles">
+        {#each ordered.slice(0, MAX_TILES) as item (techOf(item))}
+          {@const access = mainAccess(item)}
+          <li class={item === hero ? "tile hero" : `tile ${look(item)}`}>
+            <button type="button" class="tile-go" data-go onclick={(e) => go(item, access, e)}>
+              {#if item === hero}
+                <Ring />
+                {@render words(item)}
+              {:else}
+                {@render art(look(item))}
+                {@render words(item)}
+              {/if}
             </button>
             {@render more(item)}
           </li>
         {/each}
+        {#if list !== null && query.trim() === ""}
+          <li class="tile other">
+            <a class="tile-go" href="#request">
+              <span class="other-sign"><Icon name="plus" /></span>
+              <span class="tile-name">{t("home.other")}</span>
+              <span class="tile-sub">{t("home.otherWhy")}</span>
+            </a>
+          </li>
+        {/if}
       </ul>
-    {/if}
-    {#if list?.truncated}
-      <p class="muted">{t("home.truncated")}</p>
-    {/if}
+      {#if ordered.length > MAX_TILES}
+        <h2>{t("home.others")}</h2>
+        <ul class="lines">
+          {#each ordered.slice(MAX_TILES) as item (techOf(item))}
+            <li class="line">
+              <button type="button" class="line-go" data-go onclick={(e) => go(item, mainAccess(item), e)}>
+                {@render words(item)}
+              </button>
+              {@render more(item)}
+            </li>
+          {/each}
+        </ul>
+      {/if}
+      {#if list?.truncated}
+        <p class="muted">{t("home.truncated")}</p>
+      {/if}
+    </div>
   </div>
 {/if}
 

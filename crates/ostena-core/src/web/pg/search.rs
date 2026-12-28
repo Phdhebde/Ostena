@@ -6,6 +6,7 @@ use std::net::SocketAddr;
 use std::time::Duration;
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::administration::Permission;
 use ostena_common::api::search::{SearchAnswer, SearchHit, SearchRequest};
 use ostena_common::api::web::{Channel, Role, WireError};
 use ostena_recorder::search::{Query, QueryError};
@@ -42,7 +43,7 @@ impl PgWebBackend {
         let (Some(places), Some(transcripts)) = (self.searches.clone(), transcripts) else {
             return Err(search_refused(DISABLED));
         };
-        if request.everyone && !session.roles.contains(&Role::Audit) {
+        if request.everyone && !session.may(Permission::SessionsReplay) {
             return Err(WebCode::Role.into());
         }
         let reason = match (request.everyone, request.reason) {

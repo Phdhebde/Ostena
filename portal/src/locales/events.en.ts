@@ -193,6 +193,7 @@ export const eventsEn: Record<string, string> = {
   "event.recording.searched": "Search in the recordings",
   "event.recording.excerpt_shown": "Excerpt of a recording shown",
   "event.access_history.read": "History of the rights read",
+  "event.vault.rotation_ordered": "Change of a password asked to the vault",
   "event.checkout.created": "Showing of a password requested",
   "event.checkout.approval_added": "Showing of a password: one approval given",
   "event.checkout.approved": "Showing of a password approved",

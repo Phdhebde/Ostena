@@ -1,22 +1,24 @@
-// The reviews of the rights (ADR-0040, section 10): rights grouped by
-// person whatever the pages, decisions cut to what the core takes, and the
+// The reviews of the rights (ADR-0040, section 10): the order of the
+// answers, decisions cut to what the core takes, and the
 // figures shown.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { batches, byPerson, daysLeft, keyOf, progress, refOf, remaining } from "../src/reviews.ts";
+import { batches, inOrder, keyOf, progress, refOf, remaining, usedLately } from "../src/reviews.ts";
 
 const right = (user, id) => ({ user_id: `id-${user}`, right: id, user, display_name: user.toUpperCase() });
 
-test("a person cut by a page is whole again, a right twice is shown once", () => {
-  const people = byPerson([right("ada", "1"), right("ada", "2"), right("bob", "1"), right("bob", "1"), right("ada", "3")]);
-  assert.deepEqual(
-    people.map((p) => [p.name, p.login, p.rights.map((r) => r.right)]),
-    [
-      ["ADA", "ada", ["1", "2", "3"]],
-      ["BOB", "bob", ["1"]],
-    ],
-  );
-  assert.deepEqual(byPerson([]), []);
+test("those nobody uses come first, a right twice is shown once", () => {
+  const used = (id, last_used_at, dormant = false) => ({ ...right("ada", id), last_used_at, dormant });
+  const all = [used("new", 900), used("old", 100), used("never", null), used("idle", 50, true), used("old", 100)];
+  assert.deepEqual(inOrder(all).map((r) => r.right), ["idle", "never", "old", "new"]);
+  assert.deepEqual(inOrder([]), []);
+});
+
+test("used lately: within thirty days", () => {
+  const day = 86_400;
+  assert.equal(usedLately({ last_used_at: 71 * day }, 100 * day), true);
+  assert.equal(usedLately({ last_used_at: 70 * day }, 100 * day), false);
+  assert.equal(usedLately({ last_used_at: null }, 100 * day), false);
 });
 
 test("the same rule given to two people makes two rights", () => {
@@ -33,14 +35,6 @@ test("no decision is larger than the core takes, and none is lost", () => {
   assert.deepEqual(cut.map((b) => b.length), [200, 200, 1]);
   assert.deepEqual(cut.flat(), items);
   assert.deepEqual(batches([], 200), []);
-});
-
-test("days left before the deadline", () => {
-  const day = 86_400;
-  assert.equal(daysLeft(10 * day, 0), 10);
-  assert.equal(daysLeft(10 * day, 1), 9);
-  assert.equal(daysLeft(day - 1, 0), 0);
-  assert.equal(daysLeft(0, 5 * day), 0);
 });
 
 test("100 % only when everything is decided", () => {

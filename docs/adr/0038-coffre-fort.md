@@ -11,6 +11,7 @@
   - PR 11 : rotation des mots de passe, Active Directory et Linux. Précisions et écarts : sections 4, 9, 12, 14, 15 et 16.
   - PR 19 : consultation d'un mot de passe et écrans du portail. Section 13 réécrite : le mot de passe ne passe plus en clair dans le core. Précisions : sections 9 et 15.
   - Remplacement de l'autorité SSH (reste de la PR 10). Précisions : sections 9, 11, 15 et 16.
+  - 2026-12-27 : depuis le portail, un core appairé peut **demander** au coffre de changer un mot de passe dès qu'aucune session ne l'emploie ([ADR-0059](0059-coffre-dans-le-portail.md)). Il ne peut toujours ni déposer un secret, ni changer une destination, ni enrôler un agent.
 - **Date** : 2026-12-23
 - **Complète** : ADR-0004 (grants), ADR-0008 (tunnel, enrôlement), ADR-0009 (coffre-fort, cryptographie hybride), ADR-0010 (clés de l'agent sur les cibles), ADR-0019 (secrets des comptes RDP), ADR-0029 et ADR-0030 (secrets VNC et web)
 
@@ -99,6 +100,8 @@ TCP, TLS 1.3 au profil figé du tunnel (`SecP256r1MLKEM768`, AES-256-GCM, certif
 **Mise en œuvre (PR 9a).** `release` et `released` sont servis ; `relay`, admis du seul core, porte une demande d'agent. Un message fait 32 Kio au plus, au lieu de 16 : l'enveloppe d'un secret de 4096 octets et ses destinations n'y tenaient pas. L'agent garde une connexion ouverte et la réemploie dans les 5 min, sans message d'entretien ; au-delà, il en ouvre une autre. Une connexion réemployée qui se révèle morte vaut un second essai, un seul, sur une connexion neuve. Chaque essai est borné à 2 s.
 
 **Mise en œuvre (PR 11).** `sessions-ended`, admis d'un core validé seulement, porte les jti (256 au plus par message) des sessions closes qui employaient un mot de passe du coffre. Le core l'envoie avec ses autres annonces, chaque minute, pour les sessions closes depuis 24 h au plus. Un jti inconnu du coffre est ignoré. Un core compromis peut mentir : il avance ou retarde une rotation, rien de plus.
+
+**Depuis l'[ADR-0059](0059-coffre-dans-le-portail.md).** `change`, admis d'un core validé seulement, demande de changer le mot de passe de comptes désignés par ressource et par nom. La réponse dit, compte par compte, ce qui a été fait ; jamais une valeur.
 
 ### 5. Libération liée au grant
 
@@ -310,7 +313,7 @@ La cible n'a besoin que de `TrustedUserCAKeys` et, conseillé, d'`AuthorizedPrin
 - **Linux** : SSH avec un certificat de la section 11 pour un compte de rotation, et une commande unique et fixe autorisée par `sudo` ; le mot de passe passe par l'entrée standard. Les cibles SSH par certificat n'ont en général pas besoin de rotation.
 - **Génération** : 24 caractères au moins par défaut, alphabet et longueur réglables par politique, aléa d'`ostena-crypto`.
 
-**Quand.** Planifiée, à la demande, et **après la session** : quand la dernière session employant cette version est close. Le coffre n'appelant personne, c'est le core (ou l'agent) qui l'annonce. Cette annonce n'est pas une garantie : à défaut, la rotation a lieu à l'échéance maximale de la session libérée. On ne tourne pas sous une session active, sauf ordre explicite.
+**Quand.** Planifiée, à la demande, et **après la session** : quand la dernière session employant cette version est close. Le coffre n'appelant personne, c'est le core (ou l'agent) qui l'annonce. Cette annonce n'est pas une garantie : à défaut, la rotation a lieu à l'échéance maximale de la session libérée. On ne tourne pas sous une session active, sauf ordre explicite, donné au coffre lui-même : l'ordre d'un core attend toujours la fin des sessions ([ADR-0059](0059-coffre-dans-le-portail.md)).
 
 **Machine à états**, chaque passage écrit et validé en base **avant** l'action suivante :
 

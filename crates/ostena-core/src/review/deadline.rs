@@ -90,7 +90,7 @@ async fn undecided(tx: &mut Tx<'_>, id: Uuid) -> Result<u64, CoreError> {
 async fn announce(pool: &PgPool, recorder: &Recorder, id: Uuid, now: u64) -> Result<(), CoreError> {
     let mut tx = pool.begin().await?;
     let Some(row) = sqlx::query!(
-        "SELECT opened_at, deadline_at, notice FROM review_campaign
+        "SELECT opened_at, deadline_at, notice, keep_unanswered FROM review_campaign
          WHERE id = $1::text::uuid AND state = 'open' FOR UPDATE",
         id.to_string(),
     )
@@ -127,7 +127,13 @@ async fn announce(pool: &PgPool, recorder: &Recorder, id: Uuid, now: u64) -> Res
         campaign = %id,
         deadline_at = deadline,
         undecided = left,
-        "droits à confirmer avant l'échéance de la campagne ; sans réponse, ils seront suspendus"
+        keep_unanswered = row.keep_unanswered,
+        "droits à confirmer avant l'échéance de la campagne ; sans réponse, ils seront {}",
+        if row.keep_unanswered {
+            "gardés et comptés"
+        } else {
+            "suspendus"
+        }
     );
     Ok(())
 }
@@ -186,7 +192,7 @@ async fn unanswered(
 /// Whether the deadline of `id`, passed, applies: `false` if it was put
 /// off, or if someone else handled the campaign. When it does, the campaign
 /// takes no more decision, and the lines that must not expire are set:
-/// `gone`, `covered`, `spared`.
+/// `gone`, `covered`, `spared`, or `kept` if the campaign suspends nothing.
 async fn start(
     pool: &PgPool,
     settings: &CoreRightsReviewConfig,
@@ -195,7 +201,7 @@ async fn start(
 ) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
     let Some(row) = sqlx::query!(
-        "SELECT opened_at, deadline_at, postponed, notice FROM review_campaign
+        "SELECT opened_at, deadline_at, postponed, notice, keep_unanswered FROM review_campaign
          WHERE id = $1::text::uuid AND state = 'open' AND deadline_at <= $2 FOR UPDATE",
         id.to_string(),
         i64_of(now),
@@ -222,7 +228,11 @@ async fn start(
         decided: u64::try_from(counts.decided).unwrap_or(0),
         unanswered: expiring.len() as u64,
     };
-    if !row.postponed && periods::must_postpone(answers, settings.postpone_percent, row.notice) {
+    // Nothing is cut: no reason to wait for more answers.
+    if !row.keep_unanswered
+        && !row.postponed
+        && periods::must_postpone(answers, settings.postpone_percent, row.notice)
+    {
         postpone(tx, settings, id, row.opened_at, answers.unanswered, now).await?;
         return Ok(false);
     }
@@ -232,14 +242,19 @@ async fn start(
     )
     .execute(&mut *tx)
     .await?;
-    let administrators: BTreeSet<Uuid> = last_administrators(&mut tx, &expiring, now)
-        .await?
-        .into_iter()
-        .collect();
-    let spared: Vec<Held> = expiring
-        .into_iter()
-        .filter(|h| administrators.contains(&h.user))
-        .collect();
+    let (spared, kept) = if row.keep_unanswered {
+        (Vec::new(), expiring)
+    } else {
+        let administrators: BTreeSet<Uuid> = last_administrators(&mut tx, &expiring, now)
+            .await?
+            .into_iter()
+            .collect();
+        let spared: Vec<Held> = expiring
+            .into_iter()
+            .filter(|h| administrators.contains(&h.user))
+            .collect();
+        (spared, Vec::new())
+    };
     if !spared.is_empty() {
         tracing::warn!(
             event = "recertification.spared",
@@ -248,7 +263,12 @@ async fn start(
             "les seuls administrateurs qui ont encore un droit le gardent, faute de confirmation"
         );
     }
-    for (decision, rights) in [("gone", gone), ("covered", covered), ("spared", spared)] {
+    for (decision, rights) in [
+        ("gone", gone),
+        ("covered", covered),
+        ("spared", spared),
+        ("kept", kept),
+    ] {
         let (users, sources) = columns(&rights);
         sqlx::query!(
             "UPDATE review_item i SET decision = $4, decided_at = $5
@@ -374,7 +394,8 @@ async fn close(pool: &PgPool, id: Uuid, now: u64) -> Result<(), CoreError> {
                   count(*) FILTER (WHERE decision = 'confirmed') AS "confirmed!",
                   count(*) FILTER (WHERE decision = 'withdrawn') AS "withdrawn!",
                   count(*) FILTER (WHERE decision = 'expired') AS "expired!",
-                  count(*) FILTER (WHERE decision = 'spared') AS "spared!"
+                  count(*) FILTER (WHERE decision = 'spared') AS "spared!",
+                  count(*) FILTER (WHERE decision = 'kept') AS "kept!"
            FROM review_item WHERE campaign_id = $1::text::uuid"#,
         id.to_string(),
     )
@@ -387,7 +408,8 @@ async fn close(pool: &PgPool, id: Uuid, now: u64) -> Result<(), CoreError> {
         .u64(field::CONFIRMED, count(n.confirmed))
         .u64(field::WITHDRAWN, count(n.withdrawn))
         .u64(field::EXPIRED, count(n.expired))
-        .u64(field::SPARED, count(n.spared));
+        .u64(field::SPARED, count(n.spared))
+        .u64(field::KEPT, count(n.kept));
     seal(tx, vec![event]).await?;
     tracing::info!(
         event = "recertification.closed",
@@ -397,6 +419,7 @@ async fn close(pool: &PgPool, id: Uuid, now: u64) -> Result<(), CoreError> {
         withdrawn = n.withdrawn,
         expired = n.expired,
         spared = n.spared,
+        kept = n.kept,
         "campagne de revue des droits terminée"
     );
     Ok(())

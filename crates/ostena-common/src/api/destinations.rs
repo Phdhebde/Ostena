@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::listing::Part;
 use super::login::{is_account, is_resource};
 use super::portal::{
     MAX_HOST_KEY_LINE, Protocol, RdpMode, ResourceRdp, ResourceVnc, ResourceWeb, is_display_name,
@@ -15,8 +16,8 @@ use super::portal::{
 };
 use super::web::{MAX_BODY, WireError};
 
-/// Most destinations in [`DestinationList`].
-pub const MAX_DESTINATIONS: usize = 1000;
+/// Most names in [`DestinationNames`].
+pub const MAX_NAMES: usize = 500;
 /// Most accounts given with a new destination.
 pub const MAX_NEW_ACCOUNTS: usize = 32;
 /// Longest program and longest arguments of an application, characters.
@@ -137,15 +138,176 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+/// Which destinations a list holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum DestinationsFilter {
+    /// Every one, the disabled ones included.
+    #[default]
+    All,
+    /// Those that serve.
+    On,
+    /// The disabled ones.
+    Off,
+    /// Those that serve, without an account in service.
+    Bare,
+    /// Those that serve, with an account whose password is in the vault.
+    Vault,
+}
+
+impl DestinationsFilter {
+    /// The name in a query; `all` is never written there.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Bare => "bare",
+            Self::Vault => "vault",
+        }
+    }
+}
+
+/// The query of `GET /api/v1/admin/destinations`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DestinationsQuery {
+    /// Which page; the search looks at the names, the host, the origins
+    /// and the gateways.
+    pub part: Part,
+    /// Which destinations.
+    pub filter: DestinationsFilter,
+}
+
+impl DestinationsQuery {
+    /// Reads `state` (`on`, `off`, `bare` or `vault`) and the page.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError::Field`].
+    pub fn parse(query: Option<&str>) -> Result<Self, WireError> {
+        let (part, [state]) = Part::parse(query, ["state"])?;
+        let filter = match state.as_deref() {
+            None => DestinationsFilter::All,
+            Some("on") => DestinationsFilter::On,
+            Some("off") => DestinationsFilter::Off,
+            Some("bare") => DestinationsFilter::Bare,
+            Some("vault") => DestinationsFilter::Vault,
+            Some(_) => return Err(WireError::Field("state", "on, off, bare ou vault attendu")),
+        };
+        Ok(Self { part, filter })
+    }
+}
+
+/// A group of accounts that holds accounts of a destination.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountMembership {
+    /// UUID of the group.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// The accounts of the destination in it.
+    pub accounts: Vec<String>,
+}
+
+/// `GET /api/v1/admin/destinations/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DestinationDetail {
+    /// The destination.
+    pub destination: Destination,
+    /// The names of the gateway groups.
+    pub groups: Vec<String>,
+    /// The groups of accounts its accounts belong to, by name.
+    pub memberships: Vec<AccountMembership>,
+}
+
+/// `POST /api/v1/admin/destinations/known`: which of these names are taken?
+/// The answer has the same shape.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DestinationNames {
+    /// At most [`MAX_NAMES`].
+    pub names: Vec<String>,
+}
+
+impl DestinationNames {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let n: Self = parse_bounded(body)?;
+        if n.names.len() > MAX_NAMES || !n.names.iter().all(|n| is_resource(n)) {
+            return Err(WireError::Field("names", "500 noms de destination au plus"));
+        }
+        Ok(n)
+    }
+}
+
+/// A group of accounts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGroup {
+    /// UUID.
+    pub id: String,
+    /// Its name.
+    pub name: String,
+    /// How many accounts it holds.
+    pub members: u32,
+}
+
+/// `GET /api/v1/admin/account-groups`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGroupList {
+    /// A page of them, by name.
+    pub groups: Vec<AccountGroup>,
+    /// How many match, on every page.
+    pub total: u64,
+    /// More of them match, after these.
+    pub truncated: bool,
+}
+
+/// An account of a group.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GroupedAccount {
+    /// The destination.
+    pub resource: String,
+    /// Its name to read, if it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    /// The account on it.
+    pub account: String,
+}
+
+/// `GET /api/v1/admin/account-groups/{id}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AccountGroupDetail {
+    /// The group.
+    pub group: AccountGroup,
+    /// A page of its accounts, by destination.
+    pub members: Vec<GroupedAccount>,
+    /// How many match, on every page.
+    pub total: u64,
+    /// More of them match, after these.
+    pub truncated: bool,
+}
+
 /// `GET /api/v1/admin/destinations`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DestinationList {
     /// The names of the gateway groups.
     pub groups: Vec<String>,
-    /// By name, the disabled ones included, at most [`MAX_DESTINATIONS`].
+    /// A page of them, by name.
     pub destinations: Vec<Destination>,
-    /// There are more: the commands of the core list everything.
+    /// How many match, on every page.
+    pub total: u64,
+    /// More of them match, after these.
     pub truncated: bool,
 }
 
@@ -549,8 +711,10 @@ pub fn fuzz(data: &[u8]) {
         DestinationSettings,
         AccountState,
         CustodyChange,
-        DestinationTest
+        DestinationTest,
+        DestinationNames
     );
+    let _ = DestinationsQuery::parse(std::str::from_utf8(data).ok());
 }
 
 #[cfg(test)]
@@ -564,6 +728,41 @@ mod tests {
         fn arbitrary_bytes_never_panic(data in proptest::collection::vec(any::<u8>(), 0..256)) {
             fuzz(&data);
         }
+    }
+
+    #[test]
+    fn a_query_names_its_filter() {
+        let all = DestinationsQuery::parse(None).unwrap();
+        assert_eq!(all, DestinationsQuery::default());
+        let bare = DestinationsQuery::parse(Some("state=bare&q=web&limit=50")).unwrap();
+        assert_eq!(bare.filter, DestinationsFilter::Bare);
+        assert_eq!((bare.part.limit, bare.part.offset), (50, 0));
+        assert_eq!(field(DestinationsQuery::parse(Some("state=x"))), "state");
+        for filter in [
+            DestinationsFilter::On,
+            DestinationsFilter::Off,
+            DestinationsFilter::Vault,
+        ] {
+            let query = format!("state={}", filter.as_str());
+            assert_eq!(
+                DestinationsQuery::parse(Some(&query)).unwrap().filter,
+                filter
+            );
+        }
+    }
+
+    #[test]
+    fn names_are_bounded() {
+        let known = |n: usize| {
+            let names = vec!["srv".to_owned(); n];
+            DestinationNames::parse(&serde_json::to_vec(&DestinationNames { names }).unwrap())
+        };
+        assert!(known(MAX_NAMES).is_ok());
+        assert_eq!(field(known(MAX_NAMES + 1)), "names");
+        assert_eq!(
+            field(DestinationNames::parse(br#"{"names":["a b"]}"#)),
+            "names"
+        );
     }
 
     const KEY: &str = "ecdsa-sha2-nistp256 AAAA";

@@ -1,9 +1,10 @@
 <script lang="ts">
   // One destination (ADR-0054): what it is, its accounts, its end. A change
   // applies to the next sessions; disabling it ends the open ones.
+  import { may } from "./admin-nav";
   import { onMount, tick } from "svelte";
-  import { admin, destinations, inventory } from "./api";
-  import type { AccountGroupItem, Destination, DestinationAccount, SessionInfo } from "./api";
+  import { admin, destinations } from "./api";
+  import type { Destination, DestinationAccount, DestinationDetail, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import CustodyDialog from "./CustodyDialog.svelte";
@@ -24,11 +25,13 @@
     onFailure: (e: unknown) => string | null;
   }
   let { id, session, said, onSaid, onFailure }: Props = $props();
+  const changing = $derived(may(session, "machines.change"));
+  const keeps = $derived(may(session, "machines.accounts"));
   const changes = new Changes((e) => onFailure(e));
 
   let one = $state.raw<Destination | null>(null);
   let gateways = $state.raw<string[]>([]);
-  let groups = $state.raw<AccountGroupItem[]>([]);
+  let memberships = $state.raw<DestinationDetail["memberships"]>([]);
   let error = $state<string | null>(null);
   let draft = $state(emptyDraft());
   let account = $state("");
@@ -46,19 +49,14 @@
   /** Reads the destination, and fills its form again if it was the one
    *  saved: what is being typed there stays otherwise. */
   async function load(form: boolean) {
-    const [list, known] = await Promise.all([destinations.list(), inventory()]);
-    const read = list.destinations.find((d) => d.id === id);
-    if (read === undefined) {
-      error = "CORE-E009";
-      return;
-    }
+    const read = await destinations.page(id);
     await keepTitle("titre-admin", () => {
-      one = read;
-      gateways = list.groups;
-      groups = known.account_groups;
+      one = read.destination;
+      gateways = read.groups;
+      memberships = read.memberships;
       error = null;
       if (form) {
-        draft = draftOf(read.settings);
+        draft = draftOf(read.destination.settings);
       }
     });
   }
@@ -126,8 +124,7 @@
       window.location.hash = "#admin";
     });
   }
-  const groupsOf = (name: string) =>
-    groups.filter((g) => g.members.some((m) => m.resource === one?.name && m.account === name)).map((g) => g.name);
+  const groupsOf = (name: string) => memberships.filter((g) => g.accounts.includes(name)).map((g) => g.name);
 </script>
 
 {#snippet notes(at: Place)}
@@ -140,10 +137,10 @@
     <h1 id="titre-admin" tabindex="-1">{one === null ? t("admin.resources") : label}</h1>
     {#if one !== null}
       <div class="actions">
-        {#if session.roles.includes("audit")}
+        {#if may(session, "journal.read")}
           <a class="button secondary" href={`#journal/${encodeURIComponent(one.name)}`}>{t("journal.history")}</a>
         {/if}
-        {#if one.disabled_at === undefined && session.roles.includes("policy")}
+        {#if one.disabled_at === undefined && may(session, "accesses.give")}
           <a class="button" href={`#rights/new:::${one.name}`}><Icon name="plus" />{t("rights.give")}</a>
         {/if}
       </div>
@@ -161,7 +158,7 @@
         <Icon name="pause" />
         <div>
           <p>{t("destinations.offSince", { date: formatDate(d.disabled_at) })}</p>
-          <div><button type="button" class="secondary" disabled={changes.busy} onclick={enable}>{t("destinations.enable")}</button></div>
+          <div><button type="button" class="secondary" disabled={changes.busy || !may(session, "machines.change")} onclick={enable}>{t("destinations.enable")}</button></div>
         </div>
       </div>
     {/if}
@@ -187,7 +184,7 @@
                 >
               </span>
               {#if a.disabled}<span class="chip bad">{t("destinations.accountIsOff")}</span>{/if}
-              <button
+              {#if keeps}<button
                 type="button"
                 class="secondary"
                 disabled={changes.busy}
@@ -200,12 +197,12 @@
                 disabled={changes.busy}
                 aria-label={t(a.disabled ? "destinations.enableLabel" : "destinations.disableLabel", { name: a.name })}
                 onclick={() => toggle(a)}>{t(a.disabled ? "destinations.enable" : "destinations.disable")}</button
-              >
+              >{/if}
             </li>
           {/each}
         </ul>
       {/if}
-      <form class="inline" onsubmit={addAccount}>
+      {#if keeps}<form class="inline" onsubmit={addAccount}>
         <div class="field">
           <label for="account-name">{t("admin.addAccount")}</label>
           <input
@@ -221,7 +218,7 @@
           />
         </div>
         <button type="submit" class="secondary" disabled={changes.busy}><Icon name="plus" />{t("admin.addAccountAction")}</button>
-      </form>
+      </form>{/if}
       {@render notes("accounts")}
     </section>
 
@@ -238,22 +235,25 @@
           autocomplete="off"
           placeholder={d.name}
           bind:value={draft.label}
+          disabled={!changing}
           aria-invalid={changes.wrong("display_name")}
           aria-describedby="destination-label-aide"
         />
         <p id="destination-label-aide" class="hint">{t("admin.displayHint")}</p>
       </div>
       {#if !d.federated}
-        <DestinationForm bind:draft {gateways} {changes} account={tested} {onFailure} />
+        <fieldset class="as-is" disabled={!changing}>
+          <DestinationForm bind:draft {gateways} {changes} account={tested} {onFailure} />
+        </fieldset>
       {/if}
       {#if d.farm_hosts}<p class="hint">{t("destinations.farm", { count: d.farm_hosts })}</p>{/if}
       {@render notes("settings")}
-      <div class="actions">
+      <div class="actions" hidden={!changing}>
         <button type="submit" disabled={changes.busy || (!d.federated && draft.serves.length === 0)}>{t("destinations.save")}</button>
       </div>
     </form>
 
-    <section class="card" aria-labelledby="titre-fin">
+    <section class="card" aria-labelledby="titre-fin" hidden={!changing}>
       <h2 id="titre-fin">{t("destinations.end")}</h2>
       <p class="muted">{t("destinations.endHint")}</p>
       {@render notes("end")}

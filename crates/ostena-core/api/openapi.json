@@ -351,7 +351,9 @@
       "get": {
         "operationId": "listLoginSessions",
         "summary": "Les sessions de connexion ouvertes (ostena login et portail).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "responses": {
           "200": {
             "description": "Les sessions ni révoquées ni expirées, les plus récentes d'abord, 500 au plus.",
@@ -377,7 +379,9 @@
         "operationId": "revokeLoginSession",
         "summary": "Révoque une session de connexion.",
         "description": "Les agents coupent tout de suite les sessions ouvertes avec elle. Exige une authentification de moins de 5 minutes (WEB-E007). Révoquer une session révoquée ne change rien.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.disable"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -2052,7 +2056,9 @@
         "operationId": "listAuditSessions",
         "summary": "Les sessions de tous les utilisateurs, pour le rôle audit, les plus récentes d'abord.",
         "description": "100 au plus, chacune avec l'identifiant de son utilisateur (`user`). Sert la page « Sessions (audit) » du portail : le rejeu de la session d'un autre utilisateur passe par GET /api/v1/access-sessions/{id}/recording avec un motif (reason, plan M3, R8), écrit dans recording.viewed. Lire la liste n'écrit rien dans la chaîne d'audit ; l'usage du rôle audit cumulé avec un autre est consigné (admin.role_cumulation_used).",
-        "x-ostena-role": "audit",
+        "x-ostena-permissions": [
+          "sessions.replay"
+        ],
         "parameters": [
           {
             "name": "q",
@@ -2093,7 +2099,9 @@
         "operationId": "readJournal",
         "summary": "Lit le journal : ce qui a été fait, par qui, sur quoi.",
         "description": "Le dernier enregistrement d'abord, 100 au plus ; `next` donne la suite. Les filtres d'une même facette s'ajoutent, ceux de facettes différentes se cumulent, et `not` exclut. Avec `summary`, la réponse compte aussi : la frise et les valeurs de chaque facette, sur 20 000 enregistrements au plus (`complete`). Avec `after`, seulement ce qui est arrivé depuis. Une réponse peut être vide avec un `next` : ce qu'on cherche est plus loin, `reached` dit jusqu'où elle a regardé. Sans `background`, ce que le core et les passerelles font seuls et sans cesse, et les lectures du journal, sont laissés de côté. Les identifiants portent le nom d'aujourd'hui ; un nom effacé est absent (ADR-0036). Rien n'est rendu sans l'événement `audit.journal_read` (ADR-0055) ; une réponse vide à `after` ne l'écrit pas. Ce journal se lit, il ne prouve rien : la preuve est l'export signé, vérifié par `ostena-verify`.",
-        "x-ostena-role": "audit",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2123,6 +2131,161 @@
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/security": {
+      "get": {
+        "operationId": "securityState",
+        "summary": "Où en est la sécurité, en nombres (ADR-0060).",
+        "description": "Des nombres seulement, qui ne nomment personne et ne jugent pas : la page dit ce qui mérite un regard. Chacun est celui de la liste à laquelle il mène. Les sessions, les accès d'urgence et les incidents du journal remontent à 30 jours. L'état des comptes du coffre est un relevé de 30 s au plus.",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les nombres.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecurityState"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/security/choices": {
+      "get": {
+        "operationId": "listPastChoices",
+        "summary": "Les personnes ou les destinations sur lesquelles remonter dans le temps.",
+        "description": "Celles qui sont désactivées aujourd'hui aussi. Une personne effacée n'y est plus.",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
+        "parameters": [
+          {
+            "name": "of",
+            "in": "query",
+            "required": true,
+            "description": "`people` : les personnes ; `places` : les destinations.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "people",
+                "places"
+              ]
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans le nom, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Entrées à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Entrées à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La page.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PastChoices"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/security/access-at": {
+      "post": {
+        "operationId": "readPastAccess",
+        "summary": "Qui avait accès à quoi à un instant passé (ADR-0040).",
+        "description": "La politique de l'instant est reconstruite puis décidée par le décideur qui ouvre les sessions ; seuls les accès ouverts à cet instant sont donnés, 500 au plus. Avec `known` à `false`, le core ne sait pas répondre pour cet instant. Rien n'est rendu sans l'événement `access_history.read`.",
+        "x-ostena-permissions": [
+          "journal.read"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PastQuestion"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "La réponse.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PastAccess"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
           },
           "503": {
             "$ref": "#/components/responses/AuditUnavailable"
@@ -2176,7 +2339,9 @@
         "operationId": "listLiveSessions",
         "summary": "Les sessions en cours de tous les utilisateurs, pour le rôle supervisor, les plus récentes d'abord.",
         "description": "500 au plus (`truncated` au-delà : préciser le filtre). Lire la liste n'écrit rien dans la chaîne d'audit (ADR-0045).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.view"
+        ],
         "parameters": [
           {
             "name": "q",
@@ -2217,7 +2382,9 @@
         "operationId": "cutSession",
         "summary": "Coupe une session en cours, sans avertissement.",
         "description": "L'ordre est écrit avec l'événement d'audit access.session_cut (protecteur), puis envoyé à l'agent, qui coupe aussitôt. Il est répété tant que la fin n'est pas rapportée, et la session ne se reprend pas. Couper une session déjà coupée réussit sans rien écrire. L'utilisateur garde son droit : il peut ouvrir une autre session (ADR-0045).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.cut"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2270,7 +2437,9 @@
         "operationId": "tellSession",
         "summary": "Montre un message à l'utilisateur d'une session en cours.",
         "description": "Le texte est écrit dans access.session_message_sent (accordant) avant d'être envoyé, une seule fois et sans accusé. Les clients natifs RDP et VNC et les applications web ne peuvent rien afficher (SUP-E002).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.message"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2322,7 +2491,9 @@
         "operationId": "watchSession",
         "summary": "Commence l'observation d'une session en cours.",
         "description": "L'observation est écrite dans access.session_observed (accordant), puis annoncée à la personne par l'agent, avant que rien ne soit montré. Elle dure tant que la page lit ce qui suit, au plus 25 s sans demande. Une observation déjà en cours pour cette session de connexion réussit sans rien écrire. Quatre observations au plus par session de connexion, trente-deux pour tout le core (ADR-0045, section 5).",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.observe"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2386,7 +2557,9 @@
         "operationId": "getWatchedWindow",
         "summary": "Ce que montre une session observée, depuis une position.",
         "description": "L'enregistrement en cours d'écriture, déchiffré, depuis from (le début sans ce paramètre) : 4 Mio au plus. S'il n'y a rien de nouveau, la réponse attend 10 s au plus, puis part vide avec la même position. L'en-tête Ostena-Recording-Next donne la position suivante ; il est absent une fois la session finie et tout lu, ce qui termine l'observation. Chaque demande la prolonge.",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.observe"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2473,7 +2646,9 @@
         "operationId": "unwatchSession",
         "summary": "Termine l'observation d'une session.",
         "description": "La fin est écrite dans access.session_observation_ended, et la personne est prévenue. Une observation déjà terminée réussit sans rien écrire.",
-        "x-ostena-role": "supervisor",
+        "x-ostena-permissions": [
+          "sessions.observe"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -2586,7 +2761,9 @@
         "operationId": "adminInventory",
         "summary": "L'inventaire minimal : groupes de passerelles, ressources et comptes, groupes de comptes.",
         "description": "Triés par nom, 500 éléments au plus par liste (`truncated` au-delà : les commandes du core listent tout). Lire n'est pas audité.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
         "responses": {
           "200": {
             "description": "L'inventaire.",
@@ -2612,7 +2789,9 @@
         "operationId": "adminAddResource",
         "summary": "Ajoute une ressource, avec la clé d'hôte SSH épinglée de la cible.",
         "description": "L'hôte passe le contrôle de périmètre à l'ouverture ; ici il est seulement analysé. La clé est une ligne de clé publique OpenSSH ECDSA P-256 (`ssh_host_ecdsa_key.pub`) ; une valeur invalide est refusée en WEB-E006 sur le champ. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2661,7 +2840,9 @@
         "operationId": "adminSetResourceDisplayName",
         "summary": "Fixe ou efface le nom affiché d'une ressource.",
         "description": "Le portail montre ce nom à la place du nom technique ; il ne sert ni à décider ni à joindre la cible. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit (`resource.display_name_set`) avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2703,7 +2884,9 @@
         "operationId": "adminAddAccount",
         "summary": "Ajoute un compte à une ressource.",
         "description": "Le compte reste sans droit tant qu'aucune règle ne le vise. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2748,11 +2931,78 @@
       }
     },
     "/api/v1/admin/account-groups": {
+      "get": {
+        "operationId": "adminListAccountGroups",
+        "summary": "Les groupes de comptes.",
+        "description": "Par nom et par pages.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans leur nom, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les groupes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroupList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
       "post": {
         "operationId": "adminAddAccountGroup",
         "summary": "Crée un groupe de comptes.",
         "description": "Le groupe naît vide. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2796,12 +3046,93 @@
         }
       }
     },
+    "/api/v1/admin/account-groups/{id}": {
+      "get": {
+        "operationId": "adminGetAccountGroup",
+        "summary": "Un groupe de comptes et ses comptes.",
+        "description": "Par destination et par pages.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le groupe, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la destination et le compte, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le groupe.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroupDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          }
+        }
+      }
+    },
     "/api/v1/admin/account-group-members": {
       "post": {
         "operationId": "adminAddAccountGroupMember",
         "summary": "Ajoute un compte à un groupe de comptes.",
         "description": "Les règles qui visent le groupe s'appliquent au compte dès le rechargement de la politique. Exige une authentification de moins de 5 minutes (WEB-E007). Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -2841,7 +3172,9 @@
         "operationId": "adminRemoveAccountGroupMember",
         "summary": "Retire un compte d'un groupe de comptes.",
         "description": "Retirer ne fait que reprendre des droits : pas d'authentification récente exigée. Le changement est scellé dans la chaîne d'audit avec l'utilisateur pour acteur (`user:<id>`) et le canal `web`, comme les commandes `ostena inventory`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -2990,7 +3323,9 @@
         "operationId": "listApprovals",
         "summary": "Les demandes en attente des autres utilisateurs, à décider.",
         "description": "Jamais celles de l'appelant, ni celles qu'il a déjà approuvées. 100 au plus, les plus récentes d'abord. Le portail la sonde en arrière-plan pour la notification des approbateurs.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "requests.answer"
+        ],
         "responses": {
           "200": {
             "description": "Les demandes en attente.",
@@ -3015,8 +3350,10 @@
       "post": {
         "operationId": "approveAccessRequest",
         "summary": "Approuve une demande ; la dernière approbation exigée crée sa règle.",
-        "description": "Par une personne qui tient le rôle policy, jamais le demandeur (APR-E006, contrainte en base), et une seule fois par personne (APR-E015). Quand deux approbations sont exigées (ADR-0039), la première laisse la demande en attente : événement accordant `access_request.approval_added`. La dernière compte les approbations des personnes encore actives et encore dotées du rôle, relit l'exigence (elle ne peut que monter), puis crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou dernière approbation, durée demandée), liée à la demande : événement accordant `access_request.approved`. Une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007), à chaque approbation. Pas d'enregistrement, pas d'approbation.",
-        "x-ostena-role": "policy",
+        "description": "Par une personne qui tient la permission de le faire (rôle policy), jamais le demandeur (APR-E006, contrainte en base), et une seule fois par personne (APR-E015). Quand deux approbations sont exigées (ADR-0039), la première laisse la demande en attente : événement accordant `access_request.approval_added`. La dernière compte les approbations des personnes encore actives et encore dotées du rôle, relit l'exigence (elle ne peut que monter), puis crée dans la même transaction une règle d'autorisation utilisateur × compte sur le protocole demandé, valide sur la plage (début demandé ou dernière approbation, durée demandée), liée à la demande : événement accordant `access_request.approved`. Une interdiction l'emporte toujours (APR-E003 à l'approbation, puis le PDP). Exige une authentification de moins de 5 minutes (WEB-E007), à chaque approbation. Pas d'enregistrement, pas d'approbation.",
+        "x-ostena-permissions": [
+          "requests.answer"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3068,8 +3405,10 @@
       "post": {
         "operationId": "denyAccessRequest",
         "summary": "Refuse une demande, avec un motif.",
-        "description": "Par une personne qui tient le rôle policy, jamais le demandeur. Un seul refus termine la demande, même déjà approuvée une fois, y compris par la même personne. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
-        "x-ostena-role": "policy",
+        "description": "Par une personne qui tient la permission de le faire (rôle policy), jamais le demandeur. Un seul refus termine la demande, même déjà approuvée une fois, y compris par la même personne. Motif obligatoire (APR-E010). Événement `access_request.denied`.",
+        "x-ostena-permissions": [
+          "requests.answer"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3191,7 +3530,7 @@
       "post": {
         "operationId": "endEmergencyAccess",
         "summary": "Met fin à un accès d'urgence avant son terme.",
-        "description": "Par la personne qui l'a ouvert, ou par une personne qui tient le rôle policy. Les sessions ouvertes sont coupées. La revue reste à faire. Le corps est ignoré (`{}`). Événement `emergency.ended`.",
+        "description": "Par la personne qui l'a ouvert, ou par une personne qui tient la permission de le faire (rôle policy). Les sessions ouvertes sont coupées. La revue reste à faire. Le corps est ignoré (`{}`). Événement `emergency.ended`.",
         "parameters": [
           {
             "name": "id",
@@ -3230,7 +3569,9 @@
         "operationId": "listEmergencyReviews",
         "summary": "Les accès d'urgence des autres utilisateurs, à revoir.",
         "description": "Jamais ceux de l'appelant. 100 au plus : d'abord ceux qui restent à revoir, puis les plus récents.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "emergency.review"
+        ],
         "responses": {
           "200": {
             "description": "Les accès d'urgence.",
@@ -3255,8 +3596,10 @@
       "post": {
         "operationId": "reviewEmergencyAccess",
         "summary": "Revoit un accès d'urgence terminé.",
-        "description": "Par une personne qui tient le rôle policy, jamais celle qui l'a ouvert (EMG-E010, contrainte en base), une seule fois. La note est obligatoire. Un verdict `not_justified` ne retire aucun droit : il est journalisé en échec, de gravité élevée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `emergency.reviewed` : pas d'enregistrement, pas de revue.",
-        "x-ostena-role": "policy",
+        "description": "Par une personne qui tient la permission de le faire (rôle policy), jamais celle qui l'a ouvert (EMG-E010, contrainte en base), une seule fois. La note est obligatoire. Un verdict `not_justified` ne retire aucun droit : il est journalisé en échec, de gravité élevée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `emergency.reviewed` : pas d'enregistrement, pas de revue.",
+        "x-ostena-permissions": [
+          "emergency.review"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3307,9 +3650,61 @@
     "/api/v1/vault/accounts": {
       "get": {
         "operationId": "listVaultAccounts",
-        "summary": "Les comptes dont le secret est au coffre, et leur état (ADR-0038).",
-        "description": "256 au plus, par ressource puis compte. L'état vient du coffre à chaque appel : rotation, incident, affichage permis, jamais rien de la valeur. Si le coffre ne répond pas, les comptes sont listés sans état et `unavailable` porte le code.",
-        "x-ostena-role": "admin",
+        "summary": "Les comptes dont le secret est au coffre, et leur état (ADR-0038, ADR-0059).",
+        "description": "Par ressource puis compte. L'état des comptes de la page vient du coffre à chaque appel : rotation, incident, affichage permis, jamais rien de la valeur. Avec `state`, le tri s'appuie sur un relevé de 30 s au plus, des 4 096 premiers comptes. Si le coffre ne répond pas, les comptes sont listés sans état et `unavailable` porte le code.",
+        "x-ostena-permissions": [
+          "vault.view"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la destination et le compte, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Comptes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "`attention` : demande quelqu'un ; `seen` : vu par une personne et pas encore changé ; `manual` : le coffre ne change pas ce mot de passe lui-même.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "attention",
+                "seen",
+                "manual"
+              ]
+            }
+          }
+        ],
         "responses": {
           "200": {
             "description": "Les comptes.",
@@ -3321,11 +3716,132 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/summary": {
+      "get": {
+        "operationId": "vaultSummary",
+        "summary": "Combien de comptes sont au coffre, et combien demandent quelqu'un.",
+        "description": "Relevé de 30 s au plus, sur les 4 096 premiers comptes (`counted`). Si le coffre ne répond pas, `unavailable` porte le code et seul `total` compte.",
+        "x-ostena-permissions": [
+          "vault.view"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les nombres.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultSummary"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/accounts/{id}": {
+      "get": {
+        "operationId": "readVaultAccount",
+        "summary": "Un compte du coffre, et qui a vu son mot de passe.",
+        "description": "Les 20 derniers affichages. Jamais rien de la valeur.",
+        "x-ostena-permissions": [
+          "vault.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le compte, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Le compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VaultAccountDetail"
+                }
+              }
+            }
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/vault/accounts/change": {
+      "post": {
+        "operationId": "changeVaultPasswords",
+        "summary": "Demande au coffre de changer des mots de passe dès qu'aucune session ne s'en sert.",
+        "description": "Le coffre décide : il suit ses propres règles, ne coupe aucune session, ne touche pas à un incident et n'accepte qu'un ordre par minute et par compte. Événement `vault.rotation_ordered`, dans la chaîne du core avant l'envoi et dans celle du coffre. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeOrder"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Ce qu'il en est de chaque compte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChangeReport"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/NotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/CheckoutUnavailable"
           }
         }
       }
@@ -3528,7 +4044,9 @@
         "operationId": "listCheckoutApprovals",
         "summary": "Les demandes des autres qui attendent une décision.",
         "description": "Ni celles de l'utilisateur, ni celles qu'il a déjà approuvées.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "passwords.approve"
+        ],
         "responses": {
           "200": {
             "description": "Les demandes en attente.",
@@ -3554,7 +4072,9 @@
         "operationId": "approveCheckout",
         "summary": "Approuve la demande d'une autre personne.",
         "description": "Jamais la sienne (CKO-E013, contrainte en base). La dernière approbation nécessaire rend l'affichage possible pendant une heure. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `checkout.approved` ou `checkout.approval_added`.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "passwords.approve"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3607,7 +4127,9 @@
         "operationId": "denyCheckout",
         "summary": "Refuse la demande d'une autre personne, avec un motif.",
         "description": "Motif obligatoire (CKO-E016). Événement `checkout.denied`.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "passwords.approve"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3658,7 +4180,9 @@
       "get": {
         "operationId": "adminListSchedules",
         "summary": "Les fenêtres horaires, par nom (ADR-0031).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "responses": {
           "200": {
             "description": "Les fenêtres.",
@@ -3682,7 +4206,9 @@
         "operationId": "adminAddSchedule",
         "summary": "Crée une fenêtre horaire.",
         "description": "Une fenêtre n'est jamais modifiée : on en crée une autre et une règle qui la nomme (`ostena core rule create --schedule`). Fuseau vérifié contre la base IANA embarquée. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `access_schedule.created`, acteur `user:<id>`, canal `web`.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.give"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -3727,8 +4253,10 @@
       "get": {
         "operationId": "listReviews",
         "summary": "Les campagnes de revue ouvertes que l'appelant décide.",
-        "description": "Campagnes ouvertes à toute personne qui tient le rôle policy, ou qui la nomment (ADR-0040, section 10). `undecided` ne compte pas les droits de l'appelant, qu'une autre personne décide. Le portail la sonde en arrière-plan.",
-        "x-ostena-role": "policy",
+        "description": "Campagnes ouvertes à toute personne qui tient la permission de le faire (rôle policy), ou qui la nomment (ADR-0040, section 10). `undecided` ne compte pas les droits de l'appelant, qu'une autre personne décide. Le portail la sonde en arrière-plan.",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "responses": {
           "200": {
             "description": "Les campagnes.",
@@ -3754,7 +4282,9 @@
         "operationId": "listReviewRights",
         "summary": "Les droits d'une campagne encore à décider.",
         "description": "Un droit est une règle d'autorisation (ou un droit direct) pour une personne. 200 au plus par page, dans un ordre stable, sans ceux de l'appelant ; `next` donne le paramètre `after` de la page suivante. Une campagne close, échue ou qui n'est pas à l'appelant répond RVW-E001.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3808,7 +4338,9 @@
         "operationId": "confirmReviewRights",
         "summary": "Confirme des droits.",
         "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Le droit reste tel quel et compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Un événement accordant `right.confirmed` par droit.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -3861,7 +4393,9 @@
         "operationId": "withdrawReviewRights",
         "summary": "Retire des droits.",
         "description": "Tous les droits donnés, ou aucun, jamais ceux de l'appelant (RVW-E004, contrainte en base). Une décision est définitive (RVW-E008) et refusée passé l'échéance (RVW-E007). Chaque droit est suspendu aussitôt pour sa seule personne, dont les sessions ouvertes se terminent ; un administrateur peut le rétablir. Un événement protecteur `right.suspended` par droit (origine review).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "reviews.answer"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -3912,8 +4446,10 @@
       "get": {
         "operationId": "adminListDestinations",
         "summary": "Les destinations, avec tous leurs réglages.",
-        "description": "Celles qui sont désactivées aussi, par nom, 1 000 au plus.",
-        "x-ostena-role": "admin",
+        "description": "Celles qui sont désactivées aussi, par nom et par pages.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
         "responses": {
           "200": {
             "description": "Les destinations.",
@@ -3925,19 +4461,75 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, l'adresse, les origines web et la passerelle, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Destinations à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Destinations à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "En service, désactivées, en service mais sans compte utilisable (`bare`), ou dont un compte est au coffre.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "on",
+                "off",
+                "bare",
+                "vault"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "adminCreateDestination",
         "summary": "Crée une destination et ses comptes.",
         "description": "Tout ou rien. `field` nomme le réglage refusé. Événements `resource.created` et `target_account.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -3975,12 +4567,55 @@
         }
       }
     },
+    "/api/v1/admin/destinations/known": {
+      "post": {
+        "operationId": "adminKnownDestinations",
+        "summary": "Lesquels de ces noms sont pris ?",
+        "description": "Avant un import : la réponse garde, parmi les noms donnés, ceux qu'une destination porte déjà.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DestinationNames"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les noms pris.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationNames"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/v1/admin/destinations/test": {
       "post": {
         "operationId": "adminTestDestination",
         "summary": "Fait essayer une cible par les passerelles d'un groupe.",
         "description": "Chaque machine reliée essaie, et dit à quelle étape elle s'arrête et ce que la cible présente. Aucune session n'est ouverte, aucun mot de passe n'est envoyé. La cible n'a pas besoin d'être déjà une destination. Réponse en 20 secondes au plus. Événement `resource.tested`, écrit avant l'essai.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -4021,11 +4656,56 @@
       }
     },
     "/api/v1/admin/destinations/{id}": {
+      "get": {
+        "operationId": "adminGetDestination",
+        "summary": "Une destination, avec ses réglages.",
+        "description": "Et les groupes de comptes où sont ses comptes.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La destination.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DestinationDetail"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          }
+        }
+      },
       "post": {
         "operationId": "adminChangeDestination",
         "summary": "Remplace les réglages d'une destination.",
         "description": "Tous à la fois ; son nom ne change jamais. Les sessions ouvertes continuent, les suivantes suivent les nouveaux réglages. Événement `resource.changed`, qui nomme ce qui a changé. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4078,7 +4758,9 @@
         "operationId": "adminDisableDestination",
         "summary": "Désactive une destination.",
         "description": "Personne ne l'ouvre plus et ses sessions se terminent ; ses droits restent, pour le jour où elle revient. Événement protecteur `resource.disabled`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4111,7 +4793,9 @@
         "operationId": "adminEnableDestination",
         "summary": "Réactive une destination.",
         "description": "Ses droits encore valables l'ouvrent à nouveau. Événement `resource.enabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4148,7 +4832,9 @@
         "operationId": "adminDeleteDestination",
         "summary": "Supprime une destination qui n'a jamais servi.",
         "description": "Pour défaire une erreur : une destination ouverte une fois, ou nommée par un droit, reste, et se désactive (409). Événement `resource.deleted`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4188,7 +4874,9 @@
         "operationId": "adminSetDestinationAccountState",
         "summary": "Désactive ou réactive un compte d'une destination.",
         "description": "Désactivé, personne ne l'ouvre plus et ses sessions se terminent. Événements `target_account.disabled` et `target_account.enabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4238,7 +4926,9 @@
         "operationId": "adminSetDestinationAccountCustody",
         "summary": "Confie le mot de passe d'un compte aux passerelles, au coffre ou à LAPS.",
         "description": "Dès la prochaine session, sans repli de l'un à l'autre : la fiche du coffre se crée avant. LAPS demande une destination RDP en mode Restricted Admin, avec son nom DNS, hors d'une ferme (400, `field` : `custody`). Événement `target_account.custody_set`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "machines.accounts"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4288,7 +4978,10 @@
         "operationId": "adminListGateways",
         "summary": "Les groupes de passerelles et leurs machines.",
         "description": "Chaque groupe avec ce qu'il peut joindre et ses machines, sans celles qui sont révoquées ; `link` dit comment une machine est reliée maintenant.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage",
+          "machines.view"
+        ],
         "responses": {
           "200": {
             "description": "Les groupes.",
@@ -4312,7 +5005,9 @@
         "operationId": "adminCreateGatewayGroup",
         "summary": "Crée un groupe de passerelles.",
         "description": "Avec ses réseaux permis, ou sans : il ne joint alors rien. Un réseau très large est déconseillé, pas refusé : l'audit garde le conseil dans `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -4358,7 +5053,9 @@
         "operationId": "adminGatewaySetup",
         "summary": "De quoi une nouvelle machine rejoint Ostena.",
         "description": "Le certificat de la racine et son empreinte, les noms du certificat du core et ses ports. Rien de secret.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "responses": {
           "200": {
             "description": "Les éléments de la commande.",
@@ -4387,7 +5084,9 @@
         "operationId": "adminNameGatewayGroup",
         "summary": "Change le nom d'un groupe et ses noms SSH.",
         "description": "Les noms SSH sont ceux que l'on donne à son client pour l'accès direct ; les clés d'hôte des machines sont certifiées à nouveau. Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4440,7 +5139,9 @@
         "operationId": "adminSetGatewayScope",
         "summary": "Remplace ce qu'un groupe peut joindre.",
         "description": "Envoyé aussitôt aux machines reliées. `from_version` est la version lue : si elle a changé entre-temps, rien n'est écrit (409). Un réseau très large est écrit avec `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4493,7 +5194,9 @@
         "operationId": "adminIssueGatewayToken",
         "summary": "Un jeton pour une nouvelle machine.",
         "description": "Il ne sert qu'une fois et n'est montré qu'ici : la base n'en garde que l'empreinte. Événement `enroll.token_issued`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4550,7 +5253,9 @@
         "operationId": "adminNameGatewayMachine",
         "summary": "Donne un nom à une machine.",
         "description": "Sans nom, retire celui qu'elle avait. Événement `agent.renamed`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4599,7 +5304,9 @@
         "operationId": "adminRevokeGatewayMachine",
         "summary": "Révoque une machine.",
         "description": "Son lien et ses sessions se ferment, son certificat n'est plus accepté. Pour qu'elle revienne, il faut l'enrôler à nouveau. Événement protecteur `agent.revoked`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4631,8 +5338,10 @@
       "get": {
         "operationId": "adminListRights",
         "summary": "Qui peut aller où.",
-        "description": "Les règles (ADR-0022) et les droits de l'ADR-0014, ni retirés ni finis, sans les accès passagers d'une approbation ou d'une urgence ; 1 000 au plus, par personne ou groupe, puis destination.",
-        "x-ostena-role": "policy",
+        "description": "Les règles (ADR-0022) et les droits de l'ADR-0014, ni retirés ni finis, sans les accès passagers d'une approbation ou d'une urgence ; par personne ou groupe, puis destination, et par pages.",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "responses": {
           "200": {
             "description": "Les droits.",
@@ -4644,19 +5353,102 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la personne ou le groupe, la destination, le compte et la passerelle, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Droits à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Droits à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé ; `powerful` : ouvre un compte très puissant (`root`, `administrator`…) sans accord à chaque fois.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "soon",
+                "single",
+                "unused",
+                "powerful"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Ce droit seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Donné à cette personne ou à ce groupe.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Vers ce compte, ce groupe de comptes ou ce groupe de passerelles.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "adminGiveRight",
         "summary": "Donne un droit, ou en remplace un.",
         "description": "Une règle ne change pas : avec `replaces`, la nouvelle est créée et l'ancienne retirée dans la même transaction. Sans blocage, l'audit garde le conseil passé outre dans `advice` : compte très privilégié sans accord préalable (ADV-E002), droit sans fin (ADV-E003). Événements `access_rule.created` et, pour un remplacement, `access_rule.revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.give"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -4697,12 +5489,140 @@
         }
       }
     },
+    "/api/v1/admin/rights/map": {
+      "get": {
+        "operationId": "adminMapRights",
+        "summary": "Qui peut aller où, regroupé.",
+        "description": "Les mêmes droits et les mêmes filtres que la liste, par groupe : les groupes de personnes et l'ensemble des personnes seules, les groupes de comptes et les comptes derrière chaque groupe de passerelles. Huit lignes au plus de chaque côté : la dernière rassemble alors les autres.",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la personne ou le groupe, la destination, le compte et la passerelle, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "`soon` : finit dans les 14 jours ; `single` : donné à une seule personne ; `unused` : jamais utilisé ; `powerful` : ouvre un compte très puissant (`root`, `administrator`…) sans accord à chaque fois.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "soon",
+                "single",
+                "unused",
+                "powerful"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Ce droit seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "from",
+            "in": "query",
+            "required": false,
+            "description": "Donné à cette personne ou à ce groupe.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "to",
+            "in": "query",
+            "required": false,
+            "description": "Vers ce compte, ce groupe de comptes ou ce groupe de passerelles.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La carte.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightsMap"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/rights/in-place": {
+      "post": {
+        "operationId": "adminRightsInPlace",
+        "summary": "Les droits déjà donnés entre ces personnes et ces destinations.",
+        "description": "Pour dire ce qui existe avant de donner plusieurs droits. 2 000 au plus.",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RightsBetween"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les droits.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RightList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      }
+    },
     "/api/v1/admin/rights/choices": {
       "get": {
         "operationId": "adminRightChoices",
         "summary": "De quoi un droit est fait.",
-        "description": "Les personnes actives, les groupes, les comptes des destinations en service et les fenêtres d'accès ; 2 000 au plus par liste.",
-        "x-ostena-role": "policy",
+        "description": "Les personnes actives, les groupes, les comptes des destinations en service et les fenêtres d'accès ; chaque liste est cherchée et coupée de la même façon.",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "responses": {
           "200": {
             "description": "Les choix.",
@@ -4714,13 +5634,74 @@
               }
             }
           },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
           "401": {
             "$ref": "#/components/responses/NoSession"
           },
           "403": {
             "$ref": "#/components/responses/Forbidden"
           }
-        }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Lignes de chaque liste à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Lignes de chaque liste à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "of",
+            "in": "query",
+            "required": false,
+            "description": "Un seul côté : les personnes et leurs groupes, ou les comptes et leurs groupes.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "who",
+                "where"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Ce choix seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ]
       }
     },
     "/api/v1/admin/rights/check": {
@@ -4728,7 +5709,9 @@
         "operationId": "adminCheckAccess",
         "summary": "Cette personne peut-elle aller là ?",
         "description": "Interroge le décideur qui ouvre les sessions, pour chaque compte et protocole de la destination, et nomme le droit qui décide. N'ouvre rien.",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
         "requestBody": {
           "required": true,
           "content": {
@@ -4773,7 +5756,9 @@
         "operationId": "adminTakeRightBack",
         "summary": "Retire un droit.",
         "description": "Aucune nouvelle session ne s'ouvre par ce droit, et celles qu'il autorisait seul se ferment. Événement protecteur `access_rule.revoked` (ou `right.revoked`).",
-        "x-ostena-role": "policy",
+        "x-ostena-permissions": [
+          "accesses.withdraw"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -4806,7 +5791,9 @@
         "operationId": "adminListReviews",
         "summary": "Toutes les campagnes de revue.",
         "description": "100 au plus, les plus récentes d'abord, closes comprises tant qu'elles sont conservées (core.retention.sessions_days).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "responses": {
           "200": {
             "description": "Les campagnes.",
@@ -4830,7 +5817,9 @@
         "operationId": "adminOpenReview",
         "summary": "Ouvre une campagne de revue des droits.",
         "description": "La liste à confirmer est celle des accès en vigueur à l'instant de l'ouverture, reconstruite par l'historique des droits et figée. À l'échéance, un droit non confirmé est suspendu. Refusée sans relecteur possible pour chaque droit (RVW-E005 ; avec `despite_advice`, le seul relecteur relit aussi ses propres droits), si un relecteur nommé ne convient pas (RVW-E006), sans droit à revoir (RVW-E009), si une campagne est ouverte sur le même périmètre (RVW-E010), au-delà de 200 000 droits ou de 10 campagnes ouvertes (RVW-E011), pour un groupe inconnu (RVW-E013). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.opened`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -4879,7 +5868,9 @@
         "operationId": "adminExtendReview",
         "summary": "Repousse l'échéance d'une campagne.",
         "description": "À 90 jours au plus de l'instant présent (RVW-E012). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.extended`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4932,7 +5923,9 @@
         "operationId": "adminCancelReview",
         "summary": "Annule une campagne.",
         "description": "Aucun droit non décidé n'est suspendu ; ceux qu'un relecteur a retirés le restent. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `recertification.cancelled`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -4972,7 +5965,9 @@
         "operationId": "adminListSuspendedRights",
         "summary": "Les droits suspendus et les droits inutilisés.",
         "description": "Suspendus par un relecteur, à une échéance ou faute d'usage, les plus récents d'abord ; puis ceux signalés inutilisés depuis core.rights_review.dormant_after_days, encore en vigueur. 500 au plus de chaque, avec leur nombre.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "responses": {
           "200": {
             "description": "Les droits.",
@@ -4998,7 +5993,9 @@
         "operationId": "adminRestoreRight",
         "summary": "Rétablit un droit suspendu.",
         "description": "Jamais le sien (RVW-E004). Le droit compte comme utilisé ce jour. Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `right.restored`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "reviews.launch"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -5134,14 +6131,16 @@
       "get": {
         "operationId": "adminListUsers",
         "summary": "Les personnes.",
-        "description": "200 au plus, par nom à lire ; au-delà, `truncated`. Les comptes effacés n'y sont pas.",
-        "x-ostena-role": "admin",
+        "description": "Par nom à lire et par pages : `limit` personnes à partir de `offset`, et leur nombre en tout (`total`). Les comptes effacés n'y sont pas.",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "parameters": [
           {
             "name": "q",
             "in": "query",
             "required": false,
-            "description": "Partie du nom, de l'identifiant ou d'un groupe, sans tenir compte des majuscules.",
+            "description": "Mots cherchés dans le nom, l'identifiant et les groupes, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
             "schema": {
               "type": "string",
               "maxLength": 64
@@ -5151,14 +6150,40 @@
             "name": "state",
             "in": "query",
             "required": false,
-            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, ou désactivées.",
+            "description": "Seulement celles qui ont un rôle, dont l'invitation est ouverte, dont l'invitation est périmée, actives mais sans connexion depuis 90 jours, ou désactivées.",
             "schema": {
               "type": "string",
               "enum": [
                 "roles",
                 "invited",
+                "expired",
+                "inactive",
                 "disabled"
               ]
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Personnes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Personnes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
             }
           }
         ],
@@ -5188,7 +6213,9 @@
         "operationId": "adminInviteUser",
         "summary": "Invite une personne : son compte et le lien pour choisir son mot de passe.",
         "description": "Crée le compte, ses groupes et ses rôles, et un lien valable trois jours et une fois, en une transaction. Des rôles incompatibles demandent `despite_advice` (POL-E006). Événements accordants `user.created`, `user_group.member_added`, `user.role_granted`, `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.invite"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -5235,9 +6262,11 @@
     "/api/v1/admin/users/{id}": {
       "get": {
         "operationId": "adminGetUser",
-        "summary": "Une personne : où elle peut aller, ses rôles, ses groupes, sa connexion.",
-        "description": "Les accès sont ceux que la politique décide à cet instant, 500 au plus. Aucun secret, aucune empreinte.",
-        "x-ostena-role": "admin",
+        "summary": "Une personne : ses rôles, ses groupes, sa connexion.",
+        "description": "Où elle peut aller se lit par pages, à part. Aucun secret, aucune empreinte.",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -5272,12 +6301,93 @@
         }
       }
     },
+    "/api/v1/admin/users/{id}/accesses": {
+      "get": {
+        "operationId": "adminListUserAccesses",
+        "summary": "Où une personne peut aller.",
+        "description": "Ce que la politique décide à cet instant, par destination et par pages.",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La personne, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans la destination et le compte, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Accès à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Accès à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Ses accès.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonAccessList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/PersonUnknown"
+          }
+        }
+      }
+    },
     "/api/v1/admin/users/{id}/invitation": {
       "post": {
         "operationId": "adminRenewInvitation",
         "summary": "Un nouveau lien de connexion.",
         "description": "Remplace le lien précédent. Le mot de passe et l'application actuels restent valables jusqu'à ce que le lien serve. Refusé pour un compte d'annuaire ou de fournisseur (PPL-E004) et pour un compte désactivé (PPL-E006). Événement accordant `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.unlock"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5324,7 +6434,9 @@
         "operationId": "adminDisableUser",
         "summary": "Désactive une personne.",
         "description": "Coupe ses sessions, efface ses facteurs et son invitation ; ses rôles, groupes et droits sont gardés. Le dernier compte qui administre demande `despite_advice` (ADV-E001). Événement protecteur `user.disabled`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.disable"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5377,7 +6489,9 @@
         "operationId": "adminEnableUser",
         "summary": "Réactive une personne.",
         "description": "Avec ses rôles, groupes et droits. Un compte créé dans Ostena reçoit un nouveau lien (201), un compte de source n'en a pas besoin (204). Refusé si la source l'a elle-même désactivé (PPL-E004). Événements accordants `user.enabled`, `user.invited`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "people.disable"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5422,12 +6536,14 @@
         }
       }
     },
-    "/api/v1/admin/users/{id}/roles": {
+    "/api/v1/admin/users/{id}/administration": {
       "post": {
-        "operationId": "adminChangeRole",
-        "summary": "Donne ou retire un rôle dans Ostena.",
-        "description": "Un rôle incompatible avec un autre du même compte demande `despite_advice` (POL-E006), comme le retrait du dernier compte qui administre (ADV-E001) ; l'audit garde alors le code dans `advice`. Événement accordant `user.role_granted` ou protecteur `user.role_revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "operationId": "adminChangeAdministration",
+        "summary": "Dit tout ce qu'une personne peut gérer dans Ostena.",
+        "description": "Remplace ce qu'elle pouvait gérer (ADR-0057) ; une liste vide retire tout. Des rôles incompatibles demandent `despite_advice` (POL-E006), comme la perte du dernier compte qui confie des droits sans date de fin (ADV-E001) ; l'audit garde alors le code dans `advice`. Une fin passée est refusée (CORE-E012), un groupe inconnu aussi (CORE-E013). Événements : accordant `user.role_granted`, protecteur `user.role_revoked`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "roles.give"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5445,7 +6561,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/RoleChange"
+                "$ref": "#/components/schemas/AdministrationChange"
               }
             }
           }
@@ -5475,19 +6591,21 @@
         }
       }
     },
-    "/api/v1/admin/user-groups": {
+    "/api/v1/admin/scopes": {
       "get": {
-        "operationId": "adminListUserGroups",
-        "summary": "Les groupes de personnes.",
-        "description": "500 au plus, par nom à lire.",
-        "x-ostena-role": "admin",
+        "operationId": "adminListScopes",
+        "summary": "Les groupes qui peuvent limiter des droits d'administration.",
+        "description": "Par nom : les groupes de personnes pour le rôle admin, les groupes de comptes pour policy et supervisor (ADR-0057).",
+        "x-ostena-permissions": [
+          "roles.give"
+        ],
         "responses": {
           "200": {
             "description": "Les groupes.",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/UserGroupList"
+                  "$ref": "#/components/schemas/ScopeChoices"
                 }
               }
             }
@@ -5499,12 +6617,93 @@
             "$ref": "#/components/responses/Forbidden"
           }
         }
+      }
+    },
+    "/api/v1/admin/user-groups": {
+      "get": {
+        "operationId": "adminListUserGroups",
+        "summary": "Les groupes de personnes.",
+        "description": "Par nom à lire et par pages.",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les groupes.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UserGroupList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        },
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans leur nom, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Groupes à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "description": "Seulement ceux d'Ostena, et non ceux d'un annuaire.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "local"
+              ]
+            }
+          }
+        ]
       },
       "post": {
         "operationId": "adminAddUserGroup",
         "summary": "Crée un groupe de personnes.",
         "description": "Son nom pour les commandes et les règles vient du nom à lire. Nom déjà pris : CORE-E012. Événement accordant `user_group.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "groups.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "requestBody": {
           "required": true,
@@ -5549,8 +6748,10 @@
       "get": {
         "operationId": "adminGetUserGroup",
         "summary": "Un groupe et ses membres.",
-        "description": "500 membres au plus, par nom à lire.",
-        "x-ostena-role": "admin",
+        "description": "Les membres par nom à lire et par pages.",
+        "x-ostena-permissions": [
+          "people.view"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -5559,6 +6760,40 @@
             "description": "Le groupe, UUID canonique en minuscules.",
             "schema": {
               "$ref": "#/components/schemas/Uuid"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans le nom et l'identifiant, dans n'importe quel ordre, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Membres à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Membres à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
             }
           }
         ],
@@ -5572,6 +6807,9 @@
                 }
               }
             }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
           },
           "401": {
             "$ref": "#/components/responses/NoSession"
@@ -5590,7 +6828,9 @@
         "operationId": "adminAddUserGroupMember",
         "summary": "Met une personne dans un groupe.",
         "description": "Elle reçoit aussitôt les accès du groupe. Refusé pour un groupe alimenté par une source (PPL-E005). Événement accordant `user_group.member_added`. Exige une authentification de moins de 5 minutes (WEB-E007).",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "groups.change"
+        ],
         "x-ostena-fresh-authentication": true,
         "parameters": [
           {
@@ -5643,7 +6883,9 @@
         "operationId": "adminRemoveUserGroupMember",
         "summary": "Retire une personne d'un groupe.",
         "description": "Elle perd aussitôt les accès du groupe ; ses sessions ouvertes sous ces accès se ferment. Refusé pour une appartenance donnée par une source (PPL-E005). Événement protecteur `user_group.member_removed`.",
-        "x-ostena-role": "admin",
+        "x-ostena-permissions": [
+          "groups.change"
+        ],
         "parameters": [
           {
             "name": "id",
@@ -5792,7 +7034,7 @@
         }
       },
       "Forbidden": {
-        "description": "WEB-E004 : rôle insuffisant ; WEB-E011 : authentification de plus de 5 minutes d'une session ouverte par une source d'identité, sans facteur local à redemander (reconnexion par la source) ; WEB-E002, WEB-E003 : voir CrossSite.",
+        "description": "WEB-E004 : permission d'administration manquante, ou limitée à un groupe là où il faut la tenir partout (ADR-0057) ; PPL-E007 : le compte visé administre, et l'appelant ne donne pas les droits d'administration ; WEB-E011 : authentification de plus de 5 minutes d'une session ouverte par une source d'identité, sans facteur local à redemander (reconnexion par la source) ; WEB-E002, WEB-E003 : voir CrossSite.",
         "content": {
           "application/json": {
             "schema": {
@@ -6477,6 +7719,7 @@
           "username",
           "display_name",
           "roles",
+          "permissions",
           "authenticated_at",
           "expires_at",
           "idle_expires_at",
@@ -6504,7 +7747,30 @@
             "items": {
               "$ref": "#/components/schemas/Role"
             },
-            "description": "Triés."
+            "description": "Triés ; entiers ou en partie."
+          },
+          "permissions": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "Ce que la personne peut faire dans l'administration."
+          },
+          "limited": {
+            "type": "array",
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "Celles qui ne valent que sur un groupe ; absent : aucune."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Noms des groupes qui le limitent ; absent : rien ne le limite."
           },
           "authenticated_at": {
             "type": "integer",
@@ -6543,6 +7809,17 @@
             "roles": [
               "admin"
             ],
+            "permissions": [
+              "people.view",
+              "people.unlock"
+            ],
+            "limited": [
+              "people.view",
+              "people.unlock"
+            ],
+            "scopes": [
+              "Agence Lyon"
+            ],
             "authenticated_at": 1800000000,
             "expires_at": 1800028800,
             "idle_expires_at": 1800000900,
@@ -6555,6 +7832,7 @@
             "username": "bob",
             "display_name": "Bob",
             "roles": [],
+            "permissions": [],
             "authenticated_at": 1800000000,
             "expires_at": 1800003600,
             "idle_expires_at": 1800000900,
@@ -6567,12 +7845,17 @@
             "username": "entra/jdupont",
             "display_name": "Jean Dupont",
             "roles": [],
+            "permissions": [],
             "authenticated_at": 1800000000,
             "expires_at": 1800028800,
             "idle_expires_at": 1800000900,
             "second_factor_pending": true,
             "identity_source": "entra"
           }
+        ],
+        "x-ostena-optional": [
+          "limited",
+          "scopes"
         ]
       },
       "LoginSessionItem": {
@@ -10176,6 +11459,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
+          "id",
           "resource",
           "account"
         ],
@@ -10184,6 +11468,9 @@
           "state"
         ],
         "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
           "resource": {
             "type": "string"
           },
@@ -10199,6 +11486,7 @@
         },
         "examples": [
           {
+            "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
             "resource": "srv-lab01",
             "display_name": "Serveur de paie",
             "account": "root",
@@ -10214,6 +11502,7 @@
             }
           },
           {
+            "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000002",
             "resource": "srv-lab02",
             "account": "svc"
           }
@@ -10226,6 +11515,7 @@
         "required": [
           "configured",
           "accounts",
+          "total",
           "truncated"
         ],
         "x-ostena-optional": [
@@ -10242,10 +11532,15 @@
           },
           "accounts": {
             "type": "array",
-            "maxItems": 256,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/VaultAccount"
             }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien il y en a en tout."
           },
           "truncated": {
             "type": "boolean"
@@ -10256,6 +11551,7 @@
             "configured": true,
             "accounts": [
               {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
                 "resource": "srv-lab01",
                 "display_name": "Serveur de paie",
                 "account": "root",
@@ -10271,10 +11567,12 @@
                 }
               },
               {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000002",
                 "resource": "srv-lab02",
                 "account": "svc"
               }
             ],
+            "total": 2,
             "truncated": false
           },
           {
@@ -10282,19 +11580,287 @@
             "unavailable": "CKO-E021",
             "accounts": [
               {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000002",
                 "resource": "srv-lab02",
                 "account": "svc"
               }
             ],
+            "total": 1,
             "truncated": false
           },
           {
             "configured": false,
             "accounts": [],
+            "total": 0,
             "truncated": false
           }
         ],
         "description": "Les comptes du coffre."
+      },
+      "VaultSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "configured",
+          "total",
+          "counted",
+          "attention",
+          "changing",
+          "seen",
+          "manual"
+        ],
+        "x-ostena-optional": [
+          "unavailable"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Ce core a un coffre."
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Code de l'erreur si le coffre n'a pas répondu."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes au coffre."
+          },
+          "counted": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes dont l'état est compté ci-dessous, 4 096 au plus."
+          },
+          "attention": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Demandent quelqu'un."
+          },
+          "changing": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "En cours de changement."
+          },
+          "seen": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Vus par une personne, pas encore changés."
+          },
+          "manual": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Le coffre ne les change pas lui-même."
+          }
+        },
+        "examples": [
+          {
+            "configured": true,
+            "total": 412,
+            "counted": 412,
+            "attention": 2,
+            "changing": 1,
+            "seen": 3,
+            "manual": 8
+          },
+          {
+            "configured": true,
+            "unavailable": "CKO-E021",
+            "total": 412,
+            "counted": 0,
+            "attention": 0,
+            "changing": 0,
+            "seen": 0,
+            "manual": 0
+          }
+        ]
+      },
+      "SeenPassword": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "person",
+          "approvers",
+          "shown_at"
+        ],
+        "x-ostena-optional": [
+          "rotates_at"
+        ],
+        "properties": {
+          "person": {
+            "type": "string"
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "shown_at": {
+            "type": "integer",
+            "description": "Secondes Unix."
+          },
+          "rotates_at": {
+            "type": "integer",
+            "description": "Changement prévu ensuite, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "person": "Alice Martin",
+            "approvers": [
+              "Paul Durand"
+            ],
+            "shown_at": 1800000120,
+            "rotates_at": 1800001020
+          }
+        ]
+      },
+      "VaultAccountDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "account",
+          "seen"
+        ],
+        "x-ostena-optional": [
+          "unavailable"
+        ],
+        "properties": {
+          "account": {
+            "$ref": "#/components/schemas/VaultAccount"
+          },
+          "unavailable": {
+            "type": "string",
+            "description": "Code de l'erreur si le coffre n'a pas répondu."
+          },
+          "seen": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "$ref": "#/components/schemas/SeenPassword"
+            }
+          }
+        },
+        "examples": [
+          {
+            "account": {
+              "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
+              "resource": "srv-lab01",
+              "display_name": "Serveur de paie",
+              "account": "root",
+              "state": {
+                "status": "ready",
+                "certificate": false,
+                "rotation": true,
+                "failures": 0,
+                "changed_at": 1799000000,
+                "every_days": 30,
+                "shown_for_mins": 15,
+                "rotates_at": 1800001020
+              }
+            },
+            "seen": [
+              {
+                "person": "Alice Martin",
+                "approvers": [
+                  "Paul Durand"
+                ],
+                "shown_at": 1800000120
+              }
+            ]
+          }
+        ]
+      },
+      "ChangeOrder": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "accounts"
+        ],
+        "properties": {
+          "accounts": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 100,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Chacun une fois."
+          }
+        },
+        "examples": [
+          {
+            "accounts": [
+              "6f1c2d3e-4a5b-4c6d-8e7f-000000000001"
+            ]
+          }
+        ]
+      },
+      "ChangeOutcome": {
+        "type": "string",
+        "enum": [
+          "ordered",
+          "underway",
+          "no_rotation",
+          "absent",
+          "blocked"
+        ],
+        "description": "`ordered` : changé dès qu'aucune session ne s'en sert ; `underway` : déjà demandé, en cours ou tout juste changé ; `no_rotation` : le coffre ne change pas ce mot de passe ; `absent` : pas au coffre ; `blocked` : seul un administrateur du coffre peut agir.",
+        "examples": [
+          "ordered",
+          "underway",
+          "no_rotation",
+          "absent",
+          "blocked"
+        ]
+      },
+      "ChangeResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "outcome"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/ChangeOutcome"
+          }
+        },
+        "examples": [
+          {
+            "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
+            "outcome": "ordered"
+          }
+        ]
+      },
+      "ChangeReport": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChangeResult"
+            },
+            "description": "Dans l'ordre demandé."
+          }
+        },
+        "examples": [
+          {
+            "results": [
+              {
+                "id": "6f1c2d3e-4a5b-4c6d-8e7f-000000000001",
+                "outcome": "ordered"
+              }
+            ]
+          }
+        ]
       },
       "EmergencyList": {
         "type": "object",
@@ -10448,6 +12014,10 @@
           "despite_advice": {
             "type": "boolean",
             "description": "Ouvrir bien que le seul relecteur relise aussi ses propres droits (RVW-E005)."
+          },
+          "keep_unanswered": {
+            "type": "boolean",
+            "description": "À l'échéance, garder les droits restés sans réponse au lieu de les suspendre."
           }
         },
         "examples": [
@@ -10468,13 +12038,19 @@
               "bob"
             ],
             "despite_advice": true
+          },
+          {
+            "user_group": "prestataires",
+            "duration_days": 30,
+            "keep_unanswered": true
           }
         ],
         "x-ostena-optional": [
           "account_group",
           "user_group",
           "reviewers",
-          "despite_advice"
+          "despite_advice",
+          "keep_unanswered"
         ]
       },
       "ReviewExtension": {
@@ -10581,7 +12157,8 @@
           "undecided",
           "confirmed",
           "withdrawn",
-          "expired"
+          "expired",
+          "kept"
         ],
         "properties": {
           "id": {
@@ -10619,7 +12196,7 @@
           "deadline_at": {
             "type": "integer",
             "minimum": 0,
-            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, secondes Unix."
+            "description": "Échéance : ce qui n'est pas confirmé est alors suspendu, sauf keep_unanswered ; secondes Unix."
           },
           "postponed": {
             "type": "boolean",
@@ -10639,7 +12216,7 @@
             "items": {
               "type": "string"
             },
-            "description": "Relecteurs nommés ; vide : toute personne qui tient le rôle policy."
+            "description": "Relecteurs nommés ; vide : toute personne qui tient la permission de le faire (rôle policy)."
           },
           "rights": {
             "type": "integer",
@@ -10669,6 +12246,15 @@
           "self_review": {
             "type": "boolean",
             "description": "Le seul relecteur relit aussi ses propres droits, malgré le conseil."
+          },
+          "kept": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sans réponse à l'échéance, gardés comme choisi à l'ouverture."
+          },
+          "keep_unanswered": {
+            "type": "boolean",
+            "description": "À l'échéance, les droits sans réponse sont gardés."
           }
         },
         "examples": [
@@ -10687,11 +12273,13 @@
             "undecided": 12,
             "confirmed": 28,
             "withdrawn": 2,
-            "expired": 0
+            "expired": 0,
+            "kept": 0
           }
         ],
         "x-ostena-optional": [
-          "self_review"
+          "self_review",
+          "keep_unanswered"
         ]
       },
       "ReviewList": {
@@ -10727,7 +12315,8 @@
                 "undecided": 12,
                 "confirmed": 28,
                 "withdrawn": 2,
-                "expired": 0
+                "expired": 0,
+                "kept": 0
               }
             ]
           },
@@ -11641,7 +13230,15 @@
             "items": {
               "$ref": "#/components/schemas/Role"
             },
-            "description": "Rôles dans Ostena."
+            "description": "Rôles en vigueur dans Ostena, entiers ou en partie."
+          },
+          "administration": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/AdminGrant"
+            },
+            "description": "Ce qu'elle peut gérer dans Ostena ; absent : rien."
           },
           "groups": {
             "type": "array",
@@ -11680,6 +13277,14 @@
               "admin",
               "policy"
             ],
+            "administration": [
+              {
+                "role": "admin"
+              },
+              {
+                "role": "policy"
+              }
+            ],
             "groups": [
               "Équipe systèmes"
             ],
@@ -11715,7 +13320,8 @@
         "x-ostena-optional": [
           "source",
           "invited_until",
-          "last_login_at"
+          "last_login_at",
+          "administration"
         ]
       },
       "PersonList": {
@@ -11724,6 +13330,7 @@
         "description": "Des personnes.",
         "required": [
           "people",
+          "total",
           "truncated"
         ],
         "properties": {
@@ -11735,9 +13342,14 @@
             },
             "description": "Par nom à lire."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -11752,6 +13364,14 @@
                   "admin",
                   "policy"
                 ],
+                "administration": [
+                  {
+                    "role": "admin"
+                  },
+                  {
+                    "role": "policy"
+                  }
+                ],
                 "groups": [
                   "Équipe systèmes"
                 ],
@@ -11760,6 +13380,7 @@
                 "last_login_at": 1800000000
               }
             ],
+            "total": 1,
             "truncated": false
           }
         ]
@@ -11927,12 +13548,13 @@
             },
             "description": "Groupes à rejoindre."
           },
-          "roles": {
+          "administration": {
             "type": "array",
+            "maxItems": 4,
             "items": {
-              "$ref": "#/components/schemas/Role"
+              "$ref": "#/components/schemas/AdminGrant"
             },
-            "description": "Rôles dans Ostena."
+            "description": "Ce qu'elle peut gérer dans Ostena ; absent : rien."
           },
           "despite_advice": {
             "type": "boolean",
@@ -11950,16 +13572,20 @@
             "groups": [
               "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
             ],
-            "roles": [
-              "admin",
-              "audit"
+            "administration": [
+              {
+                "role": "admin"
+              },
+              {
+                "role": "audit"
+              }
             ],
             "despite_advice": true
           }
         ],
         "x-ostena-optional": [
           "groups",
-          "roles",
+          "administration",
           "despite_advice"
         ]
       },
@@ -11994,21 +13620,171 @@
           }
         ]
       },
-      "RoleChange": {
+      "Permission": {
+        "type": "string",
+        "description": "Une sorte d'action de l'administration (ADR-0057). Chacune fait partie d'un seul rôle.",
+        "enum": [
+          "people.view",
+          "people.invite",
+          "people.unlock",
+          "people.disable",
+          "groups.change",
+          "roles.give",
+          "machines.view",
+          "machines.change",
+          "machines.accounts",
+          "gateways.manage",
+          "vault.view",
+          "reviews.launch",
+          "accesses.view",
+          "accesses.give",
+          "accesses.withdraw",
+          "requests.answer",
+          "passwords.approve",
+          "emergency.review",
+          "reviews.answer",
+          "journal.read",
+          "sessions.replay",
+          "sessions.view",
+          "sessions.observe",
+          "sessions.message",
+          "sessions.cut"
+        ],
+        "examples": [
+          "accesses.give"
+        ]
+      },
+      "AdminGrant": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Un rôle à donner ou à retirer.",
+        "description": "Un rôle, entier ou en partie.",
         "required": [
-          "role",
-          "granted"
+          "role"
         ],
         "properties": {
           "role": {
             "$ref": "#/components/schemas/Role"
           },
-          "granted": {
-            "type": "boolean",
-            "description": "Donné, ou retiré."
+          "permissions": {
+            "type": "array",
+            "minItems": 1,
+            "uniqueItems": true,
+            "items": {
+              "$ref": "#/components/schemas/Permission"
+            },
+            "description": "Ces permissions du rôle seulement ; celles de lecture qui vont avec sont ajoutées. Absent : le rôle entier, avec ce qu'il contiendra plus tard."
+          },
+          "valid_until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin, secondes Unix ; absent : sans fin."
+          },
+          "scope": {
+            "$ref": "#/components/schemas/Uuid",
+            "description": "Le groupe auquel il se limite : de personnes pour admin, de comptes pour policy et supervisor. Seulement avec des permissions qui se limitent : people.*, accesses.*, requests.answer, sessions.* sauf sessions.replay. Absent : tout."
+          },
+          "scope_name": {
+            "type": "string",
+            "description": "Nom à lire de ce groupe, en réponse seulement."
+          }
+        },
+        "examples": [
+          {
+            "role": "policy"
+          },
+          {
+            "role": "policy",
+            "permissions": [
+              "accesses.view",
+              "accesses.give"
+            ],
+            "valid_until": 1800600000,
+            "scope": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "scope_name": "serveurs-web"
+          }
+        ],
+        "x-ostena-optional": [
+          "permissions",
+          "valid_until",
+          "scope",
+          "scope_name"
+        ]
+      },
+      "ScopeChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe qui peut limiter des droits d'administration.",
+        "required": [
+          "id",
+          "name"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "name": {
+            "type": "string"
+          }
+        },
+        "examples": [
+          {
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "Agence Lyon"
+          }
+        ]
+      },
+      "ScopeChoices": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les groupes, par nom.",
+        "required": [
+          "people",
+          "machines"
+        ],
+        "properties": {
+          "people": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScopeChoice"
+            },
+            "description": "Groupes de personnes, pour le rôle admin."
+          },
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ScopeChoice"
+            },
+            "description": "Groupes de comptes, pour les rôles policy et supervisor."
+          }
+        },
+        "examples": [
+          {
+            "people": [
+              {
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "Agence Lyon"
+              }
+            ],
+            "machines": []
+          }
+        ]
+      },
+      "AdministrationChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Tout ce qu'une personne peut gérer désormais.",
+        "required": [
+          "administration"
+        ],
+        "properties": {
+          "administration": {
+            "type": "array",
+            "maxItems": 4,
+            "items": {
+              "$ref": "#/components/schemas/AdminGrant"
+            },
+            "description": "Chaque rôle une fois ; vide : plus rien."
           },
           "despite_advice": {
             "type": "boolean",
@@ -12017,12 +13793,26 @@
         },
         "examples": [
           {
-            "role": "policy",
-            "granted": true
+            "administration": [
+              {
+                "role": "admin",
+                "permissions": [
+                  "people.view",
+                  "people.unlock"
+                ],
+                "scope": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c"
+              }
+            ]
           },
           {
-            "role": "audit",
-            "granted": true,
+            "administration": [
+              {
+                "role": "admin"
+              },
+              {
+                "role": "audit"
+              }
+            ],
             "despite_advice": true
           }
         ],
@@ -12116,20 +13906,26 @@
         "description": "Les groupes.",
         "required": [
           "groups",
+          "total",
           "truncated"
         ],
         "properties": {
           "groups": {
             "type": "array",
-            "maxItems": 500,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/UserGroupItem"
             },
             "description": "Par nom à lire."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -12144,6 +13940,7 @@
                 "accesses": 3
               }
             ],
+            "total": 1,
             "truncated": false
           }
         ]
@@ -12198,6 +13995,7 @@
         "required": [
           "group",
           "members",
+          "total",
           "truncated"
         ],
         "properties": {
@@ -12206,15 +14004,20 @@
           },
           "members": {
             "type": "array",
-            "maxItems": 500,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/UserGroupMember"
             },
             "description": "Par nom à lire."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -12235,6 +14038,7 @@
                 "state": "active"
               }
             ],
+            "total": 1,
             "truncated": false
           }
         ]
@@ -12390,7 +14194,6 @@
         "required": [
           "person",
           "groups",
-          "accesses",
           "sign_in",
           "open_logins",
           "last_admin",
@@ -12407,14 +14210,6 @@
               "$ref": "#/components/schemas/PersonGroup"
             },
             "description": "Ses groupes."
-          },
-          "accesses": {
-            "type": "array",
-            "maxItems": 500,
-            "items": {
-              "$ref": "#/components/schemas/PersonAccess"
-            },
-            "description": "Où elle peut aller."
           },
           "sign_in": {
             "$ref": "#/components/schemas/SignIn"
@@ -12455,6 +14250,14 @@
                 "admin",
                 "policy"
               ],
+              "administration": [
+                {
+                  "role": "admin"
+                },
+                {
+                  "role": "policy"
+                }
+              ],
               "groups": [
                 "Équipe systèmes"
               ],
@@ -12466,18 +14269,6 @@
               {
                 "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
                 "display_name": "Équipe systèmes"
-              }
-            ],
-            "accesses": [
-              {
-                "resource": "srv-web01",
-                "display_name": "Site public",
-                "account": "deploy",
-                "protocols": [
-                  "ssh"
-                ],
-                "valid_until": 1800259200,
-                "on_request": false
               }
             ],
             "sign_in": {
@@ -12746,20 +14537,26 @@
         "description": "Les droits.",
         "required": [
           "rights",
+          "total",
           "truncated"
         ],
         "properties": {
           "rights": {
             "type": "array",
-            "maxItems": 1000,
+            "maxItems": 2000,
             "items": {
               "$ref": "#/components/schemas/RightItem"
             },
             "description": "Par personne ou groupe, puis destination."
           },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -12814,6 +14611,7 @@
                 "on_request": false
               }
             ],
+            "total": 2,
             "truncated": false
           }
         ]
@@ -12948,7 +14746,7 @@
         "properties": {
           "people": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/NamedChoice"
             },
@@ -12956,7 +14754,7 @@
           },
           "groups": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/NamedChoice"
             },
@@ -12964,7 +14762,7 @@
           },
           "accounts": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/AccountChoice"
             },
@@ -12972,7 +14770,7 @@
           },
           "account_groups": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "$ref": "#/components/schemas/AccountGroupChoice"
             },
@@ -12980,7 +14778,7 @@
           },
           "schedules": {
             "type": "array",
-            "maxItems": 2000,
+            "maxItems": 200,
             "items": {
               "type": "string"
             },
@@ -14295,6 +16093,7 @@
         "required": [
           "groups",
           "destinations",
+          "total",
           "truncated"
         ],
         "properties": {
@@ -14311,11 +16110,16 @@
               "$ref": "#/components/schemas/Destination"
             },
             "description": "Par nom, les désactivées aussi.",
-            "maxItems": 1000
+            "maxItems": 200
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
           },
           "truncated": {
             "type": "boolean",
-            "description": "Il y en a d'autres : la ligne de commande les liste toutes."
+            "description": "Il y en a d'autres après."
           }
         },
         "examples": [
@@ -14372,6 +16176,7 @@
                 "federated": true
               }
             ],
+            "total": 2,
             "truncated": false
           }
         ]
@@ -15371,6 +17176,1166 @@
           "next",
           "reached",
           "summary"
+        ]
+      },
+      "PersonAccessList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Où une personne peut aller.",
+        "required": [
+          "accesses",
+          "total",
+          "truncated"
+        ],
+        "properties": {
+          "accesses": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/PersonAccess"
+            },
+            "description": "Par destination."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres après."
+          }
+        },
+        "examples": [
+          {
+            "accesses": [
+              {
+                "resource": "srv-web01",
+                "display_name": "Site public",
+                "account": "deploy",
+                "protocols": [
+                  "ssh"
+                ],
+                "valid_until": 1800259200,
+                "on_request": false
+              }
+            ],
+            "total": 1,
+            "truncated": false
+          }
+        ]
+      },
+      "MapNodeKind": {
+        "type": "string",
+        "enum": [
+          "people",
+          "user_group",
+          "gateway",
+          "account_group",
+          "others"
+        ],
+        "description": "Ce que rassemble une ligne : les personnes qui ont des droits à elles, un groupe de personnes, les comptes derrière un groupe de passerelles, un groupe de comptes, ou tout ce qui n'a pas sa ligne.",
+        "examples": [
+          "people",
+          "user_group",
+          "gateway",
+          "account_group",
+          "others"
+        ]
+      },
+      "MapNode": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une ligne de la carte.",
+        "required": [
+          "kind",
+          "name",
+          "count",
+          "rights"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/MapNodeKind"
+          },
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Nom à lire ; vide pour `people` et `others`."
+          },
+          "count": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien elle en rassemble : personnes, comptes, ou lignes sans place."
+          },
+          "rights": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de droits en partent ou y arrivent."
+          }
+        },
+        "examples": [
+          {
+            "kind": "user_group",
+            "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+            "name": "Équipe systèmes",
+            "count": 1,
+            "rights": 3
+          },
+          {
+            "kind": "people",
+            "name": "",
+            "count": 12,
+            "rights": 31
+          }
+        ],
+        "x-ostena-optional": [
+          "id"
+        ]
+      },
+      "MapLink": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les droits d'une ligne à une autre.",
+        "required": [
+          "from",
+          "to",
+          "rights"
+        ],
+        "properties": {
+          "from": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
+            "description": "Rang dans `from`."
+          },
+          "to": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 7,
+            "description": "Rang dans `to`."
+          },
+          "rights": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Combien."
+          }
+        },
+        "examples": [
+          {
+            "from": 0,
+            "to": 0,
+            "rights": 3
+          }
+        ]
+      },
+      "RightsMap": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Qui peut aller où, regroupé.",
+        "required": [
+          "from",
+          "to",
+          "links",
+          "total"
+        ],
+        "properties": {
+          "from": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/MapNode"
+            },
+            "description": "Qui, le plus de droits d'abord."
+          },
+          "to": {
+            "type": "array",
+            "maxItems": 8,
+            "items": {
+              "$ref": "#/components/schemas/MapNode"
+            },
+            "description": "Où, de même."
+          },
+          "links": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/MapLink"
+            },
+            "description": "Ce qui les relie."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de droits en tout."
+          }
+        },
+        "examples": [
+          {
+            "from": [
+              {
+                "kind": "user_group",
+                "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+                "name": "Équipe systèmes",
+                "count": 1,
+                "rights": 3
+              }
+            ],
+            "to": [
+              {
+                "kind": "gateway",
+                "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "name": "lab",
+                "count": 3,
+                "rights": 3
+              }
+            ],
+            "links": [
+              {
+                "from": 0,
+                "to": 0,
+                "rights": 3
+              }
+            ],
+            "total": 3
+          }
+        ]
+      },
+      "RightsBetween": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des personnes et des destinations.",
+        "required": [
+          "from",
+          "to"
+        ],
+        "properties": {
+          "from": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Personnes et groupes."
+          },
+          "to": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Comptes et groupes de comptes."
+          }
+        },
+        "examples": [
+          {
+            "from": [
+              "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+            ],
+            "to": [
+              "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
+            ]
+          }
+        ]
+      },
+      "AccountMembership": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe où sont des comptes d'une destination.",
+        "required": [
+          "id",
+          "name",
+          "accounts"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Ceux de la destination, triés."
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "name": "production",
+            "accounts": [
+              "backup",
+              "root"
+            ]
+          }
+        ]
+      },
+      "DestinationDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination et ce qui sert à la changer.",
+        "required": [
+          "destination",
+          "groups",
+          "memberships"
+        ],
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/Destination"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Les noms des groupes de passerelles."
+          },
+          "memberships": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountMembership"
+            },
+            "description": "Les groupes de comptes où sont ses comptes, par nom."
+          }
+        },
+        "examples": [
+          {
+            "destination": {
+              "id": "3f2a1b0c-9d8e-4f7a-8b6c-5d4e3f2a1b0c",
+              "name": "srv-lab01",
+              "settings": {
+                "display_name": "Serveur de laboratoire",
+                "host": "10.0.0.21",
+                "port": 22,
+                "group": "lab",
+                "ssh_host_key": "ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEXAMPLE=",
+                "time_zone": "Europe/Paris"
+              },
+              "accounts": [
+                {
+                  "name": "backup",
+                  "custody": "vault",
+                  "disabled": true
+                },
+                {
+                  "name": "root",
+                  "custody": "local"
+                }
+              ]
+            },
+            "groups": [
+              "lab"
+            ],
+            "memberships": [
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "name": "production",
+                "accounts": [
+                  "backup",
+                  "root"
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "DestinationNames": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des noms de destination.",
+        "required": [
+          "names"
+        ],
+        "properties": {
+          "names": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "examples": [
+          {
+            "names": [
+              "srv-web01"
+            ]
+          }
+        ]
+      },
+      "AccountGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe de comptes.",
+        "required": [
+          "id",
+          "name",
+          "members"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string"
+          },
+          "members": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de comptes."
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "name": "production",
+            "members": 2
+          }
+        ]
+      },
+      "AccountGroupList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les groupes de comptes.",
+        "required": [
+          "groups",
+          "total",
+          "truncated"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/AccountGroup"
+            },
+            "description": "Par nom."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres après."
+          }
+        },
+        "examples": [
+          {
+            "groups": [
+              {
+                "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+                "name": "production",
+                "members": 2
+              }
+            ],
+            "total": 1,
+            "truncated": false
+          }
+        ]
+      },
+      "GroupedAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un compte d'un groupe.",
+        "required": [
+          "resource",
+          "account"
+        ],
+        "properties": {
+          "resource": {
+            "type": "string"
+          },
+          "display_name": {
+            "type": "string",
+            "maxLength": 64,
+            "description": "Nom à lire de la destination."
+          },
+          "account": {
+            "type": "string"
+          }
+        },
+        "examples": [
+          {
+            "resource": "srv-web01",
+            "display_name": "Site public",
+            "account": "deploy"
+          }
+        ],
+        "x-ostena-optional": [
+          "display_name"
+        ]
+      },
+      "AccountGroupDetail": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un groupe et ses comptes.",
+        "required": [
+          "group",
+          "members",
+          "total",
+          "truncated"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/AccountGroup"
+          },
+          "members": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/GroupedAccount"
+            },
+            "description": "Par destination."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien répondent à la recherche, toutes pages comprises."
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "Il y en a d'autres après."
+          }
+        },
+        "examples": [
+          {
+            "group": {
+              "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+              "name": "production",
+              "members": 2
+            },
+            "members": [
+              {
+                "resource": "srv-web01",
+                "display_name": "Site public",
+                "account": "deploy"
+              }
+            ],
+            "total": 1,
+            "truncated": false
+          }
+        ]
+      },
+      "AdministratorCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "full",
+          "total"
+        ],
+        "properties": {
+          "full": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Peuvent donner des droits d'administration, à elles-mêmes aussi."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Administrent quelque chose."
+          }
+        },
+        "examples": [
+          {
+            "full": 2,
+            "total": 7
+          }
+        ]
+      },
+      "PeopleCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "active",
+          "inactive"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes actifs."
+          },
+          "inactive": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sans connexion depuis 90 jours."
+          }
+        },
+        "examples": [
+          {
+            "active": 138,
+            "inactive": 9
+          }
+        ]
+      },
+      "AccessCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "total",
+          "unused",
+          "powerful"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Accès en vigueur."
+          },
+          "unused": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Jamais utilisés."
+          },
+          "powerful": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Vers un compte très puissant, sans accord à chaque fois."
+          }
+        },
+        "examples": [
+          {
+            "total": 61,
+            "unused": 7,
+            "powerful": 3
+          }
+        ]
+      },
+      "ReviewCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "waiting"
+        ],
+        "x-ostena-optional": [
+          "last_closed_at"
+        ],
+        "properties": {
+          "waiting": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Accès qui attendent une réponse."
+          },
+          "last_closed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin de la dernière vérification, en secondes Unix ; absent : jamais."
+          }
+        },
+        "examples": [
+          {
+            "waiting": 12,
+            "last_closed_at": 1790000000
+          },
+          {
+            "waiting": 0
+          }
+        ]
+      },
+      "EmergencyCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "opened",
+          "waiting"
+        ],
+        "properties": {
+          "opened": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Ouverts depuis 30 jours."
+          },
+          "waiting": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Pas encore relus."
+          }
+        },
+        "examples": [
+          {
+            "opened": 1,
+            "waiting": 1
+          }
+        ]
+      },
+      "SessionCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ended",
+          "recorded"
+        ],
+        "properties": {
+          "ended": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Finies depuis 30 jours, hors accès directs de la fédération."
+          },
+          "recorded": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Avec un enregistrement entier et scellé."
+          }
+        },
+        "examples": [
+          {
+            "ended": 214,
+            "recorded": 214
+          }
+        ]
+      },
+      "VaultCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "configured",
+          "answered",
+          "total",
+          "attention"
+        ],
+        "properties": {
+          "configured": {
+            "type": "boolean",
+            "description": "Ce core a un coffre."
+          },
+          "answered": {
+            "type": "boolean",
+            "description": "Le coffre a répondu."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Comptes au coffre."
+          },
+          "attention": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Demandent quelqu'un."
+          }
+        },
+        "examples": [
+          {
+            "configured": true,
+            "answered": true,
+            "total": 42,
+            "attention": 1
+          }
+        ]
+      },
+      "JournalSeal": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "unsigned",
+          "incidents"
+        ],
+        "x-ostena-optional": [
+          "signed_at",
+          "timestamped_at"
+        ],
+        "properties": {
+          "signed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernière signature, en secondes Unix ; absent : aucune."
+          },
+          "timestamped_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernier horodatage par une autorité extérieure, en secondes Unix."
+          },
+          "unsigned": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Enregistrements écrits depuis plus d'une heure et pas signés."
+          },
+          "incidents": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Ruptures reconnues et pertes depuis 30 jours."
+          }
+        },
+        "examples": [
+          {
+            "signed_at": 1798300000,
+            "timestamped_at": 1798290000,
+            "unsigned": 0,
+            "incidents": 0
+          }
+        ]
+      },
+      "SecurityState": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "administrators",
+          "people",
+          "accesses",
+          "reviews",
+          "emergencies",
+          "sessions",
+          "vault",
+          "journal"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Instant de la lecture, en secondes Unix."
+          },
+          "administrators": {
+            "$ref": "#/components/schemas/AdministratorCounts"
+          },
+          "people": {
+            "$ref": "#/components/schemas/PeopleCounts"
+          },
+          "accesses": {
+            "$ref": "#/components/schemas/AccessCounts"
+          },
+          "reviews": {
+            "$ref": "#/components/schemas/ReviewCounts"
+          },
+          "emergencies": {
+            "$ref": "#/components/schemas/EmergencyCounts"
+          },
+          "sessions": {
+            "$ref": "#/components/schemas/SessionCounts"
+          },
+          "vault": {
+            "$ref": "#/components/schemas/VaultCounts"
+          },
+          "journal": {
+            "$ref": "#/components/schemas/JournalSeal"
+          }
+        },
+        "examples": [
+          {
+            "at": 1798300100,
+            "administrators": {
+              "full": 2,
+              "total": 7
+            },
+            "people": {
+              "active": 138,
+              "inactive": 9
+            },
+            "accesses": {
+              "total": 61,
+              "unused": 7,
+              "powerful": 3
+            },
+            "reviews": {
+              "waiting": 12,
+              "last_closed_at": 1790000000
+            },
+            "emergencies": {
+              "opened": 1,
+              "waiting": 1
+            },
+            "sessions": {
+              "ended": 214,
+              "recorded": 214
+            },
+            "vault": {
+              "configured": true,
+              "answered": true,
+              "total": 42,
+              "attention": 1
+            },
+            "journal": {
+              "signed_at": 1798300000,
+              "timestamped_at": 1798290000,
+              "unsigned": 0,
+              "incidents": 0
+            }
+          }
+        ]
+      },
+      "PastChoice": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "display_name",
+          "disabled"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "name": {
+            "type": "string",
+            "description": "Identifiant de la personne, ou nom de la destination."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Nom à lire."
+          },
+          "disabled": {
+            "type": "boolean",
+            "description": "Désactivée aujourd'hui."
+          }
+        },
+        "examples": [
+          {
+            "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+            "name": "srv-paie01",
+            "display_name": "Serveur de paie",
+            "disabled": false
+          }
+        ]
+      },
+      "PastChoices": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "choices",
+          "truncated"
+        ],
+        "properties": {
+          "choices": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PastChoice"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "D'autres répondent à la recherche."
+          }
+        },
+        "examples": [
+          {
+            "choices": [
+              {
+                "id": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70",
+                "name": "alice",
+                "display_name": "Alice Martin",
+                "disabled": true
+              }
+            ],
+            "truncated": false
+          }
+        ]
+      },
+      "PastQuestion": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at"
+        ],
+        "x-ostena-optional": [
+          "person",
+          "place"
+        ],
+        "properties": {
+          "at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "L'instant, en secondes Unix."
+          },
+          "person": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "place": {
+            "$ref": "#/components/schemas/Uuid"
+          }
+        },
+        "examples": [
+          {
+            "at": 1794700800,
+            "place": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+          },
+          {
+            "at": 1794700800,
+            "person": "0b8f4c1e-7a52-4d0e-9f3b-2c6d1a9e8f70"
+          }
+        ]
+      },
+      "StateAt": {
+        "type": "string",
+        "enum": [
+          "absent",
+          "active",
+          "disabled"
+        ],
+        "description": "À l'instant : n'existait pas, en service, désactivé.",
+        "examples": [
+          "active"
+        ]
+      },
+      "PastEntry": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "person",
+          "person_name",
+          "place",
+          "account",
+          "protocols",
+          "approvers",
+          "emergency"
+        ],
+        "x-ostena-optional": [
+          "place_name",
+          "group",
+          "until",
+          "taken_back_at"
+        ],
+        "properties": {
+          "person": {
+            "type": "string",
+            "description": "Identifiant, aujourd'hui."
+          },
+          "person_name": {
+            "type": "string",
+            "description": "Nom à lire, aujourd'hui."
+          },
+          "place": {
+            "type": "string",
+            "description": "Nom de la destination."
+          },
+          "place_name": {
+            "type": "string",
+            "description": "Son nom à lire, aujourd'hui."
+          },
+          "account": {
+            "type": "string",
+            "description": "Le compte."
+          },
+          "protocols": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "ssh",
+                "rdp",
+                "vnc",
+                "web"
+              ]
+            }
+          },
+          "group": {
+            "type": "string",
+            "description": "Le groupe de personnes d'où venait l'accès ; absent : donné à la personne."
+          },
+          "until": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Fin prévue, en secondes Unix ; absent : aucune."
+          },
+          "taken_back_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Repris depuis, en secondes Unix."
+          },
+          "approvers": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Qui a accepté la demande d'où il venait."
+          },
+          "emergency": {
+            "type": "boolean",
+            "description": "C'était un accès d'urgence."
+          }
+        },
+        "examples": [
+          {
+            "person": "alice",
+            "person_name": "Alice Martin",
+            "place": "srv-paie01",
+            "place_name": "Serveur de paie",
+            "account": "svc-paie",
+            "protocols": [
+              "ssh"
+            ],
+            "group": "Équipe paie",
+            "until": 1799000000,
+            "approvers": [],
+            "emergency": false
+          }
+        ]
+      },
+      "PastAccess": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "known_since",
+          "known",
+          "entries",
+          "truncated"
+        ],
+        "x-ostena-optional": [
+          "erased_since",
+          "person",
+          "place"
+        ],
+        "properties": {
+          "known_since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Depuis quand le core connaît l'historique, en secondes Unix."
+          },
+          "known": {
+            "type": "boolean",
+            "description": "`false` : l'instant est avant, le core ne sait pas."
+          },
+          "erased_since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Un compte a été effacé depuis, en secondes Unix : il peut manquer des personnes."
+          },
+          "person": {
+            "$ref": "#/components/schemas/StateAt"
+          },
+          "place": {
+            "$ref": "#/components/schemas/StateAt"
+          },
+          "entries": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/PastEntry"
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "D'autres accès ne sont pas donnés."
+          }
+        },
+        "examples": [
+          {
+            "known_since": 1790000000,
+            "known": true,
+            "place": "active",
+            "entries": [
+              {
+                "person": "alice",
+                "person_name": "Alice Martin",
+                "place": "srv-paie01",
+                "place_name": "Serveur de paie",
+                "account": "svc-paie",
+                "protocols": [
+                  "ssh"
+                ],
+                "group": "Équipe paie",
+                "until": 1799000000,
+                "approvers": [],
+                "emergency": false
+              }
+            ],
+            "truncated": false
+          }
         ]
       }
     }

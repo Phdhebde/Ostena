@@ -46,6 +46,8 @@ Le terminal, les bureaux distants et les relectures occupent toute la fenêtre s
 | « Sessions (audit) », « Administration » | pages `#audit`, `#admin` et `#groups`, ouvertes depuis le compte selon les rôles |
 | choix du thème et de la langue dans l'en-tête | page de connexion et page du compte |
 
+La navigation et une partie de ces noms sont revus par l'[ADR-0056](0056-parcours-de-bout-en-bout.md).
+
 Les codes, les routes de l'API, les événements d'audit et les règles d'accessibilité de ces ADR ne changent pas.
 
 ## Conséquences

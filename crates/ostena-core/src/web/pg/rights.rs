@@ -2,6 +2,7 @@
 //! side of [`crate::rights`].
 
 use hyper::StatusCode;
+use ostena_common::api::administration::Permission;
 use ostena_common::api::portal::Created;
 use ostena_common::api::rights::NewRight;
 
@@ -56,19 +57,45 @@ impl PgWebBackend {
     ) -> Result<RightsAnswer, WebError> {
         let (pool, admin, now) = (self.auth.pool(), Admin::Portal(session.user), unix_now());
         let refused = |e: CoreError| rights_refused(&e);
+        // The same limit for every permission of the role (ADR-0057).
+        let within = session.limit(Permission::AccessesView);
         Ok(match request {
-            RightsRequest::List => {
-                RightsAnswer::Rights(rights::list(pool, now).await.map_err(refused)?)
-            }
-            RightsRequest::Choices => {
-                RightsAnswer::Choices(rights::choices(pool).await.map_err(refused)?)
-            }
+            RightsRequest::List(query) => RightsAnswer::Rights(
+                rights::list(pool, &query, within, now)
+                    .await
+                    .map_err(refused)?,
+            ),
+            RightsRequest::Map(query) => RightsAnswer::Map(
+                rights::map(pool, &query, within, now)
+                    .await
+                    .map_err(refused)?,
+            ),
+            RightsRequest::InPlace(between) => RightsAnswer::Rights(
+                rights::in_place(pool, &between, within, now)
+                    .await
+                    .map_err(refused)?,
+            ),
+            RightsRequest::Choices(query) => RightsAnswer::Choices(
+                rights::choices(pool, &query, within)
+                    .await
+                    .map_err(refused)?,
+            ),
             RightsRequest::Give(right) => {
                 check_end(&right, now)?;
+                if let Some(group) = within {
+                    rights::check_target(pool, group, &right, now)
+                        .await
+                        .map_err(refused)?;
+                }
                 let id = rights::give(pool, admin, &right).await.map_err(refused)?;
                 RightsAnswer::Created(Created { id: id.to_string() })
             }
             RightsRequest::TakeBack(id) => {
+                if let Some(group) = within {
+                    rights::check_right(pool, group, &id.to_string(), now)
+                        .await
+                        .map_err(refused)?;
+                }
                 rights::take_back(pool, admin, id).await.map_err(refused)?;
                 RightsAnswer::Done
             }
@@ -83,6 +110,7 @@ impl PgWebBackend {
                 let answer = rights::check(
                     pool,
                     &question,
+                    within,
                     |user, at| web.policies.decisions_of(user, at),
                     |group| web.agents.pick(group).is_some(),
                     now,

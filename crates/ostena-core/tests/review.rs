@@ -41,8 +41,8 @@ use ostena_core::inventory::{self, Admin, NewRule, RuleEffect, RuleSubject, Rule
 use ostena_core::policy::{self, Policies};
 use ostena_core::retention::Retention;
 use ostena_core::review::{
-    self, Held, Opened, Opener, ReviewCode, ReviewError, Reviews, Scope, campaigns, deadline,
-    dormant,
+    self, Choices, Held, Opened, Opener, ReviewCode, ReviewError, Reviews, Scope, campaigns,
+    deadline, dormant,
 };
 use ostena_core::scim::clients::{self, Client};
 use ostena_core::scim::store::Provisioner;
@@ -55,6 +55,10 @@ use sqlx::PgPool;
 
 const DAY: u64 = 86_400;
 const DATABASE: Opener<'static> = Opener::Admin(Admin::Database);
+const DESPITE: Choices = Choices {
+    despite_advice: true,
+    keep_unanswered: false,
+};
 
 fn now() -> u64 {
     ostena_grant::unix_now()
@@ -722,12 +726,12 @@ fn a_campaign_needs_someone_to_answer_it() {
         // Nobody at all: no advice to pass over.
         assert_eq!(
             code(
-                review::open_despite_advice(
+                review::open_chosen(
                     &f.pool,
                     Admin::Database,
                     Scope::Everything,
                     7,
-                    &["bob".to_owned()],
+                    (&["bob".to_owned()], DESPITE),
                     f.start
                 )
                 .await
@@ -775,12 +779,12 @@ fn the_only_reviewer_goes_on_despite_the_advice() {
         let Some(f) = fixture("the_only_reviewer_goes_on_despite_the_advice").await else {
             return;
         };
-        let opened = review::open_despite_advice(
+        let opened = review::open_chosen(
             &f.pool,
             Admin::Database,
             Scope::Everything,
             7,
-            &["percy".to_owned()],
+            (&["percy".to_owned()], DESPITE),
             f.start,
         )
         .await
@@ -828,6 +832,56 @@ fn the_only_reviewer_goes_on_despite_the_advice() {
             code(review::confirm(&f.pool, percy, opened.id, &[own], f.start).await),
             ReviewCode::OwnRight
         );
+        f.end().await;
+    });
+}
+
+/// An administrator chose to keep what nobody answers about: the deadline
+/// cuts nobody, says how many are left, and comes once.
+#[test]
+fn an_unanswered_right_is_kept_when_chosen() {
+    block_on(async {
+        let Some(f) = fixture("an_unanswered_right_is_kept_when_chosen").await else {
+            return;
+        };
+        let choices = Choices {
+            keep_unanswered: true,
+            ..Choices::default()
+        };
+        let opened = review::open_chosen(
+            &f.pool,
+            Admin::Database,
+            Scope::Everything,
+            7,
+            (&[], choices),
+            f.start,
+        )
+        .await
+        .unwrap();
+        let polly = f.people["polly"];
+        let percy = f.held("percy", f.ops);
+        review::withdraw(&f.pool, polly, opened.id, &[percy], f.start)
+            .await
+            .unwrap();
+        let taken = f.suspended().await;
+        assert_eq!(taken.len(), 1);
+
+        f.pass(&settings(), f.start + 7 * DAY).await;
+        let item = &review::all(&f.pool).await.unwrap()[0];
+        assert_eq!(item.state, ReviewState::Closed);
+        assert!(item.keep_unanswered && !item.postponed);
+        assert_eq!((item.withdrawn, item.expired, item.undecided), (1, 0, 0));
+        assert_eq!(item.kept, item.rights - 1);
+        assert_eq!(f.suspended().await, taken);
+        assert_eq!(
+            f.decisions(opened.id).await["alice"].as_deref(),
+            Some("kept")
+        );
+        // The service cannot change the choice of an open review.
+        let changed = sqlx::query("UPDATE review_campaign SET keep_unanswered = false")
+            .execute(&f.pool)
+            .await;
+        assert!(changed.is_err());
         f.end().await;
     });
 }

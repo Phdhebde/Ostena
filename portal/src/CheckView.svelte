@@ -3,7 +3,10 @@
   // that opens the sessions answers, and the page says why.
   import { onMount, tick } from "svelte";
   import { rights } from "./api";
-  import type { AccessAnswer, CheckedAccess, RightChoices, ScheduleItem } from "./api";
+  import type { AccessAnswer, CheckedAccess, ScheduleItem } from "./api";
+  import type { Choice } from "./choices";
+  import { findPeople, findPlaces, personChoice, placesOf } from "./choices";
+  import Finder from "./Finder.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./Icon.svelte";
@@ -19,25 +22,30 @@
   }
   let { asked, onFailure }: Props = $props();
 
-  let choices = $state.raw<RightChoices | null>(null);
+  let ready = $state(false);
   let schedules = $state.raw<ScheduleItem[]>([]);
   let error = $state<string | null>(null);
   let busy = $state(false);
-  let user = $state("");
-  let resource = $state("");
+  let user = $state.raw<Choice | null>(null);
+  let resource = $state.raw<Choice | null>(null);
   let later = $state(false);
   let at = $state("");
   let answer = $state.raw<{ of: AccessAnswer; name: string; user: string; place: string; resource: string } | null>(null);
 
-  let places = $derived([...new Map((choices?.accounts ?? []).map((a) => [a.resource, a.display_name ?? a.resource]))]);
   let main = $derived(answer === null ? null : best(answer.of.accesses));
 
   onMount(async () => {
     try {
-      [choices, schedules] = await Promise.all([rights.choices(), rights.schedules()]);
-      user = asked.user ?? "";
-      resource = asked.resource ?? "";
-      if (user !== "" && resource !== "") {
+      const [who, where, hours] = await Promise.all([
+        asked.user === undefined ? null : rights.choices("who", {}, asked.user),
+        asked.resource === undefined ? null : rights.choices("where", { search: asked.resource, limit: 40 }),
+        rights.schedules(),
+      ]);
+      schedules = hours;
+      user = who?.people.map(personChoice)[0] ?? null;
+      resource = placesOf(where?.accounts ?? []).find((p) => p.id === asked.resource) ?? null;
+      ready = true;
+      if (user !== null && resource !== null) {
         await ask();
       }
     } catch (e) {
@@ -46,17 +54,20 @@
   });
 
   async function ask() {
+    if (user === null || resource === null) {
+      return;
+    }
     busy = true;
     error = null;
     answer = null;
     try {
-      const of = await rights.check(user, resource, later && at !== "" ? Math.floor(new Date(at).getTime() / 1000) : undefined);
+      const of = await rights.check(user.id, resource.id, later && at !== "" ? Math.floor(new Date(at).getTime() / 1000) : undefined);
       answer = {
         of,
-        user,
-        resource,
-        name: choices?.people.find((p) => p.id === user)?.display_name ?? "",
-        place: places.find(([r]) => r === resource)?.[1] ?? resource,
+        user: user.id,
+        resource: resource.id,
+        name: user.name,
+        place: resource.name,
       };
       await tick();
       document.getElementById("titre-reponse")?.focus();
@@ -113,7 +124,7 @@
 <section class="give" aria-labelledby="titre-rights">
   <a class="back" href="#rights"><Icon name="back" />{t("title.rights")}</a>
   <h1 id="titre-rights" tabindex="-1">{t("rights.check")}</h1>
-  {#if choices === null}
+  {#if !ready}
     <p class="muted">{error === null ? t("app.loading") : ""}</p>
   {:else}
     <form
@@ -122,29 +133,31 @@
         void ask();
       }}
     >
-      <p class="sentence">
-        <select aria-label={t("rights.who")} required bind:value={user}>
-          <option value="" disabled>{t("rights.someone")}</option>
-          {#each choices.people as p (p.id)}<option value={p.id}>{p.display_name}</option>{/each}
-        </select>
-        {t("check.mayGo")}
-        <select aria-label={t("rights.where")} required bind:value={resource}>
-          <option value="" disabled>{t("rights.somewhere")}</option>
-          {#each places as [r, label] (r)}<option value={r}>{label}</option>{/each}
-        </select>
-        <select aria-label={t("rights.when")} bind:value={later}>
+      <div class="check-ends">
+        <Finder label={t("rights.who")} placeholder={t("rights.someone")} find={findPeople} chosen={user} onChange={(p) => (user = p)} {onFailure} />
+        <Finder
+          label={t("rights.where")}
+          placeholder={t("rights.somewhere")}
+          find={findPlaces}
+          chosen={resource}
+          onChange={(p) => (resource = p)}
+          {onFailure}
+        />
+      </div>
+      <div class="field">
+        <label for="check-when">{t("rights.when")}</label>
+        <select id="check-when" bind:value={later}>
           <option value={false}>{t("check.now")}</option>
           <option value={true}>{t("check.at")}</option>
         </select>
-        {t("check.mark")}
-      </p>
+      </div>
       {#if later}
         <div class="field">
-          <label for="check-at">{t("rights.when")}</label>
+          <label for="check-at">{t("check.moment")}</label>
           <input id="check-at" type="datetime-local" required bind:value={at} />
         </div>
       {/if}
-      <button type="submit" disabled={busy}>{t("check.ask")}</button>
+      <button type="submit" disabled={busy || user === null || resource === null}>{t("check.ask")}</button>
     </form>
   {/if}
   {#if error}<ErrorNote code={error} />{/if}

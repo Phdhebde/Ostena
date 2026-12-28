@@ -15,6 +15,8 @@
 //! `secret.shown` in its own. The vault decides last: it allows it sheet by
 //! sheet, spends each request once and changes the password soon after.
 
+mod kept;
+
 use std::collections::BTreeSet;
 use std::pin::Pin;
 use std::sync::Arc;
@@ -23,18 +25,15 @@ use hyper::StatusCode;
 use ostena_audit::{Event, EventKind, Outcome, field};
 use ostena_common::api::approval::{MAX_LISTED_APPROVALS, RequestApproval};
 use ostena_common::api::checkout::{
-    CheckoutItem, CheckoutState, MAX_LISTED_CHECKOUTS, MAX_REQUESTABLE, MAX_VAULT_ACCOUNTS,
-    NewCheckout, RequestableAccount, RequestableList, VaultAccount, VaultAccountList,
-    VaultAccountState, VaultAccountStatus,
+    CheckoutItem, CheckoutState, MAX_LISTED_CHECKOUTS, MAX_REQUESTABLE, NewCheckout,
+    RequestableAccount, RequestableList,
 };
 use ostena_common::ticket::TicketFormat;
 use ostena_crypto::p256::PUBLIC_KEY_LEN;
 use ostena_grant::{Checkout as Order, Issuer, ResourceId, SignedCheckout, SubjectId};
 use ostena_policy::{AccountId, Code, Decision, Protocol, Request, UserId};
 use ostena_tunnel::Uuid;
-use ostena_vault_proto::checkout::{
-    AccountRef, AccountState, AccountStatus, CheckoutOrder, MAX_ACCOUNTS, MAX_APPROVERS,
-};
+use ostena_vault_proto::checkout::{CheckoutOrder, MAX_APPROVERS};
 use ostena_vault_proto::message::{Answer, Blob, Bytes, PeerRequest};
 use ostena_vault_proto::{Id, LinkError};
 use sqlx::PgPool;
@@ -327,6 +326,8 @@ pub struct Checkouts {
     issuer: Arc<Issuer>,
     vault: Door,
     settings: Settings,
+    /// Where the accounts of the vault stood a moment ago.
+    survey: tokio::sync::Mutex<Option<kept::Survey>>,
 }
 
 impl std::fmt::Debug for Checkouts {
@@ -387,7 +388,7 @@ async fn counted(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<Uuid>, CheckoutError> 
     let people = sqlx::query_scalar!(
         r#"SELECT a.approver_id::text AS "id!" FROM password_checkout_approval a
              JOIN app_user u ON u.id = a.approver_id AND u.state = 'active'
-             JOIN user_role r ON r.user_id = u.id AND r.role = 'policy'
+             JOIN admin_permission r ON r.user_id = u.id AND r.permission = 'passwords.approve'
             WHERE a.checkout_id = $1::text::uuid ORDER BY a.approved_at, u.id"#,
         id.to_string(),
     )
@@ -401,9 +402,9 @@ async fn counted(tx: &mut Tx<'_>, id: Uuid) -> Result<Vec<Uuid>, CheckoutError> 
 
 async fn holds_policy(tx: &mut Tx<'_>, person: Uuid) -> Result<bool, CheckoutError> {
     Ok(sqlx::query_scalar!(
-        r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN user_role r ON r.user_id = u.id
+        r#"SELECT EXISTS (SELECT 1 FROM app_user u JOIN admin_permission r ON r.user_id = u.id
                           WHERE u.id = $1::text::uuid AND u.state = 'active'
-                            AND r.role = 'policy') AS "holds!""#,
+                            AND r.permission = 'passwords.approve') AS "holds!""#,
         person.to_string(),
     )
     .fetch_one(&mut **tx)
@@ -486,34 +487,6 @@ fn on_the_wire(signed: &SignedCheckout) -> CheckoutOrder {
     }
 }
 
-fn state_of(state: &AccountState) -> VaultAccountState {
-    VaultAccountState {
-        status: match state.status {
-            AccountStatus::Absent => VaultAccountStatus::Absent,
-            AccountStatus::Altered => VaultAccountStatus::Altered,
-            AccountStatus::Ready => VaultAccountStatus::Ready,
-            AccountStatus::Rotating => VaultAccountStatus::Rotating,
-            AccountStatus::Incident => VaultAccountStatus::Incident,
-        },
-        certificate: state.certificate,
-        rotation: state.rotation,
-        changed_at: state.changed_at,
-        every_days: state.every_days,
-        failures: state.failures,
-        shown_for_mins: state.shown_for_mins,
-        rotates_at: state.rotates_at,
-    }
-}
-
-/// An account of the vault, named.
-struct Kept {
-    id: Uuid,
-    resource: Uuid,
-    resource_name: String,
-    display_name: Option<String>,
-    account: String,
-}
-
 impl Checkouts {
     /// The accounts in `pool`, decided against `policies`; the orders are
     /// signed by `issuer` and carried by `vault`.
@@ -534,6 +507,7 @@ impl Checkouts {
             issuer,
             vault,
             settings,
+            survey: tokio::sync::Mutex::new(None),
         }
     }
 
@@ -1157,85 +1131,6 @@ impl Checkouts {
         })
     }
 
-    /// What the vault says of `accounts`, in the same order.
-    async fn states(&self, accounts: &[Kept]) -> Result<Vec<AccountState>, CheckoutError> {
-        let mut all = Vec::with_capacity(accounts.len());
-        for batch in accounts.chunks(MAX_ACCOUNTS) {
-            let accounts = batch
-                .iter()
-                .map(|k| AccountRef {
-                    resource: id_of(k.resource),
-                    account: k.account.clone(),
-                })
-                .collect();
-            match self.ask(PeerRequest::Accounts { accounts }).await? {
-                Answer::Accounts { states } if states.len() == batch.len() => all.extend(states),
-                _ => return refused(CheckoutCode::VaultUnavailable),
-            }
-        }
-        Ok(all)
-    }
-
-    /// The accounts of the vault among `only`, or all, by name.
-    async fn kept(&self, only: Option<&[String]>, limit: usize) -> Result<Vec<Kept>, CoreError> {
-        sqlx::query!(
-            r#"SELECT a.id::text AS "id!", r.id::text AS "resource!", r.name AS resource_name,
-                      r.display_name, a.name AS account
-                 FROM target_account a JOIN resource r ON r.id = a.resource_id
-                WHERE a.secret_source = 'vault' AND a.disabled_at IS NULL
-                  AND r.disabled_at IS NULL
-                  AND ($1::text[] IS NULL OR a.id = ANY($1::text[]::uuid[]))
-                ORDER BY r.name, a.name LIMIT $2"#,
-            only,
-            i64_of(limit as u64),
-        )
-        .fetch_all(&self.pool)
-        .await?
-        .into_iter()
-        .map(|r| {
-            Ok(Kept {
-                id: uuid(&r.id)?,
-                resource: uuid(&r.resource)?,
-                resource_name: r.resource_name,
-                display_name: r.display_name,
-                account: r.account,
-            })
-        })
-        .collect()
-    }
-
-    /// The accounts of the vault and where they stand, for the role
-    /// `admin`. Without an answer of the vault, their names alone.
-    ///
-    /// # Errors
-    ///
-    /// [`CoreError`].
-    pub async fn accounts(&self) -> Result<VaultAccountList, CoreError> {
-        let mut kept = self.kept(None, MAX_VAULT_ACCOUNTS + 1).await?;
-        let truncated = kept.len() > MAX_VAULT_ACCOUNTS;
-        kept.truncate(MAX_VAULT_ACCOUNTS);
-        let (states, unavailable) = match self.states(&kept).await {
-            Ok(states) => (states.iter().map(|s| Some(state_of(s))).collect(), None),
-            Err(CheckoutError::Core(e)) => return Err(e),
-            Err(e) => (vec![None; kept.len()], e.code().map(str::to_owned)),
-        };
-        Ok(VaultAccountList {
-            configured: true,
-            unavailable,
-            accounts: kept
-                .into_iter()
-                .zip(states)
-                .map(|(k, state)| VaultAccount {
-                    resource: k.resource_name,
-                    display_name: k.display_name,
-                    account: k.account,
-                    state,
-                })
-                .collect(),
-            truncated,
-        })
-    }
-
     /// The accounts whose password `person` may ask to see now: those they
     /// may use, and that the vault lets be shown.
     ///
@@ -1267,7 +1162,7 @@ impl Checkouts {
             .map(|e| policy::uuid_of(e.account.0).to_string())
             .collect();
         let usable: Vec<String> = usable.into_iter().collect();
-        let kept = self.kept(Some(&usable), MAX_REQUESTABLE).await?;
+        let kept = self.kept_among(&usable, MAX_REQUESTABLE).await?;
         let states = match self.states(&kept).await {
             Ok(states) => states,
             Err(CheckoutError::Core(e)) => return Err(e),
@@ -1380,8 +1275,9 @@ async fn list(
                           WHERE v.checkout_id = c.id
                             AND (c.ended_at IS NOT NULL
                                  OR (w.state = 'active'
-                                     AND EXISTS (SELECT 1 FROM user_role x
-                                                  WHERE x.user_id = w.id AND x.role = 'policy')))
+                                     AND EXISTS (SELECT 1 FROM admin_permission x
+                                                  WHERE x.user_id = w.id
+                                                    AND x.permission = 'passwords.approve')))
                           ORDER BY v.approved_at DESC, w.name LIMIT $5) l) p ON true
             WHERE CASE WHEN $1::text IS NOT NULL THEN c.user_id = $1::text::uuid
                        ELSE c.state = 'pending' AND c.expires_at > $3 AND u.state = 'active'

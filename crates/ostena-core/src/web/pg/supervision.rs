@@ -4,6 +4,7 @@
 use std::net::SocketAddr;
 
 use hyper::StatusCode;
+use ostena_common::api::administration::Permission;
 use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{CoreMessage, OBSERVATION_SINCE, SUPERVISION_SINCE};
@@ -55,12 +56,30 @@ impl PgWebBackend {
         Some(tunnel.peer_messages())
     }
 
+    /// Refuses, as unknown, the session `id` on an account out of the group
+    /// that limits `session` (ADR-0057).
+    async fn in_sight(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
+        let Some(group) = session.limit(Permission::SessionsView) else {
+            return Ok(());
+        };
+        if supervision::is_within(self.auth.pool(), group, id)
+            .await
+            .map_err(|e| broken(&e))?
+        {
+            Ok(())
+        } else {
+            Err(access_session_unknown())
+        }
+    }
+
     /// `GET /api/v1/supervision/sessions`.
     pub(super) async fn sessions_in_progress(
         &self,
+        session: &SessionRecord,
         filter: Option<String>,
     ) -> Result<LiveSessionList, WebError> {
-        let mut list = supervision::live(self.auth.pool(), filter.as_deref(), unix_now())
+        let within = session.limit(Permission::SessionsView);
+        let mut list = supervision::live(self.auth.pool(), filter.as_deref(), within, unix_now())
             .await
             .map_err(|e| broken(&e))?;
         for s in list.sessions.iter_mut().filter(|s| s.supervised && !s.cut) {
@@ -78,6 +97,7 @@ impl PgWebBackend {
         request: &ReasonRequest,
         peer: SocketAddr,
     ) -> Result<CutAnswer, WebError> {
+        self.in_sight(session, id).await?;
         let address = peer.to_string();
         let by = supervisor(session, &address);
         let connected = |agent| self.messages_of(agent).is_some();
@@ -118,6 +138,7 @@ impl PgWebBackend {
         request: &MessageRequest,
         peer: SocketAddr,
     ) -> Result<(), WebError> {
+        self.in_sight(session, id).await?;
         let address = peer.to_string();
         let by = supervisor(session, &address);
         let reachable = |agent| {
@@ -156,6 +177,7 @@ impl PgWebBackend {
         request: &ReasonRequest,
         peer: SocketAddr,
     ) -> Result<(), WebError> {
+        self.in_sight(session, id).await?;
         let key = (session.login_session, id);
         if self.observations.renew(key).is_some() {
             // Another page of the same supervisor.

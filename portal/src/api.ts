@@ -12,7 +12,12 @@ export interface SessionInfo {
   user: string;
   username: string;
   display_name: string;
-  roles: string[];
+  roles: AdminRole[];
+  /** What the person may do in the administration (ADR-0057). */
+  permissions: Permission[];
+  /** Those that hold on a group only, and the names of these groups. */
+  limited?: Permission[];
+  scopes?: string[];
   authenticated_at: number;
   expires_at: number;
   idle_expires_at: number;
@@ -734,18 +739,36 @@ export interface ResourceItem {
   display_name?: string;
 }
 
-/** One group of accounts and its members. */
-export interface AccountGroupItem {
+/** A group of accounts. */
+export interface AccountGroup {
+  id: string;
   name: string;
-  members: AccountRef[];
+  members: number;
 }
 
-/** The minimal inventory, as `GET /api/v1/admin/inventory` returns it. */
-export interface InventoryView {
-  gateway_groups: string[];
-  resources: ResourceItem[];
-  account_groups: AccountGroupItem[];
-  truncated: boolean;
+/** What a page of a long list asks (ADR-0058): the core searches and cuts. */
+export interface Part {
+  search?: string;
+  offset?: number;
+  /** 200 at most. */
+  limit?: number;
+}
+
+/** `path` with its page, and whatever else is asked. */
+function paged(path: string, part: Part = {}, more: Readonly<Record<string, string | undefined>> = {}): string {
+  const query = new URLSearchParams();
+  const search = part.search?.trim() ?? "";
+  if (search !== "") {
+    query.set("q", search);
+  }
+  for (const [name, value] of Object.entries({ ...more, offset: part.offset, limit: part.limit })) {
+    if (value !== undefined) {
+      query.set(name, String(value));
+    }
+  }
+  // The core reads %20, not the + of a form.
+  const text = query.toString().replaceAll("+", "%20");
+  return text === "" ? path : `${path}?${text}`;
 }
 
 /** A resource to add, with the pinned SSH host key of the target. */
@@ -773,15 +796,6 @@ export interface AccountGroupMember extends AccountRef {
   group: string;
 }
 
-/** The inventory (role admin). */
-export async function inventory(): Promise<InventoryView> {
-  const response = await call("GET", "/api/v1/admin/inventory");
-  if (!response.ok) {
-    throw await refusal(response);
-  }
-  return (await response.json()) as InventoryView;
-}
-
 async function change(method: string, path: string, body: unknown): Promise<void> {
   const response = await call(method, path, body);
   if (!response.ok) {
@@ -791,6 +805,12 @@ async function change(method: string, path: string, body: unknown): Promise<void
 
 /** The changes of the inventory: each one is audited by the core. */
 export const admin = {
+  accountGroups: (part?: Part) =>
+    read<{ groups: AccountGroup[]; total: number }>(paged("/api/v1/admin/account-groups", part)),
+  accountGroup: (id: string, part?: Part) =>
+    read<{ group: AccountGroup; members: (AccountRef & { display_name?: string })[]; total: number }>(
+      paged(`/api/v1/admin/account-groups/${encodeURIComponent(id)}`, part),
+    ),
   addResource: (r: NewResource) => change("POST", "/api/v1/admin/resources", r),
   setDisplayName: (resource: string, display_name: string | null) =>
     change("POST", "/api/v1/admin/resource-display-names", { resource, display_name }),
@@ -804,7 +824,53 @@ export const admin = {
 /** An administration role. */
 export type AdminRole = "admin" | "policy" | "audit" | "supervisor";
 
-export type PeopleFilter = "all" | "roles" | "invited" | "disabled";
+/** One kind of action of the administration (ADR-0057). */
+export type Permission =
+  | "people.view"
+  | "people.invite"
+  | "people.unlock"
+  | "people.disable"
+  | "groups.change"
+  | "roles.give"
+  | "machines.view"
+  | "machines.change"
+  | "machines.accounts"
+  | "gateways.manage"
+  | "vault.view"
+  | "reviews.launch"
+  | "accesses.view"
+  | "accesses.give"
+  | "accesses.withdraw"
+  | "requests.answer"
+  | "passwords.approve"
+  | "emergency.review"
+  | "reviews.answer"
+  | "journal.read"
+  | "sessions.replay"
+  | "sessions.view"
+  | "sessions.observe"
+  | "sessions.message"
+  | "sessions.cut";
+
+/** A role held whole, or in part. */
+export interface AdminGrant {
+  role: AdminRole;
+  /** Absent: the whole role. */
+  permissions?: Permission[];
+  /** Unix seconds; absent: no end. */
+  valid_until?: number;
+  /** The group it is limited to, and its name (read only). */
+  scope?: string;
+  scope_name?: string;
+}
+
+/** The groups that may limit a grant, by name. */
+export interface ScopeChoices {
+  people: { id: string; name: string }[];
+  machines: { id: string; name: string }[];
+}
+
+export type PeopleFilter = "all" | "roles" | "invited" | "expired" | "inactive" | "disabled";
 
 /** One person of the list (ADR-0052). Dates in Unix seconds. */
 export interface PersonItem {
@@ -814,12 +880,19 @@ export interface PersonItem {
   /** Their identity source; absent for an account created in Ostena. */
   source?: string;
   state: "active" | "disabled";
-  roles: AdminRole[];
+  /** Absent for who administers nothing. */
+  administration?: AdminGrant[];
   groups: string[];
   destinations: number;
   ready: boolean;
   invited_until?: number;
   last_login_at?: number;
+}
+
+export interface PersonList {
+  people: PersonItem[];
+  total: number;
+  truncated: boolean;
 }
 
 export interface PersonGroup {
@@ -842,7 +915,6 @@ export interface PersonAccess {
 export interface PersonDetail {
   person: PersonItem;
   groups: PersonGroup[];
-  accesses: PersonAccess[];
   sign_in: { password_set_at?: number; totp: boolean; security_keys: number; locked_until?: number };
   open_logins: number;
   last_admin: boolean;
@@ -855,7 +927,7 @@ export interface NewPerson {
   name: string;
   display_name: string;
   groups: string[];
-  roles: AdminRole[];
+  administration: AdminGrant[];
 }
 
 /** A link to hand to a person, given once. */
@@ -886,7 +958,8 @@ export interface UserGroupMember {
 export interface UserGroupDetail {
   group: UserGroupItem;
   members: UserGroupMember[];
-  truncated: boolean;
+  /** Those the search finds, on every page. */
+  total: number;
 }
 
 async function create<T>(path: string, body: unknown): Promise<T> {
@@ -902,22 +975,16 @@ const USER_GROUPS = "/api/v1/admin/user-groups";
 /** The person was told, and goes on. */
 const gone = (despite: boolean) => (despite ? { despite_advice: true } : {});
 
-/** The people, their roles and their groups (role admin, ADR-0052): each
+/** The people, what they administer and their groups (ADR-0052, ADR-0057): each
  *  change is audited by the core. */
 export const people = {
-  list: (search: string, state: PeopleFilter) => {
-    const query = new URLSearchParams();
-    if (search !== "") {
-      query.set("q", search);
-    }
-    if (state !== "all") {
-      query.set("state", state);
-    }
-    // The core reads %20, not the + of a form.
-    const text = query.toString().replaceAll("+", "%20");
-    return read<{ people: PersonItem[]; truncated: boolean }>(text === "" ? USERS : `${USERS}?${text}`);
-  },
+  /** `limit` people (200 at most) after `offset`, and how many match. */
+  list: (search: string, state: PeopleFilter, offset = 0, limit = 200) =>
+    read<PersonList>(paged(USERS, { search, offset, limit }, { state: state === "all" ? undefined : state })),
   page: (id: string) => read<PersonDetail>(`${USERS}/${encodeURIComponent(id)}`),
+  /** Where they may go. */
+  accesses: (id: string, part?: Part) =>
+    read<{ accesses: PersonAccess[]; total: number }>(paged(`${USERS}/${encodeURIComponent(id)}/accesses`, part)),
   invite: (person: NewPerson, despite: boolean) => create<InvitationLink>(USERS, { ...person, ...gone(despite) }),
   renew: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/invitation`, {}),
   disable: (id: string, reason: string, despite: boolean) =>
@@ -927,10 +994,15 @@ export const people = {
     }),
   /** Back, with a link to choose new factors. */
   enable: (id: string) => create<InvitationLink>(`${USERS}/${encodeURIComponent(id)}/enable`, {}),
-  setRole: (id: string, role: AdminRole, granted: boolean, despite: boolean) =>
-    change("POST", `${USERS}/${encodeURIComponent(id)}/roles`, { role, granted, ...gone(despite) }),
-  groups: () => read<{ groups: UserGroupItem[]; truncated: boolean }>(USER_GROUPS),
-  group: (id: string) => read<UserGroupDetail>(`${USER_GROUPS}/${encodeURIComponent(id)}`),
+  /** All that the person may administer from now on. */
+  administer: (id: string, administration: AdminGrant[], despite: boolean) =>
+    change("POST", `${USERS}/${encodeURIComponent(id)}/administration`, { administration, ...gone(despite) }),
+  /** What may limit it. */
+  scopes: () => read<ScopeChoices>("/api/v1/admin/scopes"),
+  /** All of them, or those created here only. */
+  groups: (part?: Part, local = false) =>
+    read<{ groups: UserGroupItem[]; total: number }>(paged(USER_GROUPS, part, { state: local ? "local" : undefined })),
+  group: (id: string, part?: Part) => read<UserGroupDetail>(paged(`${USER_GROUPS}/${encodeURIComponent(id)}`, part)),
   addGroup: (display_name: string) => create<{ id: string }>(USER_GROUPS, { display_name }),
   addMember: (group: string, user: string) =>
     change("POST", `${USER_GROUPS}/${encodeURIComponent(group)}/members`, { user }),
@@ -1025,10 +1097,51 @@ export interface ScheduleItem {
 const RIGHTS = "/api/v1/admin/rights";
 const SCHEDULES = "/api/v1/admin/schedules";
 
+export type RightsFilter = "all" | "soon" | "single" | "unused" | "powerful";
+
+/** Which rights: what the list and the map have in common. */
+export interface RightsAsked {
+  filter?: RightsFilter;
+  /** This one only. */
+  id?: string;
+  /** A person or a group of people. */
+  from?: string;
+  /** An account, a group of accounts or a group of gateways. */
+  to?: string;
+}
+const askedOf = ({ filter, ...ends }: RightsAsked) => ({ ...ends, state: filter === "all" ? undefined : filter });
+
+export interface RightList {
+  rights: RightItem[];
+  /** Those the search finds, on every page. */
+  total: number;
+  truncated: boolean;
+}
+
+/** A row of the map of many rights. */
+export interface MapNode {
+  kind: "people" | "user_group" | "gateway" | "account_group" | "others";
+  id?: string;
+  name: string;
+  /** How many people, accounts, or rows without a place. */
+  count: number;
+  rights: number;
+}
+export interface GroupedMap {
+  from: MapNode[];
+  to: MapNode[];
+  links: { from: number; to: number; rights: number }[];
+  total: number;
+}
+
 /** The rights (role policy): each change is audited by the core. */
 export const rights = {
-  list: () => read<{ rights: RightItem[]; truncated: boolean }>(RIGHTS),
-  choices: () => read<RightChoices>(`${RIGHTS}/choices`),
+  list: (part?: Part, asked: RightsAsked = {}) => read<RightList>(paged(RIGHTS, part, askedOf(asked))),
+  /** The same ones, gathered. */
+  map: (search: string, asked: RightsAsked = {}) => read<GroupedMap>(paged(`${RIGHTS}/map`, { search }, askedOf(asked))),
+  /** Those already given from some of these to some of those. */
+  between: (from: string[], to: string[]) => create<RightList>(`${RIGHTS}/in-place`, { from, to }),
+  choices: (of: "who" | "where", part?: Part, id?: string) => read<RightChoices>(paged(`${RIGHTS}/choices`, part, { of, id })),
   give: (right: NewRight) => create<{ id: string }>(RIGHTS, right),
   takeBack: (id: string) => change("POST", `${RIGHTS}/${encodeURIComponent(id)}/revoke`, {}),
   check: (user: string, resource: string, at?: number) =>
@@ -1167,7 +1280,20 @@ export interface Destination {
 export interface DestinationList {
   groups: string[];
   destinations: Destination[];
-  truncated: boolean;
+  /** Those the search finds, on every page. */
+  total: number;
+}
+
+/** In service, disabled, in service without an account, or with one whose
+ *  password the vault keeps. */
+export type DestinationsFilter = "all" | "on" | "off" | "bare" | "vault";
+
+export interface DestinationDetail {
+  destination: Destination;
+  /** The names of the gateway groups. */
+  groups: string[];
+  /** The groups of accounts that hold some of its accounts. */
+  memberships: { id: string; name: string; accounts: string[] }[];
 }
 
 /** What the gateways of a group are asked to try. */
@@ -1213,7 +1339,11 @@ const destination = (id: string, action = "") => `${DESTINATIONS}/${encodeURICom
 
 /** The destinations (role admin): each change is audited by the core. */
 export const destinations = {
-  list: () => read<DestinationList>(DESTINATIONS),
+  list: (part?: Part, filter: DestinationsFilter = "all") =>
+    read<DestinationList>(paged(DESTINATIONS, part, { state: filter === "all" ? undefined : filter })),
+  page: (id: string) => read<DestinationDetail>(destination(id)),
+  /** Those of `names` that are taken; 500 at most. */
+  known: async (names: string[]) => (await create<{ names: string[] }>(`${DESTINATIONS}/known`, { names })).names,
   add: (name: string, settings: DestinationSettings, accounts: string[]) =>
     create<{ id: string }>(DESTINATIONS, { name, settings, accounts }),
   change: (id: string, settings: DestinationSettings) => change("POST", destination(id), settings),
@@ -1495,6 +1625,10 @@ export interface ReviewItem {
   expired: number;
   /** The only reviewer also reviews their own rights. */
   self_review?: boolean;
+  /** At the deadline, what nobody answered about is kept. */
+  keep_unanswered?: boolean;
+  /** Unanswered at the deadline, and kept. */
+  kept: number;
 }
 
 /** A right and its holder, as the core names them. */
@@ -1555,6 +1689,8 @@ export interface NewReview {
   account_group?: string;
   user_group?: string;
   reviewers?: string[];
+  /** At the deadline, keep what nobody answered about. */
+  keep_unanswered?: boolean;
   /** The only reviewer also reviews their own rights (RVW-E005). */
   despite_advice?: boolean;
 }
@@ -1721,6 +1857,7 @@ export interface VaultAccountState {
 }
 
 export interface VaultAccount {
+  id: string;
   resource: string;
   display_name?: string;
   account: string;
@@ -1732,7 +1869,44 @@ export interface VaultAccountList {
   /** Why the vault did not answer. */
   unavailable?: string;
   accounts: VaultAccount[];
+  total: number;
   truncated: boolean;
+}
+
+/** `attention`: needs someone; `seen`: until it changes; `manual`: the vault
+ *  does not change it by itself. */
+export type VaultFilter = "all" | "attention" | "seen" | "manual";
+
+export interface VaultSummary {
+  configured: boolean;
+  unavailable?: string;
+  total: number;
+  /** How many of them the numbers below are about. */
+  counted: number;
+  attention: number;
+  changing: number;
+  seen: number;
+  manual: number;
+}
+
+export interface SeenPassword {
+  person: string;
+  approvers: string[];
+  shown_at: number;
+  rotates_at?: number;
+}
+
+export interface VaultAccountDetail {
+  account: VaultAccount;
+  unavailable?: string;
+  /** The last ones who saw it. */
+  seen: SeenPassword[];
+}
+
+export type ChangeOutcome = "ordered" | "underway" | "no_rotation" | "absent" | "blocked";
+
+export interface ChangeReport {
+  results: { id: string; outcome: ChangeOutcome }[];
 }
 
 const checkout = (id: string, action: string) => `/api/v1/vault/checkouts/${encodeURIComponent(id)}/${action}`;
@@ -1740,7 +1914,13 @@ const checkout = (id: string, action: string) => `/api/v1/vault/checkouts/${enco
 /** The vault in the portal (ADR-0038, section 13). */
 export const vault = {
   /** The accounts kept there and where they stand (role admin). */
-  accounts: () => read<VaultAccountList>("/api/v1/vault/accounts"),
+  accounts: (part?: Part, filter: VaultFilter = "all") =>
+    read<VaultAccountList>(paged("/api/v1/vault/accounts", part, { state: filter === "all" ? undefined : filter })),
+  summary: () => read<VaultSummary>("/api/v1/vault/summary"),
+  account: (id: string) => read<VaultAccountDetail>(`/api/v1/vault/accounts/${encodeURIComponent(id)}`),
+  /** Changed as soon as no session uses them; 100 at once at most (a recent
+   *  authentication, WEB-E007). */
+  change: (accounts: string[]) => create<ChangeReport>("/api/v1/vault/accounts/change", { accounts }),
   requestable: () => read<RequestableList>("/api/v1/vault/requestable"),
   /** The requests of the user. */
   mine: (background = false) => read<CheckoutList>("/api/v1/vault/checkouts", background),
@@ -1783,3 +1963,56 @@ async function guide<T>(name: string): Promise<T> {
 
 export const guides = () => guide<Entry[]>("summary");
 export const guidePage = (name: string) => guide<Block[]>(name);
+
+/** How things stand, in numbers that name nobody (ADR-0060). */
+export interface SecurityState {
+  at: number;
+  administrators: { full: number; total: number };
+  people: { active: number; inactive: number };
+  accesses: { total: number; unused: number; powerful: number };
+  reviews: { waiting: number; last_closed_at?: number };
+  emergencies: { opened: number; waiting: number };
+  sessions: { ended: number; recorded: number };
+  vault: { configured: boolean; answered: boolean; total: number; attention: number };
+  journal: { signed_at?: number; timestamped_at?: number; unsigned: number; incidents: number };
+}
+/** A person or a destination, the disabled ones too. */
+export interface PastChoice {
+  id: string;
+  name: string;
+  display_name: string;
+  disabled: boolean;
+}
+export type StateAt = "absent" | "active" | "disabled";
+export interface PastEntry {
+  person: string;
+  person_name: string;
+  place: string;
+  place_name?: string;
+  account: string;
+  protocols: Protocol[];
+  /** The group it came from; absent: given to the person. */
+  group?: string;
+  until?: number;
+  taken_back_at?: number;
+  approvers: string[];
+  emergency: boolean;
+}
+export interface PastAccess {
+  known_since: number;
+  /** The core knows nothing before `known_since`. */
+  known: boolean;
+  erased_since?: number;
+  person?: StateAt;
+  place?: StateAt;
+  entries: PastEntry[];
+  truncated: boolean;
+}
+const SECURITY = "/api/v1/security";
+export type PastSide = "people" | "places";
+/** For who may read the journal; a question about the past is audited. */
+export const security = {
+  state: () => read<SecurityState>(SECURITY),
+  choices: (of: PastSide, part?: Part) => read<{ choices: PastChoice[]; truncated: boolean }>(paged(`${SECURITY}/choices`, part, { of })),
+  past: (at: number, ends: { person?: string; place?: string }) => create<PastAccess>(`${SECURITY}/access-at`, { at, ...ends }),
+};

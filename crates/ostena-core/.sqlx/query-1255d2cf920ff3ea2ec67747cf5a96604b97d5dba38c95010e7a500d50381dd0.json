@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 1 AS \"one!\" FROM app_user u JOIN admin_permission r ON r.user_id = u.id\n           WHERE u.id = $1::text::uuid AND u.state = 'active' AND r.permission = 'reviews.answer'\n           FOR SHARE OF u",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "one!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "1255d2cf920ff3ea2ec67747cf5a96604b97d5dba38c95010e7a500d50381dd0"
+}

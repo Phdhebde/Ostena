@@ -80,7 +80,7 @@ ostena audit access-at --at 2027-03-03T13:00:00Z --user corp/jdupont --json
 
 Comme `ostena audit user-export` : requête signée par la clé de la session d'`ostena login` (`POST /v1/audit/access-at`), rôle `audit` seulement, vérifié avant le calcul puis dans la transaction de l'enregistrement. `access_history.read` (accordant) est écrit **avant** l'envoi : auditeur, question, nombre d'accès, empreinte et taille du document. Le décalage horaire est obligatoire. Code de sortie 2 pour un instant inconnu, distinct de « personne » (0).
 
-**Pas d'écran ni de route dans le portail** : l'ADR-0037 y met les gestes courants, et la recertification (PR 17) apporte les écrans d'audit des droits où cette question aura sa place.
+**Depuis l'[ADR-0060](0060-page-securite-et-tableau-de-bord-vivant.md)**, la page Sécurité du portail pose la même question. À l'origine, **pas d'écran ni de route dans le portail** : l'ADR-0037 y met les gestes courants, et la recertification (PR 17) apporte les écrans d'audit des droits où cette question aura sa place.
 
 ### 6. Bornes
 
@@ -165,6 +165,8 @@ Un droit donné reste : la personne change d'équipe, le projet finit, la règle
 | personne n'a répondu, ou trop peu | échéance repoussée **une fois** de `grace_days` (7) si aucune décision n'est prise, si plus de `postpone_percent` (20 %) des droits, et plus de 5, restent sans réponse, ou si la dernière semaine n'a jamais été annoncée (core arrêté) |
 | plus aucun administrateur ne peut entrer | si plus aucun compte actif du rôle `admin` ne gardait un droit, ceux des administrateurs concernés sont épargnés, et l'enregistrement le dit (`spared`) |
 | la coupure était une erreur | `ostena core suspended-right restore --campaign` rend d'un coup ce que l'échéance a suspendu ; ce qu'un relecteur a retiré le reste |
+
+**Garder faute de réponse** (2026-12-27, [ADR-0056](0056-parcours-de-bout-en-bout.md), section 10). L'administrateur qui ouvre une campagne peut choisir que l'échéance ne suspende rien : les droits sans réponse restent en vigueur, avec la décision `kept`, et leur nombre est écrit dans `recertification.closed`. La campagne finit alors à sa première échéance, sans report. Le choix est celui de l'ouverture : le service n'a pas le droit de le changer ensuite. Suspendre reste le choix par défaut, et le seul des campagnes de la configuration.
 
 Une seconde échéance sans réponse suspend : sans cela, ne rien faire suffirait à tout garder. Un droit confirmé entre-temps dans une autre campagne n'est pas suspendu. Une campagne entièrement décidée finit avant son échéance.
 

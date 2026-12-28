@@ -34,18 +34,19 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await page.goto("/");
   await login(page, me);
   await band("Administration").click();
-  await expect(heading("Vue d'ensemble")).toBeFocused();
+  await expect(page.locator("#titre-overview")).toBeFocused();
   await expect(heading("À faire", 2)).toBeVisible();
   await expect(page.getByRole("link", { name: /Passerelles reliées/ })).toBeVisible();
   await everywhere(page);
 
-  // The journal is for a role: taken from one's own page, against advice.
-  await expect(band("Journal")).toHaveCount(0);
-  await page.getByRole("link", { name: "Ouvrir ma page" }).last().click();
-  await page.getByLabel("Lire les journaux et revoir les sessions").click();
+  // The journal is for a role: added where it is missing, against advice.
+  await band("Journal").click();
+  await expect(heading("Il vous manque un droit")).toBeFocused();
+  await everywhere(page);
+  await page.getByRole("radio", { name: "Sans fin" }).check();
+  await page.getByRole("button", { name: "L'ajouter et continuer" }).click();
   await page.getByRole("button", { name: "Continuer quand même" }).click();
-  await expect(page.getByText("Rôle donné.")).toBeFocused();
-  await expect(band("Journal")).toBeVisible();
+  await expect(heading("Journal")).toBeFocused();
 
   // An account handed to the vault, which this bastion does not have.
   await band("Destinations").click();
@@ -55,7 +56,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await expect(page.locator("#admin-result")).toHaveText("Compte ajouté.");
   await page.getByRole("button", { name: `Choisir qui garde le mot de passe de ${account}` }).click();
   const dialog = page.getByRole("dialog");
-  await expect(dialog.getByRole("button", { name: "Changer dès la prochaine session" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: "Changer dès la prochaine session" })).toHaveCount(0);
   await dialog.getByRole("radio", { name: "Le coffre" }).check();
   await expect(dialog.getByText(/^sudo ostena vault secret put/)).toContainText(`--account '${account}'`);
   await everywhere(page);
@@ -149,9 +150,25 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await everywhere(page);
 
   // The home page says what waits for the vault.
-  await band("Vue d'ensemble").click();
+  await band("Tableau de bord").click();
   await expect(page.getByRole("link", { name: /attend un coffre absent/ })).toBeVisible();
   await everywhere(page);
+  // Where security stands, then who could open the target now (ADR-0060).
+  await band("Sécurité").click();
+  await expect(heading("Où en est la sécurité ?")).toBeFocused();
+  await expect(page.getByRole("rowheader", { name: /Qui peut tout administrer/ })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Imprimer le rapport" })).toBeVisible();
+  await everywhere(page);
+  await page.getByRole("searchbox", { name: "Qui avait accès à…" }).fill(resource);
+  await page.locator(".finder").getByRole("button", { name: new RegExp(`${resource}\\b`) }).first().click();
+  await page.getByLabel("À ce moment").fill(await page.getByLabel("À ce moment").getAttribute("max") ?? "");
+  await page.getByRole("button", { name: "Répondre", exact: true }).click();
+  await expect(page.locator("#titre-alors")).toBeFocused();
+  await everywhere(page);
+  await band("Journal").click();
+  await page.getByLabel("Montrer aussi l'activité automatique").check();
+  await page.getByRole("button", { name: "Consultations", exact: true }).click();
+  await expect(row("Historique des droits consulté").first()).toContainText(me.name);
   // The advice on the roles of one person is a 409.
   await clean(page, [/409/]);
 });

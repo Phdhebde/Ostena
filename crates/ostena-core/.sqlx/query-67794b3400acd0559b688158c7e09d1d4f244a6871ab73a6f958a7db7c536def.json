@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (\n               SELECT 1 FROM login_session l\n               JOIN app_user u ON u.id = l.user_id AND u.disabled_at IS NULL\n               JOIN admin_permission r ON r.user_id = u.id AND r.permission = 'sessions.observe'\n               WHERE l.id = $1::text::uuid AND l.user_id = $2::text::uuid\n                 AND l.revoked_at IS NULL AND l.expires_at > $3) AS \"holds!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "holds!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "67794b3400acd0559b688158c7e09d1d4f244a6871ab73a6f958a7db7c536def"
+}

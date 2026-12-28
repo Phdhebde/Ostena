@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use hyper::StatusCode;
 use hyper::body::Bytes;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
+use ostena_common::api::administration::Permission;
 use ostena_common::api::portal::{
     AccessSessionItem, AccessSessionList, AccountGroupItem, AccountRef, Catalog, CatalogAccess,
     CatalogItem, Created, InventoryView, MAX_ACCESS_SESSIONS, MAX_CATALOG_ITEMS,
@@ -35,7 +36,7 @@ use crate::transcripts::{Cursor, Format, Transcripts, Unreadable, WindowRead};
 use crate::web::session::{InventoryChange, RecordingFile, SessionRecord};
 use crate::web::{WebCode, WebError, recording_unknown};
 
-const fn protocol_of(p: PolicyProtocol) -> Protocol {
+pub(super) const fn protocol_of(p: PolicyProtocol) -> Protocol {
     match p {
         PolicyProtocol::Ssh => Protocol::Ssh,
         PolicyProtocol::Rdp => Protocol::Rdp,
@@ -453,7 +454,7 @@ impl PgWebBackend {
         let owner = uuid(&row.owner).map_err(|e| broken(&e))? == session.user;
         // Hidden as if absent: the session of another user, out of the
         // audit role.
-        if !owner && !session.roles.contains(&Role::Audit) {
+        if !owner && !session.may(Permission::SessionsReplay) {
             return Err(recording_unknown());
         }
         // Checked once the role is: to anyone else, the session stays

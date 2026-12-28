@@ -130,7 +130,7 @@ Le [coffre](../exploitation/coffre-fort.md) a sa propre base et sa propre chaîn
 | `account` | compte cible de la fiche, souvent nominatif, par référence | `secret.released`, `secret.rotated`, `secret.shown` |
 | `user_id` | UUID, donné par le core, de la personne à qui un mot de passe est montré | `secret.shown` |
 | `access_session`, `checkout` | identifiants de la session ou de la demande, à rapprocher du journal du core | `secret.released`, `secret.shown` |
-| motif (`reason`) | mots du produit seulement, en clair : aucun texte libre | `vault.entry_erased`, `vault.rotation_ordered` |
+| motif (`reason`) | mots du produit seulement, en clair : aucun texte libre | `vault.entry_erased`, `vault.rotation_ordered` (aussi dans le journal du core, avec la personne qui a demandé et le compte cible) |
 
 - **Durée** : **aucune limite automatique**. Ce journal n'a ni époques ni purge, et l'effacement d'un compte dans le core ne l'atteint pas. Seul le propriétaire du schéma du coffre peut supprimer des lignes d'`audit_name` ; l'organisme fixe la règle `[[à fixer]]`.
 - **Destinataires** : administrateurs du coffre et de sa base ; auditeurs, par export. Rien ne part vers le SIEM.
