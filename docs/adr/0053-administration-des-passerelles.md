@@ -22,6 +22,8 @@ L'état en direct vient du registre du core, en mémoire. La base garde ce qui d
 
 ### 3. Ajouter une machine
 
+> Depuis l'[ADR-0061](0061-fenetre-de-l-agent-windows.md), un seul fichier d'invitation remplace les deux fichiers et les paramètres de la commande. Le reste de cette section tient toujours.
+
 L'assistant demande le système, les protocoles à servir et l'adresse d'Ostena, puis donne deux fichiers et une commande :
 
 - `root.pem` : le certificat de la racine, public ; son empreinte est dans la commande ;

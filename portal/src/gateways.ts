@@ -13,13 +13,13 @@ export const SERVED: Record<Os, readonly Protocol[]> = {
 /** The folder of the Windows command: without a space, and the same in a
  *  command prompt and in PowerShell. */
 export const WINDOWS_FOLDER = "C:\\ostena-install";
-export const ROOT_FILE = "root.pem";
-export const TOKEN_FILE = "jeton.txt";
 
 /** How the new machine joins Ostena. */
 export interface Joining {
   os: Os;
   group: string;
+  /** The gateway, as people call it. */
+  gateway: string;
   /** The name of Ostena, one of its certificate. */
   host: string;
   corePort: number;
@@ -50,39 +50,55 @@ export function packagesOf(os: Os, version: string): string[] {
     : [`ostena-agent-${version}-x64.msi`];
 }
 
-/** The command that installs, enrols and starts the machine; `null` for an
- *  address that no command should carry. The token is read from its file:
- *  a command line is seen by every program of the machine. */
-export function commandOf(j: Joining, setup: Pick<GatewaySetup, "version" | "root_fingerprint">): string | null {
-  if (!HOST.test(j.host) || !j.reach.every((n) => NETWORK.test(n))) {
+/** The file of an invitation: its name goes into a command as it is. */
+export const invitationName = (gateway: string): string => `${nameOf(gateway) || "passerelle"}.ostena`;
+
+/** The invitation of one machine (ADR-0061), read by `ostena agent setup`:
+ *  all it needs, its secret token included. `null` for an address that no
+ *  machine could call. */
+export function invitationOf(
+  j: Joining,
+  setup: Pick<GatewaySetup, "root_certificate">,
+  given: { token: string; expires_at: number },
+): string | null {
+  if (!ready(j)) {
     return null;
   }
-  const core = `${j.host}:${j.corePort}`;
-  const enrollment = `${j.host}:${j.enrollmentPort}`;
-  const serve = SERVED[j.os].filter((p) => j.serve.includes(p)).join(",");
-  const packages = packagesOf(j.os, setup.version);
-  if (j.os === "linux") {
+  const invitation = {
+    ostena_invitation: 1,
+    gateway: j.gateway,
+    core_address: `${j.host}:${j.corePort}`,
+    enrollment_address: `${j.host}:${j.enrollmentPort}`,
+    gateway_group: j.group,
+    serve: SERVED[j.os].filter((p) => j.serve.includes(p)),
+    reach: j.reach,
+    own_host: j.ownHost,
+    root_certificate: setup.root_certificate,
+    token: given.token,
+    expires_at: given.expires_at,
+  };
+  return `${JSON.stringify(invitation, null, 2)}\n`;
+}
+
+/** Whether an invitation can be written with these choices. */
+export const ready = (j: Joining): boolean => HOST.test(j.host) && j.reach.every((n) => NETWORK.test(n));
+
+/** The command that installs, enrols and starts the machine without a
+ *  window. The token is read from the invitation: a command line is seen by
+ *  every program of the machine. */
+export function commandOf(os: Os, version: string, file: string): string {
+  const packages = packagesOf(os, version);
+  if (os === "linux") {
     return [
       `sudo apt install ${packages.map((p) => `./${p}`).join(" ")} &&`,
-      `sudo ostena agent setup --core-address ${core} --enrollment-address ${enrollment}`,
-      `  --gateway-group ${j.group}`,
-      ...(serve === "" ? [] : [`  --serve ${serve}`]),
-      `  --reach ${j.reach.join(",")}`,
-      ...(j.ownHost ? ["  --own-host yes"] : []),
-      `  --root-ca ${ROOT_FILE} --root-fingerprint ${setup.root_fingerprint}`,
-      `  --token-file ${TOKEN_FILE} && shred -u ${TOKEN_FILE}`,
+      `sudo ostena agent setup --invitation ${file} && shred -u ${file}`,
     ].join(" \\\n");
   }
   // One line: the two shells of Windows do not continue a line alike.
-  return [
-    `msiexec /i ${WINDOWS_FOLDER}\\${packages[0]} /qn /l*v ${WINDOWS_FOLDER}\\install.log`,
-    `COREADDRESS=${core} ENROLLMENTADDRESS=${enrollment} GATEWAYGROUP=${j.group}`,
-    ...(serve === "" ? [] : [`SERVE="${serve}"`]),
-    `REACH="${j.reach.join(",")}"`,
-    ...(j.ownHost ? ["OWNHOST=yes"] : []),
-    `ROOTCAFILE=${WINDOWS_FOLDER}\\${ROOT_FILE} ROOTFINGERPRINT=${setup.root_fingerprint}`,
-    `ENROLLTOKENFILE=${WINDOWS_FOLDER}\\${TOKEN_FILE}`,
-  ].join(" ");
+  return (
+    `msiexec /i ${WINDOWS_FOLDER}\\${packages[0]} /qn /l*v ${WINDOWS_FOLDER}\\install.log ` +
+    `INVITATIONFILE=${WINDOWS_FOLDER}\\${file}`
+  );
 }
 
 /** The name proposed for Ostena: the one of the page if a machine accepts

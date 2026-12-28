@@ -59,26 +59,35 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
   await expect(heading("Ajouter une machine")).toBeFocused();
   await expect(page.locator("#commande")).toContainText("sudo ostena agent setup");
   await page.getByRole("radio", { name: "Windows" }).check();
-  await expect(page.locator("#commande")).toContainText('SERVE="rdp,ssh,vnc,web"');
-  await expect(page.locator("#commande")).toContainText(" OWNHOST=yes ");
-  await page.getByRole("checkbox", { name: "Accepter qu'on ouvre cette machine" }).uncheck();
-  await expect(page.locator("#commande")).not.toContainText("OWNHOST");
+  await expect(page.locator("#commande")).toBeHidden();
+  await page.getByText("Installer sans fenêtre").click();
+  await expect(page.locator("#commande")).toContainText(/INVITATIONFILE=C:\\ostena-install\\site-[a-z0-9-]+\.ostena$/);
+  await expect(page.getByRole("checkbox", { name: "Accepter qu'on ouvre cette machine" })).toBeChecked();
   await bothThemes(page);
   await page.getByRole("radio", { name: "Linux" }).check();
   await page.setViewportSize({ width: 390, height: 844 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
   await axe(page);
   await page.setViewportSize({ width: 1280, height: 800 });
-  const command = ((await page.locator("#commande").textContent()) ?? "").replaceAll("\\\n", " ");
-  const option = (wanted: string) => new RegExp(`${wanted} (\\S+)`).exec(command)?.[1] ?? "";
-  for (const file of ["root.pem", "jeton.txt"]) {
-    const saving = page.waitForEvent("download");
-    await page.getByRole("button", { name: `Enregistrer ${file}` }).click();
-    await (await saving).saveAs(join(dir, file));
-  }
+  const saving = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Enregistrer l'invitation" }).click();
+  const download = await saving;
+  expect(download.suggestedFilename()).toBe(`site-${info.project.name}.ostena`);
+  await download.saveAs(join(dir, "site.ostena"));
   await expect(page.getByText("Il ne sert qu'une fois.")).toBeVisible();
-  const token = readFileSync(join(dir, "jeton.txt"), "utf8").trim();
-  expect(await page.content()).not.toContain(token);
+  const invitation = JSON.parse(readFileSync(join(dir, "site.ostena"), "utf8"));
+  expect(await page.content()).not.toContain(invitation.token);
+  // The agent reads it, and shows the fingerprint of the page.
+  const said = JSON.parse(execFileSync(bin, ["agent", "invitation", join(dir, "site.ostena")], { encoding: "utf8" }));
+  expect(said.serve).toEqual(["ssh", "vnc", "web"]);
+  expect(said.own_host).toBe(true);
+  expect(((await page.locator("#empreinte").textContent()) ?? "").replaceAll(" ", "")).toBe(said.root_fingerprint);
+  // Another choice: the file no longer says it.
+  await page.getByRole("checkbox", { name: "VNC" }).uncheck();
+  await expect(page.getByText("enregistrez une nouvelle invitation")).toBeVisible();
+  await axe(page);
+  writeFileSync(join(dir, "root.pem"), invitation.root_certificate);
+  writeFileSync(join(dir, "jeton.txt"), invitation.token);
 
   // The machine: what `agent setup` would write, without its service.
   const config = join(dir, "ostena.toml");
@@ -86,9 +95,9 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
     config,
     `mode = "development"
 [agent]
-gateway_group = "${option("--gateway-group")}"
-core_address = "${option("--core-address")}"
-enrollment_address = "${option("--enrollment-address")}"
+gateway_group = "${invitation.gateway_group}"
+core_address = "${invitation.core_address}"
+enrollment_address = "${invitation.enrollment_address}"
 tls_certificate = "${dir}/agent.crt"
 tls_private_key = "${dir}/agent.key"
 tls_core_ca = "${dir}/root.pem"
