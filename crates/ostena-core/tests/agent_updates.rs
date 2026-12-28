@@ -2,7 +2,7 @@
 //! a signed file, whose turn it is, and what the machines report (see
 //! `common/mod.rs` for the environment).
 
-#![allow(clippy::unwrap_used, reason = "test helpers")]
+#![allow(clippy::unwrap_used, clippy::panic, reason = "test helpers")]
 
 mod common;
 
@@ -49,7 +49,7 @@ struct File {
 fn file(serial: u64) -> File {
     let bytes = |len: usize, salt: u8| -> Vec<u8> {
         (0..len)
-            .map(|i| (i / 7) as u8 ^ (i % 251) as u8 ^ salt)
+            .map(|i| u8::try_from((i ^ (i / 253)) % 251).unwrap() ^ salt)
             .collect()
     };
     let mut packages = vec![
@@ -268,7 +268,7 @@ fn a_machine_only_receives_what_it_was_ordered() {
             chunk_data(&data).unwrap()
         };
         let name = signed.packages[0].0.clone();
-        assert!(get(A, &name, 0).await.is_empty());
+        assert_eq!(get(A, &name, 0).await, b"");
         let (_, offers) = agent_updates::pass(&pool, |_| Some(0)).await.unwrap();
         let [
             (
@@ -287,16 +287,16 @@ fn a_machine_only_receives_what_it_was_ordered() {
             let mut received = Vec::new();
             while received.len() < data.len() {
                 let piece = get(A, name, received.len() as u64).await;
-                assert!(!piece.is_empty());
+                assert_ne!(piece, b"");
                 received.extend(piece);
             }
             assert!(received == *data, "{name}");
             // Neither past its end, nor for another machine.
             let end = data.len().next_multiple_of(UPDATE_CHUNK) as u64;
-            assert!(get(A, name, end).await.is_empty());
-            assert!(get(B, name, 0).await.is_empty());
+            assert_eq!(get(A, name, end).await, b"");
+            assert_eq!(get(B, name, 0).await, b"");
         }
-        assert!(get(A, "autre.deb", 0).await.is_empty());
+        assert_eq!(get(A, "autre.deb", 0).await, b"");
         // The file does not change under a machine.
         let next = file(300);
         assert_eq!(

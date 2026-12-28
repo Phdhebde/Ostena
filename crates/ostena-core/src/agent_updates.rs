@@ -320,7 +320,7 @@ fn state_of(text: &str) -> Result<UpdateState, CoreError> {
 
 /// What a machine says of itself, as stored.
 struct Told {
-    told: bool,
+    known: bool,
     serial: Option<i64>,
     platform: Option<String>,
     code: Option<String>,
@@ -328,7 +328,7 @@ struct Told {
 }
 
 fn readiness(told: &Told, offered: Option<&AgentRelease>) -> UpdateReadiness {
-    if !told.told {
+    if !told.known {
         return UpdateReadiness::TooOld;
     }
     if told.code.is_some() {
@@ -370,7 +370,7 @@ pub async fn of_machines(
     rows.into_iter()
         .map(|r| {
             let told = Told {
-                told: r.release_told_at.is_some(),
+                known: r.release_told_at.is_some(),
                 serial: r.release_serial,
                 platform: r.release_platform,
                 code: r.update_code,
@@ -400,6 +400,22 @@ pub async fn of_machines(
             Ok((r.id, update))
         })
         .collect()
+}
+
+/// Why the update of a machine cannot be ordered, after its name.
+fn unready(told: Told, release: &AgentRelease) -> Option<String> {
+    match readiness(&told, Some(release)) {
+        UpdateReadiness::Ready => None,
+        UpdateReadiness::Current => Some("a déjà cette version".into()),
+        UpdateReadiness::Refused => Some(format!(
+            "ne peut pas se mettre à jour : {}",
+            told.detail.unwrap_or_default()
+        )),
+        UpdateReadiness::NoPackage => Some("n'a aucun paquet pour son système".into()),
+        UpdateReadiness::TooOld | UpdateReadiness::NoRelease => {
+            Some("ne sait pas encore se mettre à jour depuis le portail".into())
+        }
+    }
 }
 
 /// Orders the update of machines: each goes when its turn comes, one at a
@@ -447,31 +463,14 @@ pub async fn order(pool: &PgPool, by: Admin, asked: &UpdateRequest) -> Result<()
         .ok_or_else(|| CoreError::NotFound(format!("agent {machine}")))?;
         let name = row.display_name.unwrap_or_else(|| machine.clone());
         let told = Told {
-            told: row.release_told_at.is_some(),
+            known: row.release_told_at.is_some(),
             serial: row.release_serial,
             platform: row.release_platform,
             code: row.update_code,
             detail: row.update_detail,
         };
-        match readiness(&told, Some(&release)) {
-            UpdateReadiness::Ready => {}
-            UpdateReadiness::Current => {
-                return Err(conflict(format!("{name} a déjà cette version")));
-            }
-            UpdateReadiness::Refused => {
-                return Err(conflict(format!(
-                    "{name} : {}",
-                    told.detail.unwrap_or_default()
-                )));
-            }
-            UpdateReadiness::NoPackage => {
-                return Err(conflict(format!("{name} : aucun paquet pour son système")));
-            }
-            UpdateReadiness::TooOld | UpdateReadiness::NoRelease => {
-                return Err(conflict(format!(
-                    "{name} ne sait pas encore se mettre à jour depuis le portail"
-                )));
-            }
+        if let Some(why) = unready(told, &release) {
+            return Err(conflict(format!("{name} {why}")));
         }
         let written = sqlx::query!(
             "INSERT INTO agent_update (agent_id, batch, position, release_id, version, serial,
