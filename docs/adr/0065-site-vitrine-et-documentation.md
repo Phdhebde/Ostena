@@ -1,6 +1,6 @@
 # ADR-0065 : Site vitrine et documentation
 
-- **Statut** : Proposé. La maquette et l'adresse sont acceptées par le mainteneur (2026-12-28) ; la section 5 (licences) et la mise en ligne attendent son accord.
+- **Statut** : Accepté par le mainteneur le 2026-12-28, licences (section 5) et mise en ligne comprises.
 - **Date** : 2026-12-28
 - **Complète** : ADR-0009 (licence des polices), ADR-0020 (charte du portail)
 
@@ -28,9 +28,9 @@ Aucun cookie, aucune mesure d'audience, aucune ressource d'un autre domaine : `s
 
 ### 5. Licences
 
-Ce que le site sert : les polices Inter et JetBrains Mono (OFL-1.1) et three.js (MIT), avec leurs textes dans `licences.txt`. ADR-0009 n'admet OFL-1.1 que pour les polices du portail : **l'étendre au site est à accepter par le mainteneur**.
+Ce que le site sert : les polices Inter et JetBrains Mono (OFL-1.1) et three.js (MIT), avec leurs textes dans `licences.txt`. ADR-0009 n'admettait OFL-1.1 que pour les polices du portail ; le mainteneur l'étend à ces mêmes polices sur le site (2026-12-28).
 
-Ce qui ne sert qu'à construire le site, et n'est ni servi ni livré : quatre paquets sous BlueOak-1.0.0, deux sous CC0-1.0, `lightningcss` sous MPL-2.0. Les deux premières licences, permissives, ne sont pas dans la liste de CLAUDE.md. `sharp`, qui embarque des bibliothèques LGPL, est remplacé par un paquet vide (`site/vendor/no-sharp`) : le site n'a pas besoin de transformer d'images.
+Ce qui ne sert qu'à construire le site, et n'est ni servi ni livré : quatre paquets sous BlueOak-1.0.0, deux sous CC0-1.0, `lightningcss` sous MPL-2.0. Les deux premières licences, permissives, sont acceptées pour ce seul usage (2026-12-28). `sharp`, qui embarque des bibliothèques LGPL, est remplacé par un paquet vide (`site/vendor/no-sharp`) : le site n'a pas besoin de transformer d'images.
 
 ### 6. Mise en ligne
 
