@@ -411,3 +411,95 @@ fn an_agent_not_enrolled_is_not_started() {
     assert!(start_after_setup(false, &config).unwrap());
     assert!(!start_after_setup(true, &config).unwrap());
 }
+
+/// The invitation of the portal (ADR-0061) for `core`, saved in `dir`.
+fn invitation(
+    dir: &Dir,
+    core: &ostena_tunnel::testing::TestCore,
+    token: &ostena_tunnel::enroll::EnrollmentToken,
+) -> PathBuf {
+    let pem = ostena_crypto::pki::pem_certificate(core.trust_anchor().certificate());
+    // SECRET-EXPOSURE: test only, the file the portal would write.
+    #[expect(clippy::disallowed_methods)]
+    let token = String::from_utf8(token.to_text().expose_secret().to_vec()).unwrap();
+    let text = serde_json::json!({
+        "ostena_invitation": 1,
+        "gateway": "Site A",
+        "core_address": core.addr().to_string(),
+        "enrollment_address": core.enrollment_addr().to_string(),
+        "gateway_group": GROUP,
+        "serve": ["vnc"],
+        "reach": ["10.0.0.0/8"],
+        "root_certificate": pem,
+        "token": token,
+        "expires_at": 4_000_000_000_u64,
+    });
+    dir.file("site.ostena", &text.to_string())
+}
+
+#[test]
+fn an_invitation_is_enough_and_a_failed_one_leaves_nothing() {
+    use ostena_tunnel::testing::{Behaviour, TestCore};
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = Dir::new("invited");
+    let layout = dir.layout();
+    let start =
+        || runtime.block_on(async { TestCore::start(Default::default(), Behaviour::default()) });
+    let hour = std::time::Duration::from_secs(3600);
+    let group = ostena_tunnel::Uuid::parse(GROUP).unwrap();
+    let core = start().unwrap();
+    let token = runtime.block_on(core.issue_token(group, hour)).unwrap();
+    // The listener stays open with a second token: the refusal is one of
+    // the core, of a token it does not know.
+    let args = |file| SetupArgs {
+        config: dir.config(),
+        invitation: Some(file),
+        timeout: 5,
+        ..SetupArgs::default()
+    };
+    let unknown = ostena_tunnel::enroll::EnrollmentToken::generate().unwrap();
+    let error = run(&args(invitation(&dir, &core, &unknown)), &layout)
+        .0
+        .unwrap_err();
+    assert!(error.contains("TUN-E0"), "{error}");
+    assert!(!dir.config().exists() && !layout.root.exists());
+
+    let mut args = args(invitation(&dir, &core, &token));
+    let (result, said) = run(&args, &layout);
+    result.unwrap();
+    assert!(said.iter().any(|m| m.contains("Agent enrôlé")), "{said:?}");
+    assert!(!said.iter().any(|m| m.contains("ostena-enroll-v1")));
+    let agent = agent::read(&dir.config()).unwrap().agent.unwrap();
+    assert!(agent.vnc.is_some() && agent.tls_certificate.exists());
+
+    // Opened again: already joined, nothing is asked to the core.
+    let (result, said) = run(&args, &layout);
+    result.unwrap();
+    assert!(said.iter().any(|m| m.contains("déjà enrôlé")), "{said:?}");
+
+    // The fingerprint of the ceremony record, if given, decides.
+    args.root_fingerprint = Some("ab".repeat(32));
+    assert!(run(&args, &layout).0.unwrap_err().contains("AGT-E011"));
+}
+
+#[test]
+fn a_package_opened_by_hand_leaves_a_new_machine_to_the_window() {
+    let dir = Dir::new("by-hand");
+    let mut args = SetupArgs {
+        config: dir.config(),
+        assistant: Some("1".into()),
+        ..SetupArgs::default()
+    };
+    assert!(args.left_to_the_assistant());
+    args.core_address = Some("core.example.test:8443".into());
+    assert!(!args.left_to_the_assistant());
+    // An upgrade: the configuration in place is set up again.
+    args.core_address = None;
+    fs::create_dir_all(dir.config().parent().unwrap()).unwrap();
+    fs::write(dir.config(), "").unwrap();
+    assert!(!args.left_to_the_assistant());
+}

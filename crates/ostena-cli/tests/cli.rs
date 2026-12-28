@@ -129,6 +129,15 @@ fn agent_status_reports_a_state() {
         "{output:?}"
     );
     assert!(String::from_utf8_lossy(&output.stdout).starts_with("Agent : "));
+
+    // For the window of the agent: one object, whatever the state.
+    let output = Command::new(env!("CARGO_BIN_EXE_ostena"))
+        .args(["agent", "status", "--json"])
+        .output()
+        .expect("binary must run");
+    assert!(output.status.success(), "{output:?}");
+    let status: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(status["service"].is_string() && status["configured"].is_boolean());
 }
 
 /// Kills the agent when the test ends, even on panic, so that an orphan
@@ -332,6 +341,10 @@ fn agent_setup_accepts_empty_values() {
             "--root-fingerprint",
             "",
             "--token-file",
+            "",
+            "--invitation",
+            "",
+            "--assistant",
             "",
         ])
         .output()

@@ -551,6 +551,14 @@ fn native_ssh_through_the_real_agent() {
         "{text}"
     );
     assert!(text.contains("Identité SSH : prête"), "{text}");
+    let out = agent.cli(&["status", "--json", "--pid", &agent.child.id().to_string()]);
+    let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["service"], "running");
+    assert!(
+        status["agent"]["core_link"]["state"].is_object()
+            || status["agent"]["core_link"]["state"].is_string(),
+        "{status}"
+    );
 
     // A trust the agent cannot apply (no host certificate) withdraws the
     // identity: no connection before the banner, not even with a valid

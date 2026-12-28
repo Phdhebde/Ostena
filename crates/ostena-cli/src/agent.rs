@@ -237,6 +237,42 @@ pub(crate) fn status(config: &Path, pid: Option<u32>) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// `ostena agent status --json`: the state of the service, and what the
+/// agent answers (`agent`) or why it does not (`error`). Succeeds whenever
+/// the state is known.
+pub(crate) fn status_json(config: &Path, pid: Option<u32>) -> ExitCode {
+    let (state, expected) = if let Some(pid) = pid {
+        ("running", Some(ExpectedServer::Process(pid)))
+    } else {
+        match service_manager().and_then(ServiceManager::state) {
+            Err(e) => return fail(&e.to_string()),
+            Ok(ServiceState::Running) => ("running", Some(ExpectedServer::Service)),
+            Ok(ServiceState::Starting) => ("starting", None),
+            Ok(ServiceState::Stopping) => ("stopping", None),
+            Ok(ServiceState::Stopped) => ("stopped", None),
+            Ok(ServiceState::Failed) => ("failed", None),
+            Ok(ServiceState::NotInstalled) => ("not_installed", None),
+            Ok(ServiceState::Other(_)) => ("other", None),
+        }
+    };
+    let mut out = serde_json::json!({ "service": state, "configured": config.exists() });
+    if let Some(expected) = expected {
+        let runtime = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(r) => r,
+            Err(e) => return fail(&e.to_string()),
+        };
+        match runtime.block_on(control::query(&endpoint_of(config), expected, "status")) {
+            Ok(answer) => out["agent"] = answer,
+            Err(e) => out["error"] = e.to_string().into(),
+        }
+    }
+    say(false, &out.to_string());
+    ExitCode::SUCCESS
+}
+
 /// With a vault, the passwords this agent still has in files (ADR-0038,
 /// section 10): the vault protects nothing of them.
 fn local_secrets(config: &Path) {
