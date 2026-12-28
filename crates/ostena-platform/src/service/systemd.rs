@@ -113,6 +113,11 @@ impl ServiceManager for Systemd {
         run(Code::Install, "systemctl", &["daemon-reload"])?;
         run(Code::Install, "systemctl", &["enable", UNIT_NAME])?;
         if o.start {
+            // An administrator, or an update, asks for this start: the
+            // earlier ones do not count against it. Otherwise the previous
+            // version could not come back after one that kept failing
+            // (ADR-0063).
+            let _ = run(Code::Install, "systemctl", &["reset-failed", UNIT_NAME]);
             run(Code::Install, "systemctl", &["restart", UNIT_NAME])?;
         }
         Ok(())
