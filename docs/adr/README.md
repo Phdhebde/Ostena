@@ -64,3 +64,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0058](0058-longues-listes.md) | Longues listes : le core cherche, filtre et découpe | Accepté |
 | [0059](0059-coffre-dans-le-portail.md) | Le coffre dans le portail : suivre les comptes, changer un mot de passe maintenant | Accepté |
 | [0060](0060-page-securite-et-tableau-de-bord-vivant.md) | Page Sécurité : où en est-on, qui avait accès à quoi, rapport à imprimer ; sessions en cours dessinées au tableau de bord | Accepté |
+| [0063](0063-mise-a-jour-des-agents-depuis-le-portail.md) | Mise à jour des agents depuis le portail : fichier signé, installateur séparé, retour arrière | Accepté |
