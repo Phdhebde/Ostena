@@ -25,6 +25,9 @@ const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
 const REBOOT_REQUIRED: i32 = 3010;
 /// Windows Installer is already installing something.
 const ALREADY_RUNNING: i32 = 1618;
+/// Every file is written: Windows Installer would keep one of the same
+/// version, then delete it with the previous product.
+const ALL_FILES: &str = "REINSTALLMODE=amus";
 const BUSY_WAIT: Duration = Duration::from_secs(120);
 
 pub(super) fn log_file(config: &Path) -> PathBuf {
@@ -82,11 +85,15 @@ struct Product {
     package: PathBuf,
 }
 
-/// The value `name` of the output of `reg query`.
+/// The text `name` of the output of `reg query`. Windows Installer writes
+/// `UninstallString` as an expandable one.
 fn value<'a>(output: &'a str, name: &str) -> Option<&'a str> {
     output.lines().find_map(|line| {
         let rest = line.trim_start().strip_prefix(name)?.trim_start();
-        Some(rest.strip_prefix("REG_SZ")?.trim())
+        let text = rest
+            .strip_prefix("REG_SZ")
+            .or_else(|| rest.strip_prefix("REG_EXPAND_SZ"))?;
+        Some(text.trim())
     })
 }
 
@@ -128,7 +135,13 @@ fn product() -> Result<Option<Product>, Failure> {
     let Some(key) = key_of(&names, PRODUCT_NAME) else {
         return Ok(None);
     };
-    Ok(product_from(&reg(&[key])?))
+    let product = product_from(&reg(&[key])?);
+    product.map(Some).ok_or_else(|| {
+        Failure::new(
+            Code::Io,
+            format!("produit installé illisible dans le registre : {key}"),
+        )
+    })
 }
 
 pub(super) struct Msi {
@@ -216,7 +229,7 @@ impl Host for Msi {
     fn install(&self, packages: &[PathBuf]) -> Result<(), String> {
         packages
             .iter()
-            .try_for_each(|package| self.msiexec("/i", package, &[]))
+            .try_for_each(|package| self.msiexec("/i", package, &[ALL_FILES]))
     }
 
     fn restore(&self, saved: &[PathBuf]) -> Result<(), String> {
@@ -232,7 +245,7 @@ impl Host for Msi {
             Some(now) => self.msiexec("/x", Path::new(&now.code), &[])?,
             None => {}
         }
-        self.msiexec("/i", previous, &[])
+        self.msiexec("/i", previous, &[ALL_FILES])
     }
 
     fn healthy(&self) -> Result<(), String> {
@@ -259,8 +272,8 @@ mod tests {
         );
         assert_eq!(key_of(names, "Ostena"), None);
         let properties = "HKEY_LOCAL_MACHINE\\B\\InstallProperties\r\n    LocalPackage    REG_SZ    \
-                          C:\\Windows\\Installer\\1a2b.msi\r\n    UninstallString    REG_SZ    \
-                          MsiExec.exe /X{01234567-89AB-CDEF-0123-456789ABCDEF}\r\n";
+                          C:\\Windows\\Installer\\1a2b.msi\r\n    UninstallString    \
+                          REG_EXPAND_SZ    MsiExec.exe /X{01234567-89AB-CDEF-0123-456789ABCDEF}\r\n";
         assert_eq!(
             product_from(properties),
             Some(Product {
