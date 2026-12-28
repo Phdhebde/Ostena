@@ -4383,6 +4383,30 @@ a.preset {
   }
 }
 
+/* The updates of the gateways (ADR-0063). */
+
+.chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+progress.sending {
+  width: 100%;
+  background: var(--line);
+}
+
+progress.sending::-webkit-progress-bar {
+  background: var(--line);
+}
+
+.row-text .bad {
+  color: var(--error);
+}
+
 /* The destinations (ADR-0054). */
 
 .across {

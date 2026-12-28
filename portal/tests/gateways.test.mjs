@@ -2,7 +2,25 @@
 // networks as people type them.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { allowOf, certified, commandOf, denyOf, emptyLine, hostOf, isWide, itemsOf, lineOf, nameOf, reachOf } from "../src/gateways.ts";
+import {
+  allowOf,
+  certified,
+  commandOf,
+  denyOf,
+  emptyLine,
+  EXPLAINED,
+  hostOf,
+  isWide,
+  itemsOf,
+  lineOf,
+  nameOf,
+  noteOf,
+  reachOf,
+  refreshOf,
+  updatesOf,
+} from "../src/gateways.ts";
+import { adminEn as en } from "../src/locales/admin.en.ts";
+import { adminFr as fr } from "../src/locales/admin.fr.ts";
 
 const setup = { version: "1.2.3", root_fingerprint: "ab".repeat(32) };
 const joining = {
@@ -72,4 +90,52 @@ test("the technical name of what is typed", () => {
   assert.equal(nameOf("Salle Été 2"), "salle-ete-2");
   assert.equal(nameOf(" -- "), "");
   assert.equal(nameOf("a".repeat(90)).length, 63);
+});
+
+const machine = (update, link = { transport: "quic", rtt_ms: 1, channels: 1 }) => ({
+  id: "m",
+  enrolled_at: 1,
+  ...(link === null ? {} : { link }),
+  update: { readiness: "ready", sessions: 0, ...update },
+});
+const order = (state, more = {}) => ({ version: "1.1.0", state, when_idle: true, ordered_at: 1, ...more });
+
+test("what a machine says of its update", () => {
+  const key = (m) => noteOf(m)?.key;
+  assert.equal(key(machine({})), "updates.ready");
+  assert.equal(key(machine({ readiness: "no_release" })), undefined);
+  assert.equal(key(machine({ order: order("waiting") })), "updates.waits");
+  assert.equal(key(machine({ sessions: 2, order: order("waiting") })), "updates.waitsIdle");
+  assert.equal(key(machine({ sessions: 2, order: order("waiting", { when_idle: false }) })), "updates.waits");
+  assert.equal(key(machine({ sessions: 2, order: order("waiting") }, null)), "updates.waitsLink");
+  assert.deepEqual(noteOf(machine({ order: order("failed", { code: "AGU-E010" }) })), {
+    key: "updates.failed",
+    tone: "bad",
+    code: "AGU-E010",
+  });
+  // Stopped by the failure of another; withdrawn by someone, it is as before.
+  assert.equal(key(machine({ order: order("cancelled", { code: "AGU-E010" }) })), "updates.stopped");
+  assert.equal(key(machine({ order: order("cancelled") })), "updates.ready");
+  assert.equal(key(machine({ readiness: "current", order: order("done") })), "updates.current");
+  assert.equal(noteOf(machine({ readiness: "refused", code: "AGU-E001" })).code, "AGU-E001");
+});
+
+test("the machines to update are those that can be, once", () => {
+  const groups = [
+    { machines: [machine({}), machine({ order: order("waiting") }), machine({ order: order("sent") })] },
+    { machines: [machine({ order: order("failed") }), machine({ readiness: "current" }), machine({ readiness: "too_old" })] },
+  ];
+  const stand = updatesOf(groups);
+  assert.equal(stand.updatable.length, 2);
+  assert.equal(stand.underWay.length, 2);
+  assert.equal(stand.waiting.length, 1);
+  assert.deepEqual([stand.current, stand.blocked], [1, 1]);
+  assert.equal(refreshOf(groups), 3_000);
+  assert.equal(refreshOf([groups[1]]), 10_000);
+});
+
+test("every failure told to people has its sentence", () => {
+  for (const code of EXPLAINED) {
+    assert.ok(fr[`updates.${code}`] && en[`updates.${code}`], code);
+  }
 });

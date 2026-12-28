@@ -1,6 +1,6 @@
 // What the pages of the gateways compute (ADR-0053): apart from them, so
 // that it is tested without a browser.
-import type { GatewaySetup, Protocol } from "./api";
+import type { GatewayGroup, GatewayMachine, GatewaySetup, MachineUpdate, Protocol, UpdateOrder } from "./api";
 
 export type Os = "linux" | "windows";
 
@@ -138,3 +138,89 @@ export const allowOf = (lines: readonly Line[]) =>
   lines.filter(typed).map((l) => ({ ...labelled(l), networks: itemsOf(l.networks), ports: itemsOf(l.ports) }));
 export const denyOf = (lines: readonly Line[]) =>
   lines.filter(typed).map((l) => ({ ...labelled(l), networks: itemsOf(l.networks) }));
+
+/** The orders that still have something to do. */
+const UNDER_WAY: readonly (UpdateOrder["state"] | undefined)[] = ["waiting", "sent", "installing"];
+export const underWay = (m: GatewayMachine): boolean => UNDER_WAY.includes(m.update.order?.state);
+/** Whether the machine can be told to update now. */
+export const updatable = (m: GatewayMachine): boolean => m.update.readiness === "ready" && !underWay(m);
+
+/** When to read the gateways again, in milliseconds: an update is followed
+ *  closely. */
+export const refreshOf = (groups: readonly GatewayGroup[]): number =>
+  groups.some((g) => g.machines.some(underWay)) ? 3_000 : 10_000;
+
+/** The failures of an update that have their own sentence. */
+export const EXPLAINED: readonly string[] = [
+  "AGU-E001", "AGU-E002", "AGU-E003", "AGU-E004", "AGU-E005", "AGU-E006", "AGU-E007",
+  "AGU-E008", "AGU-E009", "AGU-E010", "AGU-E011", "AGU-E012", "AGU-E013", "AGU-E014",
+];
+
+/** Where the machines stand with the update file (ADR-0063). */
+export interface Updates {
+  updatable: GatewayMachine[];
+  underWay: GatewayMachine[];
+  /** Those of `underWay` whose turn has not come. */
+  waiting: GatewayMachine[];
+  current: number;
+  /** Those that need someone: the file or the machine does not allow it. */
+  blocked: number;
+}
+export function updatesOf(groups: readonly GatewayGroup[]): Updates {
+  const all = groups.flatMap((g) => g.machines);
+  const count = (...of: MachineUpdate["readiness"][]) => all.filter((m) => of.includes(m.update.readiness)).length;
+  return {
+    updatable: all.filter(updatable),
+    underWay: all.filter(underWay),
+    waiting: all.filter((m) => m.update.order?.state === "waiting"),
+    current: count("current"),
+    blocked: count("refused", "no_package", "too_old"),
+  };
+}
+
+/** What a machine says of its update: a sentence, how it looks, and the code
+ *  whose own sentence (`updates.<code>`) follows. */
+export interface UpdateNote {
+  key: string;
+  tone: "plain" | "good" | "bad";
+  code?: string;
+}
+export function noteOf(m: GatewayMachine): UpdateNote | null {
+  const { order, readiness, code, sessions } = m.update;
+  const plain = (key: string): UpdateNote => ({ key, tone: "plain" });
+  switch (order?.state) {
+    case "waiting":
+      return plain(
+        m.link === undefined
+          ? "updates.waitsLink"
+          : order.when_idle && sessions > 0
+            ? "updates.waitsIdle"
+            : "updates.waits",
+      );
+    case "sent":
+      return plain("updates.sent");
+    case "installing":
+      return plain("updates.installing");
+    case "failed":
+      return { key: "updates.failed", tone: "bad", ...(order.code === undefined ? {} : { code: order.code }) };
+    default:
+  }
+  if (readiness === "current") {
+    return { key: "updates.current", tone: "good" };
+  }
+  if (order?.state === "cancelled" && order.code !== undefined && readiness === "ready") {
+    return plain("updates.stopped");
+  }
+  switch (readiness) {
+    case "refused":
+      return { key: "updates.refused", tone: "bad", ...(code === undefined ? {} : { code }) };
+    case "no_package":
+      return { key: "updates.noPackage", tone: "bad" };
+    case "too_old":
+      return plain("updates.tooOld");
+    case "ready":
+      return plain("updates.ready");
+    default:
+      return null;
+  }
+}
