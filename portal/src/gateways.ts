@@ -27,6 +27,8 @@ export interface Joining {
   serve: readonly Protocol[];
   /** The networks it may reach at most, whatever the core allows. */
   reach: readonly string[];
+  /** Whether it accepts to be a destination itself (ADR-0062). */
+  ownHost: boolean;
 }
 
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"];
@@ -70,6 +72,7 @@ export function invitationOf(
     gateway_group: j.group,
     serve: SERVED[j.os].filter((p) => j.serve.includes(p)),
     reach: j.reach,
+    own_host: j.ownHost,
     root_certificate: setup.root_certificate,
     token: given.token,
     expires_at: given.expires_at,

@@ -39,6 +39,8 @@ struct File {
     gateway_group: String,
     serve: Vec<String>,
     reach: Vec<String>,
+    /// This very machine can be a target (ADR-0062).
+    own_host: bool,
     /// PEM.
     root_certificate: String,
     #[serde(deserialize_with = "secret")]
@@ -114,6 +116,7 @@ impl Invitation {
             &args.enrollment_address,
             &args.serve,
             &args.reach,
+            &args.own_host,
         ]
         .iter()
         .any(|a| a.is_some())
@@ -130,6 +133,7 @@ impl Invitation {
         let file = self.file;
         args.serve = list(&file.serve);
         args.reach = list(&file.reach);
+        args.own_host = file.own_host.then(|| "yes".to_owned());
         args.core_address = Some(file.core_address);
         args.enrollment_address = Some(file.enrollment_address);
         args.gateway_group = Some(file.gateway_group);
@@ -152,6 +156,7 @@ impl Invitation {
             "core_address": f.core_address,
             "serve": f.serve,
             "reach": f.reach,
+            "own_host": f.own_host,
             "root_fingerprint": hex(&self.fingerprint),
             "expires_at": f.expires_at,
         })
@@ -217,6 +222,7 @@ mod tests {
             "gateway_group": "2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6",
             "serve": ["ssh", "vnc"],
             "reach": ["10.0.0.0/8"],
+            "own_host": true,
             "root_certificate": root.certificate_pem(),
             "token": token,
             "expires_at": 1_800_000_000_u64,
@@ -238,6 +244,7 @@ mod tests {
         assert!(given.root.starts_with(b"-----BEGIN CERTIFICATE-----"));
         assert_eq!(args.serve.as_deref(), Some("ssh,vnc"));
         assert_eq!(args.reach.as_deref(), Some("10.0.0.0/8"));
+        assert_eq!(args.own_host.as_deref(), Some("yes"));
         assert_eq!(
             args.enrollment_address.as_deref(),
             Some("ostena.example.test:8444")

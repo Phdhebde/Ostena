@@ -5004,7 +5004,7 @@
       "post": {
         "operationId": "adminCreateGatewayGroup",
         "summary": "Crée un groupe de passerelles.",
-        "description": "Avec ses réseaux permis, ou sans : il ne joint alors rien. Un réseau très large est déconseillé, pas refusé : l'audit garde le conseil dans `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "description": "Avec ses réseaux permis, ou sans : il ne joint alors rien. Un réseau très large est déconseillé, pas refusé : l'audit garde le conseil dans `advice` (ADV-E004), comme l'ouverture de ses propres machines (ADV-E005). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
         "x-ostena-permissions": [
           "gateways.manage"
         ],
@@ -5138,7 +5138,7 @@
       "post": {
         "operationId": "adminSetGatewayScope",
         "summary": "Remplace ce qu'un groupe peut joindre.",
-        "description": "Envoyé aussitôt aux machines reliées. `from_version` est la version lue : si elle a changé entre-temps, rien n'est écrit (409). Un réseau très large est écrit avec `advice` (ADV-E004). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "description": "Envoyé aussitôt aux machines reliées. `from_version` est la version lue : si elle a changé entre-temps, rien n'est écrit (409). Un réseau très large est écrit avec `advice` (ADV-E004), comme l'ouverture de ses propres machines (ADV-E005). Événement `gateway_group.updated`. Exige une authentification de moins de 5 minutes (WEB-E007).",
         "x-ostena-permissions": [
           "gateways.manage"
         ],
@@ -15322,6 +15322,7 @@
           "ssh_names",
           "allow",
           "deny",
+          "own_host",
           "destinations",
           "machines"
         ],
@@ -15361,6 +15362,10 @@
             },
             "description": "Ce qu'il ne joint jamais.",
             "maxItems": 128
+          },
+          "own_host": {
+            "type": "boolean",
+            "description": "Ses propres machines peuvent être des destinations (ADR-0062)."
           },
           "destinations": {
             "type": "integer",
@@ -15403,6 +15408,7 @@
                 ]
               }
             ],
+            "own_host": false,
             "destinations": 14,
             "machines": [
               {
@@ -15426,6 +15432,7 @@
             "ssh_names": [],
             "allow": [],
             "deny": [],
+            "own_host": false,
             "destinations": 0,
             "machines": []
           }
@@ -15486,6 +15493,7 @@
                     ]
                   }
                 ],
+                "own_host": false,
                 "destinations": 14,
                 "machines": [
                   {
@@ -15509,6 +15517,7 @@
                 "ssh_names": [],
                 "allow": [],
                 "deny": [],
+                "own_host": false,
                 "destinations": 0,
                 "machines": []
               }
@@ -15629,6 +15638,10 @@
             },
             "description": "Ce qu'il peut joindre.",
             "maxItems": 128
+          },
+          "own_host": {
+            "type": "boolean",
+            "description": "Permettre que ses propres machines soient des destinations ; absent : non. Chaque machine doit aussi l'accepter (ADR-0062)."
           }
         },
         "examples": [
@@ -15656,7 +15669,8 @@
         ],
         "x-ostena-optional": [
           "ssh_names",
-          "allow"
+          "allow",
+          "own_host"
         ]
       },
       "GatewayGroupChange": {
@@ -15720,6 +15734,10 @@
             },
             "description": "Ce qu'il ne joint jamais.",
             "maxItems": 128
+          },
+          "own_host": {
+            "type": "boolean",
+            "description": "Permettre que ses propres machines soient des destinations ; absent : non. Chaque machine doit aussi l'accepter (ADR-0062)."
           }
         },
         "examples": [
@@ -15744,7 +15762,8 @@
                   "10.20.0.9"
                 ]
               }
-            ]
+            ],
+            "own_host": true
           },
           {
             "allow": [
@@ -15763,7 +15782,8 @@
           }
         ],
         "x-ostena-optional": [
-          "from_version"
+          "from_version",
+          "own_host"
         ]
       },
       "TokenRequest": {

@@ -48,11 +48,13 @@ pub const PROTOCOL_VERSION: u16 = 1;
 ///   `assertion_request`, `assertion_answer`, and `assertion_url` in the
 ///   settings of a web application ([`ASSERTIONS_SINCE`]);
 /// - 10: the test of a destination (ADR-0054): `target_probe` and
-///   `probe_report` ([`PROBES_SINCE`]).
+///   `probe_report` ([`PROBES_SINCE`]);
+/// - 11: `own_host` of `policy` (ADR-0062, [`OWN_HOST_SINCE`]). An older
+///   agent is sent the policy without it: it refuses its own host.
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 10;
+pub const MESSAGES_VERSION: u16 = 11;
 /// The version of the messages from which an agent verifies the grants in
 /// double signature.
 pub const HYBRID_GRANTS_SINCE: u16 = 5;
@@ -70,6 +72,9 @@ pub const ISOLATED_SINCE: u16 = 8;
 pub const ASSERTIONS_SINCE: u16 = 9;
 /// The version of the messages from which an agent tests a destination.
 pub const PROBES_SINCE: u16 = 10;
+/// The version of the messages from which an agent reads `own_host` in a
+/// policy.
+pub const OWN_HOST_SINCE: u16 = 11;
 /// Largest request of an application, or answer to it, in an assertion
 /// message.
 pub const MAX_ASSERTION: usize = 32 * 1024;
@@ -1550,6 +1555,7 @@ impl Message for CoreMessage {
             Self::SessionObserved { .. } => OBSERVATION_SINCE,
             Self::AssertionAnswer { .. } => ASSERTIONS_SINCE,
             Self::TargetProbe { .. } => PROBES_SINCE,
+            Self::Policy { policy, .. } if policy.own_host => OWN_HOST_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }

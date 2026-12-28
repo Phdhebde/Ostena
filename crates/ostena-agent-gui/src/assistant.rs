@@ -30,6 +30,7 @@ struct Invitation {
     core_address: String,
     serve: Vec<String>,
     reach: Vec<String>,
+    own_host: bool,
     root_fingerprint: String,
     expires_at: u64,
 }
@@ -150,6 +151,12 @@ impl Invitation {
         row("Adresse d'Ostena", self.core_address.clone());
         row("Ouvrira", list(&serve, "rien pour l'instant"));
         row("Réseaux joignables", list(&self.reach, "aucun"));
+        if self.own_host {
+            row(
+                "Cette machine",
+                "pourra aussi être ouverte depuis Ostena".into(),
+            );
+        }
         if self.expires_at > now() {
             row("Valable jusqu'à", format!("{time}, une seule fois"));
         }

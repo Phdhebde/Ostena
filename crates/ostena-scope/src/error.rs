@@ -46,6 +46,8 @@ pub enum Code {
     ShortNamesWaiver,
     /// Short names waiver expired.
     ShortNamesExpired,
+    /// Address of the gateway host itself, not allowed by `own_host`.
+    OwnHost,
 }
 
 impl Code {
@@ -70,6 +72,7 @@ impl Code {
             Self::Infrastructure => "SCP-E016",
             Self::ShortNamesWaiver => "SCP-E017",
             Self::ShortNamesExpired => "SCP-E018",
+            Self::OwnHost => "SCP-E019",
         }
     }
 }
@@ -206,6 +209,7 @@ mod tests {
             Code::Infrastructure,
             Code::ShortNamesWaiver,
             Code::ShortNamesExpired,
+            Code::OwnHost,
         ];
         for (i, c) in all.iter().enumerate() {
             assert_eq!(c.as_str(), format!("SCP-E{:03}", i + 1));

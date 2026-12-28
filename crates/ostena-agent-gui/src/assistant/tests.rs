@@ -58,7 +58,7 @@ const LINKED: &str = r#"{"service":"running","enrolled":true,"agent":{"version":
 const SEARCHING: &str = r#"{"service":"running","enrolled":true,"agent":{"version":"1.2.3","sessions":0,
   "core_link":{"state":"reconnecting","retry_at":1,"code":"TUN-E013","error":"[TUN-E013] connexion perdue"}}}"#;
 const INVITATION: &str = r#"{"gateway":"Lyon","core_address":"o:8443","serve":["rdp","ssh"],
-  "reach":["10.0.0.0/8"],"root_fingerprint":"abcdef0123456789","expires_at":4000000000}"#;
+  "reach":["10.0.0.0/8"],"own_host":true,"root_fingerprint":"abcdef0123456789","expires_at":4000000000}"#;
 
 fn assistant(answers: Vec<Vec<News>>, given: Option<&str>) -> (Assistant, Rc<Script>) {
     let script = Rc::new(Script::default());

@@ -589,9 +589,9 @@ fn not_kept(session: Uuid, result: Result<(), CoreError>) {
 /// The refusals of an agent that the portal explains: a protocol it does
 /// not serve, and the network scope of its group (ADR-0005). The address
 /// and the rule stay in the journal of the agent.
-const EXPLAINED: [&str; 14] = [
+const EXPLAINED: [&str; 15] = [
     "GTW-E006", "SCP-E001", "SCP-E002", "SCP-E003", "SCP-E004", "SCP-E005", "SCP-E006", "SCP-E007",
-    "SCP-E008", "SCP-E009", "SCP-E010", "SCP-E011", "SCP-E014", "SCP-E016",
+    "SCP-E008", "SCP-E009", "SCP-E010", "SCP-E011", "SCP-E014", "SCP-E016", "SCP-E019",
 ];
 
 /// The agent refused to open the session.

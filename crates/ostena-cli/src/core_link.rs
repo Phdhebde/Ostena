@@ -10,6 +10,7 @@ use ostena_common::config::{AgentConfig, Mode, TunnelTransport};
 use ostena_crypto::tls::TrustAnchor;
 use ostena_platform::private_file::{self, Reader};
 use ostena_scope::infrastructure::{self, Unresolved};
+use ostena_scope::local::DEFAULT_REFRESH;
 use ostena_scope::{InfrastructureSpec, LocalAddresses, SharedLocalAddresses, SystemResolver};
 use ostena_tunnel::gateway::{Gateway, GatewayParams, GatewayState};
 use ostena_tunnel::link::{AgentLink, Backoff, LinkParams, SystemClock};
@@ -89,6 +90,24 @@ pub(crate) fn refresh_infrastructure(
             }
         }
     })
+}
+
+/// Reads the addresses of the host again every minute: an address given
+/// later by DHCP, or a new interface, is refused like the others. A failed
+/// reading keeps the previous ones.
+fn refresh_addresses(shared: SharedLocalAddresses) {
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(DEFAULT_REFRESH).await;
+            match LocalAddresses::system() {
+                Ok(next) => shared.replace(next),
+                Err(e) => tracing::warn!(
+                    event = "scope.local_addresses_failed",
+                    "liste des adresses locales indisponible, ancienne liste conservée : {e}"
+                ),
+            }
+        }
+    });
 }
 
 /// The renewal writes next to the key and the certificate: their directory
@@ -208,13 +227,16 @@ pub(crate) fn start_gateway(
     link: Arc<AgentLink>,
 ) -> Result<Gateway, String> {
     let gateway_group = Uuid::parse(&agent.gateway_group).ok_or("agent.gateway_group invalide")?;
-    let addresses = LocalAddresses::system().map_err(|e| format!("adresses de l'agent : {e}"))?;
+    let addresses = SharedLocalAddresses::new(
+        LocalAddresses::system().map_err(|e| format!("adresses de l'agent : {e}"))?,
+    );
+    refresh_addresses(addresses.clone());
     let state = GatewayState::open(GatewayParams {
         gateway_group,
         mode,
         local_policy: agent.scope_policy(),
         infrastructure,
-        local_addresses: SharedLocalAddresses::new(addresses),
+        local_addresses: addresses,
         keyset_state: keyset_state(agent),
         write_private: |path, bytes| private_file::create(path, bytes, Reader::CurrentProcess),
         grant_policy: ostena_grant::Policy::default(),

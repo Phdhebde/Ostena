@@ -14,7 +14,7 @@ Contraintes : aucune dépendance réseau, aucune mémoire prise quand personne n
 
 ### 1. Un fichier d'invitation
 
-Le portail donne **un seul fichier**, `<passerelle>.ostena`, pour Windows comme pour Linux. C'est un JSON : version du format, nom de la passerelle, adresses du core et de l'enrôlement, groupe, protocoles, plafond réseau, certificat de la racine, jeton, fin du jeton.
+Le portail donne **un seul fichier**, `<passerelle>.ostena`, pour Windows comme pour Linux. C'est un JSON : version du format, nom de la passerelle, adresses du core et de l'enrôlement, groupe, protocoles, plafond réseau, accès à la machine elle-même (`own_host`, ADR-0062), certificat de la racine, jeton, fin du jeton.
 
 - `ostena agent setup --invitation <fichier>` le lit. Il remplace tous les autres paramètres et se refuse à côté d'eux (`AGT-E020`), sauf `--root-fingerprint`, qui vérifie alors sa racine contre le procès-verbal de la cérémonie.
 - Son contenu n'est pas cru sur parole : 64 Kio au plus, aucun champ inconnu, et chaque valeur passe par le contrôle du paramètre qu'elle remplace.

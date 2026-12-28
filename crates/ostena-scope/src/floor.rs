@@ -1,6 +1,7 @@
 //! The floor: addresses refused whatever the policy (ADR-0005).
 //!
-//! Only a development-mode exception can lift it. Sources for each cloud
+//! Only a development-mode exception can lift it, and `own_host` for the
+//! addresses of the gateway host alone (ADR-0062). Sources for each cloud
 //! metadata address are listed in ADR-0005.
 
 use std::net::IpAddr;

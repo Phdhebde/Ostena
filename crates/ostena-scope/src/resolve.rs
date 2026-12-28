@@ -323,6 +323,15 @@ impl<R: Resolver + Sync> Scope<R> {
                             reason = self.policy.exception_reason(i),
                         );
                     }
+                    if allowed.own_host {
+                        tracing::warn!(
+                            event = "scope.own_host_used",
+                            requested = %requested,
+                            address = %addr,
+                            gateway_group = self.policy.gateway_group(),
+                            "session vers la machine de la passerelle, permise par own_host"
+                        );
+                    }
                     addrs.push(addr);
                 }
                 Err(refusal) => return Err(self.refused(requested, refusal, via_name)),

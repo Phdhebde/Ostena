@@ -13,6 +13,7 @@ const joining = {
   enrollmentPort: 9444,
   serve: ["web", "ssh", "rdp"],
   reach: ["10.0.0.0/8", "fc00::/7"],
+  ownHost: false,
 };
 const setup = { root_certificate: "-----BEGIN CERTIFICATE-----\n" };
 const given = { token: "ostena-enroll-v1.a.b", expires_at: 1800000000 };
@@ -28,6 +29,7 @@ test("the invitation holds what `agent setup --invitation` reads", () => {
     // RDP is not for Linux.
     serve: ["ssh", "web"],
     reach: joining.reach,
+    own_host: false,
     root_certificate: setup.root_certificate,
     token: given.token,
     expires_at: given.expires_at,
@@ -48,6 +50,10 @@ test("the commands name the file, never the token", () => {
   const windows = commandOf("windows", "1.2.3", file);
   assert.ok(windows.startsWith("msiexec /i C:\\ostena-install\\ostena-agent-1.2.3-x64.msi /qn "));
   assert.ok(windows.endsWith(` INVITATIONFILE=C:\\ostena-install\\${file}`) && !windows.includes("\n"));
+});
+
+test("the machine itself is a destination only when asked", () => {
+  assert.equal(JSON.parse(invitationOf({ ...joining, ownHost: true }, setup, given)).own_host, true);
 });
 
 test("an address no machine can call makes no invitation", () => {

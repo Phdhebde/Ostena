@@ -60,6 +60,11 @@ pub(crate) struct SetupArgs {
     /// separated by commas (new configuration). Default: none.
     #[arg(long)]
     pub reach: Option<String>,
+    /// Accept that Ostena opens sessions on this very machine, when the
+    /// core allows it too: `yes` or `no` (new configuration, ADR-0062).
+    /// Default: no.
+    #[arg(long, num_args = 0..=1, default_missing_value = "yes")]
+    pub own_host: Option<String>,
     /// Root certificate (PEM) to install next to the configuration.
     #[arg(long, value_parser = crate::path_or_empty())]
     pub root_ca: Option<PathBuf>,
@@ -109,6 +114,7 @@ impl SetupArgs {
         self.enrollment_address = text(self.enrollment_address);
         self.serve = text(self.serve);
         self.reach = text(self.reach);
+        self.own_host = text(self.own_host);
         self.root_ca = path(self.root_ca);
         self.root_fingerprint = text(self.root_fingerprint);
         self.token_file = path(self.token_file);
@@ -144,6 +150,17 @@ pub(crate) enum Served {
 
 /// Where the SSH server of a new configuration listens.
 const SSH_LISTEN: &str = "0.0.0.0:2222";
+
+/// The answer of `--own-host`.
+fn parse_own_host(answer: Option<&str>) -> Result<bool, String> {
+    match answer {
+        None | Some("no" | "0") => Ok(false),
+        Some("yes" | "1") => Ok(true),
+        Some(other) => Err(format!(
+            "[AGT-E012] --own-host : « {other} » : attendu yes ou no"
+        )),
+    }
+}
 
 impl Served {
     const ALL: [Self; 4] = [Self::Ssh, Self::Rdp, Self::Vnc, Self::Web];
@@ -335,6 +352,7 @@ fn prepare_with(
         .map(|list| Served::parse(list, cfg!(windows)))
         .transpose()?
         .unwrap_or_default();
+    let own_host = parse_own_host(args.own_host.as_deref())?;
     // The root given by the deployer is checked before anything is written.
     let (invited_root, token) = invited.map_or((None, None), |g| (Some(g.root), Some(g.token)));
     let given_root = match (&args.root_ca, invited_root, &args.invitation) {
@@ -373,13 +391,7 @@ fn prepare_with(
             args.core_address.as_deref().map(join).as_deref(),
             &existing.cores().join(","),
         )?;
-        if let Some(missing) = served.iter().find(|s| !s.is_in(&existing)) {
-            return Err(format!(
-                "[AGT-E012] la configuration en place n'a pas de section [agent.{}] : rien n'est \
-                 modifié. Ajoutez-la à la main, puis redémarrez le service.",
-                missing.name()
-            ));
-        }
+        asked_is_there(&existing, &served, own_host)?;
         say(&format!(
             "Configuration existante conservée : {}",
             args.config.display()
@@ -403,6 +415,7 @@ fn prepare_with(
             args.enrollment_address.as_deref(),
             &served,
             args.reach.as_deref(),
+            own_host,
             layout,
         )?;
         if served.contains(&Served::Rdp) {
@@ -617,10 +630,34 @@ fn place_root(
     Ok(())
 }
 
+/// A configuration in place is never completed: what is asked must be there.
+fn asked_is_there(
+    existing: &ostena_common::config::AgentConfig,
+    served: &[Served],
+    own_host: bool,
+) -> Result<(), String> {
+    if let Some(missing) = served.iter().find(|s| !s.is_in(existing)) {
+        return Err(format!(
+            "[AGT-E012] la configuration en place n'a pas de section [agent.{}] : rien n'est \
+             modifié. Ajoutez-la à la main, puis redémarrez le service.",
+            missing.name()
+        ));
+    }
+    if own_host && !existing.scope.own_host {
+        return Err(
+            "[AGT-E012] la configuration en place ne permet pas d'ouvrir cette machine : rien \
+             n'est modifié. Ajoutez `own_host = true` sous [agent.scope], puis redémarrez le \
+             service."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// The minimal production configuration of a new agent: only what `served`
 /// asks for (nothing: no listening port, the agent only dials out), only
-/// the networks of `reach` (nothing: no destination), safe defaults for the
-/// rest.
+/// the networks of `reach` (nothing: no destination), this machine itself
+/// only with `own_host`, safe defaults for the rest.
 /// Checked like `install` checks it before it is written.
 pub(crate) fn render_config(
     core_address: &str,
@@ -628,6 +665,7 @@ pub(crate) fn render_config(
     enrollment_address: Option<&str>,
     served: &[Served],
     reach: Option<&str>,
+    own_host: bool,
     layout: &Layout,
 ) -> Result<String, String> {
     let mut text = String::from(
@@ -663,6 +701,12 @@ pub(crate) fn render_config(
         path_string(&layout.root)?,
         path_string(&layout.state.join("replay.journal"))?,
     );
+    if own_host {
+        text.push_str(
+            "\n# This machine itself can be a target, if the core allows it too (ADR-0062).\n\
+             [agent.scope]\nown_host = true\n",
+        );
+    }
     if let Some(reach) = reach {
         let networks = reach
             .split(',')

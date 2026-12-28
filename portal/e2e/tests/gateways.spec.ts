@@ -49,6 +49,9 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
   await bothThemes(page);
   await page.getByLabel("Réseaux ou adresses").fill("10.0.0.0/8");
   await expect(page.getByText("Réseau très large : 10.0.0.0/8.")).toBeVisible();
+  // Its own machine (ADR-0062): the risk is told, not a refusal.
+  await page.getByRole("checkbox", { name: "Permettre d'ouvrir aussi la machine" }).check();
+  await expect(page.getByText("qui l'ouvre en administrateur peut les lire")).toBeVisible();
   await bothThemes(page);
   await page.getByRole("button", { name: "Continuer" }).click();
 
@@ -59,6 +62,7 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
   await expect(page.locator("#commande")).toBeHidden();
   await page.getByText("Installer sans fenêtre").click();
   await expect(page.locator("#commande")).toContainText(/INVITATIONFILE=C:\\ostena-install\\site-[a-z0-9-]+\.ostena$/);
+  await expect(page.getByRole("checkbox", { name: "Accepter qu'on ouvre cette machine" })).toBeChecked();
   await bothThemes(page);
   await page.getByRole("radio", { name: "Linux" }).check();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -76,6 +80,7 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
   // The agent reads it, and shows the fingerprint of the page.
   const said = JSON.parse(execFileSync(bin, ["agent", "invitation", join(dir, "site.ostena")], { encoding: "utf8" }));
   expect(said.serve).toEqual(["ssh", "vnc", "web"]);
+  expect(said.own_host).toBe(true);
   expect(((await page.locator("#empreinte").textContent()) ?? "").replaceAll(" ", "")).toBe(said.root_fingerprint);
   // Another choice: the file no longer says it.
   await page.getByRole("checkbox", { name: "VNC" }).uncheck();
@@ -118,8 +123,14 @@ control_endpoint = "${dir}/run/agent.sock"
     await page.getByLabel("Réseaux ou adresses").fill("10.1.0.0/24");
     await page.getByRole("button", { name: "Ajouter une interdiction" }).click();
     await page.getByLabel("Réseaux ou adresses").nth(1).fill("10.1.0.9");
+    const own = page.getByRole("checkbox", { name: "Permettre d'ouvrir aussi la machine" });
+    await expect(own).toBeChecked();
+    await expect(page.getByText("own_host = true")).toBeVisible();
+    await bothThemes(page);
+    await own.uncheck();
     await page.getByRole("button", { name: "Enregistrer les réseaux" }).click();
     await expect(page.locator("#gateways-result")).toHaveText(/^Réseaux enregistrés/);
+    await expect(own).not.toBeChecked();
     await bothThemes(page);
     await page.setViewportSize({ width: 390, height: 844 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);

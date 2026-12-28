@@ -176,6 +176,7 @@ $invitation = [ordered]@{
     gateway_group = $Group
     serve = @('rdp', 'vnc')
     reach = @('10.0.0.0/8')
+    own_host = $true
     root_certificate = [IO.File]::ReadAllText((Join-Path $IdentityDir 'root.pem'))
     token = 'ostena-enroll-v1.' + ('A' * 22) + '.' + ('A' * 43)
     expires_at = [DateTimeOffset]::UtcNow.AddMinutes(30).ToUnixTimeSeconds()
@@ -202,6 +203,7 @@ if (-not $said.Contains($CoreAddress) -or $said.Contains('ostena-enroll')) { Fai
 Push-Button $w $Join
 $w = Wait-Window "C'est fait" 90 '3-reliee'
 Wait-Linked
+if ((Get-Content -Raw (Join-Path $Data 'ostena.toml')) -notmatch 'own_host = true') { Fail 'own_host was not written' }
 $memory = [math]::Round((Get-Process ostena-agent-gui).PrivateMemorySize64 / 1MB, 1)
 Write-Host "memory of the window, only while it is open: $memory MiB"
 Close-Window $w

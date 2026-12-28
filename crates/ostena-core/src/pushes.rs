@@ -13,7 +13,7 @@ use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::config::scope::PolicySpec;
 use ostena_crypto::p256::VerifyingKey;
 use ostena_tunnel::Uuid;
-use ostena_tunnel::control::CoreMessage;
+use ostena_tunnel::control::{CoreMessage, OWN_HOST_SINCE};
 use sqlx::PgPool;
 
 use crate::access::{NO_HOST_NAME, Refusal};
@@ -22,13 +22,35 @@ use crate::error::CoreError;
 use crate::ssh_ca::SshAuthorities;
 use crate::store::{i64_of, truncate, uuid};
 
+/// The scope policy of a group, to send to its agents.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyPush {
+    version: u64,
+    policy: PolicySpec,
+}
+
+impl PolicyPush {
+    /// The message for an agent that knows the messages up to `messages`.
+    /// An older one would refuse the whole policy for `own_host`, and keep
+    /// networks that were withdrawn: it is sent the rest, and refuses its
+    /// own host as it always did.
+    pub fn message(&self, messages: u16) -> CoreMessage {
+        let mut policy = self.policy.clone();
+        policy.own_host &= messages >= OWN_HOST_SINCE;
+        CoreMessage::Policy {
+            version: self.version,
+            policy,
+        }
+    }
+}
+
 /// The scope policy of `group`, if one is stored.
 ///
 /// # Errors
 ///
 /// [`CoreError::Database`], also for a stored policy that no longer
 /// parses.
-pub async fn policy_message(pool: &PgPool, group: Uuid) -> Result<Option<CoreMessage>, CoreError> {
+pub async fn policy_message(pool: &PgPool, group: Uuid) -> Result<Option<PolicyPush>, CoreError> {
     let row = sqlx::query!(
         "SELECT policy, policy_version FROM gateway_group WHERE id = $1::text::uuid",
         group.to_string(),
@@ -40,7 +62,7 @@ pub async fn policy_message(pool: &PgPool, group: Uuid) -> Result<Option<CoreMes
     };
     let policy: PolicySpec = serde_json::from_str(&policy)
         .map_err(|e| CoreError::Database(format!("politique du groupe {group} : {e}")))?;
-    Ok(Some(CoreMessage::Policy {
+    Ok(Some(PolicyPush {
         version: u64::try_from(version).unwrap_or(0),
         policy,
     }))
