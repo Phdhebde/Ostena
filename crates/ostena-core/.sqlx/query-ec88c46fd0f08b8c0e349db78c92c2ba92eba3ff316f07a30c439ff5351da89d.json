@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent_update u SET state = 'cancelled', finished_at = $1\n         FROM agent a WHERE a.id = u.agent_id AND a.revoked_at IS NOT NULL\n          AND u.state IN ('waiting', 'sent', 'installing')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ec88c46fd0f08b8c0e349db78c92c2ba92eba3ff316f07a30c439ff5351da89d"
+}

@@ -1,0 +1,172 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT a.id::text AS \"id!\", a.release_told_at, a.release_serial, a.release_platform,\n                  a.update_code, a.update_detail,\n                  (SELECT count(*) FROM access_session s\n                    WHERE s.agent_id = a.id AND s.closed_at IS NULL) AS \"sessions!\",\n                  u.version AS \"version?\", u.state AS \"state?\", u.code, u.detail,\n                  u.when_idle AS \"when_idle?\", u.ordered_at AS \"ordered_at?\", u.finished_at\n           FROM agent a LEFT JOIN agent_update u ON u.agent_id = a.id\n           WHERE a.revoked_at IS NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "release_told_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "release_told_at"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "release_serial",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "release_serial"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "release_platform",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "release_platform"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "update_code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "update_code"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "update_detail",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent",
+            "name": "update_detail"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "sessions!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "version?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_update",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "state?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_update",
+            "name": "state"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "code",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_update",
+            "name": "code"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "detail",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_update",
+            "name": "detail"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "when_idle?",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "agent_update",
+            "name": "when_idle"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "ordered_at?",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent_update",
+            "name": "ordered_at"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "finished_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent_update",
+            "name": "finished_at"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "997ac30cb5ed37dc009a4a3944053e2dd1275d89302ac9ff11cd84c8e4e06e39"
+}

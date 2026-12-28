@@ -60,14 +60,24 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   const second = `E2E ${info.project.name} 46`;
   const pick = (part: string, name: string) =>
     page.getByRole("region", { name: part, exact: true }).getByRole("checkbox", { name: new RegExp(`^${name}`) });
+  // The list shrinks when the core answers, and the terms below it move up:
+  // nothing is clicked before.
+  const search = async (label: string, name: string) => {
+    const answer = page.waitForResponse((r) => {
+      const url = new URL(r.url());
+      return url.pathname.endsWith("/choices") && url.searchParams.get("q") === name;
+    });
+    await page.getByLabel(label).fill(name);
+    await answer;
+  };
   await page.getByRole("link", { name: "Donner des accès" }).click();
   await expect(heading("Donner des accès")).toBeFocused();
   await bothThemes(page);
   for (const name of [person, second]) {
-    await page.getByLabel("Une personne ou un groupe").fill(name);
+    await search("Une personne ou un groupe", name);
     await pick("Qui", name).check();
   }
-  await page.getByLabel("Une destination ou un groupe de comptes").fill(resource);
+  await search("Une destination ou un groupe de comptes", resource);
   await pick("Où", resource).first().check();
   await expect(page.locator(".sum-line")).toHaveText("2 personnes × 1 destination = 2 accès");
   await page.getByRole("radio", { name: "D'autres heures…" }).check();

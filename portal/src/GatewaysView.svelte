@@ -1,19 +1,23 @@
 <script lang="ts">
-  // The gateways (ADR-0053): which are connected, what they reach. The list
-  // follows what happens, as long as the page is shown.
+  // The gateways (ADR-0053): which are connected, what they reach, and their
+  // updates (ADR-0063). The list follows what happens, as long as the page is
+  // shown: closer when a machine is being updated.
   import { onMount } from "svelte";
   import { gateways } from "./api";
-  import type { GatewayGroup } from "./api";
+  import type { GatewayGroup, GatewayList, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
+  import { refreshOf, underWay } from "./gateways";
   import { counted, formatWhen, t } from "./i18n.svelte";
+  import UpdatesCard from "./UpdatesCard.svelte";
 
   interface Props {
+    session: SessionInfo;
     onFailure: (e: unknown) => string | null;
   }
-  let { onFailure }: Props = $props();
+  let { session, onFailure }: Props = $props();
 
-  let list = $state.raw<{ version: string; groups: GatewayGroup[] } | null>(null);
+  let list = $state.raw<GatewayList | null>(null);
   let error = $state<string | null>(null);
 
   async function load(background: boolean) {
@@ -25,9 +29,19 @@
     }
   }
   onMount(() => {
-    void load(false);
-    const timer = window.setInterval(() => void load(true), 10_000);
-    return () => window.clearInterval(timer);
+    let timer = 0;
+    let shown = true;
+    const next = async (background: boolean) => {
+      await load(background);
+      if (shown) {
+        timer = window.setTimeout(() => void next(true), refreshOf(list?.groups ?? []));
+      }
+    };
+    void next(false);
+    return () => {
+      shown = false;
+      window.clearTimeout(timer);
+    };
   });
 
   const linked = (g: GatewayGroup) => g.machines.filter((m) => m.link !== undefined).length;
@@ -65,7 +79,8 @@
               <span class="muted small">{networks(g)}</span>
             </span>
             <span class="muted">{counted("gateways.destinations", g.destinations)}</span>
-            {#if behind(g, version)}<span class="chip wait">{t("gateways.behind")}</span>{/if}
+            {#if g.machines.some(underWay)}<span class="chip">{t("updates.running")}</span>
+            {:else if behind(g, version)}<span class="chip wait">{t("gateways.behind")}</span>{/if}
             {#if g.machines.length === 0}
               <span class="chip wait">{t("gateways.noMachine")}</span>
             {:else if up === 0}
@@ -81,5 +96,8 @@
         </li>
       {/each}
     </ul>
+    {#if list.groups.some((g) => g.machines.length > 0)}
+      <UpdatesCard {list} {session} {onFailure} reload={() => load(true)} />
+    {/if}
   {/if}
 </section>

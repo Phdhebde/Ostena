@@ -2,10 +2,10 @@
 //! [`crate::gateways`].
 
 use hyper::StatusCode;
-use ostena_common::api::gateways::GatewayList;
 use ostena_common::api::portal::Created;
 
 use super::{PgWebBackend, broken};
+use crate::agent_updates;
 use crate::api::ApiError;
 use crate::error::CoreError;
 use crate::gateways::{self, GatewayError};
@@ -29,6 +29,10 @@ fn gateways_refused(e: &GatewayError) -> WebError {
                 "les réseaux de ce groupe ont changé entre-temps : relisez-les",
             )
             .about(Some("from_version"));
+        }
+        GatewayError::Conflict(field, message) => {
+            return WebError::refused(StatusCode::CONFLICT, "CORE-E012", message.clone())
+                .about(Some(field));
         }
         GatewayError::Core(e) => e,
     };
@@ -63,12 +67,11 @@ impl PgWebBackend {
         Ok(match request {
             GatewaysRequest::List => {
                 let link = |agent| self.access.as_ref()?.agents.link(agent);
-                GatewaysAnswer::Groups(GatewayList {
-                    version: env!("CARGO_PKG_VERSION").into(),
-                    groups: gateways::list(pool, link)
+                GatewaysAnswer::Groups(
+                    gateways::list(pool, link)
                         .await
                         .map_err(|e| refused(e.into()))?,
-                })
+                )
             }
             GatewaysRequest::Setup => GatewaysAnswer::Setup(
                 self.gateway_setup
@@ -106,6 +109,35 @@ impl PgWebBackend {
                 store::revoke_agent_by(pool, admin, id)
                     .await
                     .map_err(|e| refused(e.into()))?;
+                GatewaysAnswer::Done
+            }
+            GatewaysRequest::Deposit(new) => GatewaysAnswer::Deposit(
+                agent_updates::deposit(pool, admin, &new)
+                    .await
+                    .map_err(refused)?,
+            ),
+            GatewaysRequest::Piece(id, piece) => {
+                agent_updates::add_piece(pool, admin, id, &piece)
+                    .await
+                    .map_err(refused)?;
+                GatewaysAnswer::Done
+            }
+            GatewaysRequest::Deposited(id) => {
+                agent_updates::complete(pool, admin, id)
+                    .await
+                    .map_err(refused)?;
+                GatewaysAnswer::Done
+            }
+            GatewaysRequest::Update(asked) => {
+                agent_updates::order(pool, admin, &asked)
+                    .await
+                    .map_err(refused)?;
+                GatewaysAnswer::Done
+            }
+            GatewaysRequest::CancelUpdate(asked) => {
+                agent_updates::cancel(pool, admin, &asked.machines)
+                    .await
+                    .map_err(refused)?;
                 GatewaysAnswer::Done
             }
         })

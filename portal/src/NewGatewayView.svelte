@@ -7,6 +7,7 @@
   import { Changes } from "./changes.svelte";
   import Icon from "./Icon.svelte";
   import NetworkLines from "./NetworkLines.svelte";
+  import OwnHost from "./OwnHost.svelte";
   import { allowOf, emptyLine, nameOf } from "./gateways";
   import type { Line } from "./gateways";
   import { t } from "./i18n.svelte";
@@ -19,11 +20,12 @@
   const changes = new Changes((e) => onFailure(e));
   let name = $state("");
   let lines = $state<Line[]>([emptyLine("22, 3389, 5900")]);
+  let ownHost = $state(false);
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
     void changes.run(async () => {
-      const { id } = await gateways.add(name, allowOf(lines));
+      const { id } = await gateways.add(name, allowOf(lines), ownHost);
       window.location.hash = `#gateways/add:${id}`;
     });
   }
@@ -53,6 +55,7 @@
     <h2>{t("gateways.reaches")}</h2>
     <p class="muted">{t("gateways.reachesHint")}</p>
     <NetworkLines kind="allow" bind:lines fault={changes.field} />
+    <OwnHost bind:checked={ownHost} />
     <ChangeNotes {changes} {session} {onFailure} />
     <div class="actions">
       <button type="submit" disabled={changes.busy}>{t("gateways.goOn")}</button>

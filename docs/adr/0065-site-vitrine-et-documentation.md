@@ -40,7 +40,7 @@ Le workflow `site.yml` construit et contrôle le site sur chaque PR qui touche `
 
 Le site est en français et en anglais (demande du mainteneur, 2026-12-28), l'anglais sous `/en/`. Le français reste la langue des guides et fait foi. Une traduction (`site/translations/en/`) porte l'empreinte du texte français dont elle vient : si le guide change, la page anglaise l'annonce, sans arrêter la construction, pour qu'une correction de `docs/` n'attende jamais sa traduction. Un guide sans traduction s'affiche en français sous `/en/`, avec un avis ; son adresse canonique est alors la page française, et le plan du site ne l'annonce pas.
 
-Sont traduits : l'essai Docker, le guide d'installation, le guide utilisateur, `ostena login` et la vérification de l'audit. Les ADR et les documents de conformité au droit français restent en français.
+Tout ce que le site publie est traduit, ADR et documents de conformité compris (demande du mainteneur, 2026-12-28). Les textes du portail et les messages cités en français sont expliqués entre parenthèses. Ces traductions n'ont pas été relues par un anglophone.
 
 ## Conséquences
 

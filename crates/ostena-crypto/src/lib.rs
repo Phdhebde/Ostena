@@ -32,6 +32,7 @@
 //!   (Diffie-Hellman, MD5, AES-128-ECB) towards the VNC targets that offer
 //!   nothing better (ADR-0029, proposed deviation of ADR-0009);
 //! - [`sha256`] — digests;
+//! - [`agent_release`] — the signed file of an agent update (ADR-0063);
 //! - [`release`] — signed release manifests (ADR-0017);
 //! - [`rdp_file`] — the CMS signature of the single-use `.rdp` files
 //!   (ADR-0028): ECDSA P-256, RSA PKCS#1 v1.5 as the accepted fallback;
@@ -41,6 +42,7 @@
 #![forbid(unsafe_code)]
 
 pub mod aead;
+pub mod agent_release;
 pub mod assertion;
 pub mod assertion_signer;
 pub mod backup;

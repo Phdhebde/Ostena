@@ -3,7 +3,7 @@
 //!
 //! This is the only crate allowed to contain `unsafe` code, confined to the
 //! Windows FFI modules (DPAPI of [`account_secrets`] and
-//! [`protected_secret`] among them), the
+//! [`protected_secret`] and the window of the assistant among them), the
 //! terminal modes ([`tty`]), the file attributes of [`worm`] and the sandbox
 //! of the isolated browser (`jail`). Every `unsafe`
 //! block carries a `// SAFETY:` comment (enforced by
@@ -22,6 +22,9 @@ pub mod private_file;
 pub mod protected_secret;
 pub mod service;
 pub mod tty;
+pub mod untrusted;
+#[cfg(feature = "window")]
+pub mod window;
 pub mod worm;
 pub mod wts;
 

@@ -3,6 +3,7 @@
 - **Statut** : Accepté (étape 3 du plan d'administration, validé par le mainteneur le 2026-12-26). Migration 61.
 - **Date** : 2026-12-26
 - **Complète** : ADR-0007 (service agent), ADR-0008 (tunnel), ADR-0020 (portail), ADR-0024 (paquets de l'agent), ADR-0052 (conseiller sans bloquer)
+- **Révision** : 2026-12-28, les machines se mettent à jour depuis ces pages ([ADR-0063](0063-mise-a-jour-des-agents-depuis-le-portail.md))
 
 ## Contexte
 
@@ -21,6 +22,8 @@ La page « Passerelles » (rôle `admin`) liste les groupes : machines reliées,
 L'état en direct vient du registre du core, en mémoire. La base garde ce qui doit survivre à une coupure : `last_version`, `last_address` et `last_seen_at`, écrits à la connexion, à la déconnexion et au plus une fois par minute pendant la liaison. Un échec de cette écriture n'empêche jamais une passerelle de se relier.
 
 ### 3. Ajouter une machine
+
+> Depuis l'[ADR-0061](0061-fenetre-de-l-agent-windows.md), un seul fichier d'invitation remplace les deux fichiers et les paramètres de la commande. Le reste de cette section tient toujours.
 
 L'assistant demande le système, les protocoles à servir et l'adresse d'Ostena, puis donne deux fichiers et une commande :
 
@@ -45,7 +48,7 @@ Les réseaux se changent à l'écran et partent aussitôt vers les machines reli
 - **les réseaux privés** (RFC 1918 et fc00::/7), plus les réseaux publics déjà permis : c'est le choix proposé. Les réseaux se changent ensuite depuis Ostena, et un core compromis ne peut toujours pas se servir de la passerelle vers Internet ;
 - **seulement les réseaux permis aujourd'hui** : plus strict ; en ajouter un demandera de modifier un fichier sur la machine, et l'assistant le dit.
 
-Les refus permanents de l'ADR-0005 (boucle locale, métadonnées, composants d'Ostena) s'appliquent dans les deux cas. Les composants d'Ostena et les noms courts protégés de la politique (`infrastructure`, `short_names`) sont gardés tels quels.
+Les refus permanents de l'ADR-0005 (boucle locale, métadonnées, composants d'Ostena) s'appliquent dans les deux cas ; la machine elle-même s'ouvre si la passerelle et la machine l'acceptent ([ADR-0062](0062-machine-de-la-passerelle.md)). Les composants d'Ostena et les noms courts protégés de la politique (`infrastructure`, `short_names`) sont gardés tels quels.
 
 - Un changement porte la version lue (`from_version`) : si quelqu'un d'autre a changé les réseaux entre-temps, il est refusé (409) au lieu d'effacer ce travail.
 - Un réseau plus large qu'un /16 en IPv4 ou un /48 en IPv6 est déconseillé (`ADV-E004`) : dit avant, permis, écrit ensuite dans le champ `advice` de `gateway_group.updated`.

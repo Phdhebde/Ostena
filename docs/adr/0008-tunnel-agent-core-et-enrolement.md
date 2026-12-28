@@ -11,6 +11,7 @@
 - **Révision** : 2026-12-24, mandat du core (jalon M4, PR 12b, [ADR-0041](0041-haute-disponibilite.md)) : champ facultatif `term` de `hello` et `hello_ack`, `TUN-E031`
 - **Révision** : 2026-12-24, plusieurs adresses de core, mandat gardé par l'agent, version des messages (jalon M4, PR 12c, ADR-0041) : `core.term`, champ `messages`, `TUN-E032`
 - **Révision** : 2026-12-26, toutes les adresses IP du nom du core sont essayées ; messages `target_probe` et `probe_report` ([ADR-0054](0054-administration-des-destinations.md))
+- **Révision** : 2026-12-28, mise à jour des agents (version 12 des messages, [ADR-0063](0063-mise-a-jour-des-agents-depuis-le-portail.md))
 
 ## Contexte
 
@@ -142,6 +143,8 @@ Le flux d'enregistrement passe avant l'affichage et le transfert : une sortie n'
 **Version des messages** (`messages`, ADR-0041) : chacun annonce la version des messages qu'il comprend, l'agent dans `hello`, le core dans `hello_ack` (omis si l'agent ne l'a pas envoyé). Un pair qui n'annonce rien vaut 0, soit tous les messages d'avant le 2026-12-24. Un message plus récent que le pair n'est pas envoyé (`TUN-E032`). Les champs inconnus de `hello` et `hello_ack` sont ignorés, pour que ces deux messages puissent encore évoluer ; partout ailleurs, un champ inconnu reste une violation. **Ajouter un message ou un champ** : relever `MESSAGES_VERSION` et le dire dans `Message::since` ; un test qui fige les champs le rappelle.
 
 `target_probe` et `probe_report` (version 10, ADR-0054) : le core demande à l'agent d'essayer une cible (`request_id`, protocole, hôte, port, identité attendue, compte SSH facultatif), l'agent répond par l'étape où il s'est arrêté, ce que la cible a présenté et sa clé publique SSH. Quatre essais à la fois par agent ; au-delà, il répond `busy`. Aucune session n'est ouverte.
+
+`update_offer`, `update_chunk`, `update_status`, `update_fetch` et `update_progress` (version 12, ADR-0063) : à chaque connexion, l'agent dit sa version, sa série et s'il peut se mettre à jour (`update_status`). Le core lui propose un fichier signé (`update_offer`), dont l'agent demande les morceaux un par un, 32 Kio au plus (`update_fetch`, `update_chunk`) : il n'y en a jamais plus d'un en route, et une frappe ne passe pas derrière. `update_progress` dit l'étape atteinte, ou le code du refus. Le core ne sert que le fichier dont il a donné l'ordre à cette machine.
 
 `session_closed` porte `report_id` et `closed_at` ; `reports_lost` (nombre de bilans écartés, premier et dernier instant, `unreadable`) et `report_ack` servent la file chiffrée des bilans de l'agent (ADR-0012, PR 11d).
 

@@ -3169,6 +3169,29 @@ fn gateways_are_administered_from_the_portal() {
             .unwrap();
         assert!(kept);
 
+        // Its own machines (ADR-0062): written with the advice, shown, and
+        // taken back by a change that does not ask for it.
+        let lab = list().await.remove(0);
+        assert!(!lab.own_host);
+        let own = format!(
+            r#"{{"from_version":{},"allow":[{{"networks":["10.0.0.0/8"],"ports":["22"]}}],"deny":[],"own_host":true}}"#,
+            lab.scope_version.unwrap()
+        );
+        assert_eq!(post(&scope, &own).await.status, StatusCode::NO_CONTENT);
+        let record = last_record(&f.pool, "gateway_group.updated").await;
+        assert_eq!(
+            record.field("advice"),
+            Some(&Value::Text("ADV-E004,ADV-E005".into()))
+        );
+        let lab = list().await.remove(0);
+        assert!(lab.own_host);
+        let back = format!(
+            r#"{{"from_version":{},"allow":[],"deny":[]}}"#,
+            lab.scope_version.unwrap()
+        );
+        assert_eq!(post(&scope, &back).await.status, StatusCode::NO_CONTENT);
+        assert!(!list().await.remove(0).own_host);
+
         // A new group, its names, the token of a machine: shown once, only
         // its digest stored.
         let new = r#"{"name":"lyon","ssh_names":["gw.lyon.example"],"allow":[{"networks":["10.30.0.0/24"],"ports":["3389"]}]}"#;

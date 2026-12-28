@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use ostena_audit::{EventKind, field};
 use ostena_common::api::gateways::{
-    AllowedNetworks, EnrollmentSecret, GatewayGroup, GatewayLink, GatewayMachine, GatewayScope,
-    NewGatewayGroup, RefusedNetworks,
+    AllowedNetworks, EnrollmentSecret, GatewayGroup, GatewayLink, GatewayList, GatewayMachine,
+    GatewayScope, NewGatewayGroup, RefusedNetworks,
 };
 use ostena_common::api::portal::is_display_name;
 use ostena_common::config::scope::{AllowRuleSpec, DenyRuleSpec, PolicySpec};
@@ -19,6 +19,7 @@ use ostena_scope::{Network, PortRange};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
+use crate::agent_updates;
 use crate::audit::Tx;
 use crate::error::CoreError;
 use crate::inventory::{Admin, check_host_names, check_policy, commit_granting, new_id, unique};
@@ -27,6 +28,9 @@ use crate::store::{self, Notice, i64_of, notify_notice, truncate, unix_now, uuid
 /// A network wider than a /16 (IPv4) or a /48 (IPv6) is advised against:
 /// the gateway would reach machines nobody thought of.
 pub const WIDE_NETWORK: &str = "ADV-E004";
+/// Opening the machine of the gateway itself is advised against: it holds
+/// the keys and the passwords of the gateway (ADR-0062).
+pub const OWN_HOST: &str = "ADV-E005";
 
 /// Why a change is refused.
 #[derive(Debug)]
@@ -35,6 +39,9 @@ pub enum GatewayError {
     Field(&'static str, String),
     /// Someone changed the scope since it was read.
     Changed,
+    /// The state of a machine or of its update forbids it (ADR-0063): the
+    /// field at fault, and why.
+    Conflict(&'static str, String),
     /// Anything else.
     Core(CoreError),
 }
@@ -104,13 +111,18 @@ fn is_wide(network: &str) -> bool {
         .is_ok_and(|p| p < if address.contains(':') { 48 } else { 16 })
 }
 
-/// The advice that `allow` goes against.
-fn advice(allow: &[AllowRuleSpec]) -> Option<&'static str> {
-    allow
+/// The advice that `spec` goes against, codes separated by commas.
+fn advice(spec: &PolicySpec) -> Option<String> {
+    let wide = spec
+        .allow
         .iter()
         .flat_map(|r| &r.networks)
-        .any(|n| is_wide(n))
-        .then_some(WIDE_NETWORK)
+        .any(|n| is_wide(n));
+    let codes: Vec<&str> = [(wide, WIDE_NETWORK), (spec.own_host, OWN_HOST)]
+        .into_iter()
+        .filter_map(|(against, code)| against.then_some(code))
+        .collect();
+    (!codes.is_empty()).then(|| codes.join(","))
 }
 
 /// Stores `spec` as the scope of `group`, once compiled as the agents do.
@@ -163,12 +175,13 @@ pub async fn create(pool: &PgPool, by: Admin, new: &NewGatewayGroup) -> Result<U
         .uuid(field::GROUP_ID, id.to_bytes())
         .text(field::NAME, new.name.as_str())
         .text(field::HOST_NAMES, truncate(&new.ssh_names.join(",")));
-    if !allow.is_empty() {
-        let advice = advice(&allow);
+    if !allow.is_empty() || new.own_host {
         let mut spec = PolicySpec {
             allow,
+            own_host: new.own_host,
             ..PolicySpec::default()
         };
+        let advice = advice(&spec);
         let version = write_scope(&mut tx, id, &mut spec).await?;
         event = event.u64(field::POLICY_VERSION, version);
         if let Some(code) = advice {
@@ -256,12 +269,13 @@ pub async fn set_scope(
     if row.policy_version.and_then(|v| u64::try_from(v).ok()) != scope.from_version {
         return Err(GatewayError::Changed);
     }
-    let advice = advice(&allow);
     let mut spec = PolicySpec {
         allow,
         deny,
+        own_host: scope.own_host,
         ..stored(row.policy.as_deref())?
     };
+    let advice = advice(&spec);
     let version = write_scope(&mut tx, id, &mut spec).await?;
     notify_notice(&mut tx, &Notice::Group(id)).await?;
     let mut event = by
@@ -405,7 +419,7 @@ pub async fn seen(pool: &PgPool, agents: &[Uuid]) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Every group with its machines, `link` telling how each is connected.
+/// Every group with its machines and the update deposited for them, `link` telling how each is connected.
 ///
 /// # Errors
 ///
@@ -414,7 +428,7 @@ pub async fn seen(pool: &PgPool, agents: &[Uuid]) -> Result<(), CoreError> {
 pub async fn list(
     pool: &PgPool,
     link: impl Fn(Uuid) -> Option<GatewayLink>,
-) -> Result<Vec<GatewayGroup>, CoreError> {
+) -> Result<GatewayList, CoreError> {
     let machines = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", display_name,
                   extract(epoch FROM enrolled_at)::bigint AS "enrolled_at!",
@@ -431,13 +445,19 @@ pub async fn list(
     )
     .fetch_all(pool)
     .await?;
+    let release = agent_updates::offered(pool).await?;
+    let mut updates = agent_updates::of_machines(pool, release.as_ref()).await?;
     let now = unix_now();
-    groups
+    let groups = groups
         .into_iter()
         .map(|g| {
             let spec = stored(g.policy.as_deref())?;
             let mut own = Vec::new();
             for m in machines.iter().filter(|m| m.group == g.id) {
+                // Revoked between the two readings.
+                let Some(update) = updates.remove(&m.id) else {
+                    continue;
+                };
                 let link = link(uuid(&m.id)?);
                 own.push(GatewayMachine {
                     id: m.id.clone(),
@@ -451,6 +471,7 @@ pub async fn list(
                         m.last_seen_at.and_then(|t| u64::try_from(t).ok())
                     },
                     link,
+                    update,
                 });
             }
             Ok(GatewayGroup {
@@ -475,11 +496,17 @@ pub async fn list(
                         networks: r.networks,
                     })
                     .collect(),
+                own_host: spec.own_host,
                 destinations: u32::try_from(g.destinations).unwrap_or(u32::MAX),
                 machines: own,
             })
         })
-        .collect()
+        .collect::<Result<_, CoreError>>()?;
+    Ok(GatewayList {
+        version: env!("CARGO_PKG_VERSION").into(),
+        release,
+        groups,
+    })
 }
 
 #[cfg(test)]

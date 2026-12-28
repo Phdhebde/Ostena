@@ -56,7 +56,8 @@ pub struct GatewayParams {
     /// Ostena components resolved by the agent (`CFG-P010`), refused as
     /// targets whatever the policies.
     pub infrastructure: Arc<Mutex<Vec<InfrastructureSpec>>>,
-    /// Addresses of the agent itself, refused as targets.
+    /// Addresses of the agent itself, refused as targets unless both
+    /// policies say `own_host`.
     pub local_addresses: SharedLocalAddresses,
     /// The last key set version accepted.
     pub keyset_state: PathBuf,
@@ -335,6 +336,9 @@ impl GatewayState {
         if inner.policy.as_ref().is_some_and(|p| p.version >= version) {
             return Ok(Applied::Unchanged);
         }
+        for policy in [&local, &pushed] {
+            policy.log_weakenings();
+        }
         inner.policy = Some(Applies {
             version,
             local,
@@ -480,6 +484,9 @@ pub enum Door {
 /// Tests of a destination waiting to be started: the agent runs a few at a
 /// time and refuses the others at once.
 const PROBES: usize = 16;
+/// Offers and pieces of an update waiting to be read: more than the agent
+/// asks for in advance.
+const UPDATES: usize = 16;
 
 /// Why a session cannot open. Each variant has a stable code.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -730,6 +737,7 @@ pub struct Gateway {
     deadlines: broadcast::Sender<SessionDeadline>,
     orders: broadcast::Sender<SupervisorOrder>,
     probes: broadcast::Sender<(u64, Probe)>,
+    updates: broadcast::Sender<CoreMessage>,
     reports: Option<Arc<ReportQueue>>,
     holds: Arc<crate::held::Holds>,
     task: JoinHandle<()>,
@@ -788,6 +796,7 @@ impl Gateway {
         let (deadlines, _) = broadcast::channel(256);
         let (orders, _) = broadcast::channel(256);
         let (probes, _) = broadcast::channel(PROBES);
+        let (updates, _) = broadcast::channel(UPDATES);
         let task = tokio::spawn(dispatch(
             pushes,
             state.clone(),
@@ -797,6 +806,7 @@ impl Gateway {
                 deadlines: deadlines.clone(),
                 orders: orders.clone(),
                 probes: probes.clone(),
+                updates: updates.clone(),
                 rdp: rdp.clone(),
             },
             reports.clone(),
@@ -814,6 +824,7 @@ impl Gateway {
             deadlines,
             orders,
             probes,
+            updates,
             reports,
             holds: Arc::default(),
             task,
@@ -874,6 +885,14 @@ impl Gateway {
         if let Err(e) = self.link.send(&message).await {
             tracing::debug!(event = "agent.probe_report_lost", code = e.code(), "{e}");
         }
+    }
+
+    /// What the core sends about the updates of this agent (ADR-0063):
+    /// [`CoreMessage::UpdateOffer`] and [`CoreMessage::UpdateChunk`]. The
+    /// agent only asks for a few pieces ahead: a receiver that follows
+    /// loses none.
+    pub fn subscribe_updates(&self) -> broadcast::Receiver<CoreMessage> {
+        self.updates.subscribe()
     }
 
     /// Sends the message built for a fresh request id and waits for the
@@ -1357,6 +1376,7 @@ struct Told {
     deadlines: broadcast::Sender<SessionDeadline>,
     orders: broadcast::Sender<SupervisorOrder>,
     probes: broadcast::Sender<(u64, Probe)>,
+    updates: broadcast::Sender<CoreMessage>,
     rdp: RdpPushes,
 }
 
@@ -1488,6 +1508,9 @@ async fn dispatch(
             | CoreMessage::SessionObserved { .. } => told.of_session(&message),
             CoreMessage::TargetProbe { request_id, probe } => {
                 let _ = told.probes.send((request_id, probe));
+            }
+            message @ (CoreMessage::UpdateOffer { .. } | CoreMessage::UpdateChunk { .. }) => {
+                let _ = told.updates.send(message);
             }
             message @ (CoreMessage::RdpDirectGrant { .. }
             | CoreMessage::RdpListenerCertificate { .. }) => told.rdp.apply(message),

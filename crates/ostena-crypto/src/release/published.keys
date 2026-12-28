@@ -1,0 +1,3 @@
+# Release keys that every agent trusts (ADR-0063), one line for each, from
+# `ostena release key new --use publication`. None until the ceremony of
+# docs/exploitation/cle-de-publication.md.

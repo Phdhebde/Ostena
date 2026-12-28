@@ -115,9 +115,10 @@ impl Entry {
     }
 }
 
-/// Checks a file name: 1 to [`MAX_NAME_LEN`] bytes of `A-Z a-z 0-9 . _ + -`,
+/// Checks a file name: 1 to [`MAX_NAME_LEN`] bytes of `A-Z a-z 0-9 . _ + ~ -`,
 /// starting with a letter or a digit. No directory, no hidden file, nothing
-/// a terminal or a shell would interpret.
+/// a terminal or a shell would interpret (`~` only counts at the start; the
+/// packages of a Debian pre-release have one).
 ///
 /// # Errors
 ///
@@ -134,7 +135,7 @@ pub fn check_name(name: &str) -> Result<(), ReleaseError> {
     }
     if !bytes
         .iter()
-        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'~' | b'-'))
     {
         return Err(ReleaseError::MalformedManifest(
             "caractère interdit dans le nom",
@@ -412,6 +413,7 @@ fn parse_hex<const N: usize>(text: &str) -> Option<[u8; N]> {
 #[doc(hidden)]
 pub mod fuzz {
     use super::{Manifest, ReleaseSignature, verify};
+    use crate::agent_release::{Description, Head};
     use crate::hybrid::key_file;
 
     /// The public key of the harness, whose private half is in the test
@@ -424,6 +426,17 @@ pub mod fuzz {
     pub fn decode(data: &[u8]) {
         if let Ok(manifest) = Manifest::decode(data) {
             assert_eq!(manifest.encode().as_bytes(), data, "canonical manifest");
+        }
+        if let Ok(description) = Description::decode(data) {
+            assert_eq!(
+                description.encode().as_bytes(),
+                data,
+                "canonical description"
+            );
+        }
+        if let Ok((head, end)) = Head::decode(data) {
+            assert_eq!(head.encode(), &data[..end], "canonical head");
+            let _ = head.unverified();
         }
         if let Ok(text) = std::str::from_utf8(data)
             && let Ok(signature) = ReleaseSignature::from_text(text)

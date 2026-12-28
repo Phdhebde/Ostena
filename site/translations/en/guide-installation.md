@@ -15,7 +15,7 @@ The messages of the `ostena` command are in French, and so are the variable name
 
 | Item | Detail |
 |---|---|
-| **Node** | Debian 12 (bookworm) amd64 installed, without a graphical environment, with systemd; 2 vCPUs, 4 GiB of memory, 20 GiB of disk. `/var/lib/ostena-core` and `/var/lib/postgresql` on an encrypted volume (LUKS2), ext4, XFS or Btrfs file system ([encryption at rest](exploitation/core-installation.md#chiffrement-au-repos-et-sauvegardes)). A TPM 2.0 is recommended: it binds the credentials to the machine. |
+| **Node** | Debian 12 (bookworm) amd64 installed, without a graphical environment, with systemd; 2 vCPUs, 4 GiB of memory, 20 GiB of disk. `/var/lib/ostena-core` and `/var/lib/postgresql` on an encrypted volume (LUKS2), ext4, XFS or Btrfs file system ([encryption at rest](exploitation/core-installation.md#encryption-at-rest-and-backups)). A TPM 2.0 is recommended: it binds the credentials to the machine. |
 | **Ceremony machine** | The isolated machine of the [root key ceremony](exploitation/ceremonie-racine.md), with the `ostena` binary; two encrypted removable media, three custodians and a witness. |
 | **Bundle** | `ostena-bundle-<version>-debian12-amd64.tar`, with its `.tar.sha256`, `.update`, `.manifest` and `.manifest.sig` files, and the public key of the project, `publication.pub`, on a transfer medium ([ADR-0017](adr/0017-signature-des-livrables.md)). |
 | **Fingerprint of the publication key** | 64 hexadecimal digits, obtained **through a channel other** than the bundle ([publication key](exploitation/cle-de-publication.md)). |
@@ -194,10 +194,10 @@ Enter the fingerprint of the root read from the record: the block compares it wi
 
 ```bash
 . /root/ostena-installation.env
-read -rp "Empreinte SHA-256 de la racine (procès-verbal) : " EMPREINTE
+read -rp "SHA-256 fingerprint of the root (record): " EMPREINTE
 calculee=$(sed '/-----/d' /root/transfert/root.pem | base64 -d | sha256sum | cut -d' ' -f1)
 [ "$(echo "$EMPREINTE" | tr -d ': ' | tr 'A-F' 'a-f')" = "$calculee" ] \
-  || { echo "ERREUR : racine différente du procès-verbal" >&2; exit 1; }
+  || { echo "ERROR: root different from the record" >&2; exit 1; }
 echo "EMPREINTE_RACINE=$calculee" >> /root/ostena-installation.env
 install -m 0644 /root/transfert/root.pem /root/transfert/issuing.pem /root/transfert/server.pem /etc/ostena/ca/
 ```
@@ -236,7 +236,7 @@ chmod 0644 /etc/ostena/core.toml
 grep -E '^(mode|ssh_hosts|origin)' /etc/ostena/core.toml
 ```
 
-`/etc/ostena/core.toml` contains no secret. The `ostena core …` commands use it by default. Customise the information notice (`[core.notice]`) before opening to users; as long as it is missing, the core warns at each start (`CFG-W001`). Also check the four durations of `[core.retention]` (recordings, sessions, audit chain, disabled accounts): the example carries the suggested values, the choice belongs to your organisation ([retention and purge](exploitation/core-installation.md#conservation-et-purge)). An update may ask for new ones: see "Updating", step 3.
+`/etc/ostena/core.toml` contains no secret. The `ostena core …` commands use it by default. Customise the information notice (`[core.notice]`) before opening to users; as long as it is missing, the core warns at each start (`CFG-W001`). Also check the four durations of `[core.retention]` (recordings, sessions, audit chain, disabled accounts): the example carries the suggested values, the choice belongs to your organisation ([retention and purge](exploitation/core-installation.md#retention-and-purge)). An update may ask for new ones: see "Updating", step 3.
 
 ## 11. Database
 
@@ -279,7 +279,7 @@ systemd-run --quiet --pipe --wait --uid=ostena_core \
 
 ```bash
 . /root/ostena-installation.env
-read -rp "Code affiché par l'application : " CODE
+read -rp "Code displayed by the application: " CODE
 printf '%s\n' "$CODE" | systemd-run --quiet --pipe --wait --uid=ostena_core \
   -p LoadCredentialEncrypted=totp.key:/etc/ostena/credentials/totp.key.cred \
   /usr/bin/ostena core user totp-enroll "$ADMIN" --confirm --stdin
@@ -382,7 +382,7 @@ unset MDP
 
 ```bash
 NOM_BASTION=bastion.exemple.lan
-ssh -n exploit@srv-cible@"$NOM_BASTION" 'echo "session ouverte sur $(uname -n) en tant que $(id -un)"'
+ssh -n exploit@srv-cible@"$NOM_BASTION" 'echo "session open on $(uname -n) as $(id -un)"'
 ```
 
 The session goes through the agent of the node, which opens it to the target with its own key; the core writes the encrypted transcript and seals it in the audit chain (`access.ssh_granted`, `access.session_opened`, `transcript.sealed`). The portal is at `https://<name of the node>:8446/`, once the browser trusts `root.pem`.
@@ -396,7 +396,7 @@ The session goes through the agent of the node, which opens it to the target wit
 
 ## Updating
 
-**For a pair of nodes**, the order is in [Updating the pair](exploitation/paire-de-noeuds.md#mettre-à-jour-la-paire); the blocks below are only parts of it.
+**For a pair of nodes**, the order is in [Updating the pair](exploitation/paire-de-noeuds.md#updating-the-pair); the blocks below are only parts of it.
 
 An update is also done **without a network**, from the **signed** bundle of the new version. Nothing is installed before its signature, its version and each of its files have been verified with the key pinned on the machine ([possible refusals](#refusals-of-an-update)). The CI plays it at every change, with the blocks below exactly as they are written: an earlier version installed by its own guide, real data, the update, then the rollback (see "What the CI verifies").
 
@@ -416,10 +416,10 @@ cp -p /etc/ostena/core.toml /etc/ostena/ostena.toml /root/ostena-maj/
 runuser -u ostena_core -- ostena core audit head > /root/ostena-maj/tete-audit
 (umask 077; runuser -u postgres -- pg_dump --format=custom ostena > /root/ostena-maj/ostena.dump)
 sha256sum /opt/ostena-bundle/SHA256SUMS > /root/ostena-maj/precedent.sha256
-echo "version $(cat /root/ostena-maj/version), schéma $(cat /root/ostena-maj/schema)"
+echo "version $(cat /root/ostena-maj/version), schema $(cat /root/ostena-maj/schema)"
 ```
 
-Copy `tete-audit` **outside the node**: after the update it will prove that no earlier event has disappeared. The export contains the accounts and their encrypted factors: it is protected like the database, and erased once the update is accepted. The transcripts and recordings (`/var/lib/ostena-core`) and the credentials are touched neither by the update nor by the rollback; their backup follows [the usual rules](exploitation/core-installation.md#chiffrement-au-repos-et-sauvegardes).
+Copy `tete-audit` **outside the node**: after the update it will prove that no earlier event has disappeared. The export contains the accounts and their encrypted factors: it is protected like the database, and erased once the update is accepted. The transcripts and recordings (`/var/lib/ostena-core`) and the credentials are touched neither by the update nor by the rollback; their backup follows [the usual rules](exploitation/core-installation.md#encryption-at-rest-and-backups).
 
 ### 2. New bundle
 
@@ -434,14 +434,14 @@ grep -qs '^ostena-release-key-v2:' /etc/ostena/release-keys/*.pub && EPINGLEE=ou
 if [ "$EPINGLEE" = non ] || ! ostena update key list > /dev/null 2>&1; then
   read -r -p "Empreinte SHA-256 de l'archive .tar : " ARCHIVE
   LUE=$(sha256sum < "$(ls ostena-bundle-*-debian12-amd64.tar)" | cut -d' ' -f1)
-  [ "$LUE" = "$ARCHIVE" ] || { echo "ERREUR : l'archive reçue a pour empreinte $LUE" >&2; exit 1; }
+  [ "$LUE" = "$ARCHIVE" ] || { echo "ERROR: the archive received has the fingerprint $LUE" >&2; exit 1; }
   rm -rf /opt/ostena-controle
   install -d -m 0755 /opt/ostena-controle
   tar -xOf ostena-bundle-*-debian12-amd64.tar --wildcards '*/debs/ostena_*_amd64.deb' > ostena.deb
   dpkg-deb -x ostena.deb /opt/ostena-controle
 fi
 if [ "$EPINGLEE" = non ]; then
-  read -r -p "Empreinte SHA-256 de la clé de publication : " EMPREINTE
+  read -r -p "SHA-256 fingerprint of the publication key: " EMPREINTE
   for ANCIENNE in $(grep -ls '^ostena-release-key-v1:' /etc/ostena/release-keys/*.pub || true); do rm "$ANCIENNE"; done
   /opt/ostena-controle/usr/bin/ostena update key add publication.pub --fingerprint "$EMPREINTE"
 fi
@@ -466,7 +466,7 @@ Fields that have become mandatory are added **before** installing, in a copy: th
 
 | Updating from a version | To add |
 |---|---|
-| without `[core.retention]` | the whole section, with its four durations ([retention and purge](exploitation/core-installation.md#conservation-et-purge)) |
+| without `[core.retention]` | the whole section, with its four durations ([retention and purge](exploitation/core-installation.md#retention-and-purge)) |
 | without `accounts_days` (before 2026-12-22) | `accounts_days`, how long an account is kept after it is disabled: 365 days suggested, from 1 to 3650; your organisation chooses |
 
 ```bash
@@ -485,7 +485,7 @@ CONTROLE=$(runuser -u ostena_admin -- /opt/ostena-controle/usr/bin/ostena core m
   --config /etc/ostena/core.toml.nouveau 2>&1) && CONTROLE="aucune migration en attente"
 echo "$CONTROLE"
 grep -q 'migrations\? en attente' <<< "$CONTROLE" \
-  || { echo "ERREUR : configuration refusée par la nouvelle version, ne pas continuer" >&2; exit 1; }
+  || { echo "ERROR: configuration refused by the new version, do not continue" >&2; exit 1; }
 ```
 
 Only expected answer: `migrations en attente : […]` (migrations pending), or none. Any other, `CFG-…` for example, is corrected in `core.toml.nouveau` before going on; the running service has seen nothing.
@@ -555,7 +555,7 @@ if grep -qs '^ostena-release-signature-v2:' /opt/ostena-bundle/ostena-release.ma
 else
   sha256sum -c /root/ostena-maj/precedent.sha256
   (cd /opt/ostena-bundle && sha256sum --quiet -c SHA256SUMS)
-  logger -t ostena-update "retour à $VERSION, bundle sans double signature : $MOTIF" || true
+  logger -t ostena-update "back to $VERSION, bundle without a double signature: $MOTIF" || true
   echo "deb [trusted=yes] file:/opt/ostena-bundle ./" > /run/ostena-retour.list
   SOURCE=(-o Dir::Etc::sourcelist=/run/ostena-retour.list -o Dir::Etc::sourceparts=-)
   apt-get "${SOURCE[@]}" update
@@ -589,7 +589,7 @@ The rollback is written in the audit chain (`core.migration_reverted`). The expo
 | `UPD-E009` | key, bundle or parent directory writable by an account other than root | correct the permissions, find out who may have written, unpack again |
 | `UPD-E010` | fingerprint or approval of the key refused | compare with the written record; do not pin |
 | `UPD-E011` | reading, writing or a tool failed | the message says which |
-| `UPD-E012` | handover of the service from one node to the other refused | [pair of nodes](exploitation/paire-de-noeuds.md#mettre-à-jour-la-paire) |
+| `UPD-E012` | handover of the service from one node to the other refused | [pair of nodes](exploitation/paire-de-noeuds.md#updating-the-pair) |
 
 ## Uninstalling
 
@@ -606,7 +606,7 @@ cargo xtask offline-bundle --debs out/deb
 #                  --mirror pgdg=https://miroir/pgdg ; no network, with a filled cache: --offline
 ```
 
-The Debian and PostgreSQL packages are pinned by `packaging/bundle/debian12-amd64.lock` (size and SHA-256 of each); a package that differs is refused. Two builds give the same archive, byte for byte. The bundle is **not signed** at this stage: signing is done separately, on the machine that holds the key ([signing a version](exploitation/cle-de-publication.md#signer-une-version)). The lock file is updated with `packaging/bundle/resolve.sh` (security fix of PostgreSQL or Debian), through a PR.
+The Debian and PostgreSQL packages are pinned by `packaging/bundle/debian12-amd64.lock` (size and SHA-256 of each); a package that differs is refused. Two builds give the same archive, byte for byte. The bundle is **not signed** at this stage: signing is done separately, on the machine that holds the key ([signing a version](exploitation/cle-de-publication.md#signing-a-version)). The lock file is updated with `packaging/bundle/resolve.sh` (security fix of PostgreSQL or Debian), through a PR.
 
 ## What the CI verifies
 

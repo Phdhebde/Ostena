@@ -1,0 +1,19 @@
+[package]
+name = "ostena-agent-gui"
+description = "The window of the Windows agent (ADR-0061): joins the machine to Ostena, then shows its state. Runs `ostena.exe`, decides nothing."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[dependencies]
+# The native window (feature `window`), of this program only: the `ostena`
+# binary loads no graphical library (ADR-0009).
+ostena-platform = { workspace = true, features = ["window"] }
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

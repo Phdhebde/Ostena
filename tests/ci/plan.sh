@@ -90,6 +90,7 @@ pr "signature of the bundle" true "portal release-linux all-in-one all-in-one-up
 pr "appliance" true "portal release-linux appliance" packaging/appliance/build-image.sh packaging/appliance/debian/control tests/packaging/appliance.mjs
 pr "the backups" true "linux core-db windows-tests portal release-linux backup" crates/ostena-crypto/src/backup.rs crates/ostena-cli/tests/backup.rs
 pr "offline bundle" true "linux windows-tests portal release-linux all-in-one all-in-one-update appliance vault-add backup" xtask/src/bundle.rs packaging/bundle/debian12-amd64.lock
+pr "the window of the Windows agent" true "linux windows-tests portal release-linux release-windows references-windows package msi-sign install-windows" crates/ostena-agent-gui/src/main.rs
 pr "a bench" true "linux bench" crates/ostena-ssh/benches/relay.rs tests/bench/paired.rs
 pr "the gate of the benches" true "linux windows-tests bench" xtask/src/bench.rs
 pr "the bench of the portal" true "bench" portal/e2e/bench/latency.spec.ts portal/e2e/bench.config.ts
@@ -182,7 +183,7 @@ closed() { # name, jobs
 }
 [ "$(needs_of all-in-one)" = "changes release-linux" ] || fail "needs of ci.yml not read"
 for file in docs/guide-installation.md docs/exploitation/coffre-installation.md docs/exploitation/sauvegarde.md docs/exploitation/paire-de-noeuds.md packaging/debian/build-deb.sh packaging/docker/Dockerfile \
-    portal/src/App.svelte xtask/src/bundle.rs crates/ostena-core/migrations/1.sql tests/offline/build.sh; do
+    portal/src/App.svelte xtask/src/bundle.rs crates/ostena-agent-gui/src/main.rs crates/ostena-core/migrations/1.sql tests/offline/build.sh; do
     git checkout -q --detach "$base"
     head="$(commit "$file")"
     closed "$file" "$(EVENT=pull_request BASE_REF=dev HEAD_REF=x BASE="$base" HEAD="$head" REF=x \

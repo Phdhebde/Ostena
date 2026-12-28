@@ -89,6 +89,16 @@ event_kinds! {
     /// The name to read of an agent was set or cleared (ADR-0053):
     /// granting, an administrator chooses which one to revoke by it.
     AgentRenamed => "agent.renamed",
+    /// A signed file of update was deposited for the agents (ADR-0063):
+    /// granting.
+    AgentReleaseAdded => "agent.release_added",
+    /// The update of an agent was ordered (ADR-0063): granting.
+    AgentUpdateOrdered => "agent.update_ordered",
+    /// An order was withdrawn before it left, by an administrator, or by the
+    /// core after the failure of another one.
+    AgentUpdateCancelled => "agent.update_cancelled",
+    /// The update of an agent ended, one way or the other.
+    AgentUpdateFinished => "agent.update_finished",
     /// The tunnels of a revoked agent were closed.
     AgentRevocationApplied => "agent.revocation_applied",
     /// A certificate renewal was refused.
@@ -1297,9 +1307,15 @@ pub mod field {
     pub const TOPIC: &str = "topic";
     /// The text they looked for; it may name anyone.
     pub const LOOKED_FOR: &str = "looked_for";
+    /// Version of the software an update installs (ADR-0063).
+    pub const RELEASE: &str = "release";
+    /// Whether an update waits for no session to be open.
+    pub const WHEN_IDLE: &str = "when_idle";
 
     /// Every name above.
     pub const ALL: &[&str] = &[
+        RELEASE,
+        WHEN_IDLE,
         CHANGED_SETTINGS,
         TOPIC,
         LOOKED_FOR,
@@ -1719,7 +1735,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 245);
+        assert_eq!(names.len(), 249);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

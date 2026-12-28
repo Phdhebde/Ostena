@@ -19,7 +19,8 @@ purge)
     # system user is kept (Debian policy: its uid may own files elsewhere).
     rm -f /etc/ostena/webiso.toml /etc/ostena/ostena.toml /etc/ostena/root.pem /etc/ostena/setup.log
     rmdir --ignore-fail-on-non-empty /etc/ostena 2>/dev/null || true
-    rm -rf /var/lib/ostena /run/ostena-egress
+    # The release keys are shared with `ostena update` of another role.
+    rm -rf /var/lib/ostena /var/lib/ostena-agent-update /run/ostena-egress
     ;;
 upgrade | failed-upgrade | abort-install | abort-upgrade | disappear)
     ;;

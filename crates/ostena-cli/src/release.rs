@@ -2,6 +2,7 @@
 //!
 //! - `sign` hashes the given files, writes the manifest and its signature
 //!   (`<manifest>.sig`), never overwriting;
+//! - `agents` makes the one file that updates the agents (ADR-0063);
 //! - `verify` checks the signature with the trusted public keys, then the
 //!   SHA-256 of every listed file, offline and without any secret;
 //! - `key` makes a signing key, declared for the releases or for tests, and
@@ -18,6 +19,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use ostena_common::secret::SecretBytes;
+use ostena_crypto::agent_release::{Description, Head, Package, Platform};
 use ostena_crypto::hybrid::key_file;
 use ostena_crypto::hybrid::signature::{SigningKey, VerifyingKey};
 use ostena_crypto::release::{
@@ -99,6 +101,98 @@ fn try_sign(key: &Path, out: &Path, files: &[PathBuf]) -> Result<(Manifest, Stri
         return Err(format!("[REL-E008] {e}"));
     }
     Ok((manifest, release::hex(&signature.kid())))
+}
+
+/// `ostena release agents`.
+pub(crate) fn agents(
+    key: &Path,
+    version: &str,
+    serial: u64,
+    out: &Path,
+    files: &[PathBuf],
+) -> ExitCode {
+    match try_agents(key, version, serial, out, files) {
+        Ok((release, kid)) => {
+            let mut text = format!(
+                "Mise à jour des agents, version {version} (série {serial}), signée par la clé \
+                 {kid}\n"
+            );
+            for package in release.packages() {
+                let _ = writeln!(text, "  {}  {}", package.platform.as_str(), package.name);
+            }
+            let _ = writeln!(
+                io::stdout(),
+                "{text}Fichier à déposer dans le portail : {}",
+                out.display()
+            );
+            ExitCode::SUCCESS
+        }
+        Err(e) => fail(&e),
+    }
+}
+
+fn try_agents(
+    key: &Path,
+    version: &str,
+    serial: u64,
+    out: &Path,
+    files: &[PathBuf],
+) -> Result<(Description, String), String> {
+    let key = read_signing_key(key)?;
+    // Sorted as the description sorts them: by platform, then by name.
+    let mut packages = Vec::with_capacity(files.len());
+    for path in files {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("{} : nom de fichier illisible", path.display()))?;
+        let platform = Platform::of_package(name).ok_or_else(|| {
+            format!("{name} : attendu ostena_*.deb, ostena-agent_*.deb ou ostena-agent-*.msi")
+        })?;
+        let size = fs::metadata(path)
+            .map_err(|e| format!("[REL-E005] {} : {e}", path.display()))?
+            .len();
+        packages.push((
+            Package {
+                platform,
+                name: name.to_owned(),
+                size,
+            },
+            path,
+        ));
+    }
+    packages.sort();
+    let description = Description::new(
+        version,
+        serial,
+        packages.iter().map(|(p, _)| p.clone()).collect(),
+    )
+    .map_err(|e| e.to_string())?;
+    let digests = packages
+        .iter()
+        .map(|(_, path)| {
+            File::open(path)
+                .and_then(release::digest_reader)
+                .map_err(|e| format!("[REL-E005] {} : {e}", path.display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let head = Head::sign(&description, &digests, &key).map_err(|e| e.to_string())?;
+    crate::ca::create(out, &head.encode(), false).map_err(|e| format!("[REL-E008] {e}"))?;
+    let append = || {
+        let mut file = fs::OpenOptions::new().append(true).open(out)?;
+        for (_, path) in &packages {
+            io::copy(&mut File::open(path)?, &mut file)?;
+        }
+        file.sync_all()
+    };
+    append().map_err(|e| {
+        let _ = fs::remove_file(out);
+        format!("[REL-E008] {} : {e}", out.display())
+    })?;
+    let kid = release::ReleaseSignature::from_text(&head.signature)
+        .map(|s| release::hex(&s.kid()))
+        .map_err(|e| e.to_string())?;
+    Ok((description, kid))
 }
 
 /// What `ostena release verify` was given.

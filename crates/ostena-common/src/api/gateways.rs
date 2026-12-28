@@ -8,6 +8,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use super::login::is_uuid;
 use super::portal::{is_display_name, is_group};
 use super::web::{MAX_BODY, WireError};
 
@@ -25,7 +26,11 @@ pub const MAX_SSH_NAMES: usize = 16;
 pub const TOKEN_MINUTES: std::ops::RangeInclusive<u32> = 1..=60;
 
 fn parse_bounded<'a, T: Deserialize<'a>>(body: &'a [u8]) -> Result<T, WireError> {
-    if body.len() > MAX_BODY {
+    parse_within(body, MAX_BODY)
+}
+
+fn parse_within<'a, T: Deserialize<'a>>(body: &'a [u8], max: usize) -> Result<T, WireError> {
+    if body.len() > max {
         return Err(WireError::TooLarge);
     }
     serde_json::from_slice(body).map_err(|e| WireError::Json(e.to_string()))
@@ -77,6 +82,103 @@ pub struct GatewayLink {
     pub channels: u32,
 }
 
+/// Whether a machine can receive the deposited update (ADR-0063).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateReadiness {
+    /// It can.
+    Ready,
+    /// It has this version, or a more recent one.
+    Current,
+    /// It says it cannot be updated this way: `code` and `detail`.
+    Refused,
+    /// The file holds nothing for its system.
+    NoPackage,
+    /// Its version does not know how to: one last update by hand.
+    TooOld,
+    /// It can, but no file is there.
+    NoRelease,
+}
+
+/// Where the update of a machine stands.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateState {
+    /// Its turn has not come, it is off, or sessions are open.
+    Waiting,
+    /// It was told: it verifies and downloads.
+    Sent,
+    /// Its installer is at work.
+    Installing,
+    /// Installed, and linked again.
+    Done,
+    /// It did not go through: `code` and `detail`.
+    Failed,
+    /// Withdrawn before it left.
+    Cancelled,
+}
+
+/// The last update ordered for a machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateOrder {
+    /// The version ordered.
+    pub version: String,
+    /// Where it stands.
+    pub state: UpdateState,
+    /// Why it failed or was withdrawn, `AGU-E…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The same, in words, from the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Whether it waits for no session to be open.
+    pub when_idle: bool,
+    /// When it was ordered, Unix seconds.
+    pub ordered_at: u64,
+    /// When it ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<u64>,
+}
+
+/// The updates of a machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MachineUpdate {
+    /// Whether it can receive the deposited file.
+    pub readiness: UpdateReadiness,
+    /// Why not, `AGU-E…`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+    /// The same, in words, from the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+    /// Sessions open through it: an update ends them.
+    pub sessions: u32,
+    /// Its last order.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub order: Option<UpdateOrder>,
+}
+
+/// The update deposited for the machines.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentRelease {
+    /// Its version.
+    pub version: String,
+    /// Its serial, that only grows: the time of its source.
+    pub serial: u64,
+    /// The systems it is for: `debian-amd64`, `windows-x64`.
+    pub platforms: Vec<String>,
+    /// Its size, bytes.
+    pub size: u64,
+    /// When it was deposited, Unix seconds.
+    pub added_at: u64,
+    /// Whether this core knows the key that signed it. Each machine checks
+    /// for itself anyway.
+    pub signature_checked: bool,
+}
+
 /// One machine of a group.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -100,6 +202,8 @@ pub struct GatewayMachine {
     /// Its link; absent: not connected.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub link: Option<GatewayLink>,
+    /// Its updates.
+    pub update: MachineUpdate,
 }
 
 /// One group of gateways.
@@ -119,6 +223,8 @@ pub struct GatewayGroup {
     pub allow: Vec<AllowedNetworks>,
     /// What it never reaches.
     pub deny: Vec<RefusedNetworks>,
+    /// Whether its own machines can be destinations (ADR-0062).
+    pub own_host: bool,
     /// Destinations it serves.
     pub destinations: u32,
     /// Its machines, without the revoked ones, oldest first.
@@ -131,6 +237,9 @@ pub struct GatewayGroup {
 pub struct GatewayList {
     /// Version of the core, that the machines should have too.
     pub version: String,
+    /// The update deposited for the machines.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<AgentRelease>,
     /// Every group, by name.
     pub groups: Vec<GatewayGroup>,
 }
@@ -226,6 +335,9 @@ pub struct NewGatewayGroup {
     /// What it may reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<AllowedNetworks>,
+    /// Whether its own machines can be destinations; absent: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_host: bool,
 }
 
 /// `POST /api/v1/admin/gateways/{id}/names`: its name and SSH names.
@@ -250,6 +362,9 @@ pub struct GatewayScope {
     pub allow: Vec<AllowedNetworks>,
     /// What it never reaches.
     pub deny: Vec<RefusedNetworks>,
+    /// Whether its own machines can be destinations; absent: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_host: bool,
 }
 
 /// `POST /api/v1/admin/gateways/{id}/tokens`.
@@ -285,6 +400,141 @@ pub struct MachineName {
     /// The name to read; absent: none any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
+}
+
+/// Most bytes of a deposited file in one [`ReleasePiece`].
+pub const RELEASE_PIECE: usize = 1024 * 1024;
+/// Largest body of a [`ReleasePiece`]: base64, and what goes around.
+pub const MAX_RELEASE_BODY: usize = RELEASE_PIECE.div_ceil(3) * 4 + 256;
+/// Longest start of a signed file, in base64url.
+const MAX_RELEASE_HEAD: usize = 32 * 1024;
+/// Most machines in one order.
+pub const MAX_UPDATED: usize = 1000;
+
+/// `POST /api/v1/admin/agent-release`: the start of a signed file, that
+/// says what follows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewAgentRelease {
+    /// Its first bytes, base64url without padding.
+    pub head: String,
+}
+
+/// The answer: what to send next.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleaseDeposit {
+    /// UUID of the deposit.
+    pub id: String,
+    /// Where the packages start in the file.
+    pub start: u32,
+    /// Their size, bytes: the rest of the file.
+    pub size: u64,
+}
+
+/// `POST /api/v1/admin/agent-release/{id}/pieces`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReleasePiece {
+    /// Where it starts after [`ReleaseDeposit::start`]: a multiple of
+    /// [`RELEASE_PIECE`].
+    pub offset: u64,
+    /// [`RELEASE_PIECE`] bytes, less for the last one, base64url without
+    /// padding.
+    pub data: String,
+}
+
+/// `POST /api/v1/admin/gateway-updates`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateRequest {
+    /// The serial of the file that was shown: another one may have
+    /// replaced it.
+    pub serial: u64,
+    /// UUIDs of the machines, in the order wished.
+    pub machines: Vec<String>,
+    /// Wait for no session to be open on each.
+    pub when_idle: bool,
+}
+
+/// `POST /api/v1/admin/gateway-updates/cancel`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateCancel {
+    /// UUIDs of the machines.
+    pub machines: Vec<String>,
+}
+
+fn is_base64url(text: &str, max: usize) -> bool {
+    (1..=max).contains(&text.len())
+        && (text.bytes()).all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+fn check_machines(machines: &[String]) -> Result<(), WireError> {
+    if (1..=MAX_UPDATED).contains(&machines.len()) && machines.iter().all(|m| is_uuid(m)) {
+        Ok(())
+    } else {
+        Err(WireError::Field("machines", "1 à 1000 passerelles"))
+    }
+}
+
+impl NewAgentRelease {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_within(body, MAX_RELEASE_BODY)?;
+        if !is_base64url(&r.head, MAX_RELEASE_HEAD) {
+            return Err(WireError::Field("head", "début du fichier attendu"));
+        }
+        Ok(r)
+    }
+}
+
+impl ReleasePiece {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_within(body, MAX_RELEASE_BODY)?;
+        if !r.offset.is_multiple_of(RELEASE_PIECE as u64) || i64::try_from(r.offset).is_err() {
+            return Err(WireError::Field("offset", "position inattendue"));
+        }
+        if !is_base64url(&r.data, RELEASE_PIECE.div_ceil(3) * 4) {
+            return Err(WireError::Field("data", "morceau de fichier attendu"));
+        }
+        Ok(r)
+    }
+}
+
+impl UpdateRequest {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_within(body, MAX_RELEASE_BODY)?;
+        check_machines(&r.machines)?;
+        Ok(r)
+    }
+}
+
+impl UpdateCancel {
+    /// Parses and checks a request body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let r: Self = parse_within(body, MAX_RELEASE_BODY)?;
+        check_machines(&r.machines)?;
+        Ok(r)
+    }
 }
 
 impl NewGatewayGroup {
@@ -383,7 +633,11 @@ pub fn fuzz(data: &[u8]) {
         GatewayGroupChange,
         GatewayScope,
         TokenRequest,
-        MachineName
+        MachineName,
+        NewAgentRelease,
+        ReleasePiece,
+        UpdateRequest,
+        UpdateCancel
     );
 }
 
@@ -452,6 +706,33 @@ mod tests {
         assert_eq!(
             field(MachineName::parse(br#"{"display_name":" a"}"#)),
             "display_name"
+        );
+    }
+
+    #[test]
+    fn a_deposit_and_an_order_are_checked() {
+        let piece = |s: &str| ReleasePiece::parse(s.as_bytes());
+        assert!(piece(r#"{"offset":1048576,"data":"AAAA"}"#).is_ok());
+        assert_eq!(field(piece(r#"{"offset":1,"data":"AAAA"}"#)), "offset");
+        assert_eq!(field(piece(r#"{"offset":0,"data":"AA=="}"#)), "data");
+        assert_eq!(field(piece(r#"{"offset":0,"data":""}"#)), "data");
+        let whole = ReleasePiece {
+            offset: 0,
+            data: "A".repeat(RELEASE_PIECE.div_ceil(3) * 4),
+        };
+        assert!(ReleasePiece::parse(&serde_json::to_vec(&whole).unwrap()).is_ok());
+        assert_eq!(field(NewAgentRelease::parse(br#"{"head":"+"}"#)), "head");
+        let order = |machines: &str| {
+            UpdateRequest::parse(
+                format!(r#"{{"serial":1,"machines":[{machines}],"when_idle":true}}"#).as_bytes(),
+            )
+        };
+        assert!(order(r#""5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b""#).is_ok());
+        assert_eq!(field(order("")), "machines");
+        assert_eq!(field(order(r#""paris""#)), "machines");
+        assert_eq!(
+            field(UpdateCancel::parse(br#"{"machines":[]}"#)),
+            "machines"
         );
     }
 

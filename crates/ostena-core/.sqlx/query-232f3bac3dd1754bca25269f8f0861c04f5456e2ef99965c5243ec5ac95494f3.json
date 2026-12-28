@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT u.agent_id::text AS \"agent!\", coalesce(a.release_serial >= u.serial, false)\n                  AS \"installed!\"\n           FROM agent_update u JOIN agent a ON a.id = u.agent_id\n           WHERE u.state IN ('sent', 'installing') AND u.news_at < $1 FOR UPDATE OF u",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "installed!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "232f3bac3dd1754bca25269f8f0861c04f5456e2ef99965c5243ec5ac95494f3"
+}

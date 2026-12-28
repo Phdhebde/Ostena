@@ -116,6 +116,7 @@ fn toml_strings_are_escaped() {
         None,
         &[],
         None,
+        false,
         &Layout {
             root: PathBuf::from("/etc/ostena/root.pem"),
             state: PathBuf::from("/var/lib/ostena"),
@@ -138,6 +139,7 @@ fn new_configuration_is_production_and_valid() {
         Some("core.example.test:9444"),
         &[],
         None,
+        false,
         &layout,
     )
     .unwrap();
@@ -166,10 +168,38 @@ fn new_configuration_is_production_and_valid() {
             None,
             &[],
             None,
+            false,
             &layout
         )
         .is_err()
     );
+}
+
+#[test]
+fn the_machine_itself_is_a_target_only_when_asked() {
+    let dir = Dir::new("own-host");
+    let (pem, fingerprint) = root_pem("Root A");
+    let layout = dir.layout();
+    for (answer, own) in [(None, false), (Some("no"), false), (Some("yes"), true)] {
+        assert_eq!(parse_own_host(answer), Ok(own));
+    }
+    assert!(
+        parse_own_host(Some("oui"))
+            .unwrap_err()
+            .contains("AGT-E012")
+    );
+    // A configuration in place is never completed.
+    let mut args = args(&dir, Some(dir.file("root.pem", &pem)), Some(&fingerprint));
+    run(&args, &layout).0.unwrap();
+    let before = fs::read_to_string(dir.config()).unwrap();
+    assert!(!before.contains("own_host"));
+    args.own_host = Some("yes".into());
+    let refused = run(&args, &layout).0.unwrap_err();
+    assert!(
+        refused.contains("AGT-E012") && refused.contains("own_host = true"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(dir.config()).unwrap(), before);
 }
 
 #[test]
@@ -185,6 +215,7 @@ fn a_new_configuration_serves_what_is_asked() {
         None,
         &all,
         Some("10.0.0.0/8, 192.168.0.0/16"),
+        true,
         &layout,
     )
     .unwrap();
@@ -193,12 +224,14 @@ fn a_new_configuration_serves_what_is_asked() {
     assert!(Served::ALL.iter().all(|s| s.is_in(&agent)));
     let scope = agent.scope_policy();
     assert_eq!(scope.allow[0].networks, ["10.0.0.0/8", "192.168.0.0/16"]);
+    assert!(scope.own_host);
     let wrong = render_config(
         "a.example.test:1",
         GROUP,
         None,
         &[],
         Some("serveur"),
+        false,
         &layout,
     );
     assert!(wrong.is_err());
@@ -228,7 +261,7 @@ fn several_cores_make_a_list() {
     let dir = Dir::new("pair");
     let layout = dir.layout();
     let render = |core: &str, enrollment: Option<&str>| {
-        render_config(core, GROUP, enrollment, &[], None, &layout).map(|text| {
+        render_config(core, GROUP, enrollment, &[], None, false, &layout).map(|text| {
             let config = ostena_common::config::Config::from_toml_str(&text).unwrap();
             config.agent.unwrap()
         })
@@ -399,7 +432,16 @@ fn an_agent_not_enrolled_is_not_started() {
     let d = Dir::new("start");
     let layout = d.layout();
     let config = d.0.join("ostena.toml");
-    let text = render_config("core.example.test:8443", GROUP, None, &[], None, &layout).unwrap();
+    let text = render_config(
+        "core.example.test:8443",
+        GROUP,
+        None,
+        &[],
+        None,
+        false,
+        &layout,
+    )
+    .unwrap();
     fs::write(&config, text).unwrap();
     // No certificate nor key yet: installed, not started.
     assert!(!start_after_setup(false, &config).unwrap());
@@ -410,4 +452,98 @@ fn an_agent_not_enrolled_is_not_started() {
     // Enrolled: started, unless asked not to.
     assert!(start_after_setup(false, &config).unwrap());
     assert!(!start_after_setup(true, &config).unwrap());
+}
+
+/// The invitation of the portal (ADR-0061) for `core`, saved in `dir`.
+fn invitation(
+    dir: &Dir,
+    core: &ostena_tunnel::testing::TestCore,
+    token: &ostena_tunnel::enroll::EnrollmentToken,
+) -> PathBuf {
+    let pem = ostena_crypto::pki::pem_certificate(core.trust_anchor().certificate());
+    // SECRET-EXPOSURE: test only, the file the portal would write.
+    #[expect(clippy::disallowed_methods)]
+    let token = String::from_utf8(token.to_text().expose_secret().to_vec()).unwrap();
+    let text = serde_json::json!({
+        "ostena_invitation": 1,
+        "gateway": "Site A",
+        "core_address": core.addr().to_string(),
+        "enrollment_address": core.enrollment_addr().to_string(),
+        "gateway_group": GROUP,
+        "serve": ["vnc"],
+        "reach": ["10.0.0.0/8"],
+        "own_host": false,
+        "root_certificate": pem,
+        "token": token,
+        "expires_at": 4_000_000_000_u64,
+    });
+    dir.file("site.ostena", &text.to_string())
+}
+
+#[test]
+fn an_invitation_is_enough_and_a_failed_one_leaves_nothing() {
+    use ostena_tunnel::Limits;
+    use ostena_tunnel::testing::{Behaviour, TestCore};
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .unwrap();
+    let dir = Dir::new("invited");
+    let layout = dir.layout();
+    let start =
+        || runtime.block_on(async { TestCore::start(Limits::default(), Behaviour::default()) });
+    let hour = std::time::Duration::from_secs(3600);
+    let group = ostena_tunnel::Uuid::parse(GROUP).unwrap();
+    let core = start().unwrap();
+    let token = runtime.block_on(core.issue_token(group, hour)).unwrap();
+    // The listener stays open with a second token: the refusal is one of
+    // the core, of a token it does not know.
+    let args = |file| SetupArgs {
+        config: dir.config(),
+        invitation: Some(file),
+        timeout: 5,
+        ..SetupArgs::default()
+    };
+    let unknown = ostena_tunnel::enroll::EnrollmentToken::generate().unwrap();
+    let error = run(&args(invitation(&dir, &core, &unknown)), &layout)
+        .0
+        .unwrap_err();
+    assert!(error.contains("TUN-E0"), "{error}");
+    assert!(!dir.config().exists() && !layout.root.exists());
+
+    let mut args = args(invitation(&dir, &core, &token));
+    let (result, said) = run(&args, &layout);
+    result.unwrap();
+    assert!(said.iter().any(|m| m.contains("Agent enrôlé")), "{said:?}");
+    assert!(!said.iter().any(|m| m.contains("ostena-enroll-v1")));
+    let agent = agent::read(&dir.config()).unwrap().agent.unwrap();
+    assert!(agent.vnc.is_some() && agent.tls_certificate.exists());
+
+    // Opened again: already joined, nothing is asked to the core.
+    let (result, said) = run(&args, &layout);
+    result.unwrap();
+    assert!(said.iter().any(|m| m.contains("déjà enrôlé")), "{said:?}");
+
+    // The fingerprint of the ceremony record, if given, decides.
+    args.root_fingerprint = Some("ab".repeat(32));
+    assert!(run(&args, &layout).0.unwrap_err().contains("AGT-E011"));
+}
+
+#[test]
+fn a_package_opened_by_hand_leaves_a_new_machine_to_the_window() {
+    let dir = Dir::new("by-hand");
+    let mut args = SetupArgs {
+        config: dir.config(),
+        assistant: Some("1".into()),
+        ..SetupArgs::default()
+    };
+    assert!(args.left_to_the_assistant());
+    args.core_address = Some("core.example.test:8443".into());
+    assert!(!args.left_to_the_assistant());
+    // An upgrade: the configuration in place is set up again.
+    args.core_address = None;
+    fs::create_dir_all(dir.config().parent().unwrap()).unwrap();
+    fs::write(dir.config(), "").unwrap();
+    assert!(!args.left_to_the_assistant());
 }

@@ -25,6 +25,12 @@ pub struct PolicySpec {
     /// Development only: networks where the floor is lifted.
     #[serde(default)]
     pub floor_exceptions: Vec<FloorExceptionSpec>,
+    /// Lift the floor for the addresses of the gateway host itself, so that
+    /// it can be a target (weakening, ADR-0062). The loopback, the broadcast
+    /// addresses and the Ostena components stay refused. Written only when
+    /// true: an older agent refuses a field it does not know.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_host: bool,
     /// Accept single-label names (weakening, see ADR-0005).
     #[serde(default)]
     pub allow_short_names: bool,

@@ -10,6 +10,10 @@
 //!    given (`ostena agent enroll`);
 //! 4. the service is installed and started (`ostena agent install`).
 //!
+//! An invitation of the portal (`--invitation`, ADR-0061) stands for all the
+//! parameters. A first enrolment that fails leaves no configuration nor root
+//! behind: the next attempt may come with other addresses.
+//!
 //! Each step is skipped when already done, so the command can run again (a
 //! package repair or upgrade). The MSI and the `.deb` call it rather than
 //! repeating any of this logic.
@@ -22,12 +26,13 @@ use std::process::ExitCode;
 
 use ostena_crypto::tls::{self, TrustAnchor};
 
+use crate::invitation::{Given, Invitation};
 use crate::{agent, enroll};
 
 // Parameters of `ostena agent setup` (not a doc comment: clap would show it
 // as the help of the command). An empty value counts as absent: the MSI
 // passes every property, set or not.
-#[derive(Debug, Default, clap::Args)]
+#[derive(Debug, Clone, Default, clap::Args)]
 pub(crate) struct SetupArgs {
     /// Configuration file (kept if it exists).
     #[arg(long, default_value_os_t = agent::default_config())]
@@ -55,6 +60,11 @@ pub(crate) struct SetupArgs {
     /// separated by commas (new configuration). Default: none.
     #[arg(long)]
     pub reach: Option<String>,
+    /// Accept that Ostena opens sessions on this very machine, when the
+    /// core allows it too: `yes` or `no` (new configuration, ADR-0062).
+    /// Default: no.
+    #[arg(long, num_args = 0..=1, default_missing_value = "yes")]
+    pub own_host: Option<String>,
     /// Root certificate (PEM) to install next to the configuration.
     #[arg(long, value_parser = crate::path_or_empty())]
     pub root_ca: Option<PathBuf>,
@@ -66,6 +76,15 @@ pub(crate) struct SetupArgs {
     /// has no certificate yet.
     #[arg(long, value_parser = crate::path_or_empty())]
     pub token_file: Option<PathBuf>,
+    /// Invitation file saved from the portal: it stands for every parameter
+    /// above, except --root-fingerprint, which then checks its root.
+    #[arg(long, value_parser = crate::path_or_empty())]
+    pub invitation: Option<PathBuf>,
+    /// Set by the package when someone opened it by hand: without any
+    /// parameter nor configuration, it only lays its files down, and the
+    /// window of the agent does the rest.
+    #[arg(long, hide = true)]
+    pub assistant: Option<String>,
     /// Deadline for the exchange with the core, in seconds.
     #[arg(long, default_value_t = 15)]
     pub timeout: u64,
@@ -95,11 +114,24 @@ impl SetupArgs {
         self.enrollment_address = text(self.enrollment_address);
         self.serve = text(self.serve);
         self.reach = text(self.reach);
+        self.own_host = text(self.own_host);
         self.root_ca = path(self.root_ca);
         self.root_fingerprint = text(self.root_fingerprint);
         self.token_file = path(self.token_file);
+        self.invitation = path(self.invitation);
+        self.assistant = text(self.assistant);
         self.log = path(self.log);
         self
+    }
+
+    /// Whether the package was opened by hand on a machine that knows
+    /// nothing of Ostena yet: there is nothing to set up.
+    fn left_to_the_assistant(&self) -> bool {
+        self.assistant.is_some()
+            && self.core_address.is_none()
+            && self.gateway_group.is_none()
+            && self.invitation.is_none()
+            && !self.config.exists()
     }
 }
 
@@ -118,6 +150,17 @@ pub(crate) enum Served {
 
 /// Where the SSH server of a new configuration listens.
 const SSH_LISTEN: &str = "0.0.0.0:2222";
+
+/// The answer of `--own-host`.
+fn parse_own_host(answer: Option<&str>) -> Result<bool, String> {
+    match answer {
+        None | Some("no" | "0") => Ok(false),
+        Some("yes" | "1") => Ok(true),
+        Some(other) => Err(format!(
+            "[AGT-E012] --own-host : « {other} » : attendu yes ou no"
+        )),
+    }
+}
 
 impl Served {
     const ALL: [Self; 4] = [Self::Ssh, Self::Rdp, Self::Vnc, Self::Web];
@@ -250,6 +293,10 @@ pub(crate) fn setup(args: SetupArgs) -> ExitCode {
         env!("CARGO_PKG_VERSION"),
         args.config.display()
     ));
+    if args.left_to_the_assistant() {
+        report.info("Fichiers installés. La fenêtre « Ostena - Passerelle » relie la machine.");
+        return ExitCode::SUCCESS;
+    }
     let layout = Layout::for_config(&args.config);
     let mut start = false;
     let result = prepare(&args, &layout, &mut |m| report.info(m)).and_then(|()| {
@@ -279,6 +326,21 @@ pub(crate) fn prepare(
     layout: &Layout,
     say: &mut dyn FnMut(&str),
 ) -> Result<(), String> {
+    let Some(path) = &args.invitation else {
+        return prepare_with(args, None, layout, say);
+    };
+    let mut args = args.clone();
+    let given = Invitation::read(path)?.apply(&mut args)?;
+    prepare_with(&args, Some(given), layout, say)
+}
+
+#[allow(clippy::too_many_lines, reason = "the steps, in order")]
+fn prepare_with(
+    args: &SetupArgs,
+    invited: Option<Given>,
+    layout: &Layout,
+    say: &mut dyn FnMut(&str),
+) -> Result<(), String> {
     let expected = args
         .root_fingerprint
         .as_deref()
@@ -290,9 +352,17 @@ pub(crate) fn prepare(
         .map(|list| Served::parse(list, cfg!(windows)))
         .transpose()?
         .unwrap_or_default();
+    let own_host = parse_own_host(args.own_host.as_deref())?;
     // The root given by the deployer is checked before anything is written.
-    let given_root = match &args.root_ca {
-        Some(path) => {
+    let (invited_root, token) = invited.map_or((None, None), |g| (Some(g.root), Some(g.token)));
+    let given_root = match (&args.root_ca, invited_root, &args.invitation) {
+        (None, Some(pem), Some(path)) => {
+            if let Some(expected) = &expected {
+                check_root(&pem, expected, path)?;
+            }
+            Some(pem)
+        }
+        (Some(path), ..) => {
             let expected = expected.ok_or(
                 "[AGT-E011] --root-fingerprint est obligatoire avec --root-ca : comparez l'empreinte du \
                  procès-verbal de la cérémonie",
@@ -301,8 +371,9 @@ pub(crate) fn prepare(
             check_root(&pem, &expected, path)?;
             Some(pem)
         }
-        None => None,
+        (None, ..) => None,
     };
+    let new = (!args.config.exists(), !layout.root.exists());
 
     // The configuration: kept if present, written otherwise.
     let root_path = if args.config.exists() {
@@ -320,13 +391,7 @@ pub(crate) fn prepare(
             args.core_address.as_deref().map(join).as_deref(),
             &existing.cores().join(","),
         )?;
-        if let Some(missing) = served.iter().find(|s| !s.is_in(&existing)) {
-            return Err(format!(
-                "[AGT-E012] la configuration en place n'a pas de section [agent.{}] : rien n'est \
-                 modifié. Ajoutez-la à la main, puis redémarrez le service.",
-                missing.name()
-            ));
-        }
+        asked_is_there(&existing, &served, own_host)?;
         say(&format!(
             "Configuration existante conservée : {}",
             args.config.display()
@@ -350,6 +415,7 @@ pub(crate) fn prepare(
             args.enrollment_address.as_deref(),
             &served,
             args.reach.as_deref(),
+            own_host,
             layout,
         )?;
         if served.contains(&Served::Rdp) {
@@ -370,9 +436,28 @@ pub(crate) fn prepare(
         .ok_or_else(|| format!("{} : section [agent] absente", args.config.display()))?;
     if agent_config.tls_certificate.exists() {
         say("Agent déjà enrôlé : certificat présent.");
-    } else if let Some(token) = &args.token_file {
-        let text = enroll::enroll_with_config(&args.config, token, args.timeout)?;
-        say(&text);
+    } else if token.is_some() || args.token_file.is_some() {
+        say("Inscription auprès d'Ostena…");
+        let enrolled = token
+            .map_or_else(
+                || enroll::read_token(args.token_file.as_deref().unwrap_or(Path::new("-"))),
+                Ok,
+            )
+            .and_then(|token| enroll::enroll_with_config(&args.config, &token, args.timeout));
+        match enrolled {
+            Ok(text) => say(&text),
+            Err(e) => {
+                // What this attempt wrote, and nothing else: the next one
+                // may name another address or another root.
+                if new.0 {
+                    let _ = fs::remove_file(&args.config);
+                    if new.1 {
+                        let _ = fs::remove_file(&layout.root);
+                    }
+                }
+                return Err(e);
+            }
+        }
     } else {
         say(
             "AVERTISSEMENT : agent non enrôlé (aucun jeton donné). Le service est installé sans \
@@ -449,7 +534,7 @@ fn check_root(pem: &[u8], expected: &[u8; 32], path: &Path) -> Result<(), String
     }
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut s, b| {
         let _ = write!(s, "{b:02x}");
         s
@@ -545,10 +630,34 @@ fn place_root(
     Ok(())
 }
 
+/// A configuration in place is never completed: what is asked must be there.
+fn asked_is_there(
+    existing: &ostena_common::config::AgentConfig,
+    served: &[Served],
+    own_host: bool,
+) -> Result<(), String> {
+    if let Some(missing) = served.iter().find(|s| !s.is_in(existing)) {
+        return Err(format!(
+            "[AGT-E012] la configuration en place n'a pas de section [agent.{}] : rien n'est \
+             modifié. Ajoutez-la à la main, puis redémarrez le service.",
+            missing.name()
+        ));
+    }
+    if own_host && !existing.scope.own_host {
+        return Err(
+            "[AGT-E012] la configuration en place ne permet pas d'ouvrir cette machine : rien \
+             n'est modifié. Ajoutez `own_host = true` sous [agent.scope], puis redémarrez le \
+             service."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// The minimal production configuration of a new agent: only what `served`
 /// asks for (nothing: no listening port, the agent only dials out), only
-/// the networks of `reach` (nothing: no destination), safe defaults for the
-/// rest.
+/// the networks of `reach` (nothing: no destination), this machine itself
+/// only with `own_host`, safe defaults for the rest.
 /// Checked like `install` checks it before it is written.
 pub(crate) fn render_config(
     core_address: &str,
@@ -556,6 +665,7 @@ pub(crate) fn render_config(
     enrollment_address: Option<&str>,
     served: &[Served],
     reach: Option<&str>,
+    own_host: bool,
     layout: &Layout,
 ) -> Result<String, String> {
     let mut text = String::from(
@@ -591,6 +701,12 @@ pub(crate) fn render_config(
         path_string(&layout.root)?,
         path_string(&layout.state.join("replay.journal"))?,
     );
+    if own_host {
+        text.push_str(
+            "\n# This machine itself can be a target, if the core allows it too (ADR-0062).\n\
+             [agent.scope]\nown_host = true\n",
+        );
+    }
     if let Some(reach) = reach {
         let networks = reach
             .split(',')

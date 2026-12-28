@@ -64,7 +64,7 @@ mod imp {
     unsafe_code,
     reason = "CreateFileW with a security descriptor, token user SID; documented and tested"
 )]
-mod imp {
+pub(crate) mod imp {
     use std::fs::File;
     use std::io;
     use std::os::windows::ffi::OsStrExt;
@@ -129,7 +129,7 @@ mod imp {
     /// The DACL: protected, SYSTEM and Administrators in full control, the
     /// reader with read and delete (`FR` + `SD`).
     /// Whether the process token is elevated (UAC).
-    fn elevated() -> io::Result<bool> {
+    pub(crate) fn elevated() -> io::Result<bool> {
         let buffer = token_information(TokenElevation)?;
         // SAFETY: on success the buffer starts with a TOKEN_ELEVATION.
         Ok(unsafe { (*buffer.as_ptr().cast::<TOKEN_ELEVATION>()).TokenIsElevated } != 0)

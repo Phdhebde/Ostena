@@ -8,6 +8,24 @@ publish.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# The window of the assistant of the Windows agent (ADR-0061): for
+# ostena-agent-gui only, never for the `ostena` binary, which loads no
+# graphical library (ADR-0009, `cargo xtask check-release`).
+window = [
+    "windows-sys/Win32_Graphics_Gdi",
+    "windows-sys/Win32_System_LibraryLoader",
+    "windows-sys/Win32_System_SystemServices",
+    "windows-sys/Win32_System_Time",
+    "windows-sys/Win32_UI_Accessibility",
+    "windows-sys/Win32_UI_Controls",
+    "windows-sys/Win32_UI_Controls_Dialogs",
+    "windows-sys/Win32_UI_HiDpi",
+    "windows-sys/Win32_UI_Input_KeyboardAndMouse",
+    "windows-sys/Win32_UI_Shell",
+    "windows-sys/Win32_UI_WindowsAndMessaging",
+]
+
 [dependencies]
 ostena-common.workspace = true
 thiserror.workspace = true

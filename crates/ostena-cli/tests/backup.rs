@@ -358,15 +358,26 @@ fn recreate(name: &str, init: &[&str], config: &str, user: &str) {
     } else {
         ostena_common::config::VAULT_OWNER_ROLE
     };
-    let dropped = Command::new("psql")
-        .args(["--quiet", "--dbname", "postgres", "--host"])
-        .arg(std::env::var("OSTENA_TEST_DB_SOCKET").unwrap())
-        .args(["--username", user, "--set", "ON_ERROR_STOP=1"])
-        .args(["--command", &format!("SET ROLE {owner}")])
-        .args(["--command", &format!("DROP DATABASE {name} WITH (FORCE)")])
-        .status()
-        .unwrap();
-    assert!(dropped.success());
+    let drop = || {
+        Command::new("psql")
+            .args(["--quiet", "--dbname", "postgres", "--host"])
+            .arg(std::env::var("OSTENA_TEST_DB_SOCKET").unwrap())
+            .args(["--username", user, "--set", "ON_ERROR_STOP=1"])
+            .args(["--command", &format!("SET ROLE {owner}")])
+            .args(["--command", &format!("DROP DATABASE {name} WITH (FORCE)")])
+            .status()
+            .unwrap()
+            .success()
+    };
+    // Refused while autovacuum visits the database: its owner may not end
+    // that process, which does not stay long.
+    let dropped = (0..20).any(|_| {
+        drop() || {
+            std::thread::sleep(Duration::from_millis(500));
+            false
+        }
+    });
+    assert!(dropped, "{name} is not dropped");
     ok(&[init, &["--superuser", user, "--config", config]].concat());
 }
 

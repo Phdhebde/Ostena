@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent_update SET state = 'cancelled', finished_at = $2, code = $3\n               WHERE batch = $1::text::uuid AND state = 'waiting'\n               RETURNING agent_id::text AS \"agent!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "agent!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "41089980e331a66dd0027db90f5491324988d5a88a154f7ff450d359218358dd"
+}

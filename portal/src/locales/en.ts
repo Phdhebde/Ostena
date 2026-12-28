@@ -848,4 +848,5 @@ export const en: Record<Key, string> = {
   "refusal.SCP-E011": "This name leads to an address the gateway is not allowed to reach.",
   "refusal.SCP-E014": "Name too short for the gateway: the destination needs its full name, such as srv01.example.com.",
   "refusal.SCP-E016": "This address is the one of a component of Ostena: it is never a destination.",
+  "refusal.SCP-E019": "This is the machine of the gateway itself. An administrator can allow it on the page of the gateway; the machine must accept it too.",
 };
