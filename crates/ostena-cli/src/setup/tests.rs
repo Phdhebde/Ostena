@@ -439,6 +439,7 @@ fn invitation(
 
 #[test]
 fn an_invitation_is_enough_and_a_failed_one_leaves_nothing() {
+    use ostena_tunnel::Limits;
     use ostena_tunnel::testing::{Behaviour, TestCore};
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -448,7 +449,7 @@ fn an_invitation_is_enough_and_a_failed_one_leaves_nothing() {
     let dir = Dir::new("invited");
     let layout = dir.layout();
     let start =
-        || runtime.block_on(async { TestCore::start(Default::default(), Behaviour::default()) });
+        || runtime.block_on(async { TestCore::start(Limits::default(), Behaviour::default()) });
     let hour = std::time::Duration::from_secs(3600);
     let group = ostena_tunnel::Uuid::parse(GROUP).unwrap();
     let core = start().unwrap();

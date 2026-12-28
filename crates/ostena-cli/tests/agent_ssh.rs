@@ -456,6 +456,14 @@ fn host_certificate_by(host_key: VerifyingKey, ca: &SigningKey) -> Vec<u8> {
     .unwrap()
 }
 
+/// What the window of the Windows agent reads (ADR-0061).
+fn status_as_json(agent: &Agent) {
+    let out = agent.cli(&["status", "--json", "--pid", &agent.child.id().to_string()]);
+    let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(status["service"], "running");
+    assert_eq!(status["agent"]["core_link"]["state"], "connected");
+}
+
 #[test]
 fn native_ssh_through_the_real_agent() {
     let Some(client) = ssh_client() else { return };
@@ -551,14 +559,7 @@ fn native_ssh_through_the_real_agent() {
         "{text}"
     );
     assert!(text.contains("Identité SSH : prête"), "{text}");
-    let out = agent.cli(&["status", "--json", "--pid", &agent.child.id().to_string()]);
-    let status: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(status["service"], "running");
-    assert!(
-        status["agent"]["core_link"]["state"].is_object()
-            || status["agent"]["core_link"]["state"].is_string(),
-        "{status}"
-    );
+    status_as_json(&agent);
 
     // A trust the agent cannot apply (no host certificate) withdraws the
     // identity: no connection before the banner, not even with a valid
