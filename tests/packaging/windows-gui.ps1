@@ -93,9 +93,24 @@ function Fail([string] $Message) {
     }
     if (Test-Path $MsiLog) {
         Write-Host "--- $MsiLog"
-        Select-String -Path $MsiLog -Pattern 'Return value 3|error|Ostena(ByHand|Window|Open)' | Select-Object -Last 30 | ForEach-Object { $_.Line }
+        Select-String -Path $MsiLog -Pattern 'Return value 3|error|Ostena(ByHand|Window|Open)|OSTENA_WINDOW|INSTALLDIR|ostena-agent-gui' | Select-Object -Last 60 | ForEach-Object { $_.Line }
     }
     Get-Process | Where-Object { $_.ProcessName -match 'ostena|msiexec|explorer|consent' } | Format-Table Id, SessionId, ProcessName
+    # A window that never opened: why Windows does not start the program.
+    $exe = Join-Path $Dir 'ostena-agent-gui.exe'
+    if ($w -eq [IntPtr]::Zero -and (Test-Path $exe)) {
+        Write-Host "--- $exe started directly"
+        Get-Item $exe | Format-List FullName, Length | Out-String | Write-Host
+        try {
+            $info = New-Object Diagnostics.ProcessStartInfo $exe
+            $info.UseShellExecute = $false
+            $p = [Diagnostics.Process]::Start($info)
+            if ($p.WaitForExit(5000)) { Write-Host ('it ended at once: 0x{0:X8}' -f $p.ExitCode) }
+            else { Write-Host 'it runs'; Save-Capture 'echec'; $p.Kill() }
+        } catch { Write-Host $_.Exception.ToString() }
+        Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10); Level = 1, 2 } -ErrorAction SilentlyContinue |
+            Select-Object -First 10 | Format-List ProviderName, Id, Message | Out-String -Width 400 | Write-Host
+    }
     exit 1
 }
 
