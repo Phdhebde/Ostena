@@ -170,7 +170,7 @@ try {
   // Chloé asks to see this password, Paul accepts, she sees it once.
   const guard = await person("paul");
   await chloe.page.goto(`${PORTAL}#passwords`);
-  await chloe.page.locator("#password-account").selectOption({ label: "Console de srv-test (mot de passe du coffre), operateur" });
+  await chloe.page.getByRole("button", { name: "Demander le mot de passe de Console de srv-test (mot de passe du coffre)" }).click();
   await chloe.page.locator("#password-reason").fill("Essai de l'affichage d'un mot de passe");
   await chloe.page.getByRole("button", { name: "Envoyer" }).click();
   await chloe.page.getByText("Demande envoyée.").waitFor();
