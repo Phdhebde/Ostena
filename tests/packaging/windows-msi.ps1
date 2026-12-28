@@ -268,10 +268,11 @@ function Invoke-Update([string] $File, [int] $Core = 0) {
     return [string](Get-Content -Raw -Encoding UTF8 $Result | ConvertFrom-Json).code
 }
 
+# The installer deletes this file when it starts.
 function Wait-UpdateLog([string] $Pattern, [int] $Seconds) {
     $file = Join-Path $Updater 'update.log'
     for ($i = 0; $i -lt $Seconds * 5; $i++) {
-        if ((Test-Path $file) -and (Select-String -Path $file -Pattern $Pattern -Quiet)) { return $true }
+        try { if (Select-String -Path $file -Pattern $Pattern -Quiet) { return $true } } catch { }
         Start-Sleep -Milliseconds 200
     }
     return $false
