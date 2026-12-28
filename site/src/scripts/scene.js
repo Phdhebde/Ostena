@@ -2,6 +2,7 @@
 // and the bar of the logo as its opening. One world per page, named by data-world.
 // The loop stops as soon as the stage leaves the screen.
 import * as T from "three";
+import { tr } from "./lang.js";
 const $ = (s, r = document) => r.querySelector(s),
     $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -334,11 +335,11 @@ const worlds = {
             CUT = 4,
             names = [
                 "",
-                "09:02 ouvre srv-paie",
+                tr("09:02 ouvre srv-paie", "09:02 opens payroll"),
                 "09:04 sudo -i",
-                "09:11 export paie.csv",
+                tr("09:11 export paie.csv", "09:11 export pay.csv"),
                 "09:12 rm audit.log",
-                "09:14 quitte srv-paie",
+                tr("09:14 quitte srv-paie", "09:14 leaves payroll"),
             ];
         const D = [];
         for (let i = 0; i < N; i++) {
@@ -548,10 +549,10 @@ const worlds = {
             sel = (i + F.length) % F.length;
             const f = F[sel];
             nm.textContent = f.name;
-            nt.textContent = f.missing || "Rien à signaler.";
+            nt.textContent = f.missing || tr("Rien à signaler.", "Nothing to report.");
             pl.textContent = f.label;
             pl.className = "pill expill " + (f.proven ? "ok" : "wait");
-            ct.textContent = `${sel + 1} sur ${F.length}`;
+            ct.textContent = `${sel + 1} ${tr("sur", "of")} ${F.length}`;
             wake();
         };
         $("#exprev").onclick = () => show(sel - 1);
@@ -766,7 +767,12 @@ const worlds = {
         const w = world("#8C1D40", "#24040F", 0.5, 2.3, undefined, 12),
             S = w.S,
             secs = $$(".roles section"),
-            names = ["Essayer", "Installer", "Utiliser", "Auditer"],
+            names = [
+                tr("Essayer", "Try"),
+                tr("Installer", "Install"),
+                tr("Utiliser", "Use"),
+                tr("Auditer", "Audit"),
+            ],
             D = names.map((n, i) => {
                 const d = door(n, { size: 92 });
                 d.k = 0;
@@ -866,11 +872,28 @@ const worlds = {
         const out = $(".simout"),
             bs = $$(".simb"),
             msg = [
-                ["Chaîne intacte, couverte par une tête signée.", "Code de sortie 0", "ok"],
-                ["Chaînage rompu au cinquième événement : AUD-E007.", "Code de sortie 1", "ko"],
                 [
-                    "La chaîne s’arrête avant une tête conservée ailleurs : AUD-E013.",
-                    "Code de sortie 1",
+                    tr(
+                        "Chaîne intacte, couverte par une tête signée.",
+                        "Chain intact, covered by a signed head.",
+                    ),
+                    tr("Code de sortie 0", "Exit code 0"),
+                    "ok",
+                ],
+                [
+                    tr(
+                        "Chaînage rompu au cinquième événement : AUD-E007.",
+                        "Chain broken at the fifth event: AUD-E007.",
+                    ),
+                    tr("Code de sortie 1", "Exit code 1"),
+                    "ko",
+                ],
+                [
+                    tr(
+                        "La chaîne s’arrête avant une tête conservée ailleurs : AUD-E013.",
+                        "The chain stops before a head kept elsewhere: AUD-E013.",
+                    ),
+                    tr("Code de sortie 1", "Exit code 1"),
                     "ko",
                 ],
             ];
@@ -880,8 +903,13 @@ const worlds = {
             said = k;
             const m = msg[mode];
             out.className = "simout " + (k ? m[2] : "");
-            $("strong", out).textContent = k ? m[0] : "Vérification en cours";
-            $("span", out).textContent = k ? m[1] : "Chaque événement est comparé au précédent.";
+            $("strong", out).textContent = k ? m[0] : tr("Vérification en cours", "Checking");
+            $("span", out).textContent = k
+                ? m[1]
+                : tr(
+                      "Chaque événement est comparé au précédent.",
+                      "Each event is compared with the previous one.",
+                  );
         };
         bs.forEach(
             (b, i) =>

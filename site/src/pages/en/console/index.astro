@@ -1,0 +1,20 @@
+---
+import "../../../styles/console.css";
+import Page from "../../../layouts/Page.astro";
+import { PATHS, crumbs, url } from "../../../data/site";
+
+const trail = crumbs("en", "The console", PATHS.console.en);
+---
+
+<Page lang="en" title="Try the Ostena console, with nothing to install" description="A playable tour of the Ostena portal: request access, approve it, work in the terminal, cut the session, then replay it." page="console" over="dark" image="console" data={[trail]}>
+<section class="visit"><div class="coach"><h1 class="mid">Take the console for a spin.</h1><ol class="steps" aria-label="Steps of the tour"></ol><div class="now" aria-live="polite"><p class="who"></p>
+<h2></h2><p class="what"></p>
+<div class="btns"><button class="btn full" id="vdo" type="button">Do it for me</button><button class="btn" id="vre" type="button">Start again</button></div></div><p class="small note2">A playable reconstruction of the portal, with fictional people and machines. Nothing leaves this page.</p>
+</div>
+<div class="deskwrap"><div class="desk"><div class="con" data-next={url("en/#try")} role="region" aria-label="Demonstration console"></div></div></div>
+<noscript><p>This tour needs JavaScript. The screens are described in the user guide.</p></noscript></section>
+</Page>
+
+<script>
+  import "../../../scripts/console.js";
+</script>

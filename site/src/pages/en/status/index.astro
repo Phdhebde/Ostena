@@ -1,0 +1,30 @@
+---
+import Page from "../../../layouts/Page.astro";
+import { PATHS, crumbs, url } from "../../../data/site";
+import { capital, inEnglishWords, requirementsEn as requirements } from "../../../data/state";
+
+const proven = requirements.filter((row) => row.proven).length;
+const title = `${capital(inEnglishWords(proven))} doors lit, ${inEnglishWords(requirements.length - proven)} to finish.`;
+const doors = JSON.stringify(
+  requirements.map(({ engraved, name, proven, label, missing }) => ({ engraved, name, proven, label, missing })),
+).replaceAll("<", "\\u003c");
+const trail = crumbs("en", "Project status", PATHS.state.en);
+---
+
+<Page lang="en" title="Where Ostena stands: what is proven, and what is not" description="The status of every Ostena requirement, proven or partial, with what has not been tried yet. No version released to date." page="state" over="dark" image="etat" data={[trail]}>
+<section class="world w-etat"><div class="stage" data-world="state"><div class="etxt"><h1 class="big">{title}</h1><p class="lead">No version released. Most of the features planned for 1.0 are written and tested automatically. They still have to be tried on real servers.</p>
+</div>
+<div class="expanel" aria-live="polite"><div><span class="pill expill"></span> <span class="excount small"></span><strong class="exname"></strong><p class="exnote"></p>
+</div><div class="btns"><button class="btn" id="exprev" type="button">Previous</button><button class="btn" id="exnext" type="button">Next</button></div></div></div><script is:inline type="application/json" id="requirements" set:html={doors} /></section>
+
+<div class="phead"><h2 class="mid">The detail, line by line.</h2></div>
+<div class="under-head"><table class="stack"><thead><tr><th>Requirement</th><th>Status</th><th>What is not proven</th></tr></thead><tbody>
+{requirements.map((row) => <tr id={row.id}><td>{row.name}</td><td><span class:list={["pill", row.proven ? "ok" : "wait"]}>{row.label}</span></td><td class="mute">{row.missing || "Nothing to report"}</td></tr>)}
+</tbody></table>
+<p class="small mute note">This page is drawn from the <a href={url("en/documentation/demo-m5/")}>evidence file (in French)</a>, which names the test to replay for each line. It is updated along with it.</p>
+</div>
+</Page>
+
+<script>
+  import "../../../scripts/scene-loader.js";
+</script>

@@ -1,6 +1,6 @@
 ---
 import Page from "../../../layouts/Page.astro";
-import { absolute } from "../../../data/site";
+import { PATHS, absolute, crumbs } from "../../../data/site";
 
 const description =
   "Un bastion d’administration est le point de passage obligé entre les administrateurs et les serveurs. Son rôle, la différence avec un VPN et un PAM, et comment choisir.";
@@ -15,16 +15,10 @@ const article = {
   image: absolute("partage/comprendre.jpg"),
   mainEntityOfPage: absolute("comprendre/bastion-administration/"),
 };
-const crumbs = {
-  "@type": "BreadcrumbList",
-  itemListElement: [
-    { "@type": "ListItem", position: 1, name: "Ostena", item: absolute() },
-    { "@type": "ListItem", position: 2, name: "Qu’est-ce qu’un bastion d’administration ?", item: absolute("comprendre/bastion-administration/") },
-  ],
-};
+const trail = crumbs("fr", "Qu’est-ce qu’un bastion d’administration ?", PATHS.understand.fr);
 ---
 
-<Page title="Qu’est-ce qu’un bastion d’administration ? Définition, VPN, PAM" description={description} path="comprendre/bastion-administration/" over="light" image="comprendre" type="article" data={[article, crumbs]}>
+<Page title="Qu’est-ce qu’un bastion d’administration ? Définition, VPN, PAM" description={description} page="understand" over="light" image="comprendre" type="article" data={[article, trail]}>
 <section class="world w-comp" style="--h:330vh"><div class="stage" data-world="understand"><div class="beat say" data-a="0" data-z=".2"><h1 class="big">Qu’est-ce qu’un bastion d’administration ?</h1></div><div class="beat say" data-a=".2" data-z=".44"><h2 class="big">Sans lui, tout le monde entre partout.</h2><p class="lead">Cinq personnes, cinq serveurs, vingt-cinq chemins. Personne ne les voit tous.</p>
 </div><div class="beat say" data-a=".56" data-z="1"><h2 class="big">Avec lui, une seule porte.</h2><p class="lead">Elle vérifie qui arrive, décide, et garde la trace.</p>
 </div></div></section>

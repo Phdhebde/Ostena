@@ -1,4 +1,5 @@
 import docs from "./docs.json";
+import translations from "./requirements.en.json";
 
 /** The word engraved on the door of each requirement; its number if absent. */
 const ENGRAVED: Record<string, string> = {
@@ -41,3 +42,51 @@ const WORDS =
     );
 export const inWords = (n: number) => WORDS[n] ?? String(n);
 export const capital = (text: string) => text[0]!.toUpperCase() + text.slice(1);
+
+const ENGRAVED_EN: Record<string, string> = {
+    "F-05": "Rights",
+    "F-06": "Hours",
+    "F-07": "Requests",
+    "F-08": "Reviews",
+    "F-09": "Records",
+    "F-10": "Live",
+    "F-11": "Search",
+    "F-12": "Vault",
+    "NF-01": "Latency",
+    "NF-03": "Agentless",
+    "NF-04": "Failover",
+    "NF-05": "Load",
+    "NF-06": "Proof",
+    "NF-07": "Offline",
+};
+const STATES_EN: Record<string, string> = {
+    prouvé: "Proven",
+    partiel: "Partial",
+    "non tenu": "Not met",
+    "non mesuré": "Not measured",
+};
+interface Translation {
+    /** The French name and reserve that were translated. */
+    source: [string, string];
+    name: string;
+    missing: string;
+}
+
+/** The same in English. A line whose French has changed since stays in French: an honest page first. */
+export const requirementsEn = requirements.map((row) => {
+    const found = (translations as unknown as Record<string, Translation>)[row.id];
+    const fresh = found && found.source[0] === row.name && found.source[1] === row.missing;
+    if (!fresh) console.warn(`requirements.en.json: ${row.id} has no up-to-date translation`);
+    return {
+        ...row,
+        ...(fresh && { name: found.name, missing: found.missing }),
+        engraved: ENGRAVED_EN[row.id] ?? row.engraved,
+        label: STATES_EN[row.state] ?? row.label,
+    };
+});
+
+const ENGLISH =
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen".split(
+        " ",
+    );
+export const inEnglishWords = (n: number) => ENGLISH[n] ?? String(n);

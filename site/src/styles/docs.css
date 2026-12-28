@@ -51,7 +51,7 @@
     border: 0;
     padding: 0 24px;
 }
-.top.in-docs nav {
+.top.in-docs nav a:not(.lang) {
     margin-left: 0;
 }
 .top.in-docs .search {
@@ -128,7 +128,7 @@ h1#_top {
     margin: 0 0 2.5rem;
 }
 @media (max-width: 1300px) {
-    .top.in-docs nav a:nth-child(-n + 4) {
+    .top.in-docs nav a:nth-child(-n + 4):not(.lang) {
         display: none;
     }
 }
@@ -136,7 +136,7 @@ h1#_top {
     :root {
         --sl-nav-pad-x: 1rem;
     }
-    .top.in-docs nav {
+    .top.in-docs nav a:not(.lang) {
         display: none;
     }
     .header .top {

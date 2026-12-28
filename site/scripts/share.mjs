@@ -16,6 +16,12 @@ const pages = {
     comprendre: "comprendre/bastion-administration/",
     documentation: "documentation/",
     console: "console/",
+    "en-accueil": "en/",
+    "en-securite": "en/security/",
+    "en-etat": "en/status/",
+    "en-comprendre": "en/understand/bastion-host/",
+    "en-documentation": "en/documentation/",
+    "en-console": "en/console/",
 };
 
 const browser = await chromium.launch({ args: ["--enable-unsafe-swiftshader"] });
@@ -26,7 +32,7 @@ for (const [name, path] of Object.entries(pages)) {
         content:
             ".top nav, .top .btn, .btns, .dfind, .pitch .small, .now, .note2, .expanel { display: none !important } .gl { animation: none !important } .w-etat, .w-etat .stage { min-height: 0 !important } .etxt .lead { display: none } .w-etat .gl { transform: translateY(70px) }",
     });
-    if (name === "console") {
+    if (name.endsWith("console")) {
         await page.addStyleTag({ content: ".visit { padding: 90px 5vw 40px } .con { height: 480px }" });
         await page.waitForTimeout(500);
     } else {

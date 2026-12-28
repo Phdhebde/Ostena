@@ -1,4 +1,6 @@
 // Header, copy buttons, table of contents: what every page of the site shares.
+import { tr } from "./lang.js";
+
 const root = document.documentElement;
 const top = document.querySelector(".top");
 const menu = document.querySelector(".menu");
@@ -43,11 +45,11 @@ for (const button of document.querySelectorAll(".code button")) {
         try {
             const text = button.parentNode.querySelector("pre").innerText;
             await navigator.clipboard.writeText(text.replace(/^#.*\n/gm, ""));
-            button.textContent = "Copié";
+            button.textContent = tr("Copié", "Copied");
         } catch {
-            button.textContent = "À copier à la main";
+            button.textContent = tr("À copier à la main", "Copy it by hand");
         }
-        setTimeout(() => (button.textContent = "Copier"), 1800);
+        setTimeout(() => (button.textContent = tr("Copier", "Copy")), 1800);
     });
 }
 

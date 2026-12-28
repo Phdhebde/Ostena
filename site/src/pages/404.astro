@@ -3,6 +3,6 @@ import Page from "../layouts/Page.astro";
 import { url } from "../data/site";
 ---
 
-<Page title="Page introuvable" description="Cette page n’existe pas, ou a changé d’adresse." path="404/" index={false}>
-<div class="phead"><h1 class="big">Il n’y a pas de porte ici.</h1><p class="lead">La page a changé d’adresse, ou n’a jamais existé.</p><div class="btns"><a class="btn full" href={url()}>Accueil</a><a class="btn" href={url("documentation/")}>Documentation</a></div></div>
+<Page title="Page introuvable" description="Cette page n’existe pas, ou a changé d’adresse." index={false}>
+<div class="phead"><h1 class="big">Il n’y a pas de porte ici.</h1><p class="lead">La page a changé d’adresse, ou n’a jamais existé.</p><div class="btns"><a class="btn full" href={url()}>Accueil</a><a class="btn" href={url("documentation/")}>Documentation</a></div><p class="small mute" lang="en" style="margin-top:40px">This page does not exist. <a href={url("en/")}>Ostena in English</a></p></div>
 </Page>

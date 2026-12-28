@@ -1,17 +1,11 @@
 ---
 import Page from "../../layouts/Page.astro";
-import { absolute, url } from "../../data/site";
+import { PATHS, crumbs, url } from "../../data/site";
 
-const crumbs = {
-  "@type": "BreadcrumbList",
-  itemListElement: [
-    { "@type": "ListItem", position: 1, name: "Ostena", item: absolute() },
-    { "@type": "ListItem", position: 2, name: "Documentation", item: absolute("documentation/") },
-  ],
-};
+const trail = crumbs("fr", "Documentation", PATHS.docs.fr);
 ---
 
-<Page title="Documentation d’Ostena : essayer, installer, utiliser, auditer" description="Les guides d’Ostena : essai avec Docker, installation hors ligne, agent passerelle, coffre-fort, vérification de la chaîne d’audit et codes d’erreur." path="documentation/" over="dark" image="documentation" data={[crumbs]}>
+<Page title="Documentation d’Ostena : essayer, installer, utiliser, auditer" description="Les guides d’Ostena : essai avec Docker, installation hors ligne, agent passerelle, coffre-fort, vérification de la chaîne d’audit et codes d’erreur." page="docs" over="dark" image="documentation" data={[trail]}>
 <section class="world w-doc"><div class="stage" data-world="docs"><div class="dtxt"><h1 class="big">Que voulez-vous faire ?</h1><div class="dfind"><label class="find" for="dq" aria-label="Chercher dans la documentation"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="dq" type="search" placeholder="Une tâche, une commande, un code d’erreur" autocomplete="off"></label><div class="res" aria-live="polite" hidden></div></div></div></div></section>
 
 <div class="roles"><section><h2>Essayer</h2><p>Voir le produit tourner sur votre poste.</p>
