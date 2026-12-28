@@ -149,15 +149,17 @@
 
     <!-- Opened by hand: the window of the agent at the end. This
          sequence is not elevated: the window asks for the rights itself.
+         Waited for, since the open switch ends at once: Windows Server 2022 does
+         not start an action that is not waited for (error 1631).
          Never in a silent installation: /qn and /qb do not run
          this sequence. -->
     <CustomAction Id="OstenaByHand" Property="OSTENAASSISTANT" Value="1" />
     <CustomAction Id="OstenaWindowPath" Property="OSTENA_WINDOW" Value="[INSTALLDIR]ostena-agent-gui.exe" />
     <CustomAction Id="OstenaOpenWindow"
                   Property="OSTENA_WINDOW"
-                  ExeCommand=""
+                  ExeCommand="--open"
                   Execute="immediate"
-                  Return="asyncNoWait" />
+                  Return="ignore" />
     <InstallUISequence>
       <Custom Action="OstenaByHand" Sequence="1001" />
       <Custom Action="OstenaWindowPath" Sequence="1002" />

@@ -34,7 +34,7 @@ Un second exécutable, dans le MSI, à côté d'`ostena.exe`. Il a deux rôles :
 
 ### 3. Le MSI
 
-- Ouvert **à la main**, sur une machine qui ne connaît pas Ostena, il pose les fichiers et ouvre la fenêtre. L'action est dans `InstallUISequence`, qu'une installation silencieuse n'exécute pas .
+- Ouvert **à la main**, sur une machine qui ne connaît pas Ostena, il pose les fichiers et ouvre la fenêtre. L'action est dans `InstallUISequence`, qu'une installation silencieuse n'exécute pas. Windows Installer y attend l'action, qui se termine aussitôt (`--open` lance la fenêtre à part) : une action qu'il n'attend pas ne démarre pas sur Windows Server 2022 (erreur 1631, sans message).
 - **Silencieux**, il prend `INVITATIONFILE=<fichier>`. Les autres propriétés restent.
 - Il inscrit les fichiers `.ostena` (un double-clic ouvre l'invitation) et le raccourci « Ostena - Passerelle » du menu Démarrer. La désinstallation retire les deux.
 

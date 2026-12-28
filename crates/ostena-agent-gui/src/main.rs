@@ -19,12 +19,18 @@ mod status;
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::ExitCode;
+use std::process::{Command, ExitCode};
 
 use ostena_platform::window;
 
 /// First argument once the rights have been asked for.
 const ASKED: &str = "--elevated";
+
+/// Given by the package at the end of an installation: open the window in a
+/// program of its own and end at once. Windows Installer has to wait for
+/// this one: on Windows Server 2022 it fails to start, without a word, an
+/// action that it does not wait for (error 1631).
+const OPEN: &str = "--open";
 
 /// The arguments of the same program, once an administrator. A path of
 /// Windows holds no quotation mark.
@@ -37,6 +43,12 @@ fn command_line(invitation: Option<&Path>) -> String {
 
 fn main() -> ExitCode {
     let mut arguments: Vec<OsString> = std::env::args_os().skip(1).collect();
+    if arguments.first().is_some_and(|a| a == OPEN) {
+        return match std::env::current_exe().and_then(|me| Command::new(me).spawn()) {
+            Ok(_) => ExitCode::SUCCESS,
+            Err(_) => ExitCode::FAILURE,
+        };
+    }
     let asked = arguments.first().is_some_and(|a| a == ASKED);
     if asked {
         arguments.remove(0);

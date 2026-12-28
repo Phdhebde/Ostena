@@ -50,10 +50,11 @@ if command -v msiinfo >/dev/null; then
     grep -q $'^RemoveExistingProducts\t\t1501' <<<"$sequence" \
         || { echo "RemoveExistingProducts is not right after InstallInitialize" >&2; exit 1; }
     # The window, after the installation and only in the user interface
-    # sequence (ADR-0061): asynchronous, from a property (type 242).
+    # sequence (ADR-0061): from a property, waited for, its result ignored
+    # (type 114): Windows Server 2022 refuses an asynchronous one.
     window=$(msiinfo export "$msi" InstallUISequence)
-    grep -q $'^OstenaOpenWindow\t242\tOSTENA_WINDOW\t' <<<"$actions" \
-        || { echo "OstenaOpenWindow is not an asynchronous action" >&2; exit 1; }
+    grep -q $'^OstenaOpenWindow\t114\tOSTENA_WINDOW\t--open' <<<"$actions" \
+        || { echo "OstenaOpenWindow is not a waited action whose result is ignored" >&2; exit 1; }
     grep -q $'^ExecuteAction\t.*\t1300' <<<"$window" && grep -q $'^OstenaOpenWindow\t.*\t1301' <<<"$window" \
         || { echo "OstenaOpenWindow is not right after ExecuteAction" >&2; exit 1; }
     ! grep -q '^OstenaOpenWindow' <<<"$sequence" \
