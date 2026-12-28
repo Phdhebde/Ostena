@@ -333,11 +333,12 @@ function main() {
         const head = late ? [`banner: ${JSON.stringify({ content: notice })}`] : [];
         english[page] = publish(page, text, { prefix: "en/", file, head });
     }
-    for (const page of list("../site/translations/en").concat(list("../site/translations/en/exploitation"))) {
-        const name = page.replace("../site/translations/en/", "");
-        if (!on.has(name)) throw new Error(`site/translations/en/${name}: no such guide in docs/`);
+    for (const entry of readdirSync(join(site, "translations/en"), { recursive: true })) {
+        const name = entry.replaceAll("\\", "/");
+        if (!name.endsWith(".md") || on.has(name)) continue;
+        throw new Error(`site/translations/en/${name}: no such guide in docs/`);
     }
-    const name = (page, short, all) => short[page] ?? all[page]?.title.replace(/^ADR-(\d+) : /, "$1 ");
+    const name = (page, short, all) => short[page] ?? all[page]?.title.replace(/^ADR-(\d+) ?: /, "$1 ");
     const sidebar = all.map(({ label, en, collapsed, pages: names }) => ({
         label,
         translations: { en },
