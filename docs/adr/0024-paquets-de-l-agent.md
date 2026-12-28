@@ -60,8 +60,8 @@ wixl ne connaît qu'une partie du schéma WiX v3 : pas d'interface graphique, et
 
 Ce que contient le paquet (`packaging/windows/ostena-agent.wxs`) :
 
-- **Fichiers** : `ostena.exe` et `LICENSE.txt` dans `C:\Program Files\Ostena`, x64, installation par machine, aucune interface.
-- **Propriétés publiques** : `COREADDRESS`, `GATEWAYGROUP`, `ENROLLMENTADDRESS`, `SERVE` et `REACH` (protocoles servis et réseaux joignables, [ADR-0053](0053-administration-des-passerelles.md)), `ROOTCAFILE`, `ROOTFINGERPRINT`, `ENROLLTOKENFILE`.
+- **Fichiers** : `ostena.exe`, `ostena-agent-gui.exe` et `LICENSE.txt` dans `C:\Program Files\Ostena`, x64, installation par machine. Le paquet n'a pas de pages ; ouvert à la main, il ouvre la fenêtre de l'agent ([ADR-0061](0061-fenetre-de-l-agent-windows.md)).
+- **Propriétés publiques** : `COREADDRESS`, `GATEWAYGROUP`, `ENROLLMENTADDRESS`, `SERVE` et `REACH` (protocoles servis et réseaux joignables, [ADR-0053](0053-administration-des-passerelles.md)), `ROOTCAFILE`, `ROOTFINGERPRINT`, `ENROLLTOKENFILE` ; ou `INVITATIONFILE` seule, le fichier d'invitation du portail ([ADR-0061](0061-fenetre-de-l-agent-windows.md)).
 - **Actions personnalisées** différées, exécutées en SYSTEM (`Impersonate="no"`), qui appellent le binaire installé : par sa ligne de la table `File` pour `setup` (type 3090), par une propriété posée depuis son dossier pour `uninstall` (type 3122), parce qu'à la désinstallation Windows Installer refuse de résoudre un fichier en cours de retrait (erreur 2731) :
   - après `InstallFiles` : `ostena agent setup --quiet --log C:\ProgramData\Ostena\setup.log …` à l'installation, à la réparation et à la mise à jour. Un échec fait échouer l'installation (1603) ;
   - si la première installation échoue, l'action d'annulation (*rollback*) lance `ostena agent uninstall` tant que `ostena.exe` est encore là. Une réparation qui échoue laisse l'agent en place tourner ;
@@ -110,7 +110,7 @@ msiexec /i ostena-agent-<version>-x64.msi /qn /l*v install.log ^
 |---|---|---|
 | `package` | Ubuntu 24.04 | `.deb` reproductible, MSI construit et ses tables contrôlées |
 | `msi-sign` | Windows Server 2025 | signature du MSI, refus d'une copie modifiée |
-| `install-windows` | Windows Server 2022 et 2025 | `tests/packaging/windows-msi.ps1` contre un core de test |
+| `install-windows` | Windows Server 2022 et 2025 | `tests/packaging/windows-msi.ps1`, puis `windows-gui.ps1` (paquet ouvert à la main, fenêtre), contre un core de test |
 | `install-debian` | conteneurs Debian 12 et 13, systemd en PID 1 | `tests/packaging/debian-install.sh` contre un core de test |
 | `lab-agent` | laboratoire, `gw2016` (Windows Server 2016) | le même script Windows, sans core |
 

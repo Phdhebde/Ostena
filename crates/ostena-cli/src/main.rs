@@ -38,6 +38,7 @@ mod enroll;
 mod entra;
 #[cfg(target_os = "linux")]
 mod federation;
+mod invitation;
 mod keyset_state;
 #[cfg(any(all(windows, feature = "rdp"), all(test, target_os = "linux")))]
 mod laps;
@@ -2134,6 +2135,16 @@ enum AgentCommand {
         /// Query a foreground agent with this process id (development).
         #[arg(long)]
         pid: Option<u32>,
+        /// Print one JSON object, for the window of the agent and for
+        /// scripts.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Show what an invitation file of the portal says, as JSON, without its
+    /// secret token.
+    Invitation {
+        /// File saved from the portal.
+        file: PathBuf,
     },
     /// Enrol the agent with the core: generate its key, prove a single-use
     /// token, write the certificate. Run once, before `install`.
@@ -2318,7 +2329,14 @@ fn run_agent(command: AgentCommand) -> ExitCode {
         AgentCommand::Setup(args) => setup::setup(*args),
         AgentCommand::Uninstall { quiet } => agent::uninstall(quiet),
         AgentCommand::Run { config, service } => agent::run(&config, service),
-        AgentCommand::Status { config, pid } => agent::status(&config, pid),
+        AgentCommand::Status { config, pid, json } => {
+            if json {
+                agent::status_json(&config, pid)
+            } else {
+                agent::status(&config, pid)
+            }
+        }
+        AgentCommand::Invitation { file } => invitation::show(&file),
         AgentCommand::Enroll {
             config,
             token_file,

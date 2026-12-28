@@ -32,6 +32,7 @@ members = [
     "crates/ostena-vault-proto",
     "crates/ostena-pair",
     "crates/ostena-cli",
+    "crates/ostena-agent-gui",
     "xtask",
 ]
 

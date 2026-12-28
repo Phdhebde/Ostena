@@ -763,7 +763,9 @@ jobs:
           save-if: ${{ github.event_name != 'pull_request' }}
       # The host target is x86_64-pc-windows-msvc: same binary as with an
       # explicit --target.
+      # The agent, and its window (ADR-0061).
       - run: cargo build --release --locked --package ostena-cli
+      - run: cargo build --release --locked --package ostena-agent-gui
       - run: target/release/ostena.exe --version
       - run: cargo xtask check-release target/release/ostena.exe
       # Before the signature: the references of the footprint have none.
@@ -774,13 +776,14 @@ jobs:
           retention-days: 1
       # Authenticode with a test certificate drawn for this job (ADR-0024),
       # before the MSI embeds the executable.
-      - run: packaging/windows/sign-test.ps1 -Name exe -Files target/release/ostena.exe -Certificate target/release/ostena-exe-test.cer
+      - run: packaging/windows/sign-test.ps1 -Name exe -Files target/release/ostena.exe, target/release/ostena-agent-gui.exe -Certificate target/release/ostena-exe-test.cer
         shell: pwsh
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-x86_64-pc-windows-msvc
           path: |
             target/release/ostena.exe
+            target/release/ostena-agent-gui.exe
             target/release/ostena-exe-test.cer
           retention-days: 7
 
@@ -897,7 +900,7 @@ jobs:
   # Packages (ADR-0024, ADR-0032), built offline on Linux: the .deb (ostena,
   # ostena-agent, ostena-core, ostena-witness, ostena-vault) with dpkg-deb
   # from the static musl binary (built twice: it must be reproducible), the
-  # MSI with wixl (msitools) around the signed ostena.exe. The MSI is signed
+  # MSI with wixl (msitools) around the signed executables. The MSI is signed
   # by msi-sign.
   package:
     needs: [changes, release-linux, release-windows]
@@ -928,9 +931,9 @@ jobs:
             dpkg-deb --contents "$deb"
           done
           test "$(ls out/deb/*.deb | wc -l)" = 5
-      - run: packaging/windows/build-msi.sh bin/windows/ostena.exe out/msi
+      - run: packaging/windows/build-msi.sh bin/windows/ostena.exe bin/windows/ostena-agent-gui.exe out/msi
       # Signed updates of the agent, for the installation tests (ADR-0063).
-      - run: tests/packaging/agent-updates.sh bin/linux/ostena bin/windows/ostena.exe out/updates
+      - run: tests/packaging/agent-updates.sh bin/linux/ostena bin/windows/ostena.exe bin/windows/ostena-agent-gui.exe out/updates
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: agent-updates
@@ -975,6 +978,8 @@ jobs:
   # test core (the identity it issues stands for an enrolment): signatures,
   # service, status, no listening port (dial-back), control pipe refused to
   # a non-administrator, repair, removal (tests/packaging/windows-msi.ps1).
+  # Then the same package as a person uses it: opened by hand, with its
+  # window and the invitation file (tests/packaging/windows-gui.ps1).
   install-windows:
     needs: [changes, msi-sign, release-windows, references-windows]
     if: contains(needs.changes.outputs.jobs, ' install-windows ')
@@ -1004,7 +1009,7 @@ jobs:
         with:
           name: agent-updates
           path: updates
-      - name: Silent installation against a test core
+      - name: Silent installation, then by hand, against a test core
         shell: pwsh
         run: |
           $dir = Join-Path $env:RUNNER_TEMP 'core'
@@ -1027,11 +1032,24 @@ jobs:
               -ExpectConnected -TrustCertificate exe\ostena-exe-test.cer, msi\ostena-msi-test.cer `
               -Updates updates
             $code = $LASTEXITCODE
+            if ($code -eq 0) {
+              tests/packaging/windows-gui.ps1 -Msi (Get-ChildItem msi\*.msi).FullName `
+                -CoreAddress $address -IdentityDir $dir -Captures captures
+              $code = $LASTEXITCODE
+            }
           } finally {
             $core.StandardInput.Close()
             $core.WaitForExit(10000) | Out-Null
           }
           exit $code
+      # What a person sees, to look at.
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-window-${{ matrix.os }}
+          path: captures/
+          if-no-files-found: ignore
+          retention-days: 14
       - if: failure() || cancelled()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

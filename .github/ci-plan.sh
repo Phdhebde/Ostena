@@ -119,6 +119,8 @@ jobs_of() {
         tests/pair/*) echo "pair-lab" ;;
         # The code of the agent service and of its control pipe.
         crates/ostena-cli/* | crates/ostena-platform/*) echo "linux core-db windows-tests" ;;
+        # The window of the Windows agent, played from the MSI (ADR-0061).
+        crates/ostena-agent-gui/*) echo "linux windows-tests release-windows references-windows release-linux portal package msi-sign install-windows" ;;
         crates/*) echo "linux core-db" ;;
         fuzz/*) echo "linux fuzz-smoke" ;;
         packaging/docker/* | compose.yaml | tests/docker/*) echo "$PUBLISH" ;;

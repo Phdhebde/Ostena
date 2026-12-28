@@ -59,7 +59,7 @@ fn create(path: &Path, bytes: &[u8], secret: bool) -> Result<(), String> {
         .map_err(failed)
 }
 
-fn read_token(source: &Path) -> Result<EnrollmentToken, String> {
+pub(crate) fn read_token(source: &Path) -> Result<EnrollmentToken, String> {
     let mut bytes = Vec::new();
     if source == Path::new("-") {
         io::stdin()
@@ -91,7 +91,7 @@ fn answered(e: &TunnelError) -> bool {
 
 /// `ostena agent enroll`.
 pub(crate) fn enroll_agent(config_path: &Path, token: &Path, timeout_secs: u64) -> ExitCode {
-    match enroll_with_config(config_path, token, timeout_secs) {
+    match read_token(token).and_then(|t| enroll_with_config(config_path, &t, timeout_secs)) {
         Ok(text) => {
             let _ = writeln!(io::stdout(), "{text}");
             ExitCode::SUCCESS
@@ -104,7 +104,7 @@ pub(crate) fn enroll_agent(config_path: &Path, token: &Path, timeout_secs: u64) 
 /// Also a step of `ostena agent setup`.
 pub(crate) fn enroll_with_config(
     config_path: &Path,
-    token: &Path,
+    token: &EnrollmentToken,
     timeout_secs: u64,
 ) -> Result<String, String> {
     let config = config::load_for_enrollment(config_path).map_err(|e| e.to_string())?;
@@ -114,7 +114,7 @@ pub(crate) fn enroll_with_config(
     run(&agent, token, Duration::from_secs(timeout_secs.max(1)))
 }
 
-fn run(agent: &AgentConfig, token: &Path, timeout: Duration) -> Result<String, String> {
+fn run(agent: &AgentConfig, token: &EnrollmentToken, timeout: Duration) -> Result<String, String> {
     let root_path = agent
         .tls_core_ca
         .as_ref()
@@ -131,7 +131,6 @@ fn run(agent: &AgentConfig, token: &Path, timeout: Duration) -> Result<String, S
         ));
     }
     let group = Uuid::parse(&agent.gateway_group).ok_or("agent.gateway_group invalide")?;
-    let token = read_token(token)?;
 
     // The key exists on disk, protected, before anything is sent. A key
     // without a certificate is left by an attempt that failed: it is reused
@@ -157,7 +156,7 @@ fn run(agent: &AgentConfig, token: &Path, timeout: Duration) -> Result<String, S
         .map_err(|e| e.to_string())?;
     let result = runtime.block_on(async {
         first_up(addresses.len(), 0, answered, |i| {
-            let (address, root, token, key) = (&addresses[i], &root, &token, &key);
+            let (address, root, token, key) = (&addresses[i], &root, token, &key);
             async move {
                 let (server_name, resolved) = resolve(address).await?;
                 first_up(resolved.len(), 0, answered, |i| {

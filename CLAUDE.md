@@ -22,7 +22,7 @@ Exigences qui priment sur tout le reste :
 - **Grant de session** : le core autorise et signe un jeton court (ECDSA P-256 / SHA-256, à laquelle s'ajoute ML-DSA-65 quand la clé hybride est configurée, sauf pour les clients natifs RDP et VNC, ADR-0004 ; `kid`, TTL 60 s, usage unique, anti-rejeu persistant). Le jeton porte l'autorisation, **jamais le secret**.
 - **Audit** : chaîne HMAC, horodatage RFC 3161, stockage WORM, export syslog/OCSF, outil `ostena-verify`.
 - **Coffre-fort** : module séparé, installable plus tard sur une autre machine, cryptographie hybride post-quantique (échange de clés et enveloppe des secrets : P-256 + ML-KEM-768 ; signatures : ECDSA P-256 + ML-DSA-65 ; voir l'ADR-0009). Il ne vit jamais sur le bastion.
-- Un **binaire unique** `ostena` dont les rôles sont activés à l'installation.
+- Un **binaire unique** `ostena` dont les rôles sont activés à l'installation. Seul à côté de lui : la fenêtre de l'agent Windows, qui n'appelle que ses commandes (ADR-0061).
 
 ## Organisation du dépôt (cible)
 
@@ -52,6 +52,7 @@ crates/
   ostena-platform/    service NT / systemd, IPC local
   ostena-web-client/  cœur protocolaire en WebAssembly
   ostena-cli/         point d'entrée du binaire et sous-commandes (clap)
+  ostena-agent-gui/   fenêtre de l'agent Windows, sans logique propre (ADR-0061)
 portal/               SPA Svelte + TypeScript, embarquée dans le binaire
 packaging/  lab/  tests/  docs/  xtask/
 ```

@@ -1,7 +1,8 @@
 <script lang="ts">
-  // The assistant of a new machine (ADR-0053): the system, the files, the
-  // command; then the page waits for the machine and shows it. The token
-  // goes from the core to its file: it is never on the page.
+  // The assistant of a new machine (ADR-0053, ADR-0061): the system, the
+  // invitation file, the installation; then the page waits for the machine
+  // and shows it. The token goes from the core to the file: it is never on
+  // the page.
   import { onMount, tick } from "svelte";
   import { gateways, saveFile } from "./api";
   import type { GatewayGroup, GatewayMachine, GatewaySetup, Protocol, SessionInfo } from "./api";
@@ -11,8 +12,8 @@
   import Icon from "./Icon.svelte";
   import Ring from "./Ring.svelte";
   import Segmented from "./Segmented.svelte";
-  import { ROOT_FILE, SERVED, TOKEN_FILE, WINDOWS_FOLDER, certified, commandOf, hostOf, packagesOf, reachOf } from "./gateways";
-  import type { Os } from "./gateways";
+  import { SERVED, WINDOWS_FOLDER, certified, commandOf, hostOf, invitationName, invitationOf, packagesOf, reachOf, ready } from "./gateways";
+  import type { Joining, Os } from "./gateways";
   import { formatTime, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
 
@@ -38,8 +39,8 @@
   let host = $state("");
   let corePort = $state(8443);
   let enrollmentPort = $state(8444);
-  /** The end of the token saved last. */
-  let until = $state<number | null>(null);
+  /** The invitation saved last: the end of its token, and its choices. */
+  let saved = $state.raw<{ until: number; choices: string } | null>(null);
   let copied = $state<boolean | null>(null);
   /** The machines there before: the new one is not of them. */
   let known: Set<string> | null = null;
@@ -47,14 +48,20 @@
   let name = $state("");
 
   const networks = $derived((group?.allow ?? []).flatMap((r) => r.networks));
-  const command = $derived(
-    setup === null
-      ? null
-      : commandOf(
-          { os, group: id, host: host.trim(), corePort, enrollmentPort, serve, reach: reachOf(networks, strict), ownHost },
-          setup,
-        ),
-  );
+  const joining = $derived<Joining>({
+    os,
+    group: id,
+    gateway: group?.name ?? "",
+    host: host.trim(),
+    corePort,
+    enrollmentPort,
+    serve,
+    reach: reachOf(networks, strict),
+    ownHost,
+  });
+  const choices = $derived(JSON.stringify(joining));
+  const file = $derived(invitationName(group?.name ?? ""));
+  const command = $derived(setup === null ? "" : commandOf(os, setup.version, file));
 
   async function look(background: boolean) {
     const now = (await gateways.list(background)).groups.find((g) => g.id === id);
@@ -93,16 +100,21 @@
     os = next;
     serve = [...SERVED[next]];
   }
-  function token() {
+  function invite(s: GatewaySetup) {
+    // Those of the press: they may change while the core answers.
+    const [now, chosen, name] = [joining, choices, file];
     void changes.run(async () => {
       const given = await gateways.token(id, TOKEN_MINUTES);
-      saveFile(TOKEN_FILE, `${given.token}\n`, "text/plain");
-      until = given.expires_at;
+      const text = invitationOf(now, s, given);
+      if (text !== null) {
+        saveFile(name, text, "application/octet-stream");
+        saved = { until: given.expires_at, choices: chosen };
+      }
     });
   }
   async function copy() {
     try {
-      await navigator.clipboard.writeText(command ?? "");
+      await navigator.clipboard.writeText(command);
       copied = true;
     } catch {
       copied = false;
@@ -230,46 +242,31 @@
         </details>
       </li>
       <li>
-        <h2>{t("gateways.stepFiles")}</h2>
-        <p>{os === "linux" ? t("gateways.filesLinux") : t("gateways.filesWindows", { folder: WINDOWS_FOLDER })}</p>
-        <ul class="rows">
-          {#each packagesOf(os, s.version) as file (file)}
-            <li><span class="row-text"><span class="mono">{file}</span><span class="hint">{t("gateways.package")}</span></span></li>
-          {/each}
-          <li>
-            <span class="row-text"><span class="mono">{ROOT_FILE}</span><span class="hint">{t("gateways.rootFile")}</span></span>
-            <button
-              type="button"
-              class="secondary"
-              onclick={() => saveFile(ROOT_FILE, s.root_certificate, "application/x-pem-file")}
-              aria-label={t("gateways.saveLabel", { file: ROOT_FILE })}><Icon name="down" />{t("gateways.save")}</button
-            >
-          </li>
-          <li>
-            <span class="row-text"
-              ><span class="mono">{TOKEN_FILE}</span><span class="hint" role="status"
-                >{until === null
-                  ? t("gateways.tokenFile", { count: TOKEN_MINUTES })
-                  : t("gateways.tokenUntil", { time: formatTime(until) })}</span
-              ></span
-            >
-            <button
-              type="button"
-              class="secondary"
-              disabled={changes.busy}
-              onclick={token}
-              aria-label={t("gateways.saveLabel", { file: TOKEN_FILE })}><Icon name="down" />{t("gateways.save")}</button
-            >
-          </li>
-        </ul>
+        <h2>{t("gateways.stepInvitation")}</h2>
+        <p>{t("gateways.invitationHint", { count: TOKEN_MINUTES })}</p>
+        {#if !ready(joining)}
+          <p class="error">{t("gateways.hostWrong")}</p>
+        {/if}
+        <button type="button" disabled={changes.busy || !ready(joining)} onclick={() => invite(s)}
+          ><Icon name="down" />{t("gateways.saveInvitation")}</button
+        >
+        <p class={saved === null ? "visually-hidden" : "muted"} role="status">
+          {#if saved !== null}
+            {saved.choices === choices
+              ? t("gateways.invitationSaved", { file, time: formatTime(saved.until) })
+              : t("gateways.invitationOld")}
+          {/if}
+        </p>
         <ChangeNotes {changes} {session} {onFailure} />
+        <details>
+          <summary>{t("gateways.fingerprint")}</summary>
+          <p class="hint">{t("gateways.fingerprintHint")}</p>
+          <p class="mono" id="empreinte">{s.root_fingerprint.match(/.{1,8}/g)?.join(" ")}</p>
+        </details>
       </li>
       <li>
-        <h2>{t("gateways.stepCommand")}</h2>
-        <p>{t(`gateways.run.${os}`)}</p>
-        {#if command === null}
-          <p class="error">{t("gateways.hostWrong")}</p>
-        {:else}
+        <h2>{t("gateways.stepInstall")}</h2>
+        {#snippet shell()}
           <div class="copy-box command">
             <pre id="commande" translate="no">{command}</pre>
             <button type="button" onclick={() => void copy()}
@@ -279,6 +276,22 @@
           <p class={copied === null ? "visually-hidden" : "muted"} role="status">
             {copied === null ? "" : t(copied ? "gateways.copied" : "passwords.notCopied")}
           </p>
+        {/snippet}
+        {#if os === "windows"}
+          <p>{t("gateways.installWindows")}</p>
+          <ul class="rows">
+            {#each packagesOf(os, s.version) as name (name)}
+              <li><span class="row-text"><span class="mono">{name}</span><span class="hint">{t("gateways.package")}</span></span></li>
+            {/each}
+          </ul>
+          <details>
+            <summary>{t("gateways.withoutWindow")}</summary>
+            <p>{t("gateways.run.windows", { folder: WINDOWS_FOLDER })}</p>
+            {@render shell()}
+          </details>
+        {:else}
+          <p>{t("gateways.run.linux", { files: packagesOf(os, s.version).join(", ") })}</p>
+          {@render shell()}
         {/if}
       </li>
       <li>

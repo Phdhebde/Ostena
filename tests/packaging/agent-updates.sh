@@ -2,7 +2,7 @@
 # The signed files that the installation tests of the agent play (ADR-0063),
 # from the binaries of this run:
 #
-#   tests/packaging/agent-updates.sh <ostena (Linux)> <ostena.exe> <output directory>
+#   tests/packaging/agent-updates.sh <ostena (Linux)> <ostena.exe> <ostena-agent-gui.exe> <output directory>
 #
 #   next.ostena      the same programs under a higher serial
 #   broken.ostena    a still higher serial, whose program does not run: it
@@ -17,7 +17,8 @@ set -euo pipefail
 
 linux=$(realpath "${1:?path to the Linux binary}")
 windows=$(realpath "${2:?path to ostena.exe}")
-out=${3:?output directory}
+gui=$(realpath "${3:?path to ostena-agent-gui.exe}")
+out=${4:?output directory}
 root=$(cd "$(dirname "$0")/../.." && pwd)
 
 work=$(mktemp -d)
@@ -36,7 +37,7 @@ serial=$(git -C "$root" log -1 --format=%ct)
 make() {
     export SOURCE_DATE_EPOCH=$2
     "$root/packaging/debian/build-deb.sh" "$3" "$work/$1" >/dev/null
-    "$root/packaging/windows/build-msi.sh" "$4" "$work/$1" >/dev/null
+    "$root/packaging/windows/build-msi.sh" "$4" "$gui" "$work/$1" >/dev/null
     rm -f "$out/$1.ostena"
     "$linux" release agents --key "$work/release.key" --version "$version" --serial "$2" \
         --out "$out/$1.ostena" "$work/$1"/ostena_*.deb "$work/$1"/ostena-agent_*.deb "$work/$1"/*.msi
