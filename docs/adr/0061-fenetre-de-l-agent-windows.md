@@ -28,13 +28,13 @@ Le portail donne **un seul fichier**, `<passerelle>.ostena`, pour Windows comme 
 Un second exécutable, dans le MSI, à côté d'`ostena.exe`. Il a deux rôles : relier la machine avec l'invitation, puis montrer l'état de l'agent (liaison, sessions ouvertes, certificat, cause d'une panne en clair), avec un bouton pour démarrer un service arrêté et un autre pour ouvrir le journal.
 
 - **Aucune logique de l'agent, aucun secret** : chaque geste est une commande d'`ostena.exe` (`agent setup`, `agent status --json`, `agent invitation`), dont il lit la réponse. Une correction de l'installation vaut donc toujours pour les paquets, la console et la fenêtre.
-- **Droits** : son manifeste demande l'administrateur, comme les commandes qu'il lance. Le plan de contrôle reste fermé aux autres.
+- **Droits** : il tourne en administrateur, comme les commandes qu'il lance. Il le demande lui-même à Windows en s'ouvrant, et non par son manifeste : le MSI ne sait pas lancer un programme dont le manifeste le demande. Le plan de contrôle reste fermé aux autres.
 - **Mémoire** : il ne tourne que fenêtre ouverte. Pas d'icône près de l'horloge, pas de démarrage avec la session, rien de plus dans le service.
 - **Win32 direct**, sans boîte à outils : de vrais contrôles Windows, lus par un lecteur d'écran et pilotés au clavier, la densité de l'écran et le contraste élevé suivis. Le code `unsafe` est dans `ostena-platform` (module `window`, *feature* du même nom, que seul cet exécutable demande) ; les pages sont dans `ostena-agent-gui`, sans `unsafe`, testées sur toutes les plateformes.
 
 ### 3. Le MSI
 
-- Ouvert **à la main**, sur une machine qui ne connaît pas Ostena, il pose les fichiers et ouvre la fenêtre. L'action est dans `InstallUISequence`, qu'une installation silencieuse n'exécute pas ; elle passe par `explorer.exe`, parce qu'une action non élevée ne peut pas lancer elle-même un programme qui demande l'administrateur.
+- Ouvert **à la main**, sur une machine qui ne connaît pas Ostena, il pose les fichiers et ouvre la fenêtre. L'action est dans `InstallUISequence`, qu'une installation silencieuse n'exécute pas .
 - **Silencieux**, il prend `INVITATIONFILE=<fichier>`. Les autres propriétés restent.
 - Il inscrit les fichiers `.ostena` (un double-clic ouvre l'invitation) et le raccourci « Ostena - Passerelle » du menu Démarrer. La désinstallation retire les deux.
 
@@ -53,5 +53,5 @@ Le « binaire unique » (ADR-0007) reste vrai du produit : cette fenêtre est un
 
 - `root.pem`, `jeton.txt` et la longue commande disparaissent de l'assistant. Les paramètres un par un restent, pour les outils de déploiement et les configurations existantes.
 - La CI signe et livre un exécutable de plus. `install-windows` ouvre le MSI comme une personne, appuie sur les boutons, et garde les captures d'écran (artefact `agent-window-*`).
-- Une mise à jour doit remplacer les deux exécutables. Fenêtre ouverte, Windows garde l'ancien jusqu'au redémarrage : on la ferme d'abord.
+- Une mise à jour doit remplacer les deux exécutables. Fenêtre ouverte, l'installation silencieuse aboutit quand même, avec le code 3010 si Windows doit attendre un redémarrage pour retirer l'ancien fichier ; mieux vaut la fermer d'abord.
 - L'inscription auprès d'un vrai core depuis la fenêtre n'est pas rejouée par la CI, dont le core de test ne fait pas d'enrôlement. Les tests d'`ostena-cli` et du portail tiennent ce point.

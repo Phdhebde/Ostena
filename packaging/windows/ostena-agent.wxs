@@ -147,21 +147,20 @@
                   Impersonate="no"
                   Return="check" />
 
-    <!-- Opened by hand: the window of the agent at the end. Through the
-         shell (explorer.exe), because it asks to run as an administrator,
-         which an action of the user interface, not elevated, cannot start
-         by itself. Never in a silent installation: /qn and /qb do not run
+    <!-- Opened by hand: the window of the agent at the end. This
+         sequence is not elevated: the window asks for the rights itself.
+         Never in a silent installation: /qn and /qb do not run
          this sequence. -->
     <CustomAction Id="OstenaByHand" Property="OSTENAASSISTANT" Value="1" />
-    <CustomAction Id="OstenaShellPath" Property="OSTENA_SHELL" Value="[WindowsFolder]explorer.exe" />
+    <CustomAction Id="OstenaWindowPath" Property="OSTENA_WINDOW" Value="[INSTALLDIR]ostena-agent-gui.exe" />
     <CustomAction Id="OstenaOpenWindow"
-                  Property="OSTENA_SHELL"
-                  ExeCommand="&quot;[INSTALLDIR]ostena-agent-gui.exe&quot;"
+                  Property="OSTENA_WINDOW"
+                  ExeCommand=""
                   Execute="immediate"
                   Return="asyncNoWait" />
     <InstallUISequence>
       <Custom Action="OstenaByHand" Sequence="1001" />
-      <Custom Action="OstenaShellPath" Sequence="1002" />
+      <Custom Action="OstenaWindowPath" Sequence="1002" />
       <Custom Action="OstenaOpenWindow" Sequence="1301">NOT Installed AND NOT REMOVE="ALL"</Custom>
     </InstallUISequence>
 

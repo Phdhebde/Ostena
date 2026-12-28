@@ -52,7 +52,7 @@ if command -v msiinfo >/dev/null; then
     # The window, after the installation and only in the user interface
     # sequence (ADR-0061): asynchronous, from a property (type 242).
     window=$(msiinfo export "$msi" InstallUISequence)
-    grep -q $'^OstenaOpenWindow\t242\tOSTENA_SHELL\t' <<<"$actions" \
+    grep -q $'^OstenaOpenWindow\t242\tOSTENA_WINDOW\t' <<<"$actions" \
         || { echo "OstenaOpenWindow is not an asynchronous action" >&2; exit 1; }
     grep -q $'^ExecuteAction\t.*\t1300' <<<"$window" && grep -q $'^OstenaOpenWindow\t.*\t1301' <<<"$window" \
         || { echo "OstenaOpenWindow is not right after ExecuteAction" >&2; exit 1; }

@@ -114,6 +114,37 @@ pub fn run(caption: &str, app: Box<dyn App>) -> std::io::Result<()> {
     }
 }
 
+/// Whether this process has the rights of an administrator in full (UAC).
+/// True elsewhere than on Windows, and when Windows does not say.
+pub fn is_elevated() -> bool {
+    #[cfg(windows)]
+    {
+        crate::private_file::imp::elevated().unwrap_or(true)
+    }
+    #[cfg(not(windows))]
+    {
+        true
+    }
+}
+
+/// Starts this program again as an administrator, with this command line:
+/// Windows asks the person.
+///
+/// # Errors
+///
+/// The person refused, or this system is not Windows.
+pub fn restart_as_administrator(arguments: &str) -> std::io::Result<()> {
+    #[cfg(windows)]
+    {
+        win32::restart_as_administrator(arguments)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = arguments;
+        Err(std::io::ErrorKind::Unsupported.into())
+    }
+}
+
 /// The date (`28/12/2026`) and the time (`10:32`) of `unix` seconds, in the
 /// time zone of this machine; UTC elsewhere than on Windows.
 pub fn local_time(unix: u64) -> (String, String) {

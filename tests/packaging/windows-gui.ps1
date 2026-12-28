@@ -93,9 +93,9 @@ function Fail([string] $Message) {
     }
     if (Test-Path $MsiLog) {
         Write-Host "--- $MsiLog"
-        Select-String -Path $MsiLog -Pattern 'Return value 3|error|Ostena(ByHand|Shell|Open)' | Select-Object -Last 30 | ForEach-Object { $_.Line }
+        Select-String -Path $MsiLog -Pattern 'Return value 3|error|Ostena(ByHand|Window|Open)' | Select-Object -Last 30 | ForEach-Object { $_.Line }
     }
-    Get-Process | Where-Object { $_.ProcessName -match 'ostena|msiexec|explorer' } | Format-Table Id, SessionId, ProcessName
+    Get-Process | Where-Object { $_.ProcessName -match 'ostena|msiexec|explorer|consent' } | Format-Table Id, SessionId, ProcessName
     exit 1
 }
 
@@ -215,7 +215,16 @@ Invoke-Item $Shortcut
 $w = Wait-Window 'La passerelle est arrêtée' 30 '4-arretee'
 Push-Button $w $Start
 $w = Wait-Window 'Tout va bien' 60 '5-etat'
-Close-Window $w
+
+Write-Host '=== the package installed again while the window is open'
+# As an update from the portal does. 3010: done, the old file goes at the
+# next restart of the machine.
+$code = Invoke-Msiexec @('/i', "`"$Msi`"", 'REINSTALL=ALL', 'REINSTALLMODE=amus', '/qn', '/norestart', '/l*v', "`"$MsiLog`"")
+Write-Host "exit $code"
+if ($code -notin 0, 3010) { Fail "msiexec with the window open: exit $code" }
+if (-not (Test-Path (Join-Path $Dir 'ostena-agent-gui.exe'))) { Fail 'the window is gone from the disk' }
+Wait-Linked
+Close-Window (Wait-Window 'Tout va bien' 60 '6-reinstallee')
 Remove-Package
 
 Write-Host '=== silent installation with the invitation: no window'

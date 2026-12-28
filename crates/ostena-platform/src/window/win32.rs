@@ -45,19 +45,21 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
 use windows_sys::Win32::UI::Controls::{DRAWITEMSTRUCT, ODS_FOCUS, ODS_NOFOCUSRECT, ODS_SELECTED};
 use windows_sys::Win32::UI::HiDpi::{AdjustWindowRectExForDpi, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+use windows_sys::Win32::UI::Shell::ShellExecuteW;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     BS_OWNERDRAW, CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DI_NORMAL,
     DefWindowProcW, DestroyWindow, DispatchMessageW, DrawIconEx, ES_AUTOVSCROLL, ES_MULTILINE,
     ES_READONLY, GW_CHILD, GWL_EXSTYLE, GWL_STYLE, GWLP_USERDATA, GetDlgCtrlID, GetDlgItem,
     GetMessageW, GetWindow, GetWindowLongPtrW, GetWindowRect, HICON, HMENU, IDC_ARROW, IDCANCEL,
     IDOK, IMAGE_ICON, IsDialogMessageW, KillTimer, LR_DEFAULTCOLOR, LoadCursorW, LoadImageW, MSG,
-    PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETHIGHCONTRAST, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetTimer, SetWindowLongPtrW, SetWindowPos,
-    ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_CTLCOLOREDIT,
-    WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM, WM_ERASEBKGND, WM_NCCREATE,
-    WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_SETREDRAW, WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW,
-    WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED,
-    WS_SYSMENU, WS_TABSTOP, WS_VISIBLE, WS_VSCROLL,
+    PostMessageW, PostQuitMessage, RegisterClassExW, SPI_GETHIGHCONTRAST, SW_SHOW, SW_SHOWNORMAL,
+    SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetTimer,
+    SetWindowLongPtrW, SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CLOSE,
+    WM_COMMAND, WM_CTLCOLOREDIT, WM_CTLCOLORSTATIC, WM_DESTROY, WM_DPICHANGED, WM_DRAWITEM,
+    WM_ERASEBKGND, WM_NCCREATE, WM_NCDESTROY, WM_PAINT, WM_SETFONT, WM_SETREDRAW,
+    WM_SYSCOLORCHANGE, WM_TIMER, WNDCLASSEXW, WS_CAPTION, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_CONTROLPARENT, WS_MINIMIZEBOX, WS_OVERLAPPED, WS_SYSMENU, WS_TABSTOP, WS_VISIBLE,
+    WS_VSCROLL,
 };
 
 use super::{App, Button, Item, Mark, Moment, Page, Shell, Tone};
@@ -1234,6 +1236,32 @@ pub(super) fn run(caption: &str, app: Box<dyn App>) -> io::Result<()> {
         }
     }
     Ok(())
+}
+
+/// See [`super::restart_as_administrator`].
+pub(super) fn restart_as_administrator(arguments: &str) -> io::Result<()> {
+    let program = std::env::current_exe()?;
+    let program: Vec<u16> = std::os::windows::ffi::OsStrExt::encode_wide(program.as_os_str())
+        .chain([0])
+        .collect();
+    let (verb, arguments) = (wide("runas"), wide(arguments));
+    // SAFETY: the strings are NUL-terminated and outlive the call.
+    let result = unsafe {
+        ShellExecuteW(
+            null_mut(),
+            verb.as_ptr(),
+            program.as_ptr(),
+            arguments.as_ptr(),
+            null(),
+            SW_SHOWNORMAL,
+        )
+    };
+    // Above 32: done. The handle is a number, for compatibility.
+    if result as usize > 32 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
 }
 
 /// The moment in the time zone of this machine.
