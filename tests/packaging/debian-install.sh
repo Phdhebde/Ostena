@@ -3,7 +3,8 @@
 # PID 1 is systemd, connected to a test core running on the host. Runs on a
 # CI runner with Docker and passwordless sudo.
 #
-#   tests/packaging/debian-install.sh debian:12 <directory of the .deb> test_core
+#   tests/packaging/debian-install.sh debian:12 <directory of the .deb> test_core \
+#       <directory of the updates, from agent-updates.sh>
 #
 # The directory holds ostena_*.deb (the binary) and ostena-agent_*.deb
 # (ADR-0032); ostena-core_*.deb is ignored here.
@@ -12,12 +13,13 @@
 # root fingerprint, the service active and connected to the core, no
 # listening port of the agent (dial-back only), the control socket refused
 # to a non-root user, setup run again changes nothing, reinstallation
-# (upgrade path), the isolated browser with the chromium of Debian, removal (service gone, configuration kept), purge.
+# (upgrade path), signed updates and their rollback (ADR-0063), the isolated browser with the chromium of Debian, removal (service gone, configuration kept), purge.
 set -euo pipefail
 
 IMAGE=${1:?Debian image, e.g. debian:12}
 DEBS=${2:?directory of the .deb packages}
 TEST_CORE=${3:?path to the test_core example (host binary)}
+UPDATES=${4:?directory of the signed updates}
 GROUP=2f6c9a4e-1b2c-4d5e-8f90-a1b2c3d4e5f6
 NAME=ostena-pkg-$$
 UNIT=ostena-agent.service
@@ -43,6 +45,7 @@ echo "=== [$IMAGE] test core on the host"
 mkdir -p "$work/core"
 cp "$DEBS"/ostena_*_amd64.deb "$work/ostena.deb"
 cp "$DEBS"/ostena-agent_*_amd64.deb "$work/ostena-agent.deb"
+cp -r "$UPDATES" "$work/updates"
 mkfifo "$work/core.in"
 "$TEST_CORE" "$work/core" "$GROUP" <"$work/core.in" >"$work/core.out" 2>&1 &
 core_pid=$!
@@ -154,6 +157,62 @@ dx dpkg -i /work/ostena.deb /work/ostena-agent.deb
 for _ in $(seq 1 30); do [ "$(dx systemctl is-active $UNIT || true)" = active ] && break; sleep 1; done
 [ "$(dx systemctl is-active $UNIT || true)" = active ] || fail "the service is not active after reinstallation"
 dx grep -q '^ExecStart=/usr/bin/ostena agent run' /etc/systemd/system/$UNIT || fail "unit ExecStart"
+
+echo "=== [$IMAGE] signed updates (ADR-0063)"
+release=/usr/share/ostena/release
+serial() { dx sed -n 's/^serial: //p' $release; }
+# Read whole before it is searched: a pipe closed early would be a failure.
+linked() { grep -q '^Core : connecté (' <<<"$(dx ostena agent status)"; }
+relinked() {
+    for _ in $(seq 1 30); do linked && return 0; sleep 1; done
+    return 1
+}
+# refused <code> <file>: the machine keeps the version it has, in service.
+refused() {
+    local before out
+    before=$(serial)
+    if out=$(dx ostena agent update "/work/updates/$2" 2>&1); then fail "$2 was installed"; fi
+    echo "$out"
+    grep -q "\[$1\]" <<<"$out" || fail "$2: not refused with $1"
+    [ "$(serial)" = "$before" ] || fail "$2: another version is installed"
+    relinked || fail "$2: the agent is no longer connected"
+}
+relinked || fail "the agent did not come back after reinstallation"
+dx systemctl is-active ostena-agent-update.path || fail "the updater is not enabled"
+first=$(serial)
+refused AGU-E001 next.ostena
+dx ostena agent trust-key /work/updates/publication.pub --fingerprint "$(cat "$UPDATES/fingerprint")"
+# One byte changed in a package of this machine.
+at=$(grep -abo -m1 '!<arch>' "$UPDATES/next.ostena" | head -1 | cut -d: -f1)
+cp "$UPDATES/next.ostena" "$work/updates/altered.ostena"
+printf 'x' | dd of="$work/updates/altered.ostena" bs=1 conv=notrunc status=none seek=$((at + 2000))
+chmod -R a+rX "$work/updates"
+refused AGU-E005 altered.ostena
+
+echo "--- the core does not answer: the previous version comes back"
+dx ostena agent update /work/updates/next.ostena >"$work/update.txt" 2>&1 &
+update=$!
+for _ in $(seq 1 100); do grep -q '^installation de' "$work/update.txt" && break; sleep 0.1; done
+kill -STOP "$core_pid"
+for _ in $(seq 1 240); do grep -q '^échec' "$work/update.txt" && break; sleep 1; done
+kill -CONT "$core_pid"
+if wait "$update"; then fail "an update whose agent did not come back was kept"; fi
+cat "$work/update.txt"
+grep -q '\[AGU-E010\]' "$work/update.txt" || fail "not refused with AGU-E010"
+[ "$(serial)" = "$first" ] || fail "the previous version was not put back"
+relinked || fail "the previous version is not connected"
+
+echo "--- installed, then never again"
+dx ostena agent update /work/updates/next.ostena
+[ "$(serial)" -gt "$first" ] || fail "the update is not installed"
+linked || fail "the updated agent is not connected"
+dx ostena agent status | tee "$work/status.txt"
+refused AGU-E006 next.ostena
+
+echo "--- a program that does not run: the previous version comes back"
+refused AGU-E009 broken.ostena
+dx dpkg --verify ostena ostena-agent || fail "files that are not those of the packages"
+dx sh -c 'test -z "$(ls -A /var/lib/ostena-agent-update/previous 2>/dev/null)"' || fail "previous packages left behind"
 
 echo "=== [$IMAGE] isolated browser (ADR-0013), with the chromium of Debian"
 dx sh -c 'DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
