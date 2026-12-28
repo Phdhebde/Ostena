@@ -313,7 +313,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 10);
+    assert_eq!(MESSAGES_VERSION, 11);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -342,6 +342,8 @@ fn the_messages_of_this_version_are_frozen() {
             "report_ack: report_id",
             "notice: banner",
             "target_probe: request_id probe",
+            "update_offer: serial manifest signature description",
+            "update_chunk: serial name offset data",
         ]
     );
     assert_eq!(
@@ -362,6 +364,9 @@ fn the_messages_of_this_version_are_frozen() {
             "vault_request: request_id request",
             "assertion_request: request_id session_id post parameters",
             "probe_report: request_id report",
+            "update_status: status",
+            "update_fetch: serial name offset",
+            "update_progress: serial step code detail",
         ]
     );
     // The tolerant reading of the first message keeps every field we know.
@@ -1533,4 +1538,102 @@ fn the_reports_of_a_test_are_checked() {
     // Cut on a character, whatever the target answered.
     let long = ProbeReport::stopped(ProbeStep::Protocol, &"é".repeat(400));
     assert_eq!(long.detail.len(), MAX_PROBE_DETAIL);
+}
+
+fn update_status() -> UpdateStatus {
+    UpdateStatus {
+        version: Some("1.2.0~rc.1".into()),
+        serial: Some(1_798_000_000),
+        platform: Some("debian-amd64".into()),
+        code: None,
+        detail: String::new(),
+        last: Some(UpdateOutcome {
+            serial: Some(1_798_000_000),
+            code: Some("AGU-E010".into()),
+            detail: "pas relié".into(),
+            finished_at: 1_798_000_100,
+        }),
+    }
+}
+
+/// Whether the peer accepts `message`, which must be of the version 11.
+fn carried<M: Message + PartialEq + std::fmt::Debug>(message: &M) -> bool {
+    assert_eq!(message.since(), UPDATES_SINCE);
+    let frame = encode(message).unwrap();
+    decode::<M>(&frame[4..]).is_ok_and(|back| {
+        assert_eq!(back, *message);
+        true
+    })
+}
+
+#[test]
+fn what_an_agent_says_of_its_updates_is_checked() {
+    let told = |edit: fn(&mut UpdateStatus)| {
+        let mut status = update_status();
+        edit(&mut status);
+        carried(&AgentMessage::UpdateStatus { status })
+    };
+    assert!(told(|_| {}));
+    assert!(told(|s| {
+        s.version = None;
+        s.serial = None;
+        s.code = Some("AGU-E007".into());
+        s.last = None;
+    }));
+    let refused: [fn(&mut UpdateStatus); 6] = [
+        |s| s.version = Some("1\n2".into()),
+        |s| s.serial = Some(0),
+        |s| s.serial = Some(u64::MAX),
+        |s| s.code = Some("AGU-E1".into()),
+        |s| s.code = Some("AGU-Eé0".into()),
+        |s| s.detail = "x".repeat(MAX_UPDATE_DETAIL + 1),
+    ];
+    for (i, edit) in refused.into_iter().enumerate() {
+        assert!(!told(edit), "{i}");
+    }
+    let fetch = |name: &str, offset| {
+        carried(&AgentMessage::UpdateFetch {
+            serial: 1,
+            name: name.into(),
+            offset,
+        })
+    };
+    assert!(fetch("ostena_1.0~rc.1_amd64.deb", 3 * UPDATE_CHUNK as u64));
+    assert!(!fetch("ostena.deb", 1));
+    assert!(!fetch("../ostena.deb", 0));
+    assert!(!fetch("", 0));
+    assert!(carried(&AgentMessage::UpdateProgress {
+        serial: 1,
+        step: UpdateStep::Refused,
+        code: Some("AGU-E003".into()),
+        detail: update_detail(&format!("a\n{}", "é".repeat(MAX_UPDATE_DETAIL))),
+    }));
+}
+
+#[test]
+fn an_offer_and_its_pieces_are_checked() {
+    let offer = |signature: &str| {
+        carried(&CoreMessage::UpdateOffer {
+            serial: 1,
+            manifest: "a\nb\n".into(),
+            signature: signature.into(),
+            description: "c\n".into(),
+        })
+    };
+    assert!(offer("s\n"));
+    assert!(!offer(""));
+    assert!(!offer("\u{1b}[2J"));
+    let chunk = |data: String| {
+        carried(&CoreMessage::UpdateChunk {
+            serial: 1,
+            name: "ostena.deb".into(),
+            offset: 0,
+            data,
+        })
+    };
+    // The largest piece holds in a message.
+    assert!(chunk(encode_chunk(&vec![7; UPDATE_CHUNK])));
+    assert!(chunk(String::new()));
+    assert!(!chunk(encode_chunk(&vec![7; UPDATE_CHUNK + 1])));
+    assert!(!chunk("%".into()));
 }
