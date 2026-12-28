@@ -617,6 +617,8 @@ russh 0.65.1 ne propose qu'un hybride X25519 + ML-KEM-768 (`mlkem768x25519-sha25
 
 Inter et JetBrains Mono, choisies par la charte du portail (ADR-0020), sont sous SIL OFL-1.1, absente de la liste de licences de CLAUDE.md, qui vise les dépendances de code. **OFL-1.1 est admise pour les seules polices embarquées dans le portail.** Leur licence est livrée dans le paquet et déclarée dans la SBOM. Aucune crate ni aucun paquet npm sous OFL-1.1 n'est admis par cette exception.
 
+Le 2026-12-28, le mainteneur étend cette admission aux mêmes polices sur le site public ([ADR-0065](0065-site-vitrine-et-documentation.md), section 5).
+
 ## Conséquences
 
 - **`ostena-crypto`** n'expose plus Ed25519. Les algorithmes ne sont ni négociables ni configurables : `grant.signature_algorithm` n'accepte que `ecdsa-p256-sha256` en production (`CFG-P004`).

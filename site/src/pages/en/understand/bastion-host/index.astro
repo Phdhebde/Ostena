@@ -1,0 +1,44 @@
+---
+import Page from "../../../../layouts/Page.astro";
+import { PATHS, absolute, crumbs } from "../../../../data/site";
+
+const description =
+  "A bastion host is the mandatory checkpoint between administrators and servers. Its role, how it differs from a VPN and from PAM, and how to choose one.";
+const article = {
+  "@type": "TechArticle",
+  headline: "What is a bastion host?",
+  description,
+  inLanguage: "en",
+  datePublished: "2026-12-28",
+  dateModified: "2026-12-28",
+  author: { "@type": "Organization", name: "The maintainers of Ostena", url: absolute("en/") },
+  image: absolute("partage/en-comprendre.jpg"),
+  mainEntityOfPage: absolute(PATHS.understand.en),
+};
+const trail = crumbs("en", "What is a bastion host?", PATHS.understand.en);
+---
+
+<Page lang="en" title="What is a bastion host? Definition, VPN, PAM" description={description} page="understand" over="light" image="comprendre" type="article" data={[article, trail]}>
+<section class="world w-comp" style="--h:330vh"><div class="stage" data-world="understand"><div class="beat say" data-a="0" data-z=".2"><h1 class="big">What is a bastion host?</h1></div><div class="beat say" data-a=".2" data-z=".44"><h2 class="big">Without one, everyone goes everywhere.</h2><p class="lead">Five people, five servers, twenty-five paths. No one sees them all.</p>
+</div><div class="beat say" data-a=".56" data-z="1"><h2 class="big">With one, a single door.</h2><p class="lead">It checks who arrives, decides, and keeps the record.</p>
+</div></div></section>
+
+<div class="art"><article class="prose"><p class="answer" id="answer">A bastion host is a mandatory checkpoint between administrators and servers. It verifies who is connecting, decides whether access is allowed, then records what is done. The servers accept only the connections that come from it.</p>
+<p class="small mute">By the maintainers of Ostena. Reviewed on <time datetime="2026-12-28">28 December 2026</time>.</p>
+<h2 id="purpose">What is a bastion host for?</h2><p>An administrator account opens everything. Without a bastion, its password circulates, is shared by several people, and leaves traces on each machine that the same account can erase. The bastion brings these accesses back to a single place.</p>
+<ul><li><strong>Authorise</strong>: one person, one machine, one account, for a set time.</li>
+<li><strong>Protect the secret</strong>: the administrator gets in without knowing the server’s password.</li>
+<li><strong>Keep the record</strong>: the session is recorded away from the administered machine.</li></ul>
+<h2 id="vpn">How is it different from a VPN?</h2><p>A VPN opens a network. A bastion opens a session, on one machine, with one account. The two complement each other.</p>
+<table class="stack"><thead><tr><th></th><th>VPN</th><th>Bastion</th></tr></thead><tbody><tr><td>Gives access to</td><td>A network</td><td>One machine and one account</td></tr><tr><td>Server password</td><td>Known to the administrator</td><td>Kept by the bastion</td></tr><tr><td>Record</td><td>Time and address of the connection</td><td>Content of the session</td></tr></tbody></table>
+<h2 id="pam">Are a bastion and PAM the same thing?</h2><p>PAM (privileged access management) covers the whole: the checkpoint, the password vault, password rotation and the review of rights. The bastion is its door. Ostena brings both together, with a separate and optional vault.</p>
+<h2 id="choosing">What should you check before choosing one?</h2><ul><li>Do your administrators keep their tools? A bastion that gets in the way gets bypassed.</li>
+<li>Can you verify the audit log without trusting the bastion itself?</li>
+<li>What happens when it fails?</li>
+<li>Does it work on a closed network?</li></ul></article>
+<aside class="toc"><strong>On this page</strong><a href="#answer">The short answer</a><a href="#purpose">What a bastion is for</a><a href="#vpn">Difference from a VPN</a><a href="#pam">Bastion and PAM</a><a href="#choosing">What to check</a></aside></div>
+</Page>
+
+<script>
+  import "../../../../scripts/scene-loader.js";
+</script>

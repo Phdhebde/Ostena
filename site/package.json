@@ -1,0 +1,33 @@
+{
+  "name": "ostena-site",
+  "version": "0.0.0",
+  "private": true,
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "engines": {
+    "node": ">=22.23.4"
+  },
+  "scripts": {
+    "docs": "node scripts/docs.mjs",
+    "dev": "npm run docs && astro dev",
+    "build": "npm run docs && astro check && astro build && node scripts/check.mjs",
+    "preview": "astro preview",
+    "test": "node --test \"tests/*.test.mjs\""
+  },
+  "dependencies": {
+    "@astrojs/sitemap": "3.7.8",
+    "@astrojs/starlight": "0.43.4",
+    "@fontsource-variable/inter": "5.3.0",
+    "@fontsource/jetbrains-mono": "5.3.0",
+    "astro": "7.5.3",
+    "three": "0.188.0"
+  },
+  "devDependencies": {
+    "@astrojs/check": "0.9.12",
+    "sharp": "file:./vendor/no-sharp",
+    "typescript": "6.0.3"
+  },
+  "overrides": {
+    "sharp": "$sharp"
+  }
+}

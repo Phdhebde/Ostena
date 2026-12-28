@@ -72,6 +72,8 @@ pr() { # name, code, jobs, file...
         expect "$name" "$code" "$jobs"
 }
 pr "documentation" false "" docs/a.md README.md
+pr "site" false "" site/src/pages/index.astro site/package-lock.json docs/a.md
+pr "core and site" true "linux core-db" crates/ostena-core/src/lib.rs site/astro.config.mjs
 pr "core" true "linux core-db" crates/ostena-core/src/lib.rs docs/a.md
 pr "portal" true "portal release-linux portal-e2e" portal/src/App.svelte
 pr "RDP" true "linux core-db windows-tests rdp-windows vnc-interop" crates/ostena-rdp/src/lib.rs

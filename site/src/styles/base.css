@@ -1,0 +1,191 @@
+/* Design tokens, buttons and header: shared by the site and the documentation.
+   No bare element selector here, Starlight styles its own. */
+:root {
+    color-scheme: light dark;
+    --paper: light-dark(#faf7f5, #150d10);
+    --surface: light-dark(#fff, #21161a);
+    --ink: light-dark(#1a1214, #faf7f5);
+    --mute: light-dark(#655a5e, #b3a6aa);
+    --line: light-dark(#e7dfdb, #3a2a30);
+    --soft: light-dark(#f5e8ec, #3a1a26);
+    --act: light-dark(#8c1d40, #e0688c);
+    --ok: light-dark(#1f7a5c, #5fc9a3);
+    --okb: light-dark(#e4f2ec, #16332a);
+    --wait: light-dark(#7a5c16, #e3c06a);
+    --waitb: light-dark(#f6efd9, #3a3118);
+    --ko: light-dark(#c4281c, #ff8a7a);
+    --kob: light-dark(#fbe9e7, #44201c);
+    --bx: #8c1d40;
+    --bx2: #6e1532;
+    --bone: #faf7f5;
+    --night: #150d10;
+    --rose: #f4a3bb;
+    --g: max(5vw, 20px);
+    --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+    --mono: "JetBrains Mono", ui-monospace, Menlo, monospace;
+}
+:root[data-theme="light"] {
+    color-scheme: light;
+}
+:root[data-theme="dark"] {
+    color-scheme: dark;
+}
+:focus-visible {
+    outline: 3px solid var(--rose);
+    outline-offset: 3px;
+    border-radius: 6px;
+}
+.big {
+    font-size: clamp(40px, 6.6vw, 104px);
+    letter-spacing: -0.05em;
+    line-height: 0.98;
+}
+.mid {
+    font-size: clamp(32px, 4.4vw, 64px);
+    letter-spacing: -0.045em;
+    line-height: 1.02;
+}
+.lead {
+    font-size: clamp(18px, 1.55vw, 22px);
+    line-height: 1.5;
+    text-wrap: pretty;
+}
+.mute {
+    color: var(--mute);
+}
+.small {
+    font-size: 14.5px;
+    line-height: 1.5;
+}
+.band {
+    padding: clamp(72px, 10vw, 160px) var(--g);
+}
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 52px;
+    padding: 0 26px;
+    border-radius: 99px;
+    border: 1.5px solid currentColor;
+    background: none;
+    font-weight: 600;
+    text-decoration: none;
+    transition:
+        transform 0.35s var(--ease),
+        background 0.2s,
+        color 0.2s;
+}
+.btn:hover {
+    transform: translateY(-2px);
+}
+.btn:active {
+    transform: none;
+}
+.btn.full {
+    background: var(--act);
+    border-color: var(--act);
+    color: light-dark(#fff, #1a1214);
+}
+.on-dark .btn.full {
+    background: var(--bone);
+    border-color: var(--bone);
+    color: var(--bx);
+}
+.btns {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+}
+.pill {
+    display: inline-block;
+    border-radius: 99px;
+    padding: 2px 11px;
+    font-size: 13.5px;
+    font-weight: 500;
+    white-space: nowrap;
+}
+.pill.ok {
+    background: var(--okb);
+    color: var(--ok);
+}
+.pill.wait {
+    background: var(--waitb);
+    color: var(--wait);
+}
+
+/* header */
+.top,
+.top * {
+    box-sizing: border-box;
+}
+.top {
+    position: fixed;
+    inset: 0 0 auto;
+    z-index: 30;
+    display: flex;
+    align-items: center;
+    gap: 28px;
+    height: 72px;
+    padding: 0 var(--g);
+    background: var(--paper);
+    border-bottom: 1px solid var(--line);
+    transition:
+        background 0.3s,
+        color 0.3s,
+        border-color 0.3s;
+}
+.top.over {
+    background: transparent;
+    border-color: transparent;
+    color: var(--bone);
+}
+.logo {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 500;
+    font-size: 22px;
+    letter-spacing: 0.03em;
+    text-decoration: none;
+}
+.logo svg {
+    width: 34px;
+    height: 34px;
+}
+.logo rect {
+    fill: var(--act);
+}
+.top.over .logo rect {
+    fill: var(--rose);
+}
+.top nav {
+    display: flex;
+    gap: 26px;
+    margin-left: auto;
+}
+.top nav a {
+    text-decoration: none;
+    font-size: 15.5px;
+    font-weight: 500;
+    padding: 10px 0;
+    white-space: nowrap;
+}
+.top nav a:hover,
+.top nav a[aria-current] {
+    text-decoration: underline;
+    text-decoration-thickness: 2px;
+    text-underline-offset: 8px;
+}
+.top .btn {
+    min-height: 42px;
+    padding: 0 18px;
+    font-size: 15px;
+}
+.menu {
+    display: none;
+}
+.sim,
+.sim * {
+    box-sizing: border-box;
+}

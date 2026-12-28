@@ -1,0 +1,19 @@
+---
+import Default from "@astrojs/starlight/components/MarkdownContent.astro";
+import VerifySimulation from "./VerifySimulation.astro";
+
+const id = Astro.locals.starlightRoute.id.replace(/^en\//, "");
+const lang = Astro.locals.starlightRoute.locale === "en" ? "en" : "fr";
+// In the search, the guides come first: a decision record explains a choice, it does not say how to do.
+// Among the English pages, those still in French come after.
+const weight = id.startsWith("documentation/adr") ? "0.05" : Astro.locals.starlightRoute.isFallback ? "0.3" : undefined;
+const verify = id === "documentation/exploitation/audit-verification";
+---
+
+{verify && <VerifySimulation lang={lang} />}
+<div data-pagefind-weight={weight}><Default><slot /></Default></div>
+{verify && (
+  <script>
+    import "../scripts/scene-loader.js";
+  </script>
+)}

@@ -1,0 +1,10 @@
+---
+import { PATHS, url } from "../data/site";
+
+const { entry, locale } = Astro.locals.starlightRoute;
+const lang = locale === "en" ? "en" : "fr";
+---
+
+<p class="crumb"><a href={url(PATHS.docs[lang])}>Documentation</a></p>
+<h1 id="_top">{entry.data.title}</h1>
+<p class="meta"><a href={url(`${entry.id}.md`)}>{lang === "en" ? "Read as Markdown" : "Lire en Markdown"}</a></p>

@@ -1,0 +1,35 @@
+---
+import { PATHS, REPO, url } from "../data/site";
+import type { Lang } from "../data/site";
+
+const { lang } = Astro.props as { lang: Lang };
+const t = (fr: string, en: string) => (lang === "fr" ? fr : en);
+const guides = lang === "fr" ? "documentation/" : "en/documentation/";
+const columns: [string, [string, string][]][] = [
+  [t("Produit", "Product"), [
+    [url(PATHS.console[lang]), t("La console", "The console")],
+    [url(PATHS.security[lang]), t("Sécurité", "Security")],
+    [url(PATHS.state[lang]), t("État du projet", "Project status")],
+    [url(`${guides}bancs/`), t("Mesures", "Benchmarks")],
+  ]],
+  [t("Apprendre", "Learn"), [
+    [url(PATHS.docs[lang]), "Documentation"],
+    [url(PATHS.understand[lang]), t("Comprendre", "Understand")],
+    [url(`${guides}adr/`), t("Décisions d’architecture", "Architecture decisions")],
+  ]],
+  [t("Projet", "Project"), [
+    [REPO, t("Code source", "Source code")],
+    [`${REPO}/blob/main/CONTRIBUTING.md`, t("Contribuer", "Contribute")],
+    [`${REPO}/blob/main/LICENSE`, t("Licence AGPL-3.0", "AGPL-3.0 licence")],
+    [url(PATHS.legal[lang]), t("Mentions légales", "Legal notice")],
+  ]],
+];
+---
+
+<footer id="foot">
+  <div class="cols">
+    <div><p class="lead">{t("Le bastion d’administration libre, que chacun peut vérifier.", "The open source bastion that anyone can verify.")}</p></div>
+    {columns.map(([title, items]) => <div><h2>{title}</h2><ul>{items.map(([to, name]) => <li><a href={to}>{name}</a></li>)}</ul></div>)}
+  </div>
+  <p class="word" aria-hidden="true">ostena</p>
+</footer>

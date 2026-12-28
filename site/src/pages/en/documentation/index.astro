@@ -1,0 +1,39 @@
+---
+import Page from "../../../layouts/Page.astro";
+import { PATHS, crumbs, url } from "../../../data/site";
+
+const trail = crumbs("en", "Documentation", PATHS.docs.en);
+---
+
+<Page lang="en" title="Ostena documentation: try, install, use, audit" description="The Ostena guides: trying it with Docker, offline installation, gateway agent, vault, verification of the audit chain and error codes." page="docs" over="dark" image="documentation" data={[trail]}>
+<section class="world w-doc"><div class="stage" data-world="docs"><div class="dtxt"><h1 class="big">What do you want to do?</h1><div class="dfind"><label class="find" for="dq" aria-label="Search the documentation"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="dq" type="search" placeholder="A task, a command, an error code" autocomplete="off"></label><div class="res" aria-live="polite" hidden></div></div></div></div></section>
+
+<div class="roles"><section><h2>Try</h2><p>See the product run on your own machine.</p>
+<ul><li><a href={url("en/documentation/exploitation/docker/#try-it-in-one-command")}>In one command, with Docker</a></li>
+<li><a href={url("en/documentation/exploitation/docker/#the-test-accounts")}>The eight test accounts</a></li>
+<li><a href={url("en/documentation/exploitation/docker/#install-an-agent-on-your-machine")}>Add an agent on your PC</a></li></ul></section>
+
+<section><h2>Install</h2><p>A complete node, offline, from the USB stick to the first session.</p>
+<ul><li><a href={url("en/documentation/guide-installation/")}>Installation guide</a></li>
+<li><a href={url("en/documentation/exploitation/agent-installation/")}>Windows or Debian agent</a></li>
+<li><a href={url("en/documentation/exploitation/paire-de-noeuds/")}>Pair of nodes</a></li>
+<li><a href={url("en/documentation/exploitation/coffre-installation/")}>Vault</a></li></ul></section>
+
+<section><h2>Use</h2><p>Reach your machines, request access, replay a session.</p>
+<ul><li><a href={url("en/documentation/guide-utilisateur/")}>The portal</a></li>
+<li><a href={url("en/documentation/guide-utilisateur/#3-native-clients")}>Native SSH, RDP and VNC</a></li>
+<li><a href={url("en/documentation/guide-utilisateur/#28-access-requests-and-approval")}>Request access</a></li></ul></section>
+
+<section><h2>Audit</h2><p>Check without trusting the bastion.</p>
+<ul><li><a href={url("en/documentation/exploitation/audit-verification/")}>Verify the audit chain</a></li>
+<li><a href={url("en/documentation/exploitation/siem/")}>Export to a SIEM</a></li>
+<li><a href={url("en/documentation/conformite/")}>Data protection</a></li>
+<li><a href={url("en/documentation/adr/")}>Architecture decisions</a></li></ul></section>
+</div>
+<div class="under-head"><div class="answer">The main guides are in English. The others are shown in French until they are translated.</div></div>
+</Page>
+
+<script>
+  import "../../../scripts/scene-loader.js";
+  import "../../../scripts/docs-search.js";
+</script>
