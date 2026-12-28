@@ -248,8 +248,12 @@ function Test-Connected {
 # With -Core, that process does not answer from the installation to its failure.
 function Invoke-Update([string] $File, [int] $Core = 0) {
     Remove-Item $Result -ErrorAction SilentlyContinue
-    & $Exe agent update --config (Join-Path $Data 'ostena.toml') (Join-Path $Updates $File) | Out-Host
-    if ($LASTEXITCODE -ne 0) { Fail "agent update ${File}: exit $LASTEXITCODE" }
+    # No pipe here: the installer would hold it, and this would wait for its end.
+    $p = Start-Process -FilePath $Exe -NoNewWindow -PassThru -ArgumentList @('agent', 'update',
+        '--config', "`"$(Join-Path $Data 'ostena.toml')`"", "`"$(Join-Path $Updates $File)`"")
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { Fail "agent update $File does not end" }
+    if ($p.ExitCode -ne 0) { Fail "agent update ${File}: exit $($p.ExitCode)" }
     if ($Core) {
         if (-not (Wait-UpdateLog ' installation de ' 60)) { Fail "the update $File does not start" }
         Set-Suspended $Core $true
