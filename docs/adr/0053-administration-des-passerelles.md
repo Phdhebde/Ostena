@@ -3,6 +3,7 @@
 - **Statut** : Accepté (étape 3 du plan d'administration, validé par le mainteneur le 2026-12-26). Migration 61.
 - **Date** : 2026-12-26
 - **Complète** : ADR-0007 (service agent), ADR-0008 (tunnel), ADR-0020 (portail), ADR-0024 (paquets de l'agent), ADR-0052 (conseiller sans bloquer)
+- **Révision** : 2026-12-28, les machines se mettent à jour depuis ces pages ([ADR-0063](0063-mise-a-jour-des-agents-depuis-le-portail.md))
 
 ## Contexte
 

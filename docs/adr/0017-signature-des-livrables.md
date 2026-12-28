@@ -27,7 +27,7 @@ ostena-release-manifest-v1
 ```
 
 - Une ligne par fichier, **triée** par nom (ordre des octets), chaque ligne terminée par `\n`, sans ligne vide. Après l'en-tête, les lignes sont celles de `sha256sum` : `tail -n +2 manifeste | sha256sum -c` vérifie aussi les empreintes, mais pas la signature.
-- Nom : 1 à 128 octets de `A-Z a-z 0-9 . _ + -`, commençant par une lettre ou un chiffre. Pas de répertoire, pas de fichier caché, rien qu'un terminal ou un shell interpréterait.
+- Nom : 1 à 128 octets de `A-Z a-z 0-9 . _ + - ~` (le `~` des versions Debian depuis l'ADR-0063), commençant par une lettre ou un chiffre. Pas de répertoire, pas de fichier caché, rien qu'un terminal ou un shell interpréterait.
 - 1 à 256 fichiers ; manifeste de 50 Kio au plus.
 - **Décodeur strict** : seul l'encodage canonique est accepté, donc `encode(decode(b)) == b`.
 
