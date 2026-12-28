@@ -741,7 +741,10 @@ fn ssh_access_and_login_revocation_end_to_end() {
                 Ok(core) => break core,
                 Err(e) if attempts < 50 => {
                     attempts += 1;
-                    assert_eq!(e.code(), "CORE-E007", "{e}");
+                    // Both seal the cut session, in this one process: the
+                    // second to do so is refused, and starts at the next try.
+                    let sealed = e.code() == "CORE-E001" && e.to_string().ends_with("déjà scellé");
+                    assert!(e.code() == "CORE-E007" || sealed, "{e}");
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 Err(e) => panic!("{e}"),
