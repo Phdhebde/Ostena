@@ -6,6 +6,7 @@ set -e
 
 CONFIG=/etc/ostena/ostena.toml
 WEBISO=ostena-webiso.service
+UPDATES=ostena-agent-update.path
 UNIT=/etc/systemd/system/ostena-agent.service
 
 case "$1" in
@@ -26,6 +27,10 @@ configure)
         systemctl daemon-reload
         # Upgrade: only if it runs, its sessions end.
         systemctl try-restart "$WEBISO" || true
+        # The updates handed over by the agent (ADR-0063). Never its service:
+        # it may be the one that installs this package.
+        systemctl enable --now "$UPDATES" >/dev/null 2>&1 \
+            || echo "ostena-agent : $UPDATES non activé, pas de mise à jour depuis le portail" >&2
     fi
     if [ -e "$UNIT" ] && [ -f "$CONFIG" ]; then
         # Upgrade of an installed agent: the unit is written again for this

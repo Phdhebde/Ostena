@@ -77,6 +77,10 @@
           <Component Id="OstenaLicense" Guid="ca6903b6-1b0a-4df6-b5f3-b4aebb7b5bc4" Win64="yes">
             <File Id="OstenaLicenseFile" Name="LICENSE.txt" Source="$(var.License)" KeyPath="yes" />
           </Component>
+          <!-- Version and serial, that an update must exceed (ADR-0063). -->
+          <Component Id="OstenaRelease" Guid="9b7c1f52-3d0e-4a86-a1c4-7e25d8f0b613" Win64="yes">
+            <File Id="OstenaReleaseFile" Name="release" Source="$(var.Release)" KeyPath="yes" />
+          </Component>
         </Directory>
       </Directory>
     </Directory>
@@ -84,6 +88,7 @@
     <Feature Id="Agent" Title="Ostena gateway agent" Level="1">
       <ComponentRef Id="OstenaExecutable" />
       <ComponentRef Id="OstenaLicense" />
+      <ComponentRef Id="OstenaRelease" />
     </Feature>
 
     <!-- Deferred actions run as SYSTEM (Impersonate="no"). Their command line

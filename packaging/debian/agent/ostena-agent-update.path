@@ -1,0 +1,12 @@
+# Unit of the ostena-agent package (ADR-0063): wakes the installer up when
+# the agent has left an update. Enabled by the package; nothing runs until
+# then.
+[Unit]
+Description=Ostena gateway agent, updates handed over by the agent
+Documentation=https://github.com/Phdhebde/Ostena
+
+[Path]
+PathChanged=/var/lib/ostena/update/request
+
+[Install]
+WantedBy=multi-user.target

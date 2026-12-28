@@ -8,6 +8,7 @@ case "$1" in
 remove | deconfigure)
     if [ -d /run/systemd/system ]; then
         systemctl disable --now ostena-webiso.service || true
+        systemctl disable --now ostena-agent-update.path || true
     fi
     # Stop and unregister the service; configuration, identity and state
     # are kept until purge.
