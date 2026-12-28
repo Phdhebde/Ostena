@@ -1,0 +1,186 @@
+{
+  "F-01": {
+    "source": [
+      "SSH natif et par navigateur",
+      ""
+    ],
+    "name": "Native and browser SSH",
+    "missing": ""
+  },
+  "F-02": {
+    "source": [
+      "RDP natif et par navigateur",
+      "mstsc, Windows App et Remmina n'ont jamais été joués"
+    ],
+    "name": "Native and browser RDP",
+    "missing": "mstsc, Windows App and Remmina have never been tried"
+  },
+  "F-03": {
+    "source": [
+      "VNC natif et par navigateur",
+      "Aucun hyperviseur du commerce"
+    ],
+    "name": "Native and browser VNC",
+    "missing": "No commercial hypervisor"
+  },
+  "F-04": {
+    "source": [
+      "Applications web : proxy, SSO fédéré, navigateur isolé",
+      "Aucune application fédérée du commerce ; SAML : ni déconnexion, ni entrée par l'application, ni assertion chiffrée ; navigateur isolé : pas d'injection de mot de passe"
+    ],
+    "name": "Web applications: proxy, federated SSO, isolated browser",
+    "missing": "No commercial federated application; SAML: no logout, no sign-in started by the application, no encrypted assertion; isolated browser: no password injection"
+  },
+  "F-05": {
+    "source": [
+      "Droits par personne, compte, ressource, protocole et fonctions",
+      "La limite de taille porte sur chaque fichier"
+    ],
+    "name": "Rights per person, account, resource, protocol and feature",
+    "missing": "The size limit applies to each file"
+  },
+  "F-06": {
+    "source": [
+      "Fenêtres horaires, durée maximale, accès juste-à-temps",
+      "Coupure jouée en réel pour SSH seulement"
+    ],
+    "name": "Time windows, maximum duration, just-in-time access",
+    "missing": "The cut was played for real over SSH only"
+  },
+  "F-07": {
+    "source": [
+      "Demande motivée, approbateurs, ticket, expiration",
+      "Aucun outil de tickets du commerce"
+    ],
+    "name": "Request with a reason, approvers, ticket, expiry",
+    "missing": "No commercial ticketing tool"
+  },
+  "F-08": {
+    "source": [
+      "Droits suivis dans le temps",
+      "Aucun fournisseur SCIM du commerce"
+    ],
+    "name": "Rights followed over time",
+    "missing": "No commercial SCIM provider"
+  },
+  "F-09": {
+    "source": [
+      "Enregistrement de toutes les sessions",
+      "Pas d'empreinte des fichiers de rsync ni des applications web du proxy ; une application fédérée ouverte en accès direct n'est pas enregistrée : la faire ouvrir par l'agent"
+    ],
+    "name": "Recording of every session",
+    "missing": "No fingerprint for files sent by rsync or through the web application proxy; a federated application opened directly is not recorded: have the agent open it"
+  },
+  "F-10": {
+    "source": [
+      "Observation en direct, quatre yeux, coupure, message",
+      "Clients natifs RDP et VNC et applications du proxy : ni observation ni message, par conception ; délai pour rejoindre une longue session RDP"
+    ],
+    "name": "Live watching, four eyes, cut, message",
+    "missing": "Native RDP and VNC clients and proxied applications: no watching and no message, by design; delay when joining a long RDP session"
+  },
+  "F-11": {
+    "source": [
+      "Recherche dans les enregistrements et rejeu à l'instant trouvé",
+      "Pas de titres de fenêtres RDP, qui ne sont pas enregistrés ; pas d'OCR, optionnel ; pas de recherche dans une session en cours"
+    ],
+    "name": "Search in the recordings and replay at the moment found",
+    "missing": "No RDP window titles, which are not recorded; no OCR, optional; no search in a session in progress"
+  },
+  "F-12": {
+    "source": [
+      "Coffre-fort séparé, installable plus tard",
+      "Rotation contre un vrai Active Directory"
+    ],
+    "name": "Separate vault, installable later",
+    "missing": "Rotation against a real Active Directory"
+  },
+  "F-13": {
+    "source": [
+      "AD, RDS, RemoteApp, RD Gateway amont, postes Entra ID",
+      "Aucun vrai Connection Broker, serveur de licences, RD Gateway, serveur RemoteApp ni locataire Entra ID ; RemoteApp montre une application agrandie, pas des fenêtres séparées"
+    ],
+    "name": "AD, RDS, RemoteApp, upstream RD Gateway, Entra ID computers",
+    "missing": "No real Connection Broker, licence server, RD Gateway, RemoteApp server or Entra ID tenant; RemoteApp shows one enlarged application, not separate windows"
+  },
+  "F-14": {
+    "source": [
+      "API, CLI, export SIEM",
+      "Pas d'API gRPC publique : REST seul ; aucun SIEM du commerce"
+    ],
+    "name": "API, CLI, SIEM export",
+    "missing": "No public gRPC API: REST only; no commercial SIEM"
+  },
+  "F-15": {
+    "source": [
+      "Plusieurs annuaires et fournisseurs SSO en même temps",
+      "Aucun fournisseur d'identités du commerce"
+    ],
+    "name": "Several directories and SSO providers at the same time",
+    "missing": "No commercial identity provider"
+  },
+  "NF-01": {
+    "source": [
+      "Moins de 20 ms perçus ; part du bastion au p99",
+      "Navigateur isolé : 19 à 24 ms au p99 sur une page lourde, objectif de 10 ms non tenu ; bureau VNC du portail : 12 ms au p99 de bout en bout sur un tout-en-un chargé pendant 5 h ; bureau RDP contre une cible de test"
+    ],
+    "name": "Less than 20 ms perceived; the bastion’s share at p99",
+    "missing": "Isolated browser: 19 to 24 ms at p99 on a heavy page, 10 ms target not met; VNC desktop in the portal: 12 ms at p99 end to end on an all-in-one node loaded for 5 h; RDP desktop against a test target"
+  },
+  "NF-02": {
+    "source": [
+      "Session établie en moins de 5 s au p95",
+      "Pas de p95 contre Windows en domaine"
+    ],
+    "name": "Session established in under 5 s at p95",
+    "missing": "No p95 against domain-joined Windows"
+  },
+  "NF-03": {
+    "source": [
+      "Aucun agent sur les cibles, aucun plugin, une seule authentification forte",
+      "Poste Entra ID : la personne se connecte à Entra ID à chaque session"
+    ],
+    "name": "No agent on the targets, no plug-in, a single strong authentication",
+    "missing": "Entra ID computers: the person signs in to Entra ID at each session"
+  },
+  "NF-04": {
+    "source": [
+      "Sessions non interrompues à la perte d'un nœud",
+      "Deux vraies machines ; RDP avec un vrai Windows"
+    ],
+    "name": "Sessions not interrupted by the loss of a node",
+    "missing": "Two real machines; RDP with a real Windows"
+  },
+  "NF-05": {
+    "source": [
+      "500 sessions RDP et 5 000 sessions SSH par passerelle",
+      "5 h tenues ; RDP non mesuré, 8 h non mesurées"
+    ],
+    "name": "500 RDP sessions and 5,000 SSH sessions per gateway",
+    "missing": "Held for 5 h; RDP not measured, 8 h not measured"
+  },
+  "NF-06": {
+    "source": [
+      "Toute altération détectable par un tiers, hors ligne",
+      "Limite connue : la troncature après la dernière tête signée"
+    ],
+    "name": "Any tampering detectable by a third party, offline",
+    "missing": "Known limit: truncation after the last signed head"
+  },
+  "NF-07": {
+    "source": [
+      "Fonctionnement complet sans Internet, documentation comprise",
+      "Cérémonie de la clé de publication ; Entra ID demande Internet, par nature"
+    ],
+    "name": "Fully working without the Internet, documentation included",
+    "missing": "Release key ceremony; Entra ID needs the Internet, by nature"
+  },
+  "NF-08": {
+    "source": [
+      "Nœud complet en moins de 30 min depuis une appliance ; une cible en deux clics",
+      "Temps d'une personne qui lit le guide et saisit les commandes : non mesuré ; machine physique"
+    ],
+    "name": "A complete node in under 30 min from an appliance; a target in two clicks",
+    "missing": "Time taken by a person who reads the guide and types the commands: not measured; physical machine"
+  }
+}

@@ -85,6 +85,7 @@ La suite complète tourne **une seule fois par contenu, sur `dev`** (`.github/ci
 - Pour lancer la suite complète sur une branche avant sa fusion : lancement manuel du workflow `CI` (il lance aussi les jobs du laboratoire).
 - Exceptions à la documentation : `docs/guide-installation.md` est exécuté tel quel par les jobs `all-in-one` (installation) et `all-in-one-update` (mise à jour et retour arrière, depuis le commit nommé par `tests/packaging/previous-commit`) (ADR-0032) ; une PR qui le modifie les lance, comme une PR qui ajoute une migration. De même, `docs/exploitation/coffre-installation.md` est joué par le job `vault-add` (ADR-0038) et `docs/exploitation/sauvegarde.md` par le job `backup` (ADR-0043). L'ordre des commandes de « Mettre à jour la paire » (`docs/exploitation/paire-de-noeuds.md`) est tenu par un test du job `core-db`.
 - Un nouveau job s'ajoute à la liste `ALL` de `.github/ci-plan.sh`, à la règle des fichiers qui le concernent et aux `needs` de `ci-ok` ; le test refuse un oubli.
+- Le site public ([ADR-0065](docs/adr/0065-site-vitrine-et-documentation.md)) a son propre workflow, `site.yml` : il construit et contrôle le site quand une PR touche `site/` ou `docs/`. Un lien mort dans un guide le fait échouer. Pour l'essayer : [site/README.md](site/README.md).
 
 Le contrôle à exiger pour fusionner dans `dev` et `main` est `ci-ok` : il réussit quand tous les jobs prévus ont réussi.
 

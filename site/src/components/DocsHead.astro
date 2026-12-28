@@ -1,0 +1,41 @@
+---
+import Default from "@astrojs/starlight/components/Head.astro";
+import { english } from "../data/docs.json";
+import { PATHS, absolute } from "../data/site";
+
+const { entry, id, lastUpdated, locale, isFallback, head } = Astro.locals.starlightRoute;
+const lang = locale === "en" ? "en" : "fr";
+// A guide shown in French among the English pages is the French page, for search engines.
+if (!english.includes(id.replace(/^en\//, ""))) {
+  Astro.locals.starlightRoute.head = head
+    .filter(({ attrs }) => !attrs?.hreflang)
+    .map((tag) => (tag.attrs?.rel === "canonical" ? { ...tag, attrs: { ...tag.attrs, href: absolute(`${entry.id}/`) } } : tag));
+}
+const page = absolute(`${isFallback ? entry.id : id}/`);
+const graph = JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      headline: entry.data.title,
+      description: entry.data.description,
+      inLanguage: isFallback ? "fr" : lang,
+      mainEntityOfPage: page,
+      ...(lastUpdated && { dateModified: lastUpdated.toISOString().slice(0, 10) }),
+      about: { "@type": "SoftwareApplication", name: "Ostena", url: absolute() },
+    },
+    {
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Ostena", item: absolute(PATHS.home[lang]) },
+        { "@type": "ListItem", position: 2, name: "Documentation", item: absolute(PATHS.docs[lang]) },
+        { "@type": "ListItem", position: 3, name: entry.data.title, item: page },
+      ],
+    },
+  ],
+}).replaceAll("<", "\\u003c");
+---
+
+<Default />
+<meta property="og:image" content={absolute(`partage/${lang === "en" ? "en-" : ""}documentation.jpg`)} />
+<script is:inline type="application/ld+json" set:html={graph} />

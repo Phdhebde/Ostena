@@ -1,0 +1,30 @@
+---
+import Page from "../../layouts/Page.astro";
+import { PATHS, crumbs, url } from "../../data/site";
+import { capital, inWords, requirements } from "../../data/state";
+
+const proven = requirements.filter((row) => row.proven).length;
+const title = `${capital(inWords(proven))} portes éclairées, ${inWords(requirements.length - proven)} à finir.`;
+const doors = JSON.stringify(
+  requirements.map(({ engraved, name, proven, label, missing }) => ({ engraved, name, proven, label, missing })),
+).replaceAll("<", "\\u003c");
+const trail = crumbs("fr", "État du projet", PATHS.state.fr);
+---
+
+<Page title="Où en est Ostena : ce qui est prouvé, ce qui ne l’est pas" description="L’état de chaque exigence d’Ostena, prouvée ou partielle, avec ce qui n’a pas encore été essayé. Aucune version publiée à ce jour." page="state" over="dark" image="etat" data={[trail]}>
+<section class="world w-etat"><div class="stage" data-world="state"><div class="etxt"><h1 class="big">{title}</h1><p class="lead">Aucune version publiée. L’essentiel des fonctions de la 1.0 est écrit et testé automatiquement. Il reste à les jouer sur de vrais serveurs.</p>
+</div>
+<div class="expanel" aria-live="polite"><div><span class="pill expill"></span> <span class="excount small"></span><strong class="exname"></strong><p class="exnote"></p>
+</div><div class="btns"><button class="btn" id="exprev" type="button">Précédente</button><button class="btn" id="exnext" type="button">Suivante</button></div></div></div><script is:inline type="application/json" id="requirements" set:html={doors} /></section>
+
+<div class="phead"><h2 class="mid">Le détail, ligne par ligne.</h2></div>
+<div class="under-head"><table class="stack"><thead><tr><th>Exigence</th><th>État</th><th>Ce qui n’est pas prouvé</th></tr></thead><tbody>
+{requirements.map((row) => <tr id={row.id}><td>{row.name}</td><td><span class:list={["pill", row.proven ? "ok" : "wait"]}>{row.label}</span></td><td class="mute">{row.missing || "Rien à signaler"}</td></tr>)}
+</tbody></table>
+<p class="small mute note">Cette page est tirée du <a href={url("documentation/demo-m5/")}>dossier de preuves</a>, qui nomme pour chaque ligne le test à rejouer. Elle se met à jour avec lui.</p>
+</div>
+</Page>
+
+<script>
+  import "../../scripts/scene-loader.js";
+</script>

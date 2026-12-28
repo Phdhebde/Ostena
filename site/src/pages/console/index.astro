@@ -1,0 +1,20 @@
+---
+import "../../styles/console.css";
+import Page from "../../layouts/Page.astro";
+import { PATHS, crumbs, url } from "../../data/site";
+
+const trail = crumbs("fr", "La console", PATHS.console.fr);
+---
+
+<Page title="Essayer la console d’Ostena, sans rien installer" description="Une visite jouable du portail Ostena : demandez un accès, accordez-le, travaillez dans le terminal, coupez la session, puis rejouez-la." page="console" over="dark" image="console" data={[trail]}>
+<section class="visit"><div class="coach"><h1 class="mid">Prenez la console en main.</h1><ol class="steps" aria-label="Étapes de la visite"></ol><div class="now" aria-live="polite"><p class="who"></p>
+<h2></h2><p class="what"></p>
+<div class="btns"><button class="btn full" id="vdo" type="button">Faire à ma place</button><button class="btn" id="vre" type="button">Recommencer</button></div></div><p class="small note2">Une reconstitution jouable du portail, avec des personnes et des machines fictives. Rien ne quitte cette page.</p>
+</div>
+<div class="deskwrap"><div class="desk"><div class="con" data-next={url("#essayer")} role="region" aria-label="Console de démonstration"></div></div></div>
+<noscript><p>Cette visite demande JavaScript. Les écrans sont décrits dans le guide de l’utilisateur.</p></noscript></section>
+</Page>
+
+<script>
+  import "../../scripts/console.js";
+</script>

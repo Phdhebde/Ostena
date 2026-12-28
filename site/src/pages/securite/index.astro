@@ -1,0 +1,24 @@
+---
+import Page from "../../layouts/Page.astro";
+import { PATHS, REPO, crumbs, url } from "../../data/site";
+
+const trail = crumbs("fr", "Sécurité", PATHS.security.fr);
+---
+
+<Page title="Sécurité d’Ostena : des choix sûrs par défaut, des limites écrites" description="Jeton à usage unique, journal vérifiable hors ligne, cryptographie figée et post-quantique, périmètre par agent : comment Ostena est conçu, et ce qui n’est pas certifié." page="security" over="light" image="securite" data={[trail]}>
+<section class="world w-sec" style="--h:620vh"><div class="stage" data-world="security"><div class="beat layer first" data-a="0" data-z=".12"><h1 class="big">Le choix sûr est le choix par défaut.</h1><p class="lead">Une option qui affaiblit la sécurité est écrite au journal, et refusée au démarrage en mode production. Six couches, à assembler en défilant.</p>
+</div><div class="beat layer" data-a="0.120" data-z="0.245"><h2 class="mid">Le mot de passe ne voyage pas</h2><p class="lead">Le core remet un jeton signé, à usage unique, valable 60 secondes. Il porte l’autorisation, jamais le secret. C’est l’agent qui s’authentifie auprès de la machine.</p>
+</div><div class="beat layer" data-a="0.245" data-z="0.370"><h2 class="mid">Un journal que l’on contrôle ailleurs</h2><p class="lead">Chaque décision est chaînée à la précédente, et le bout de la chaîne est signé. L’auditeur vérifie un export avec la seule clé publique, hors ligne, sans accès au bastion.</p>
+</div><div class="beat layer" data-a="0.370" data-z="0.495"><h2 class="mid">Une cryptographie figée</h2><p class="lead">TLS 1.3, AES-256-GCM, ECDSA P-256, doublés d’algorithmes post-quantiques (ML-KEM-768, ML-DSA-65). Ni un client ni un jeton ne peut en négocier d’autres. Les écarts imposés par des protocoles anciens sont écrits et confinés.</p>
+</div><div class="beat layer" data-a="0.495" data-z="0.620"><h2 class="mid">Un périmètre que le core ne dépasse pas</h2><p class="lead">Chaque agent porte sa propre liste de réseaux. Même un core compromis ne peut pas l’élargir.</p>
+</div><div class="beat layer" data-a="0.620" data-z="0.745"><h2 class="mid">Un code qui se lit</h2><p class="lead">Rust, sans code « unsafe » hors de deux exceptions documentées. Les analyseurs réseau sont soumis chaque nuit à des entrées aléatoires. Soixante décisions d’architecture sont publiées.</p>
+</div><div class="beat layer" data-a="0.745" data-z="0.870"><h2 class="mid">Des limites écrites</h2><p class="lead">Conçu selon les guides publics de l’ANSSI, non certifié à ce jour. Tests d’intrusion internes seulement, aucun audit externe.</p>
+</div><div class="beat layer" data-a=".885" data-z="1"><h2 class="big">Une seule porte.</h2><p class="lead">Et chacun peut vérifier comment elle est faite.</p>
+<div class="btns"><a class="btn full" href={url("documentation/exploitation/audit-verification/")}>Vérifier le journal vous-même</a></div></div></div></section>
+
+<div class="band"><div class="answer"><strong>Vous avez trouvé une faille ?</strong> Ne l’ouvrez pas dans un ticket public. <a href={`${REPO}/security/advisories/new`}>Signaler une vulnérabilité en privé</a></div></div>
+</Page>
+
+<script>
+  import "../../scripts/scene-loader.js";
+</script>

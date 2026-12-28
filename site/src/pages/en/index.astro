@@ -1,0 +1,144 @@
+---
+import Page from "../../layouts/Page.astro";
+import { REPO, absolute, url } from "../../data/site";
+
+const TRY = `git clone ${REPO}.git
+cd Ostena
+docker compose up -d --build`;
+
+const FAQ = [
+  ["What is Ostena?", "Ostena is an open source bastion host (PAM), installed on your own premises. SSH, RDP, VNC and web access to servers goes through it: it authorises each access, limits it in time, records it, and seals the record in an audit log that can be verified outside the bastion."],
+  ["Does anything have to be installed on the servers?", "No. One gateway agent is installed per group of machines, on Windows Server 2016 or later, or Debian 12 or later. It opens the sessions on behalf of the administrator. RDP requires a Windows agent."],
+  ["Does Ostena work without the Internet?", "Yes. Installation, operation, updates and documentation all work offline. Only the features that rely on an online service, such as Entra ID, need a connection."],
+  ["Is Ostena certified by ANSSI?", "No. It is designed after the public guides of ANSSI, the French cybersecurity agency, as if it had to pass its first-level certification (CSPN), but it is not certified to date."],
+  ["Can it be used in production?", "Not yet. No version has been released. Most of the features planned for 1.0 are written and tested automatically; trials on real Windows servers remain, including with the Remote Desktop client."],
+  ["What is the licence?", "AGPL-3.0-or-later. You can use it, read it and modify it. Anyone who offers a modified version over a network must give its users the source code."],
+];
+
+// docs/bancs.md, 2026-12-23, 99th percentile. Widths on a scale of 24 ms.
+const LATENCY: [string, string, number, number][] = [
+  ["Native SSH", "0.09 ms", 0.37, 12.5],
+  ["Terminal in the browser", "0.53 ms", 2.21, 41.67],
+  ["VNC desktop in the browser", "0.48 ms", 1.98, 33.33],
+  ["Windows desktop in the browser", "6.22 ms", 25.92, 41.67],
+  ["Isolated browser, heavy page", "19 to 24 ms", 100.0, 41.67],
+];
+
+const description =
+  "Open source bastion host (PAM), installed on your premises: SSH, RDP, VNC and web access limited in time, recorded, with an audit log that anyone can verify.";
+const data = [
+  {
+    "@type": "SoftwareApplication",
+    "@id": absolute("#ostena"),
+    name: "Ostena",
+    description,
+    url: absolute("en/"),
+    applicationCategory: "SecurityApplication",
+    operatingSystem: "Linux, Windows Server",
+    license: "https://www.gnu.org/licenses/agpl-3.0.html",
+    offers: { "@type": "Offer", price: "0", priceCurrency: "EUR" },
+    screenshot: absolute("captures/accueil.webp"),
+    inLanguage: "en",
+  },
+  { "@type": "WebSite", name: "Ostena", url: absolute("en/"), inLanguage: "en" },
+  { "@type": "SoftwareSourceCode", name: "Ostena", codeRepository: REPO, programmingLanguage: "Rust", targetProduct: { "@id": absolute("#ostena") } },
+];
+---
+
+<Page lang="en" title="Ostena, the open source bastion you can verify" description={description} page="home" over="dark" data={data}>
+<section id="hero" class="world" aria-label="A row of doors. Every access goes through the opening of the first one; when a door is removed, all the following ones fall."><div class="stage" data-world="home">
+<div class="beat pitch on-dark" data-a="0" data-z=".17"><h1>Every access,<br>proven.</h1><p class="lead">Ostena is an open source bastion host. SSH, RDP, VNC and web applications go through a single point: authorised, limited in time, and verifiable by someone other than us.</p>
+<div class="btns"><a class="btn full" href={url("en/console/")}>Try the console</a><a class="btn" href={url("en/#try")}>Run it locally</a></div><p class="small">In development, not ready for production. <a href={url("en/status/")}>See where we are</a></p>
+</div>
+<div class="beat say" data-a=".31" data-z=".61"><h2 class="big">Who, when, what for.</h2><p class="lead">Every action becomes a door, sealed to the one before it.</p>
+</div>
+<div class="beat say" data-a=".71" data-z="1"><h2 class="big">Remove one. Everything falls.</h2><p class="lead">No one can erase a line without it showing.</p>
+</div></div></section>
+
+
+<section class="band chain on-dark" id="chaine"><h2 class="big">Your turn. Try to cheat.</h2><p class="lead">Here are five events, sealed to one another. Change one, delete one, even rebuild the whole chain. The computation is real, and happens in this page.</p>
+<div class="links"></div>
+<noscript><p>This demonstration needs JavaScript.</p></noscript>
+<div class="verdict" aria-live="polite"><div><strong></strong><p></p>
+</div><div class="btns"><button class="btn full" id="drop" type="button">Delete “rm audit.log”</button><button class="btn" id="forge" type="button">Recompute everything</button><button class="btn" id="reset" type="button">Start again</button></div></div>
+<p class="small" style="margin-top:40px;color:#C9BDC1;max-width:52em">A simplified version, in SHA-256. The product adds a key, signed heads and a timestamp. <a href={url("en/documentation/exploitation/audit-verification/")}>How an auditor verifies the real chain</a></p>
+</section>
+
+
+<section class="band gest"><h2 class="big">The same command as yesterday.</h2>
+<p class="cmd" aria-label="ssh root@srv-lab01@bastion.example.com"><span>ssh </span><span class="n">root@srv-lab01</span><span>@bastion.example.com<i></i></span></p>
+<div class="legend"><p>Your usual SSH client. One command in the morning, <code>ostena login</code>, then nothing changes in the way you work.</p>
+<p>The account and the machine, in the same command. You do not need to know the server’s password.</p>
+<p>The bastion decides at every connection. Removing a right also cuts open sessions, within 30 seconds.</p>
+</div>
+<ul class="ways"><li><h3>SSH</h3><p>OpenSSH, scp and sftp, with a certificate valid for 8 hours at most. Or a terminal in the browser.</p>
+<p class="mute">Native and browser</p>
+</li>
+<li><h3>Windows desktop</h3><p>A signed .rdp file or a single-use password valid for 60 seconds. Or the desktop in the browser.</p>
+<p class="mute">Browser tested against a real Windows Server; Windows client yet to be tested</p>
+</li>
+<li><h3>VNC</h3><p>Any client that supports VeNCrypt, or the portal’s remote screen.</p>
+<p class="mute">Native and browser</p>
+</li>
+<li><h3>Web applications</h3><p>Through a proxy, in an isolated browser, or with Ostena as the identity provider.</p>
+<p class="mute">Three modes to choose from, application by application</p>
+</li></ul></section>
+
+
+<section class="band prod"><div class="pin"><h2 class="big">A clear door for everyone.</h2><div class="in">
+<div class="tabs" role="tablist" aria-label="Screens of the product" aria-orientation="vertical">
+<button role="tab">Connect<span><b>Your destinations, by name. One click opens the session.</b></span></button>
+<button role="tab">Work<span><b>The time left and the recording notice, always in sight.</b></span></button>
+<button role="tab">Give access<span><b>Who goes where, on a map. With an end date and opening hours.</b></span></button>
+<button role="tab">Watch over<span><b>What deserves a look today, for the security officer.</b></span></button>
+<button role="tab">Find out<span><b>Who did what, when and on what. Every consultation is logged too.</b></span></button></div>
+<figure><div class="shot"><img src={url("captures/accueil.webp")} alt="Ostena portal: the home page and its destinations" width="1800" height="1013" loading="lazy" decoding="async"><img src={url("captures/terminal.webp")} alt="An SSH session recorded in the browser" width="1800" height="1013" loading="lazy" decoding="async"><img src={url("captures/qui-va-ou.webp")} alt="The map of access rights, from people to machines" width="1800" height="1187" loading="lazy" decoding="async"><img src={url("captures/securite.webp")} alt="The Security page" width="1800" height="1069" loading="lazy" decoding="async"><img src={url("captures/journal.webp")} alt="The audit log and its filters" width="1800" height="1250" loading="lazy" decoding="async"></div><figcaption class="cap small">Screenshots of the portal in French, with test data. The portal also speaks English. <a href={url("en/console/")}>Try the console</a></figcaption></figure></div></div></section>
+
+
+
+
+<section class="band lat"><div class="hd"><h2 class="big">0.09 ms added to SSH.</h2><p class="lead">What the bastion adds to a keystroke, in the slowest cases (99th percentile). The line marks the limit the project set for itself.</p>
+</div><div class="rows">{LATENCY.map(([name, value, width, limit]) => <div class:list={["row", width > limit && "over"]}><span>{name}</span><span class="t"><b style={`width:${width}%`}></b><i style={`left:${limit}%`}></i></span><span class="v">{value}</span></div>)}</div>
+<p class="small mute" style="margin-top:24px;max-width:56em">Measured on 23 December 2026 on shared 4-core machines, with the bastion and the targets on the same machine or virtual network. The isolated browser exceeds its 10 ms limit: we say so here too. <a href={url("en/documentation/bancs/")}>Method and raw figures (in French)</a></p>
+</section>
+
+
+<section class="band arch"><h2 class="mid">Nothing on your servers. Nothing leaves your premises.</h2><div class="flow">
+<div class="node"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><h3>Your computer</h3><p>The client you already use, or a browser.</p>
+</div>
+<div class="node core"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.8 18.4a8 8 0 1 0-7.6 0"/><path d="M12 13v8"/></svg><h3>The core</h3><p>It knows the people and their rights, decides, and seals the audit log. On Linux.</p>
+</div>
+<div class="node"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12M12 7l5 5-5 5M21 4v16"/></svg><h3>The gateway agent</h3><p>One per group of machines. It calls the core, never the other way round, and opens the session.</p>
+</div>
+<div class="node"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.01M8 17.5h.01"/></svg><h3>Your machines</h3><p>No software to install on them.</p>
+</div></div>
+<div class="under"><p><strong>No Internet needed.</strong> Installation, updates and documentation all work on a closed network.</p>
+<p><strong>A separate vault.</strong> Optional, on another machine, installable later.</p>
+<p><strong>What you already have comes first.</strong> Active Directory, LDAPS, OIDC and SAML SSO, RDS farms, SIEM.</p>
+</div></section>
+
+
+<section class="band frank"><h2 class="big">Don’t take our word for it.</h2><p class="lead" style="margin-top:24px;max-width:36em">A tool that holds the keys must say what it does not know yet. Every requirement has its status and its evidence, for you to replay.</p>
+<div class="cols"><div><h3>Proven</h3><ul><li>SSH and VNC, native and in the browser</li>
+<li>Any tampering with the audit log is detected offline</li>
+<li>5,000 SSH sessions on one agent for 5 hours, none lost</li>
+<li>Rights, requests, approvals and end of access</li></ul></div>
+<div><h3>Not yet</h3><ul><li>The Windows Remote Desktop client, never tried</li>
+<li>A real RDS farm, a real Active Directory, Entra ID</li>
+<li>500 RDP sessions on one gateway, not measured</li>
+<li>No external audit, no certification</li></ul></div></div>
+<div class="btns" style="margin-top:40px"><a class="btn" href={url("en/status/")}>See the full record</a></div></section>
+
+
+<section class="band try on-dark" id="try"><div class="in"><div><h2 class="mid">On your own machine, in one command.</h2><p class="lead" style="margin:22px 0 0">A complete environment: eight accounts, an SSH server, web applications, a vault. Then open <code>ostena-test/comptes.html</code>. A second command removes everything.</p>
+</div><div class="code"><button type="button">Copy</button><pre><span class="c"># requires Docker, on an x86_64 machine</span>
+<Fragment set:text={TRY} /></pre></div></div></section>
+
+
+<section class="band faq"><div class="in"><h2 class="mid">Straight questions</h2><div>{FAQ.map(([question, answer]) => <div class="q"><h3>{question}</h3><p>{answer}</p></div>)}</div></div></section>
+</Page>
+
+<script>
+  import "../../scripts/scene-loader.js";
+  import "../../scripts/home.js";
+</script>
