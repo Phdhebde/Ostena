@@ -1,0 +1,9 @@
+{
+  "pagefind.clear_search": "Effacer",
+  "pagefind.load_more": "Plus de résultats",
+  "pagefind.search_label": "Chercher dans la documentation",
+  "pagefind.zero_results": "Aucun résultat pour [SEARCH_TERM]",
+  "pagefind.many_results": "[COUNT] résultats pour [SEARCH_TERM]",
+  "pagefind.one_result": "[COUNT] résultat pour [SEARCH_TERM]",
+  "pagefind.searching": "Recherche de [SEARCH_TERM]…"
+}

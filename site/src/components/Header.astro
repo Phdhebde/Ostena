@@ -1,0 +1,23 @@
+---
+import Logo from "./Logo.astro";
+import { NAV, REPO, url } from "../data/site";
+
+interface Props {
+  /** The path of the page. */
+  path: string;
+  /** The page opens on a scene, dark or light. */
+  over?: "dark" | "light";
+}
+const { path, over } = Astro.props;
+const current = (item: string) => (path === item || (item === "documentation/" && path.startsWith(item)) ? "page" : undefined);
+---
+
+<header class:list={["top", over && "over", over === "light" && "ink"]} data-over={over}>
+  <a class="logo" href={url()} aria-label="Ostena, accueil"><Logo />ostena</a>
+  <button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
+  <nav id="nav" aria-label="Principale">
+    {NAV.map((item) => <a href={url(item.path)} aria-current={current(item.path)}>{item.label}</a>)}
+    <a href={REPO}>Code source</a>
+  </nav>
+  <a class="btn" href={url("#essayer")}>Essayer</a>
+</header>

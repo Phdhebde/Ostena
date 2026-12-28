@@ -1,0 +1,15 @@
+---
+import { REPO, url } from "../data/site";
+---
+
+<footer id="foot"><div class="cols"><div><p class="lead">Le bastion d’administration libre, que chacun peut vérifier.</p></div>
+<div><h2>Produit</h2><ul><li><a href={url("console/")}>La console</a></li>
+<li><a href={url("securite/")}>Sécurité</a></li>
+<li><a href={url("etat/")}>État du projet</a></li>
+<li><a href={url("documentation/bancs/")}>Mesures</a></li></ul></div><div><h2>Apprendre</h2><ul><li><a href={url("documentation/")}>Documentation</a></li>
+<li><a href={url("comprendre/bastion-administration/")}>Comprendre</a></li>
+<li><a href={url("documentation/adr/")}>Décisions d’architecture</a></li></ul></div><div><h2>Projet</h2><ul><li><a href={REPO}>Code source</a></li>
+<li><a href={`${REPO}/blob/main/CONTRIBUTING.md`}>Contribuer</a></li>
+<li><a href={`${REPO}/blob/main/LICENSE`}>Licence AGPL-3.0</a></li>
+<li><a href={url("mentions/")}>Mentions légales</a></li></ul></div></div><p class="word" aria-hidden="true">ostena</p>
+</footer>

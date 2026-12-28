@@ -1,0 +1,66 @@
+---
+import interLatin from "@fontsource-variable/inter/files/inter-latin-opsz-normal.woff2?url";
+import "../styles/fonts.css";
+import "../styles/base.css";
+import "../styles/site.css";
+import Footer from "../components/Footer.astro";
+import Header from "../components/Header.astro";
+import { absolute, url } from "../data/site";
+
+interface Props {
+  title: string;
+  description: string;
+  /** The path of the page, without the base: "securite/". */
+  path: string;
+  /** The page opens on a scene, dark or light. */
+  over?: "dark" | "light";
+  /** The picture shared on social networks, in public/partage/. */
+  image?: string;
+  type?: "website" | "article";
+  /** Structured data (schema.org). */
+  data?: Record<string, unknown>[];
+  index?: boolean;
+}
+const { title, description, path, over, image = "accueil", type = "website", data = [], index = true } = Astro.props;
+const picture = absolute(`partage/${image}.jpg`);
+const graph = JSON.stringify({ "@context": "https://schema.org", "@graph": data }).replaceAll("<", "\\u003c");
+---
+
+<!doctype html>
+<html lang="fr" class="flat">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <script is:inline>
+      document.documentElement.classList.remove("flat");
+      if (matchMedia("(prefers-reduced-motion: reduce)").matches) document.documentElement.classList.add("still");
+    </script>
+    <title>{title}</title>
+    <meta name="description" content={description} />
+    {index ? <link rel="canonical" href={absolute(path)} /> : <meta name="robots" content="noindex" />}
+    <link rel="icon" href={url("favicon.svg")} type="image/svg+xml" />
+    <link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin />
+    <link rel="sitemap" href={url("sitemap-index.xml")} />
+    <meta name="theme-color" content="#5A1129" />
+    <meta property="og:site_name" content="Ostena" />
+    <meta property="og:locale" content="fr_FR" />
+    <meta property="og:type" content={type} />
+    <meta property="og:title" content={title} />
+    <meta property="og:description" content={description} />
+    <meta property="og:url" content={absolute(path)} />
+    <meta property="og:image" content={picture} />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta name="twitter:card" content="summary_large_image" />
+    {data.length > 0 && <script is:inline type="application/ld+json" set:html={graph} />}
+  </head>
+  <body>
+    <a class="skip" href="#contenu">Aller au contenu</a>
+    <Header path={path} over={over} />
+    <main id="contenu" class:list={["page", over && "full"]}><slot /></main>
+    <Footer />
+    <script>
+      import "../scripts/site.js";
+    </script>
+  </body>
+</html>

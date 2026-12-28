@@ -1,0 +1,14 @@
+---
+import Search from "@astrojs/starlight/components/Search.astro";
+import Logo from "./Logo.astro";
+import { NAV, REPO, url } from "../data/site";
+---
+
+<div class="top in-docs">
+  <a class="logo" href={url()} aria-label="Ostena, accueil"><Logo />ostena</a>
+  <div class="search"><Search /></div>
+  <nav aria-label="Site">
+    {NAV.map((item) => <a href={url(item.path)} aria-current={item.path === "documentation/" ? "true" : undefined}>{item.label}</a>)}
+    <a href={REPO}>Code source</a>
+  </nav>
+</div>

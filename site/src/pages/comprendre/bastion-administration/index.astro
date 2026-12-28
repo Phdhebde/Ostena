@@ -1,0 +1,50 @@
+---
+import Page from "../../../layouts/Page.astro";
+import { absolute } from "../../../data/site";
+
+const description =
+  "Un bastion d’administration est le point de passage obligé entre les administrateurs et les serveurs. Son rôle, la différence avec un VPN et un PAM, et comment choisir.";
+const article = {
+  "@type": "TechArticle",
+  headline: "Qu’est-ce qu’un bastion d’administration ?",
+  description,
+  inLanguage: "fr",
+  datePublished: "2026-12-28",
+  dateModified: "2026-12-28",
+  author: { "@type": "Organization", name: "Les mainteneurs d’Ostena", url: absolute() },
+  image: absolute("partage/comprendre.jpg"),
+  mainEntityOfPage: absolute("comprendre/bastion-administration/"),
+};
+const crumbs = {
+  "@type": "BreadcrumbList",
+  itemListElement: [
+    { "@type": "ListItem", position: 1, name: "Ostena", item: absolute() },
+    { "@type": "ListItem", position: 2, name: "Qu’est-ce qu’un bastion d’administration ?", item: absolute("comprendre/bastion-administration/") },
+  ],
+};
+---
+
+<Page title="Qu’est-ce qu’un bastion d’administration ? Définition, VPN, PAM" description={description} path="comprendre/bastion-administration/" over="light" image="comprendre" type="article" data={[article, crumbs]}>
+<section class="world w-comp" style="--h:330vh"><div class="stage" data-world="understand"><div class="beat say" data-a="0" data-z=".2"><h1 class="big">Qu’est-ce qu’un bastion d’administration ?</h1></div><div class="beat say" data-a=".2" data-z=".44"><h2 class="big">Sans lui, tout le monde entre partout.</h2><p class="lead">Cinq personnes, cinq serveurs, vingt-cinq chemins. Personne ne les voit tous.</p>
+</div><div class="beat say" data-a=".56" data-z="1"><h2 class="big">Avec lui, une seule porte.</h2><p class="lead">Elle vérifie qui arrive, décide, et garde la trace.</p>
+</div></div></section>
+
+<div class="art"><article class="prose"><p class="answer" id="reponse">Un bastion d’administration est un point de passage obligé entre les administrateurs et les serveurs. Il vérifie qui se connecte, décide si l’accès est permis, puis enregistre ce qui est fait. Les serveurs n’acceptent plus que les connexions venues de lui.</p>
+<p class="small mute">Par les mainteneurs d’Ostena. Relu le <time datetime="2026-12-28">28 décembre 2026</time>.</p>
+<h2 id="role">À quoi sert un bastion ?</h2><p>Un compte d’administration ouvre tout. Sans bastion, son mot de passe circule, sert à plusieurs personnes et laisse des traces sur chaque machine, que l’on peut effacer avec ce même compte. Le bastion ramène ces accès à un seul endroit.</p>
+<ul><li><strong>Autoriser</strong> : une personne, une machine, un compte, pour une durée.</li>
+<li><strong>Protéger le secret</strong> : l’administrateur entre sans connaître le mot de passe du serveur.</li>
+<li><strong>Garder la trace</strong> : la session est enregistrée hors de la machine administrée.</li></ul>
+<h2 id="vpn">Quelle différence avec un VPN ?</h2><p>Un VPN ouvre un réseau. Un bastion ouvre une session, sur une machine, avec un compte. Les deux se complètent.</p>
+<table class="stack"><thead><tr><th></th><th>VPN</th><th>Bastion</th></tr></thead><tbody><tr><td>Donne accès à</td><td>Un réseau</td><td>Une machine et un compte</td></tr><tr><td>Mot de passe du serveur</td><td>Connu de l’administrateur</td><td>Gardé par le bastion</td></tr><tr><td>Trace</td><td>Heure et adresse de connexion</td><td>Contenu de la session</td></tr></tbody></table>
+<h2 id="pam">Bastion et PAM, est-ce la même chose ?</h2><p>Le PAM (gestion des accès à privilèges) désigne l’ensemble : le passage, le coffre des mots de passe, leur renouvellement et la revue des droits. Le bastion en est la porte. Ostena réunit les deux, avec un coffre séparé et facultatif.</p>
+<h2 id="choisir">Que vérifier avant d’en choisir un ?</h2><ul><li>Vos administrateurs gardent-ils leurs outils ? Un bastion pénible se contourne.</li>
+<li>Pouvez-vous vérifier le journal sans faire confiance au bastion lui-même ?</li>
+<li>Que se passe-t-il quand il tombe en panne ?</li>
+<li>Fonctionne-t-il sur un réseau fermé ?</li></ul></article>
+<aside class="toc"><strong>Sur cette page</strong><a href="#reponse">La réponse courte</a><a href="#role">À quoi sert un bastion ?</a><a href="#vpn">Différence avec un VPN</a><a href="#pam">Bastion et PAM</a><a href="#choisir">Que vérifier</a></aside></div>
+</Page>
+
+<script>
+  import "../../../scripts/scene-loader.js";
+</script>

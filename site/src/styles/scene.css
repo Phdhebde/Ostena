@@ -1,0 +1,109 @@
+/* The 3D stage, and the simulation shown in the documentation. */
+.world {
+    position: relative;
+    height: var(--h, 100svh);
+    background: #5a1129;
+    color: var(--bone);
+}
+.stage {
+    position: sticky;
+    top: 0;
+    height: 100vh;
+    height: 100svh;
+    overflow: hidden;
+    min-height: 560px;
+    background: radial-gradient(90% 80% at 72% 34%, #a92650 0, #8c1d40 34%, #5e122c 72%, #430b1e 100%);
+}
+.gl {
+    position: absolute;
+    inset: 0;
+    width: 100% !important;
+    height: 100% !important;
+    display: block;
+}
+.sim {
+    border-radius: 18px;
+    overflow: hidden;
+    background: #150d10;
+    color: var(--bone);
+}
+.sim .world {
+    height: 270px;
+    background: none;
+}
+.sim .stage {
+    position: relative;
+    height: 270px;
+    min-height: 0;
+    background: radial-gradient(80% 90% at 50% 60%, #4a1a2a 0, #26121a 55%, #150d10 100%);
+}
+
+.simbar {
+    display: grid;
+    gap: 18px;
+    padding: 20px 24px 16px;
+}
+.simout strong {
+    display: block;
+    font-size: 21px;
+    line-height: 1.25;
+    letter-spacing: -0.02em;
+    font-weight: 600;
+}
+.simout span {
+    color: #c9bdc1;
+    font-size: 15px;
+}
+.simout.ok strong {
+    color: #7fe0bb;
+}
+.simout.ko strong {
+    color: #ffa598;
+}
+.simb {
+    min-height: 44px;
+    border-radius: 99px;
+    border: 1.5px solid #6b565e;
+    background: none;
+    color: var(--bone);
+    padding: 0 16px;
+    font-size: 15px;
+    font-weight: 500;
+}
+.simb[aria-pressed="true"] {
+    background: var(--bone);
+    color: #1a1214;
+    border-color: var(--bone);
+}
+.sim figcaption {
+    padding: 0 24px 18px;
+    color: #b3a6aa;
+}
+
+.sim[hidden] {
+    display: none;
+}
+.sim .btns {
+    margin: 0;
+}
+.sim .simb {
+    margin: 0;
+    cursor: pointer;
+    font-family: inherit;
+}
+@media (max-width: 820px) {
+    .sim .world,
+    .sim .stage {
+        height: 210px;
+    }
+}
+@media (prefers-reduced-motion: no-preference) {
+    .gl {
+        animation: gl 0.5s both;
+    }
+}
+@keyframes gl {
+    from {
+        opacity: 0;
+    }
+}
