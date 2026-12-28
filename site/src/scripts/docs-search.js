@@ -1,4 +1,6 @@
 // Search of the documentation from its home page, with the index Starlight builds (Pagefind).
+import { tr } from "./lang.js";
+
 const field = document.querySelector("#dq");
 const results = document.querySelector(".res");
 let engine;
@@ -30,7 +32,12 @@ field.addEventListener("input", async () => {
         const pages = await Promise.all(found.results.slice(0, 6).map((result) => result.data()));
         if (mine !== turn) return;
         if (!pages.length)
-            return line("Aucun résultat. Essayez un mot plus court, ou un code d’erreur comme AUD-E013.");
+            return line(
+                tr(
+                    "Aucun résultat. Essayez un mot plus court, ou un code d’erreur comme AUD-E013.",
+                    "No result. Try a shorter word, or an error code such as AUD-E013.",
+                ),
+            );
         results.replaceChildren(
             ...pages.map((page) => {
                 const section = page.sub_results.find((part) => part.url !== page.url) ?? page;
@@ -46,6 +53,11 @@ field.addEventListener("input", async () => {
         );
     } catch {
         if (mine === turn)
-            line("La recherche n’a pas pu se charger. Le sommaire ci-dessous mène à chaque guide.");
+            line(
+                tr(
+                    "La recherche n’a pas pu se charger. Le sommaire ci-dessous mène à chaque guide.",
+                    "The search could not load. The list below leads to every guide.",
+                ),
+            );
     }
 });

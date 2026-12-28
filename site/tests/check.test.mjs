@@ -33,3 +33,21 @@ test("metadata is required and unique", () => {
     assert.match(check({ title: "" }).join(), /no title/);
     assert.match(check({}, [["b/index.html", page({ path: "b/" })]]).join(), /same title as/);
 });
+
+test("a guide without a translation names its French page", () => {
+    const french = page({ path: "documentation/g/" });
+    const files = (english) =>
+        new Map([
+            ["documentation/g/index.html", french],
+            ["en/documentation/g/index.html", english],
+            ["p.jpg", null],
+        ]);
+    assert.deepEqual(problems(files(french)), []);
+    const alternate =
+        '<link rel="alternate" hreflang="en" href="https://phdhebde.github.io/Ostena/en/documentation/g/">';
+    assert.match(
+        problems(files(page({ path: "documentation/g/", head: alternate }))).join(),
+        /languages announced/,
+    );
+    assert.match(problems(files(page({ path: "ailleurs/" }))).join(), /canonical address/);
+});

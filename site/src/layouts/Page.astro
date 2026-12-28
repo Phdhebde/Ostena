@@ -5,13 +5,15 @@ import "../styles/base.css";
 import "../styles/site.css";
 import Footer from "../components/Footer.astro";
 import Header from "../components/Header.astro";
-import { absolute, url } from "../data/site";
+import { PATHS, absolute, url } from "../data/site";
+import type { Lang, PageKey } from "../data/site";
 
 interface Props {
   title: string;
   description: string;
-  /** The path of the page, without the base: "securite/". */
-  path: string;
+  lang?: Lang;
+  /** The page; none on the page of the unknown addresses. */
+  page?: PageKey;
   /** The page opens on a scene, dark or light. */
   over?: "dark" | "light";
   /** The picture shared on social networks, in public/partage/. */
@@ -21,13 +23,14 @@ interface Props {
   data?: Record<string, unknown>[];
   index?: boolean;
 }
-const { title, description, path, over, image = "accueil", type = "website", data = [], index = true } = Astro.props;
-const picture = absolute(`partage/${image}.jpg`);
+const { title, description, lang = "fr", page, over, image, type = "website", data = [], index = true } = Astro.props;
+const path = page ? PATHS[page][lang] : "404/";
+const picture = absolute(`partage/${lang === "en" ? "en-" : ""}${image ?? "accueil"}.jpg`);
 const graph = JSON.stringify({ "@context": "https://schema.org", "@graph": data }).replaceAll("<", "\\u003c");
 ---
 
 <!doctype html>
-<html lang="fr" class="flat">
+<html lang={lang} class="flat">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -38,12 +41,13 @@ const graph = JSON.stringify({ "@context": "https://schema.org", "@graph": data 
     <title>{title}</title>
     <meta name="description" content={description} />
     {index ? <link rel="canonical" href={absolute(path)} /> : <meta name="robots" content="noindex" />}
+    {page && index && <><link rel="alternate" hreflang="fr" href={absolute(PATHS[page].fr)} /><link rel="alternate" hreflang="en" href={absolute(PATHS[page].en)} /><link rel="alternate" hreflang="x-default" href={absolute(PATHS[page].en)} /></>}
     <link rel="icon" href={url("favicon.svg")} type="image/svg+xml" />
     <link rel="preload" href={interLatin} as="font" type="font/woff2" crossorigin />
     <link rel="sitemap" href={url("sitemap-index.xml")} />
     <meta name="theme-color" content="#5A1129" />
     <meta property="og:site_name" content="Ostena" />
-    <meta property="og:locale" content="fr_FR" />
+    <meta property="og:locale" content={lang === "fr" ? "fr_FR" : "en_GB"} />
     <meta property="og:type" content={type} />
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
@@ -55,10 +59,10 @@ const graph = JSON.stringify({ "@context": "https://schema.org", "@graph": data 
     {data.length > 0 && <script is:inline type="application/ld+json" set:html={graph} />}
   </head>
   <body>
-    <a class="skip" href="#contenu">Aller au contenu</a>
-    <Header path={path} over={over} />
+    <a class="skip" href="#contenu">{lang === "fr" ? "Aller au contenu" : "Skip to content"}</a>
+    <Header lang={lang} page={page} over={over} />
     <main id="contenu" class:list={["page", over && "full"]}><slot /></main>
-    <Footer />
+    <Footer lang={lang} />
     <script>
       import "../scripts/site.js";
     </script>

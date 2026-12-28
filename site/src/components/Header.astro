@@ -1,23 +1,30 @@
 ---
 import Logo from "./Logo.astro";
-import { NAV, REPO, url } from "../data/site";
+import { NAV, PATHS, REPO, url } from "../data/site";
+import type { Lang, PageKey } from "../data/site";
 
 interface Props {
-  /** The path of the page. */
-  path: string;
+  lang: Lang;
+  /** The page; none on the page of the unknown addresses. */
+  page?: PageKey;
   /** The page opens on a scene, dark or light. */
   over?: "dark" | "light";
 }
-const { path, over } = Astro.props;
-const current = (item: string) => (path === item || (item === "documentation/" && path.startsWith(item)) ? "page" : undefined);
+const { lang, page, over } = Astro.props;
+const other = lang === "fr" ? "en" : "fr";
+const text = {
+  fr: { home: "Ostena, accueil", main: "Principale", code: "Code source", try: "Essayer" },
+  en: { home: "Ostena, home", main: "Main", code: "Source code", try: "Try it" },
+}[lang];
 ---
 
 <header class:list={["top", over && "over", over === "light" && "ink"]} data-over={over}>
-  <a class="logo" href={url()} aria-label="Ostena, accueil"><Logo />ostena</a>
+  <a class="logo" href={url(PATHS.home[lang])} aria-label={text.home}><Logo />ostena</a>
   <button class="menu" type="button" aria-expanded="false" aria-controls="nav">Menu</button>
-  <nav id="nav" aria-label="Principale">
-    {NAV.map((item) => <a href={url(item.path)} aria-current={current(item.path)}>{item.label}</a>)}
-    <a href={REPO}>Code source</a>
+  <nav id="nav" aria-label={text.main}>
+    {NAV.map((item) => <a href={url(PATHS[item.key][lang])} aria-current={page === item.key ? "page" : undefined}>{item[lang]}</a>)}
+    <a href={REPO}>{text.code}</a>
+    <a href={url(PATHS[page ?? "home"][other])} hreflang={other} lang={other} aria-label={other === "en" ? "English" : "Français"}>{other.toUpperCase()}</a>
   </nav>
-  <a class="btn" href={url("#essayer")}>Essayer</a>
+  <a class="btn" href={url(PATHS.home[lang] + (lang === "fr" ? "#essayer" : "#try"))}>{text.try}</a>
 </header>

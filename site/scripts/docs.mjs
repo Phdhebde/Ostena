@@ -7,14 +7,18 @@
 //   title, a description and links that work on the site;
 // - public/documentation/**.md: the same guides in Markdown, for the readers
 //   that prefer it;
-// - src/data/docs.json: the sidebar and the state of the requirements;
+// - src/data/docs.json: the sidebar, the translated guides, the state of the requirements;
 // - public/llms.txt: the list of the pages;
 // - public/licences.txt: the licences of what the site serves and did not write.
+//
+// A guide with a translation in translations/en/ is also published under en/.
+// The others appear there in French, with a notice (Starlight does it).
 //
 // A link to a file that is not on the site goes to the repository. A link to a
 // missing file stops the build.
 
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -38,9 +42,10 @@ const list = (dir) =>
 
 /** The parts of the sidebar. "rest" takes the guides that no other part names. */
 export const PARTS = [
-    { label: "Essayer", pages: ["exploitation/docker.md"] },
+    { label: "Essayer", en: "Try", pages: ["exploitation/docker.md"] },
     {
         label: "Installer",
+        en: "Install",
         pages: [
             "guide-installation.md",
             "exploitation/agent-installation.md",
@@ -50,9 +55,14 @@ export const PARTS = [
             "exploitation/core-installation.md",
         ],
     },
-    { label: "Utiliser", pages: ["guide-utilisateur.md", "exploitation/connexion-administrateur.md"] },
+    {
+        label: "Utiliser",
+        en: "Use",
+        pages: ["guide-utilisateur.md", "exploitation/connexion-administrateur.md"],
+    },
     {
         label: "Auditer",
+        en: "Audit",
         pages: [
             "exploitation/audit-verification.md",
             "exploitation/siem.md",
@@ -61,10 +71,15 @@ export const PARTS = [
             "exploitation/acces-urgence.md",
         ],
     },
-    { label: "Exploiter", rest: "exploitation" },
-    { label: "Protéger les données", dir: "conformite", collapsed: true },
-    { label: "Preuves et mesures", pages: ["demo-m5.md", "bancs.md"], collapsed: true },
-    { label: "Décisions d'architecture", dir: "adr", collapsed: true },
+    { label: "Exploiter", en: "Operate", rest: "exploitation" },
+    { label: "Protéger les données", en: "Data protection", dir: "conformite", collapsed: true },
+    {
+        label: "Preuves et mesures",
+        en: "Evidence and benchmarks",
+        pages: ["demo-m5.md", "bancs.md"],
+        collapsed: true,
+    },
+    { label: "Décisions d'architecture", en: "Architecture decisions", dir: "adr", collapsed: true },
 ];
 
 /** Shorter names for the sidebar, where the title of the page is a sentence. */
@@ -102,10 +117,64 @@ const SHORT = {
     "adr/README.md": "Toutes les décisions",
 };
 
+/** The same names in English. A page that is not here keeps its French name. */
+const SHORT_EN = {
+    "exploitation/docker.md": "Docker and Podman",
+    "guide-installation.md": "Installation guide",
+    "exploitation/agent-installation.md": "Gateway agent",
+    "exploitation/coffre-installation.md": "Vault",
+    "exploitation/paire-de-noeuds.md": "Pair of nodes",
+    "exploitation/appliance.md": "Appliance",
+    "exploitation/core-installation.md": "Core, step by step",
+    "guide-utilisateur.md": "User guide",
+    "exploitation/connexion-administrateur.md": "The ostena login command",
+    "exploitation/audit-verification.md": "Verify the audit chain",
+    "exploitation/siem.md": "Export to a SIEM",
+    "exploitation/supervision.md": "Live supervision",
+    "exploitation/recertification.md": "Review of rights",
+    "exploitation/acces-urgence.md": "Emergency access",
+    "exploitation/coffre-fort.md": "Vault, day to day",
+    "exploitation/identites-annuaires.md": "LDAPS directories",
+    "exploitation/identites-federees.md": "SSO: OIDC and SAML",
+    "exploitation/durcissement-windows.md": "Harden Windows",
+    "exploitation/ceremonie-racine.md": "Root key ceremony",
+    "conformite/README.md": "Where to start",
+    "exploitation/agent-anti-rejeu.md": "Agent: anti-replay journal",
+    "exploitation/agent-perimetre.md": "Agent: scope control",
+    "exploitation/applications-federees.md": "Web applications that trust Ostena",
+    "exploitation/cle-de-publication.md": "Publication key",
+    "exploitation/metriques.md": "Metrics",
+    "exploitation/navigateur-isole.md": "Isolated browser for web applications",
+    "exploitation/radius.md": "RADIUS second factor",
+    "exploitation/sauvegarde.md": "Backup and restore",
+    "conformite/conservation-hors-produit.md": "Retention outside the product",
+    "conformite/information-des-personnes.md": "Inform people",
+    "conformite/inventaire-des-donnees.md": "Data inventory",
+    "conformite/modele-aipd.md": "Impact assessment template",
+    "conformite/note-cse.md": "Note to the works council",
+    "conformite/registre-des-traitements.md": "Record of processing",
+    "conformite/reglages-recommandes.md": "Recommended settings",
+    "demo-m5.md": "Evidence file",
+    "bancs.md": "Benchmarks",
+    "adr/README.md": "All decisions",
+};
+
+/** What a translation was made from: it says so on its first line. */
+export const fingerprint = (source) => createHash("sha256").update(source).digest("hex").slice(0, 12);
+
+/** The translation of a guide, and whether the guide has changed since. */
+export function translated(text, source) {
+    const [first, ...rest] = text.split("\n");
+    const made = /^<!-- source: ([0-9a-f]{12}) -->$/.exec(first)?.[1];
+    if (!made) throw new Error("a translation starts with <!-- source: … -->");
+    return { source: rest.join("\n"), late: made !== fingerprint(source) };
+}
+
 export function parts() {
     const named = new Set(PARTS.flatMap((part) => part.pages ?? []));
-    return PARTS.map(({ label, pages, dir, rest, collapsed = false }) => ({
+    return PARTS.map(({ label, en, pages, dir, rest, collapsed = false }) => ({
         label,
+        en,
         collapsed,
         pages:
             pages ??
@@ -169,7 +238,7 @@ export function links(source, change) {
 }
 
 /** Where a link of `page` goes; `on` is the set of the pages of the site. */
-export function target(page, to, on, exists = (path) => existsSync(join(root, path))) {
+export function target(page, to, on, exists = (path) => existsSync(join(root, path)), base = BASE) {
     if (/^(https?:|mailto:|#)/.test(to)) return to;
     const [path, hash = ""] = to.split("#");
     const file = normalize(join("docs", dirname(page), path)).replace(/\/$/, "");
@@ -177,7 +246,7 @@ export function target(page, to, on, exists = (path) => existsSync(join(root, pa
     const anchor = hash ? `#${hash}` : "";
     const inDocs = file.replace(/^docs\/?/, "");
     for (const candidate of [inDocs, `${inDocs}/README.md`]) {
-        if (file.startsWith("docs/") && on.has(candidate)) return `${BASE}/${slug(candidate)}/${anchor}`;
+        if (file.startsWith("docs/") && on.has(candidate)) return `${base}/${slug(candidate)}/${anchor}`;
     }
     return `${REPO}/${/\.\w+$/.test(file) ? "blob" : "tree"}/main/${file}${anchor}`;
 }
@@ -226,41 +295,63 @@ function write(path, text) {
 }
 
 function main() {
-    for (const old of ["src/content/docs", "public/documentation"])
+    for (const old of ["src/content/docs", "public/documentation", "public/en"])
         rmSync(join(site, old), { recursive: true, force: true });
     const all = parts();
     const on = new Set(all.flatMap((part) => part.pages));
     const pages = {};
-    for (const page of on) {
-        const source = readFileSync(join(root, "docs", page), "utf8").replace(/\r/g, "");
+    const english = {};
+    /** Writes a guide as a page and as Markdown; returns its title and its description. */
+    const publish = (page, source, { prefix, file, head = [] }) => {
         const heading = /^# (.+)$/m.exec(source);
-        if (!heading) throw new Error(`docs/${page}: no title`);
+        if (!heading) throw new Error(`${file}: no title`);
         const title = plain(heading[1]);
-        const body = links(source.replace(heading[0], "").trimStart(), (to) => target(page, to, on));
-        const description = describe(body) || `${title}, documentation d'Ostena.`;
-        const date = changed(`docs/${page}`);
-        pages[page] = { title, description };
+        const goes = (to) => target(page, to, on, undefined, `${BASE}${prefix && "/en"}`);
+        const body = links(source.replace(heading[0], "").trimStart(), goes);
+        const description = describe(body) || `${title}, Ostena.`;
+        const date = changed(file);
         const front = [
             `title: ${JSON.stringify(title)}`,
             `description: ${JSON.stringify(description)}`,
-            `editUrl: ${REPO}/edit/dev/docs/${page}`,
+            `editUrl: ${REPO}/edit/dev/${file}`,
             ...(date ? [`lastUpdated: ${date}`] : []),
+            ...head,
         ];
-        write(`src/content/docs/${slug(page)}.md`, `---\n${front.join("\n")}\n---\n\n${body}`);
-        write(`public/${slug(page)}.md`, `# ${title}\n\n${body}`);
+        write(`src/content/docs/${prefix}${slug(page)}.md`, `---\n${front.join("\n")}\n---\n\n${body}`);
+        write(`public/${prefix}${slug(page)}.md`, `# ${title}\n\n${body}`);
+        return { title, description };
+    };
+    const read = (file) => readFileSync(join(root, file), "utf8").replace(/\r/g, "");
+    for (const page of on) {
+        const source = read(`docs/${page}`);
+        pages[page] = publish(page, source, { prefix: "", file: `docs/${page}` });
+        const file = `site/translations/en/${page}`;
+        if (!existsSync(join(root, file))) continue;
+        const { source: text, late } = translated(read(file), source);
+        if (late) console.warn(`${file}: docs/${page} has changed since this translation`);
+        const notice = `The <a href="${BASE}/${slug(page)}/">French version</a> of this guide is more recent.`;
+        const head = late ? [`banner: ${JSON.stringify({ content: notice })}`] : [];
+        english[page] = publish(page, text, { prefix: "en/", file, head });
     }
-    const sidebar = all.map(({ label, collapsed, pages: names }) => ({
+    for (const page of list("../site/translations/en").concat(list("../site/translations/en/exploitation"))) {
+        const name = page.replace("../site/translations/en/", "");
+        if (!on.has(name)) throw new Error(`site/translations/en/${name}: no such guide in docs/`);
+    }
+    const name = (page, short, all) => short[page] ?? all[page]?.title.replace(/^ADR-(\d+) : /, "$1 ");
+    const sidebar = all.map(({ label, en, collapsed, pages: names }) => ({
         label,
+        translations: { en },
         collapsed,
         items: names.map((page) => ({
-            label: SHORT[page] ?? pages[page].title.replace(/^ADR-(\d+) : /, "$1 "),
+            label: name(page, SHORT, pages),
+            translations: { en: name(page, SHORT_EN, english) ?? name(page, SHORT, pages) },
             slug: slug(page),
         })),
     }));
     const evidence = readFileSync(join(root, "docs/demo-m5.md"), "utf8");
     write(
         "src/data/docs.json",
-        `${JSON.stringify({ sidebar, requirements: requirements(evidence) }, null, 2)}\n`,
+        `${JSON.stringify({ sidebar, english: Object.keys(english).map(slug), requirements: requirements(evidence) }, null, 2)}\n`,
     );
     const line = (path, title, text) => `- [${title}](${ORIGIN}${BASE}/${path}): ${text}`;
     write(
@@ -289,6 +380,22 @@ function main() {
                 ),
             ]),
             "",
+            "## In English",
+            "",
+            "Ostena is an open source bastion host (PAM), installed on premises. In development, no version released.",
+            "",
+            line("en/", "Home", "what Ostena does, benchmarks, limits, straight questions"),
+            line("en/security/", "Security", "the design choices and their limits"),
+            line("en/status/", "Project status", "each requirement, proven or not, and what is missing"),
+            line(
+                "en/understand/bastion-host/",
+                "What is a bastion host?",
+                "definition, VPN, PAM, how to choose",
+            ),
+            ...Object.entries(english).map(([page, { title, description }]) =>
+                line(`en/${slug(page)}.md`, title, description),
+            ),
+            "",
         ].join("\n"),
     );
     write(
@@ -300,7 +407,7 @@ function main() {
             )
             .join(`\n${"-".repeat(72)}\n\n`),
     );
-    console.log(`docs: ${on.size} pages`);
+    console.log(`docs: ${on.size} pages, ${Object.keys(english).length} in English`);
 }
 
 if (process.argv[1] === fileURLToPath(import.meta.url)) main();

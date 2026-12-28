@@ -1,3 +1,5 @@
+import { tr } from "./lang.js";
+
 const $ = (s, r = document) => r.querySelector(s),
     $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const calm = matchMedia("(prefers-reduced-motion: reduce)");
@@ -57,11 +59,11 @@ deck();
 
 /* ---------- the sealed chain: SHA-256 from the browser, in the page ---------- */
 const base = [
-    "09:02 ouvre srv-paie",
+    tr("09:02 ouvre srv-paie", "09:02 opens payroll"),
     "09:04 sudo -i",
-    "09:11 export paie.csv",
+    tr("09:11 export paie.csv", "09:11 export pay.csv"),
     "09:12 rm audit.log",
-    "09:14 quitte srv-paie",
+    tr("09:14 quitte srv-paie", "09:14 leaves payroll"),
 ];
 let rec = base.slice(),
     seal = [],
@@ -81,7 +83,7 @@ const box = $(".links");
 box.innerHTML = base
     .map(
         (_, i) =>
-            `<div class="link"><div class="bars" aria-hidden="true">${"<b></b>".repeat(16)}</div><label for="r${i}">Événement ${i + 1}</label><input id="r${i}" maxlength="60" autocomplete="off" spellcheck="false"><div class="h"></div></div>`,
+            `<div class="link"><div class="bars" aria-hidden="true">${"<b></b>".repeat(16)}</div><label for="r${i}">${tr("Événement", "Event")} ${i + 1}</label><input id="r${i}" maxlength="60" autocomplete="off" spellcheck="false"><div class="h"></div></div>`,
     )
     .join("");
 const links = $$(".link"),
@@ -108,24 +110,34 @@ async function show() {
                     ? 10 + (parseInt(h.slice(j * 2, j * 2 + 2), 16) / 255) * 62 + "%"
                     : "3px"),
         );
-        $(".h", l).textContent = c[i] ? h.slice(0, 12) + "…" : "ligne effacée";
+        $(".h", l).textContent = c[i] ? h.slice(0, 12) + "…" : tr("ligne effacée", "line deleted");
     });
     const end = c.filter(Boolean).pop();
     let t,
         d,
         bad = true;
     if (first >= 0) {
-        t = gone >= 0 ? "Une ligne manque." : "Falsifié à partir de l’événement " + (first + 1) + ".";
-        d =
-            "L’empreinte ne correspond plus au sceau, et chaque maillon qui suit dépend du précédent : tout casse derrière.";
+        t =
+            gone >= 0
+                ? tr("Une ligne manque.", "A line is missing.")
+                : tr("Falsifié à partir de l’événement ", "Forged from event ") + (first + 1) + ".";
+        d = tr(
+            "L’empreinte ne correspond plus au sceau, et chaque maillon qui suit dépend du précédent : tout casse derrière.",
+            "The fingerprint no longer matches the seal, and every later link depends on the one before it: everything breaks behind.",
+        );
     } else if (end !== head) {
-        t = "Refait, mais trahi.";
-        d =
-            "Vous avez tout recalculé et la chaîne se tient de nouveau. Mais la tête conservée hors du bastion dit autre chose. L’auditeur le voit.";
+        t = tr("Refait, mais trahi.", "Rebuilt, but betrayed.");
+        d = tr(
+            "Vous avez tout recalculé et la chaîne se tient de nouveau. Mais la tête conservée hors du bastion dit autre chose. L’auditeur le voit.",
+            "You recomputed everything and the chain holds again. But the head kept outside the bastion says otherwise. The auditor sees it.",
+        );
     } else {
         bad = false;
-        t = "Chaîne intacte.";
-        d = "Chaque événement est scellé avec l’empreinte du précédent. Changez un seul caractère.";
+        t = tr("Chaîne intacte.", "Chain intact.");
+        d = tr(
+            "Chaque événement est scellé avec l’empreinte du précédent. Changez un seul caractère.",
+            "Each event is sealed with the fingerprint of the previous one. Change a single character.",
+        );
     }
     ver.classList.toggle("bad", bad);
     $("strong", ver).textContent = t;
@@ -142,7 +154,10 @@ links.forEach(
 );
 $("#drop").onclick = () => {
     gone = gone === 3 ? -1 : 3;
-    $("#drop").textContent = gone === 3 ? "Remettre la ligne" : "Effacer « rm audit.log »";
+    $("#drop").textContent =
+        gone === 3
+            ? tr("Remettre la ligne", "Put the line back")
+            : tr("Effacer « rm audit.log »", "Delete “rm audit.log”");
     show();
 };
 btnF.onclick = async () => {
@@ -152,7 +167,7 @@ btnF.onclick = async () => {
 async function reset() {
     rec = base.slice();
     gone = -1;
-    $("#drop").textContent = "Effacer « rm audit.log »";
+    $("#drop").textContent = tr("Effacer « rm audit.log »", "Delete “rm audit.log”");
     seal = await calc();
     head = seal[4];
     show();

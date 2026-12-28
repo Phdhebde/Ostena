@@ -1,2 +1,24 @@
-<figure class="sim not-content" hidden><section class="world"><div class="stage" data-world="verify"></div></section>
-<div class="simbar"><div class="simout" aria-live="polite"><strong></strong><span></span></div><div class="btns"><button type="button" class="simb" aria-pressed="true">Export intact</button><button type="button" class="simb" aria-pressed="false">Événement modifié</button><button type="button" class="simb" aria-pressed="false">Fin supprimée</button></div></div><figcaption class="small mute">Simulation dans la page : choisissez un cas et regardez la vérification.</figcaption></figure>
+---
+import type { Lang } from "../data/site";
+
+const { lang } = Astro.props as { lang: Lang };
+const text = {
+  fr: {
+    cases: ["Export intact", "Événement modifié", "Fin supprimée"],
+    caption: "Simulation dans la page : choisissez un cas et regardez la vérification.",
+  },
+  en: {
+    cases: ["Intact export", "Event changed", "End removed"],
+    caption: "A simulation in the page: pick a case and watch the verification.",
+  },
+}[lang];
+---
+
+<figure class="sim not-content" hidden>
+  <section class="world"><div class="stage" data-world="verify"></div></section>
+  <div class="simbar">
+    <div class="simout" aria-live="polite"><strong></strong><span></span></div>
+    <div class="btns">{text.cases.map((name, i) => <button type="button" class="simb" aria-pressed={i === 0 ? "true" : "false"}>{name}</button>)}</div>
+  </div>
+  <figcaption class="small mute">{text.caption}</figcaption>
+</figure>

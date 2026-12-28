@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { links, plain, requirements, slug, target } from "../scripts/docs.mjs";
+import { fingerprint, links, plain, requirements, slug, target, translated } from "../scripts/docs.mjs";
 
 const pages = new Set(["guide-utilisateur.md", "adr/README.md", "adr/0008-tunnel.md"]);
 const all = () => true;
@@ -50,4 +50,18 @@ test("a requirement needs a known state", () => {
         { id: "F-01", name: "SSH", state: "prouvé", missing: "" },
     ]);
     assert.throws(() => requirements(row("parfait")), /unknown state/);
+});
+
+test("a translation says which text it was made from", () => {
+    const text = `<!-- source: ${fingerprint("# Titre")} -->\n# Title\n`;
+    assert.deepEqual(translated(text, "# Titre"), { source: "# Title\n", late: false });
+    assert.equal(translated(text, "# Titre changé").late, true);
+    assert.throws(() => translated("# Title\n", "# Titre"), /starts with/);
+});
+
+test("a link of a translation stays in its language", () => {
+    assert.equal(
+        target("guide-utilisateur.md", "adr/0008-tunnel.md", pages, all, "/Ostena/en"),
+        "/Ostena/en/documentation/adr/0008-tunnel/",
+    );
 });

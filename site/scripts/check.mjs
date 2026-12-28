@@ -41,16 +41,22 @@ export function problems(files) {
         const title = decode(html.match(/<title>([^<]*)<\/title>/)?.[1] ?? "");
         if (!title) say("no title");
         if ((html.match(/<h1[\s>]/g) ?? []).length !== 1) say("not exactly one h1");
+        const canonical = attribute(html, /<link[^>]*rel="canonical"[^>]*>/, "href");
+        // A guide without a translation is shown in French under en/, and names the French page.
+        const french = path.startsWith("en/documentation/") && path.slice("en/".length);
+        const stand = french && files.has(french) && canonical === here.href.replace("/en/", "/");
         if (path !== "404.html") {
-            if (titles.has(title)) say(`same title as ${titles.get(title)}`);
-            titles.set(title, path);
+            if (stand) {
+                if (/<link[^>]*hreflang=/.test(html))
+                    say("languages announced on a French page shown under en/");
+            } else if (titles.has(title)) say(`same title as ${titles.get(title)}`);
+            if (!stand) titles.set(title, path);
             if (!attribute(html, /<meta[^>]*name="description"[^>]*>/, "content")) say("no description");
-            const canonical = attribute(html, /<link[^>]*rel="canonical"[^>]*>/, "href");
-            if (canonical !== here.href) say(`canonical address is ${canonical}`);
+            if (canonical !== here.href && !stand) say(`canonical address is ${canonical}`);
             const data = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/)?.[1];
             try {
                 if (data) JSON.parse(data);
-                else if (!path.startsWith("mentions/")) say("no structured data");
+                else if (!/^(?:mentions|en\/legal)\//.test(path)) say("no structured data");
             } catch {
                 say("unreadable structured data");
             }
