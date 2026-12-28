@@ -45,7 +45,7 @@ using System.Text;
 public static class Win {
     delegate bool Each(IntPtr window, IntPtr data);
     [StructLayout(LayoutKind.Sequential)] public struct Rect { public int L, T, R, B; }
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowW(string cls, string title);
     [DllImport("user32.dll")] static extern bool EnumChildWindows(IntPtr parent, Each each, IntPtr data);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeoutW(IntPtr w, uint m, IntPtr a, StringBuilder b, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr w, uint m, IntPtr a, IntPtr b);
@@ -53,6 +53,8 @@ public static class Win {
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr w, out Rect r);
     [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr w, IntPtr dc, uint flags);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
+    // Here: a $null of PowerShell would arrive as an empty title.
+    public static IntPtr Window() { return FindWindowW("OstenaWindow", null); }
     public static string Text(IntPtr parent) {
         var all = new List<string>();
         EnumChildWindows(parent, (w, d) => {
@@ -68,7 +70,7 @@ public static class Win {
 '@
 [Win]::SetProcessDPIAware() | Out-Null
 
-function Get-Window { return [Win]::FindWindowW('OstenaWindow', $null) }
+function Get-Window { return [Win]::Window() }
 
 function Save-Capture([string] $Name) {
     $w = Get-Window
@@ -93,40 +95,9 @@ function Fail([string] $Message) {
     }
     if (Test-Path $MsiLog) {
         Write-Host "--- $MsiLog"
-        Select-String -Path $MsiLog -Pattern 'Return value 3|error|Ostena(ByHand|Window|Open)|OSTENA_WINDOW|INSTALLDIR|ostena-agent-gui' | Select-Object -Last 60 | ForEach-Object { $_.Line }
+        Select-String -Path $MsiLog -Pattern 'Return value 3|error|Ostena(ByHand|Window|Open)' | Select-Object -Last 30 | ForEach-Object { $_.Line }
     }
     Get-Process | Where-Object { $_.ProcessName -match 'ostena|msiexec|explorer|consent' } | Format-Table Id, SessionId, ProcessName
-    if (Test-Path $MsiLog) {
-        Write-Host '--- around the action that opens the window'
-        Select-String -Path $MsiLog -Pattern 'Doing action: OstenaOpenWindow' -Context 5, 12 | Out-String -Width 400 | Write-Host
-    }
-    # A window that never opened: why Windows does not start the program.
-    $exe = Join-Path $Dir 'ostena-agent-gui.exe'
-    if ($w -eq [IntPtr]::Zero -and (Test-Path $exe)) {
-        Write-Host "--- $exe started directly"
-        Get-Item $exe | Format-List FullName, Length | Out-String | Write-Host
-        try {
-            $info = New-Object Diagnostics.ProcessStartInfo $exe
-            $info.UseShellExecute = $false
-            $p = [Diagnostics.Process]::Start($info)
-            if ($p.WaitForExit(5000)) { Write-Host ('it ended at once: 0x{0:X8}' -f $p.ExitCode) }
-            else { Write-Host 'it runs'; Save-Capture 'echec'; $p.Kill() }
-        } catch { Write-Host $_.Exception.ToString() }
-        # The same package outside the job object of the runner.
-        Invoke-Msiexec @('/x', "`"$Msi`"", '/qn', '/norestart') | Out-Null
-        $log = Join-Path $env:TEMP 'ostena-gui-task.log'
-        $action = New-ScheduledTaskAction -Execute msiexec.exe -Argument "/i `"$Msi`" /l*v `"$log`""
-        $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
-        Register-ScheduledTask -TaskName OstenaTry -Action $action -Principal $principal -Force | Out-Null
-        Start-ScheduledTask -TaskName OstenaTry
-        Start-Sleep -Seconds 40
-        Get-ScheduledTaskInfo -TaskName OstenaTry | Format-List LastTaskResult | Out-String | Write-Host
-        if (Test-Path $log) { Select-String -Path $log -Pattern 'Action ended.*OstenaOpenWindow' | ForEach-Object { Write-Host "task: $($_.Line)" } }
-        Write-Host "task: window $(Get-Window)"
-        Save-Capture 'tache'
-        Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10); Level = 1, 2 } -ErrorAction SilentlyContinue |
-            Select-Object -First 10 | Format-List ProviderName, Id, Message | Out-String -Width 400 | Write-Host
-    }
     exit 1
 }
 
