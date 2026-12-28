@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, home, login, userFor, watch } from "./common";
+import { axe, clean, database, home, login, sql, userFor, watch } from "./common";
 
 /** The binary, to run a gateway (tests/portal/e2e.sh). */
 const bin = process.env.OSTENA_E2E_BIN ?? "";
@@ -14,6 +14,19 @@ const bin = process.env.OSTENA_E2E_BIN ?? "";
 test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
 });
+
+/** A signed update file (ADR-0063), its packages of no use: this machine
+ *  will not install them. More than one piece of the deposit. */
+function release(dir: string): string {
+  const packages = ["ostena_9.0.0_amd64.deb", "ostena-agent_9.0.0_amd64.deb"].map((p) => join(dir, p));
+  packages.forEach((p, i) => writeFileSync(p, Buffer.alloc(1_500_000, i + 1)));
+  const key = join(dir, "release.key");
+  const out = join(dir, "ostena-agents-9.0.0.ostena");
+  const run = (...args: string[]) => execFileSync(bin, ["release", ...args], { stdio: "pipe" });
+  run("key", "new", "--use", "test", "--key-out", key, "--public-out", join(dir, "release.pub"));
+  run("agents", "--key", key, "--version", "9.0.0", "--serial", "4000000000", "--out", out, ...packages);
+  return out;
+}
 
 /** The page is right in both themes. */
 async function bothThemes(page: Page) {
@@ -139,6 +152,10 @@ control_endpoint = "${dir}/run/agent.sock"
     await expect(page.getByRole("link", { name: new RegExp(name) })).toContainText("1 machine reliée");
     await page.getByRole("link", { name: new RegExp(name) }).click();
 
+    if (database && info.project.name === "chromium") {
+      await updates(page, dir, name);
+    }
+
     // Removed: it can no longer connect.
     await page.getByRole("button", { name: "Retirer Baie 4" }).click();
     await expect(page.getByRole("dialog")).toContainText("C'est la seule machine");
@@ -152,3 +169,40 @@ control_endpoint = "${dir}/run/agent.sock"
   }
   await clean(page, [/400/]);
 });
+
+/** The updates (ADR-0063), from the page of the gateway `name` and back to
+ *  it. One browser only: there is one update file for all. */
+async function updates(page: Page, dir: string, name: string) {
+  const card = page.getByRole("region", { name: "Mises à jour" });
+  await page.getByRole("link", { name: "Passerelles" }).first().click();
+  await expect(card).toContainText("Déposez le fichier de mise à jour");
+  const junk = join(dir, "autre.ostena");
+  writeFileSync(junk, "autre chose");
+  await page.getByTestId("release-file").setInputFiles(junk);
+  await expect(card.getByRole("alert")).toContainText("Ce n'est pas un fichier de mise à jour d'Ostena");
+  await page.getByTestId("release-file").setInputFiles(release(dir));
+  await expect(page.locator("#updates-result")).toContainText("Fichier déposé et vérifié");
+  await expect(card).toContainText("Version 9.0.0");
+  await expect(card).toContainText("Ostena ne connaît pas la clé");
+  await bothThemes(page);
+
+  // Installed without its package, it says why it cannot be updated.
+  await page.getByRole("link", { name: new RegExp(name) }).click();
+  const row = page.getByRole("listitem").filter({ hasText: "Baie 4" });
+  await expect(row).toContainText("Elle ne peut pas être mise à jour d'ici.");
+  await expect(row).toContainText("AGU-E0");
+  await expect(row.getByRole("button", { name: "Mettre à jour" })).toHaveCount(0);
+  await bothThemes(page);
+
+  // Had it said it could: the order goes to it, and it refuses again.
+  sql("UPDATE agent SET release_platform = 'debian-amd64', release_serial = 1, update_code = NULL, update_detail = NULL");
+  await row.getByRole("button", { name: "Mettre à jour Baie 4" }).click({ timeout: 15_000 });
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Mettre Baie 4 en version 9.0.0 ?");
+  await expect(dialog.getByLabel("Attendre que la machine n'ait plus de session ouverte")).toBeChecked();
+  await axe(page);
+  await dialog.getByRole("button", { name: "Mettre à jour" }).click();
+  await expect(page.locator("#gateways-result")).toHaveText("Mise à jour demandée.");
+  await expect(row).toContainText("La mise à jour en 9.0.0 a échoué.", { timeout: 30_000 });
+  await bothThemes(page);
+}

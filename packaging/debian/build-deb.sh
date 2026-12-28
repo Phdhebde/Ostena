@@ -77,7 +77,8 @@ build ostena "$here/ostena"
 
 agent="$work/ostena-agent/usr"
 install -d -m 0755 "$agent/lib/systemd/system" "$agent/lib/tmpfiles.d" "$agent/share/ostena"
-install -m 0644 "$here/agent/ostena-webiso.service" "$agent/lib/systemd/system/"
+install -m 0644 "$here/agent/ostena-webiso.service" "$here/agent/ostena-agent-update.path" \
+    "$here/agent/ostena-agent-update.service" "$agent/lib/systemd/system/"
 install -m 0644 "$here/agent/ostena-webiso.conf" "$agent/lib/tmpfiles.d/"
 install -m 0644 "$here/agent/webiso.toml.example" "$agent/share/ostena/"
 build ostena-agent "$here/agent"

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT 1 AS \"one!\" FROM agent_update\n           WHERE agent_id = $1::text::uuid AND serial = $2 AND state IN ('sent', 'installing')\n           FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "one!",
+        "type_info": "Int4",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "31cf9d4767198d6a90b3a840227846f6db4a6d55d4ac7a060a647bd7dd1cef2b"
+}

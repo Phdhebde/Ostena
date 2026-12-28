@@ -22,6 +22,7 @@ pub mod private_file;
 pub mod protected_secret;
 pub mod service;
 pub mod tty;
+pub mod untrusted;
 #[cfg(feature = "window")]
 pub mod window;
 pub mod worm;

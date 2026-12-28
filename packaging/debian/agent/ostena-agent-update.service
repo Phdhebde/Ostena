@@ -1,0 +1,23 @@
+# Unit of the ostena-agent package (ADR-0063): checks a signed update of the
+# agent, installs it with dpkg, and puts the previous version back if the
+# agent does not come back. As root, since the agent has no right on its own
+# program; it believes nothing of what the agent left.
+[Unit]
+Description=Ostena gateway agent, installation of an update
+Documentation=https://github.com/Phdhebde/Ostena
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ostena agent update-run --config /etc/ostena/ostena.toml
+StateDirectory=ostena-agent-update
+StateDirectoryMode=0755
+UMask=0022
+# The agent ends its sessions, twice if the previous version is put back.
+TimeoutStartSec=40min
+# dpkg writes the whole system: no ProtectSystem here.
+PrivateTmp=yes
+PrivateNetwork=yes
+ProtectHome=yes
+NoNewPrivileges=yes
+RestrictRealtime=yes
+LockPersonality=yes

@@ -5334,6 +5334,251 @@
         }
       }
     },
+    "/api/v1/admin/agent-release": {
+      "post": {
+        "operationId": "adminDepositAgentRelease",
+        "summary": "Commence le dépôt d'un fichier de mise à jour des machines.",
+        "description": "Le début du fichier fait par `ostena release agents` dit ce qui suit (ADR-0063). Un dépôt resté inachevé est oublié. La suite s'envoie par morceaux, par la même personne. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAgentRelease"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Ce qui reste à envoyer.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ReleaseDeposit"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/agent-release/{id}/pieces": {
+      "post": {
+        "operationId": "adminAddAgentReleasePiece",
+        "summary": "Envoie un morceau du fichier.",
+        "description": "Dans n'importe quel ordre ; un morceau envoyé deux fois remplace le premier.",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le dépôt.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReleasePiece"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/agent-release/{id}/complete": {
+      "post": {
+        "operationId": "adminCompleteAgentRelease",
+        "summary": "Termine le dépôt.",
+        "description": "Les empreintes de tous les paquets sont vérifiées, puis ce fichier remplace celui proposé jusqu'ici. Refusé tant que des mises à jour sont en cours. Événement `agent.release_added`.",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "Le dépôt.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          },
+          "409": {
+            "description": "L'état des machines ou du fichier s'y oppose : `field` et `message` disent quoi (CORE-E012).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateway-updates": {
+      "post": {
+        "operationId": "adminUpdateGatewayMachines",
+        "summary": "Met des machines à jour.",
+        "description": "Une machine à la fois par groupe ; la suivante attend que la précédente soit reliée de nouveau, et un échec retire celles qui attendent encore. Chaque machine vérifie la signature elle-même et remet sa version précédente en cas d'échec. L'avancement se lit dans la liste des passerelles. Événements `agent.update_ordered`, puis `agent.update_finished`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/GatewayUnknown"
+          },
+          "409": {
+            "description": "L'état des machines ou du fichier s'y oppose : `field` et `message` disent quoi (CORE-E012).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/gateway-updates/cancel": {
+      "post": {
+        "operationId": "adminCancelGatewayUpdates",
+        "summary": "Retire des mises à jour qui ne sont pas parties.",
+        "description": "Tout ou rien. Événement `agent.update_cancelled`.",
+        "x-ostena-permissions": [
+          "gateways.manage"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateCancel"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "description": "L'état des machines ou du fichier s'y oppose : `field` et `message` disent quoi (CORE-E012).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/rights": {
       "get": {
         "operationId": "adminListRights",
@@ -15253,7 +15498,8 @@
         "description": "Une machine d'un groupe.",
         "required": [
           "id",
-          "enrolled_at"
+          "enrolled_at",
+          "update"
         ],
         "properties": {
           "id": {
@@ -15283,6 +15529,9 @@
           },
           "link": {
             "$ref": "#/components/schemas/GatewayLink"
+          },
+          "update": {
+            "$ref": "#/components/schemas/MachineUpdate"
           }
         },
         "examples": [
@@ -15297,11 +15546,27 @@
               "transport": "quic",
               "rtt_ms": 2,
               "channels": 3
+            },
+            "update": {
+              "readiness": "ready",
+              "sessions": 2,
+              "order": {
+                "version": "1.1.0",
+                "state": "waiting",
+                "when_idle": true,
+                "ordered_at": 1798461000
+              }
             }
           },
           {
             "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
-            "enrolled_at": 1798000000
+            "enrolled_at": 1798000000,
+            "update": {
+              "readiness": "refused",
+              "code": "AGU-E001",
+              "detail": "aucune clé de publication connue sur cette machine : `ostena agent trust-key` d'abord",
+              "sessions": 0
+            }
           }
         ],
         "x-ostena-optional": [
@@ -15310,6 +15575,348 @@
           "address",
           "last_seen_at",
           "link"
+        ]
+      },
+      "AgentRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La mise à jour déposée pour les machines (ADR-0063).",
+        "required": [
+          "version",
+          "serial",
+          "platforms",
+          "size",
+          "added_at",
+          "signature_checked"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Sa version."
+          },
+          "serial": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa série, date de ses sources, qui ne fait que croître."
+          },
+          "platforms": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Les systèmes qu'elle sert : `debian-amd64`, `windows-x64`."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa taille, octets."
+          },
+          "added_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Son dépôt, secondes Unix."
+          },
+          "signature_checked": {
+            "type": "boolean",
+            "description": "Vrai si ce core connaît la clé qui l'a signée. Chaque machine vérifie elle-même dans tous les cas."
+          }
+        },
+        "examples": [
+          {
+            "version": "1.1.0",
+            "serial": 1798460000,
+            "platforms": [
+              "debian-amd64",
+              "windows-x64"
+            ],
+            "size": 41943040,
+            "added_at": 1798460500,
+            "signature_checked": true
+          }
+        ]
+      },
+      "UpdateOrder": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La dernière mise à jour demandée pour une machine.",
+        "required": [
+          "version",
+          "state",
+          "when_idle",
+          "ordered_at"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "La version demandée."
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "waiting",
+              "sent",
+              "installing",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "description": "`waiting` : son tour n'est pas venu, elle est éteinte, ou des sessions sont ouvertes ; `sent` : elle vérifie et télécharge ; `installing` : son installateur travaille."
+          },
+          "code": {
+            "type": "string",
+            "description": "Cause de l'échec ou du retrait, `AGU-E…` (ADR-0063)."
+          },
+          "detail": {
+            "type": "string",
+            "description": "La même, en clair, dite par la machine."
+          },
+          "when_idle": {
+            "type": "boolean",
+            "description": "Attend qu'aucune session ne soit ouverte."
+          },
+          "ordered_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Secondes Unix."
+          },
+          "finished_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa fin, secondes Unix."
+          }
+        },
+        "examples": [
+          {
+            "version": "1.1.0",
+            "state": "failed",
+            "code": "AGU-E010",
+            "detail": "l'agent n'est pas relié au core après 180 s. La version précédente, 1.0.0 (série 1798000000), est remise en service",
+            "when_idle": true,
+            "ordered_at": 1798461000,
+            "finished_at": 1798461400
+          },
+          {
+            "version": "1.1.0",
+            "state": "waiting",
+            "when_idle": true,
+            "ordered_at": 1798461000
+          }
+        ],
+        "x-ostena-optional": [
+          "code",
+          "detail",
+          "finished_at"
+        ]
+      },
+      "MachineUpdate": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les mises à jour d'une machine.",
+        "required": [
+          "readiness",
+          "sessions"
+        ],
+        "properties": {
+          "readiness": {
+            "type": "string",
+            "enum": [
+              "ready",
+              "current",
+              "refused",
+              "no_package",
+              "too_old",
+              "no_release"
+            ],
+            "description": "`ready` : elle peut recevoir le fichier déposé ; `current` : elle a déjà cette version ; `refused` : elle dit ne pas pouvoir (`code`, `detail`) ; `no_package` : rien pour son système ; `too_old` : une dernière mise à jour à la main est nécessaire ; `no_release` : aucun fichier déposé."
+          },
+          "code": {
+            "type": "string",
+            "description": "Pourquoi elle ne peut pas, `AGU-E…`."
+          },
+          "detail": {
+            "type": "string",
+            "description": "La même chose en clair."
+          },
+          "sessions": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sessions ouvertes par elle : la mise à jour les coupe."
+          },
+          "order": {
+            "$ref": "#/components/schemas/UpdateOrder"
+          }
+        },
+        "examples": [
+          {
+            "readiness": "ready",
+            "sessions": 2,
+            "order": {
+              "version": "1.1.0",
+              "state": "waiting",
+              "when_idle": true,
+              "ordered_at": 1798461000
+            }
+          },
+          {
+            "readiness": "refused",
+            "code": "AGU-E001",
+            "detail": "aucune clé de publication connue sur cette machine : `ostena agent trust-key` d'abord",
+            "sessions": 0
+          }
+        ],
+        "x-ostena-optional": [
+          "code",
+          "detail",
+          "order"
+        ]
+      },
+      "NewAgentRelease": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Le début d'un fichier signé.",
+        "required": [
+          "head"
+        ],
+        "properties": {
+          "head": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 32768,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "description": "Ses 24 premiers Kio au plus, base64url sans remplissage."
+          }
+        },
+        "examples": [
+          {
+            "head": "b3N0ZW5h"
+          }
+        ]
+      },
+      "ReleaseDeposit": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qui reste à envoyer.",
+        "required": [
+          "id",
+          "start",
+          "size"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Où commencent les paquets dans le fichier."
+          },
+          "size": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Leur taille, octets : la suite du fichier."
+          }
+        },
+        "examples": [
+          {
+            "id": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b",
+            "start": 6123,
+            "size": 41943040
+          }
+        ]
+      },
+      "ReleasePiece": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un morceau du fichier.",
+        "required": [
+          "offset",
+          "data"
+        ],
+        "properties": {
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "multipleOf": 1048576,
+            "description": "Sa place après `start`, multiple de 1 048 576."
+          },
+          "data": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 1398104,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "description": "1 Mio, moins pour le dernier, base64url sans remplissage."
+          }
+        },
+        "examples": [
+          {
+            "offset": 0,
+            "data": "AAAA"
+          }
+        ]
+      },
+      "UpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des machines à mettre à jour.",
+        "required": [
+          "serial",
+          "machines",
+          "when_idle"
+        ],
+        "properties": {
+          "serial": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "La série du fichier montré : un autre peut l'avoir remplacé."
+          },
+          "machines": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Les machines, dans l'ordre voulu."
+          },
+          "when_idle": {
+            "type": "boolean",
+            "description": "Attendre, pour chacune, qu'aucune session ne soit ouverte."
+          }
+        },
+        "examples": [
+          {
+            "serial": 1798460000,
+            "machines": [
+              "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b"
+            ],
+            "when_idle": true
+          }
+        ]
+      },
+      "UpdateCancel": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des mises à jour à retirer.",
+        "required": [
+          "machines"
+        ],
+        "properties": {
+          "machines": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 1000,
+            "items": {
+              "$ref": "#/components/schemas/Uuid"
+            },
+            "description": "Les machines."
+          }
+        },
+        "examples": [
+          {
+            "machines": [
+              "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b"
+            ]
+          }
         ]
       },
       "GatewayGroup": {
@@ -15422,6 +16029,16 @@
                   "transport": "quic",
                   "rtt_ms": 2,
                   "channels": 3
+                },
+                "update": {
+                  "readiness": "ready",
+                  "sessions": 2,
+                  "order": {
+                    "version": "1.1.0",
+                    "state": "waiting",
+                    "when_idle": true,
+                    "ordered_at": 1798461000
+                  }
                 }
               }
             ]
@@ -15453,6 +16070,9 @@
           "version": {
             "type": "string",
             "description": "Version du core, que les machines devraient avoir aussi."
+          },
+          "release": {
+            "$ref": "#/components/schemas/AgentRelease"
           },
           "groups": {
             "type": "array",
@@ -15507,6 +16127,16 @@
                       "transport": "quic",
                       "rtt_ms": 2,
                       "channels": 3
+                    },
+                    "update": {
+                      "readiness": "ready",
+                      "sessions": 2,
+                      "order": {
+                        "version": "1.1.0",
+                        "state": "waiting",
+                        "when_idle": true,
+                        "ordered_at": 1798461000
+                      }
                     }
                   }
                 ]
@@ -15521,8 +16151,22 @@
                 "destinations": 0,
                 "machines": []
               }
-            ]
+            ],
+            "release": {
+              "version": "1.1.0",
+              "serial": 1798460000,
+              "platforms": [
+                "debian-amd64",
+                "windows-x64"
+              ],
+              "size": 41943040,
+              "added_at": 1798460500,
+              "signature_checked": true
+            }
           }
+        ],
+        "x-ostena-optional": [
+          "release"
         ]
       },
       "GatewaySetup": {

@@ -187,6 +187,16 @@ pub enum GatewaysRoute {
     NameMachine,
     /// Revokes a machine.
     RevokeMachine,
+    /// Starts the deposit of a signed file of update (ADR-0063).
+    Deposit,
+    /// A piece of it.
+    Piece,
+    /// All of it was sent.
+    Deposited,
+    /// Orders the update of machines.
+    Update,
+    /// Withdraws orders that have not left.
+    CancelUpdate,
 }
 
 /// What a route does; the dispatch is a `match` on it.
@@ -466,6 +476,7 @@ impl Route {
 pub const EMERGENCY_REAUTH_SECS: u64 = 120;
 
 const JSON: usize = ostena_common::api::web::MAX_BODY;
+const MAX_RELEASE_BODY: usize = ostena_common::api::gateways::MAX_RELEASE_BODY;
 
 const fn route(method: Verb, path: &'static str, access: Access, handler: Handler) -> Route {
     Route {
@@ -1274,6 +1285,53 @@ pub static ROUTES: &[Route] = &[
         Access::May(&[Permission::GatewaysManage]),
         Handler::Gateways(GatewaysRoute::RevokeMachine),
     ),
+    // The updates of the machines (ADR-0063). The pieces follow a deposit
+    // that needed a fresh authentication, by the same person: a slow link
+    // may take longer than that. Withdrawing only takes away.
+    Route {
+        fresh: true,
+        max_body: MAX_RELEASE_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/agent-release",
+            Access::May(&[Permission::GatewaysManage]),
+            Handler::Gateways(GatewaysRoute::Deposit),
+        )
+    },
+    Route {
+        max_body: MAX_RELEASE_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/agent-release/{id}/pieces",
+            Access::May(&[Permission::GatewaysManage]),
+            Handler::Gateways(GatewaysRoute::Piece),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/agent-release/{id}/complete",
+        Access::May(&[Permission::GatewaysManage]),
+        Handler::Gateways(GatewaysRoute::Deposited),
+    ),
+    Route {
+        fresh: true,
+        max_body: MAX_RELEASE_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateway-updates",
+            Access::May(&[Permission::GatewaysManage]),
+            Handler::Gateways(GatewaysRoute::Update),
+        )
+    },
+    Route {
+        max_body: MAX_RELEASE_BODY,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/gateway-updates/cancel",
+            Access::May(&[Permission::GatewaysManage]),
+            Handler::Gateways(GatewaysRoute::CancelUpdate),
+        )
+    },
     // Access requests (ADR-0031, § 8): any user asks and withdraws; the
     // role `policy` decides, never on its own request (checked by the
     // backend). An approval grants: fresh authentication, as any change

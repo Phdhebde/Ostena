@@ -183,6 +183,7 @@ const NOT_TEXT: &[&str] = &[
     field::VNC_PORT,
     field::WAS_OPEN,
     field::WEB_TLS12,
+    field::WHEN_IDLE,
     field::WINDOW_UNTIL,
     field::WITHDRAWN,
 ];

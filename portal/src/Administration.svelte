@@ -111,7 +111,7 @@
 {:else if shown === "gateways"}
   {#key page}
     {#if page === ""}
-      <GatewaysView {onFailure} />
+      <GatewaysView {session} {onFailure} />
     {:else if page === "new"}
       <NewGatewayView {session} {onFailure} />
     {:else if page.startsWith("add:")}

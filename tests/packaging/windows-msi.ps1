@@ -5,13 +5,15 @@
 #
 #   tests/packaging/windows-msi.ps1 -Msi ostena-agent-0.0.0-x64.msi `
 #       -CoreAddress 127.0.0.1:4433 -RootCa root.pem [-IdentityDir dir] `
-#       [-ExpectConnected] [-TrustCertificate a.cer,b.cer]
+#       [-ExpectConnected] [-TrustCertificate a.cer,b.cer] `
+#       [-Updates <directory from agent-updates.sh>]
 #
 # Checks: the Authenticode signature of the package (and of ostena.exe),
 # `msiexec /qn` with the properties on the command line, the service
 # (delayed automatic start, bounded restarts, virtual account), `status`, no
 # listening port of the agent (dial-back only), the control pipe refused to
-# a non-administrator, a repair that changes nothing, then `msiexec /x`
+# a non-administrator, a repair that changes nothing, signed updates and
+# their rollback (ADR-0063, with -Updates), then `msiexec /x`
 # (service and program removed, configuration kept).
 param(
     [Parameter(Mandatory)] [string] $Msi,
@@ -24,6 +26,8 @@ param(
     [switch] $ExpectConnected,
     # Test certificates to trust on this machine before checking signatures.
     [string[]] $TrustCertificate = @(),
+    # Signed updates to play, on an agent connected to its core.
+    [string] $Updates = '',
     [string] $PipeTest = (Join-Path $PSScriptRoot '..\agent\windows-pipe-nonadmin.ps1')
 )
 
@@ -35,17 +39,23 @@ $Data = Join-Path $env:ProgramData 'Ostena'
 $Exe = Join-Path $env:ProgramFiles 'Ostena\ostena.exe'
 $Log = Join-Path $Data 'state\agent.log'
 $MsiLog = Join-Path $env:TEMP 'ostena-msi.log'
+$Updater = Join-Path $Data 'updater'
 $Msi = (Resolve-Path $Msi).Path
 $RootCa = (Resolve-Path $RootCa).Path
 
 function Fail([string] $Message) {
     Write-Host "::error::$Message"
-    foreach ($f in (Join-Path $Data 'setup.log'), $Log) {
+    foreach ($f in (Join-Path $Data 'setup.log'), $Log, (Join-Path $Updater 'update.log'), (Join-Path $Updater 'result.json')) {
         if (Test-Path $f) { Write-Host "--- $f"; Get-Content $f -Tail 40 }
     }
     if (Test-Path $MsiLog) {
         Write-Host "--- $MsiLog (errors)"
         Select-String -Path $MsiLog -Pattern 'Return value 3|error|CustomAction' | Select-Object -Last 30 | ForEach-Object { $_.Line }
+    }
+    $updateLog = Join-Path $Updater 'msi.log'
+    if (Test-Path $updateLog) {
+        Write-Host "--- $updateLog (errors)"
+        Select-String -Path $updateLog -Pattern 'Return value 3|error|CustomAction|source' | Select-Object -Last 60 | ForEach-Object { $_.Line }
     }
     Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 10 -ErrorAction SilentlyContinue |
         Format-List TimeCreated, Id, Message
@@ -213,12 +223,118 @@ Write-Host "refused as expected (exit $code)"
 if (-not (Test-Path $Exe)) { Fail 'the failed repair removed ostena.exe' }
 if (-not (Wait-State $expected 30)) { Fail "the failed repair changed the state of the service (not $expected)" }
 
+if ($Updates) {
+
+Write-Host '=== signed updates (ADR-0063)'
+$Updates = (Resolve-Path $Updates).Path
+$Release = Join-Path $env:ProgramFiles 'Ostena\release'
+$Result = Join-Path $Updater 'result.json'
+
+function Get-Serial {
+    if ((Get-Content -Raw $Release) -notmatch '(?m)^serial: (\d+)') { Fail 'no serial in the installed release file' }
+    return [long]$Matches[1]
+}
+
+function Test-Connected {
+    for ($i = 0; $i -lt 30; $i++) {
+        if ((& $Exe agent status | Out-String) -match 'Core : connect.{1,2} \(') { return $true }
+        Start-Sleep -Seconds 1
+    }
+    return $false
+}
+
+# Another process installs: this waits for what it says of its run.
+# Returns its code, empty when the update is installed.
+# With -Core, that process does not answer from the installation to its failure.
+function Invoke-Update([string] $File, [int] $Core = 0) {
+    Remove-Item $Result -ErrorAction SilentlyContinue
+    # No pipe here: the installer would hold it, and this would wait for its end.
+    $p = Start-Process -FilePath $Exe -NoNewWindow -PassThru -ArgumentList @('agent', 'update',
+        '--config', "`"$(Join-Path $Data 'ostena.toml')`"", "`"$(Join-Path $Updates $File)`"")
+    $null = $p.Handle
+    if (-not $p.WaitForExit(60000)) { Fail "agent update $File does not end" }
+    if ($p.ExitCode -ne 0) { Fail "agent update ${File}: exit $($p.ExitCode)" }
+    if ($Core) {
+        if (-not (Wait-UpdateLog ' installation de ' 60)) { Fail "the update $File does not start" }
+        Set-Suspended $Core $true
+        try { $failed = Wait-UpdateLog 'chec : ' 300 } finally { Set-Suspended $Core $false }
+        if (-not $failed) { Fail "the update $File was kept without its core" }
+    }
+    for ($i = 0; $i -lt 480 -and -not (Test-Path $Result); $i++) { Start-Sleep -Seconds 1 }
+    if (-not (Test-Path $Result)) { Fail "the update $File said nothing" }
+    Get-Content -Encoding UTF8 (Join-Path $Updater 'update.log') | Out-Host
+    # Its program ends right after the result.
+    for ($i = 0; $i -lt 30 -and (Get-Process ostena-update -ErrorAction SilentlyContinue); $i++) { Start-Sleep -Seconds 1 }
+    return [string](Get-Content -Raw -Encoding UTF8 $Result | ConvertFrom-Json).code
+}
+
+# The installer deletes this file when it starts.
+function Wait-UpdateLog([string] $Pattern, [int] $Seconds) {
+    $file = Join-Path $Updater 'update.log'
+    for ($i = 0; $i -lt $Seconds * 5; $i++) {
+        try { if (Select-String -Path $file -Pattern $Pattern -Quiet) { return $true } } catch { }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
+}
+
+Add-Type -Namespace OstenaTest -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr process);
+[System.Runtime.InteropServices.DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr process);
+'@
+function Set-Suspended([int] $Id, [bool] $Suspended) {
+    $handle = (Get-Process -Id $Id).Handle
+    $status = if ($Suspended) { [OstenaTest.Native]::NtSuspendProcess($handle) } else { [OstenaTest.Native]::NtResumeProcess($handle) }
+    if ($status -ne 0) { Fail "process ${Id}: suspended=$Suspended, status $status" }
+}
+
+function Assert-Refused([string] $Code, [string] $File, [int] $Core = 0) {
+    $serial = Get-Serial
+    $got = Invoke-Update $File $Core
+    if ($got -ne $Code) { Fail "${File}: '$got' instead of $Code" }
+    if ((Get-Serial) -ne $serial) { Fail "${File}: another version is installed" }
+    if (-not (Test-Connected)) { Fail "${File}: the agent is no longer connected" }
+}
+
+$first = Get-Serial
+$qc = sc.exe qc OstenaAgentUpdate | Out-String
+if ($qc -notmatch 'DEMAND_START' -or $qc -notmatch 'LocalSystem') { Fail "updater service: $qc" }
+Assert-Refused 'AGU-E001' 'next.ostena'
+& $Exe agent trust-key --config (Join-Path $Data 'ostena.toml') (Join-Path $Updates 'publication.pub') `
+    --fingerprint (Get-Content -Raw (Join-Path $Updates 'fingerprint')).Trim()
+if ($LASTEXITCODE -ne 0) { Fail "agent trust-key: exit $LASTEXITCODE" }
+Write-Host '--- the core does not answer: the previous version comes back'
+$port = [int]($CoreAddress -split ':')[-1]
+$core = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+if ($core.Count -eq 0) { Fail "no process listens on $port" }
+Assert-Refused 'AGU-E010' 'next.ostena' $core[0].OwningProcess
+Write-Host '--- installed, then never again'
+$got = Invoke-Update 'next.ostena'
+if ($got) { Fail "the update is refused: $got" }
+if ((Get-Serial) -le $first) { Fail 'the update is not installed' }
+if (-not (Test-Connected)) { Fail 'the updated agent is not connected' }
+if ((Get-FileHash (Join-Path $Data 'ostena.toml')).Hash -ne $configBefore.Hash) { Fail 'the update rewrote the configuration' }
+Assert-Refused 'AGU-E006' 'next.ostena'
+Write-Host '--- a program that does not run: the previous version comes back'
+Assert-Refused 'AGU-E009' 'broken.ostena'
+foreach ($name in 'ostena.exe', 'release', 'LICENSE.txt') {
+    if (-not (Test-Path (Join-Path $env:ProgramFiles "Ostena\$name"))) { Fail "$name is missing after the updates" }
+}
+
+}
+
 Write-Host '=== silent removal'
-$code = Invoke-Msiexec @('/x', "`"$Msi`"", '/qn', '/norestart', '/l*v', "`"$MsiLog`"")
+# By its code: an update has another one than the package given.
+$product = @(Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+    Where-Object { $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -eq 'Ostena gateway agent' })
+if ($product.Count -ne 1) { Fail "$($product.Count) installed products" }
+$code = Invoke-Msiexec @('/x', $product[0].PSChildName, '/qn', '/norestart', '/l*v', "`"$MsiLog`"")
 if ($code -ne 0) { Fail "msiexec /x: exit $code" }
 sc.exe query $Service | Out-Null
 if ($LASTEXITCODE -ne 1060) { Fail "the service is still registered ($LASTEXITCODE)" }
 if (Test-Path $Exe) { Fail "$Exe left behind" }
+sc.exe query OstenaAgentUpdate | Out-Null
+if ($LASTEXITCODE -ne 1060) { Fail "the updater is still registered ($LASTEXITCODE)" }
 if (-not (Test-Path (Join-Path $Data 'ostena.toml'))) { Fail 'the configuration was not kept' }
 Write-Host 'OK'
 exit 0

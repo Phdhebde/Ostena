@@ -1,0 +1,86 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT version, serial, platforms, size, added_at, signature_checked\n         FROM agent_release WHERE complete",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "version",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "agent_release",
+            "name": "version"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "serial",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent_release",
+            "name": "serial"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "platforms",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "agent_release",
+            "name": "platforms"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "size",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent_release",
+            "name": "size"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "added_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "agent_release",
+            "name": "added_at"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "signature_checked",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "agent_release",
+            "name": "signature_checked"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "94cd2e531370fc0aee62627fac07cd119f3a80ea86df26e97c119e00fad1126e"
+}

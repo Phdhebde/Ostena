@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent SET release_told_at = $2, release_version = $3, release_serial = $4,\n                release_platform = $5, update_code = $6, update_detail = $7,\n                update_last_run = $8\n         WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Text",
+        "Int8",
+        "Text",
+        "Text",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "95ee1815a6bf935da1735ce6817a61853941ae9c13846b5d816ca1cf773160cd"
+}

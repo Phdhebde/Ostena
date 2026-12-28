@@ -932,6 +932,14 @@ jobs:
           done
           test "$(ls out/deb/*.deb | wc -l)" = 5
       - run: packaging/windows/build-msi.sh bin/windows/ostena.exe bin/windows/ostena-agent-gui.exe out/msi
+      # Signed updates of the agent, for the installation tests (ADR-0063).
+      - run: tests/packaging/agent-updates.sh bin/linux/ostena bin/windows/ostena.exe bin/windows/ostena-agent-gui.exe out/updates
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: agent-updates
+          path: out/updates/
+          compression-level: 0
+          retention-days: 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ostena-deb
@@ -980,7 +988,7 @@ jobs:
       matrix:
         os: [windows-2022, windows-2025]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -997,6 +1005,10 @@ jobs:
         with:
           name: test-core-windows
           path: core
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-updates
+          path: updates
       - name: Silent installation, then by hand, against a test core
         shell: pwsh
         run: |
@@ -1017,7 +1029,8 @@ jobs:
           try {
             tests/packaging/windows-msi.ps1 -Msi (Get-ChildItem msi\*.msi).FullName `
               -CoreAddress $address -RootCa (Join-Path $dir 'root.pem') -IdentityDir $dir `
-              -ExpectConnected -TrustCertificate exe\ostena-exe-test.cer, msi\ostena-msi-test.cer
+              -ExpectConnected -TrustCertificate exe\ostena-exe-test.cer, msi\ostena-msi-test.cer `
+              -Updates updates
             $code = $LASTEXITCODE
             if ($code -eq 0) {
               tests/packaging/windows-gui.ps1 -Msi (Get-ChildItem msi\*.msi).FullName `
@@ -1044,6 +1057,7 @@ jobs:
           path: |
             C:\ProgramData\Ostena\setup.log
             C:\ProgramData\Ostena\state\agent.log
+            C:\ProgramData\Ostena\updater\*.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -1059,7 +1073,7 @@ jobs:
       matrix:
         image: ["debian:12", "debian:13"]
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1072,6 +1086,10 @@ jobs:
         with:
           name: test-core-linux
           path: core
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: agent-updates
+          path: updates
       - env:
           IMAGE: ${{ matrix.image }}
         run: |
@@ -1079,7 +1097,7 @@ jobs:
           # The container shares the kernel of the runner: Ubuntu forbids by
           # default the sandboxes that Debian lets an ordinary account make.
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
-          bash tests/packaging/debian-install.sh "$IMAGE" deb core/test_core
+          bash tests/packaging/debian-install.sh "$IMAGE" deb core/test_core updates
 
   # All-in-one node (ADR-0032): the offline bundle built twice and compared
   # (the .deb of the release binary, Debian and PGDG packages pinned by the

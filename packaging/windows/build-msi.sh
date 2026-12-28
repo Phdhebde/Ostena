@@ -21,6 +21,15 @@ root=$(cd "$here/../.." && pwd)
 version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([0-9]*\.[0-9]*\.[0-9]*\).*"/\1/p' "$root/Cargo.toml")
 [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "workspace version not found" >&2; exit 1; }
 
+# The serial is the time of the commit, as in the .deb: it only grows, and
+# an update must exceed it (ADR-0063).
+full=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\(.*\)"/\1/p' "$root/Cargo.toml")
+SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$(git -C "$root" log -1 --format=%ct 2>/dev/null || date +%s)}
+release=$(mktemp)
+trap 'rm -f "$release"' EXIT
+printf 'version: %s\nserial: %s\n' "${full/-/\~}" "$SOURCE_DATE_EPOCH" >"$release"
+chmod 0644 "$release"
+
 mkdir -p "$out"
 msi="$out/ostena-agent-$version-x64.msi"
 rm -f "$msi"
@@ -30,6 +39,7 @@ wixl --arch x64 \
     -D "Exe=$(absolute "$exe")" \
     -D "Gui=$(absolute "$gui")" \
     -D "License=$root/LICENSE" \
+    -D "Release=$release" \
     -o "$msi" "$here/ostena-agent.wxs"
 
 # The tables that make the package what ADR-0024 says it is: the setup and

@@ -19,7 +19,12 @@ use crate::error::TunnelError;
 use crate::ids::Uuid;
 
 mod probe;
+mod update;
 pub use probe::{MAX_PROBE_DETAIL, Probe, ProbeReport, ProbeStep};
+pub use update::{
+    MAX_UPDATE_DETAIL, UPDATE_CHUNK, UpdateOutcome, UpdateStatus, UpdateStep, chunk_data,
+    encode_chunk, update_detail,
+};
 
 /// Version of the control protocol.
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -50,11 +55,14 @@ pub const PROTOCOL_VERSION: u16 = 1;
 /// - 10: the test of a destination (ADR-0054): `target_probe` and
 ///   `probe_report` ([`PROBES_SINCE`]);
 /// - 11: `own_host` of `policy` (ADR-0062, [`OWN_HOST_SINCE`]). An older
-///   agent is sent the policy without it: it refuses its own host.
+///   agent is sent the policy without it: it refuses its own host;
+/// - 12: the update of the agent (ADR-0063): `update_offer`,
+///   `update_chunk`, `update_status`, `update_fetch` and `update_progress`
+///   ([`UPDATES_SINCE`]).
 ///
 /// A new message, or a new field of an existing one, raises it by one, and
 /// takes that number in [`Message::since`].
-pub const MESSAGES_VERSION: u16 = 11;
+pub const MESSAGES_VERSION: u16 = 12;
 /// The version of the messages from which an agent verifies the grants in
 /// double signature.
 pub const HYBRID_GRANTS_SINCE: u16 = 5;
@@ -75,6 +83,8 @@ pub const PROBES_SINCE: u16 = 10;
 /// The version of the messages from which an agent reads `own_host` in a
 /// policy.
 pub const OWN_HOST_SINCE: u16 = 11;
+/// The version of the messages from which an agent updates itself.
+pub const UPDATES_SINCE: u16 = 12;
 /// Largest request of an application, or answer to it, in an assertion
 /// message.
 pub const MAX_ASSERTION: usize = 32 * 1024;
@@ -247,6 +257,34 @@ pub enum AgentMessage {
         request_id: u64,
         /// How far it went.
         report: ProbeReport,
+    },
+    /// Where the agent stands about its updates (ADR-0063): sent once
+    /// connected, then when it changes.
+    UpdateStatus {
+        /// The whole state.
+        status: UpdateStatus,
+    },
+    /// Asks for a piece of a package of [`CoreMessage::UpdateOffer`].
+    UpdateFetch {
+        /// The serial of the release.
+        serial: u64,
+        /// The package.
+        name: String,
+        /// Where the piece starts: a multiple of [`UPDATE_CHUNK`].
+        offset: u64,
+    },
+    /// The progress of an update.
+    UpdateProgress {
+        /// The serial of the release.
+        serial: u64,
+        /// Where it stands.
+        step: UpdateStep,
+        /// `AGU-E…`, for a refusal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+        /// The same, in words.
+        #[serde(default, skip_serializing_if = "String::is_empty")]
+        detail: String,
     },
 }
 
@@ -543,6 +581,30 @@ pub enum CoreMessage {
         /// What to try.
         probe: Probe,
     },
+    /// Offers an update (ADR-0063): the signed head of the release, that
+    /// the agent and then the installer of the machine verify.
+    UpdateOffer {
+        /// The serial it announces, that names the update from now on.
+        serial: u64,
+        /// The release manifest.
+        manifest: String,
+        /// Its signature line.
+        signature: String,
+        /// The description of the release.
+        description: String,
+    },
+    /// Answer to [`AgentMessage::UpdateFetch`].
+    UpdateChunk {
+        /// That of the request.
+        serial: u64,
+        /// That of the request.
+        name: String,
+        /// That of the request.
+        offset: u64,
+        /// At most [`UPDATE_CHUNK`] bytes (base64url); empty when the core
+        /// has nothing to give: the update is over for the agent.
+        data: String,
+    },
 }
 
 /// Longest deadline of [`CoreMessage::SessionDeadline`], in seconds: the
@@ -706,6 +768,10 @@ impl AgentMessage {
     ///
     /// [`TunnelError::Protocol`] for the first invalid value,
     /// [`TunnelError::Version`] for another protocol version.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per message, without a wildcard"
+    )]
     pub fn validate(&self) -> Result<(), TunnelError> {
         match self {
             Self::Hello {
@@ -763,6 +829,9 @@ impl AgentMessage {
             }
             Self::VaultRequest { request, .. } => vault_message(request),
             Self::ProbeReport { report, .. } => probe::check_report(report),
+            Self::UpdateStatus { .. } | Self::UpdateFetch { .. } | Self::UpdateProgress { .. } => {
+                update::check_agent(self)
+            }
             Self::AssertionRequest {
                 session_id,
                 parameters,
@@ -1172,6 +1241,10 @@ impl CoreMessage {
     ///
     /// [`TunnelError::Protocol`] for the first invalid value,
     /// [`TunnelError::Version`] for another protocol version.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one arm per message, without a wildcard"
+    )]
     pub fn validate(&self) -> Result<(), TunnelError> {
         match self {
             Self::HelloAck {
@@ -1272,6 +1345,7 @@ impl CoreMessage {
             Self::SessionMessage { session_id, text } => session_message(session_id, text),
             Self::Notice { banner } => notice(banner),
             Self::TargetProbe { probe, .. } => probe::check(probe),
+            Self::UpdateOffer { .. } | Self::UpdateChunk { .. } => update::check_core(self),
         }
     }
 }
@@ -1503,6 +1577,9 @@ impl Message for AgentMessage {
             Self::VaultRequest { .. } => 2,
             Self::AssertionRequest { .. } => ASSERTIONS_SINCE,
             Self::ProbeReport { .. } => PROBES_SINCE,
+            Self::UpdateStatus { .. } | Self::UpdateFetch { .. } | Self::UpdateProgress { .. } => {
+                UPDATES_SINCE
+            }
         }
     }
     fn validate(&self) -> Result<(), TunnelError> {
@@ -1556,6 +1633,7 @@ impl Message for CoreMessage {
             Self::AssertionAnswer { .. } => ASSERTIONS_SINCE,
             Self::TargetProbe { .. } => PROBES_SINCE,
             Self::Policy { policy, .. } if policy.own_host => OWN_HOST_SINCE,
+            Self::UpdateOffer { .. } | Self::UpdateChunk { .. } => UPDATES_SINCE,
             // Its recent fields answer those of the hello.
             Self::HelloAck { .. }
             | Self::Ping { .. }

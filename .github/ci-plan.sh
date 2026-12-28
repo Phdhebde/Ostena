@@ -106,6 +106,8 @@ jobs_of() {
         # The signed updates, played by the packages (ADR-0017).
         crates/ostena-crypto/src/release*.rs | crates/ostena-cli/src/release.rs | crates/ostena-cli/src/update.rs \
             | crates/ostena-cli/tests/update.rs) echo "linux core-db windows-tests $AIO" ;;
+        # The update of an agent, played by its real packages (ADR-0063).
+        crates/ostena-crypto/src/agent_release* | crates/ostena-cli/src/agent_update/*) echo "linux core-db windows-tests $PACKAGES" ;;
         # A migration must also pass on a node in use, and back.
         crates/ostena-core/migrations/*) echo "linux core-db $AIO" ;;
         crates/ostena-web-client/* | crates/ostena-core/src/web/*) echo "linux core-db $PORTAL" ;;

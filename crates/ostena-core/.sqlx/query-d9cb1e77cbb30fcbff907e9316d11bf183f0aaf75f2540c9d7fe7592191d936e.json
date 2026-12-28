@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO agent_update (agent_id, batch, position, release_id, version, serial,\n                                       when_idle, ordered_by, ordered_at)\n             VALUES ($1::text::uuid, $2::text::uuid, $3, $4::text::uuid, $5, $6, $7, $8, $9)\n             ON CONFLICT (agent_id) DO UPDATE\n                SET batch = excluded.batch, position = excluded.position,\n                    release_id = excluded.release_id, version = excluded.version,\n                    serial = excluded.serial, when_idle = excluded.when_idle,\n                    ordered_by = excluded.ordered_by, ordered_at = excluded.ordered_at,\n                    state = 'waiting', code = NULL, detail = NULL, news_at = NULL,\n                    previous_run = NULL, finished_at = NULL\n              WHERE agent_update.state IN ('done', 'failed', 'cancelled')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int4",
+        "Text",
+        "Text",
+        "Int8",
+        "Bool",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d9cb1e77cbb30fcbff907e9316d11bf183f0aaf75f2540c9d7fe7592191d936e"
+}

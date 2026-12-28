@@ -1,9 +1,9 @@
 <script lang="ts">
   // One gateway (ADR-0053): its machines as they are now, the networks it
-  // reaches, its names.
+  // reaches, its names, their updates (ADR-0063).
   import { onMount, tick } from "svelte";
   import { gateways } from "./api";
-  import type { GatewayGroup, GatewayMachine, SessionInfo } from "./api";
+  import type { AgentRelease, GatewayGroup, GatewayMachine, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
@@ -11,10 +11,11 @@
   import NetworkLines from "./NetworkLines.svelte";
   import OwnHost from "./OwnHost.svelte";
   import { keepTitle } from "./focus";
-  import { allowOf, denyOf, itemsOf, lineOf, nameOf } from "./gateways";
+  import { allowOf, denyOf, EXPLAINED, itemsOf, lineOf, nameOf, noteOf, refreshOf, underWay, updatable } from "./gateways";
   import type { Line } from "./gateways";
   import { counted, formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
+  import UpdateDialog from "./UpdateDialog.svelte";
 
   interface Props {
     id: string;
@@ -26,6 +27,8 @@
 
   let group = $state.raw<GatewayGroup | null>(null);
   let version = $state("");
+  let release = $state.raw<AgentRelease | undefined>(undefined);
+  let updating = $state.raw<GatewayMachine | null>(null);
   let error = $state<string | null>(null);
   /** The gateway its networks were read from: the core refuses to write
    *  over a change made since. */
@@ -54,6 +57,7 @@
     }
     await keepTitle("titre-gateways", () => {
       version = list.version;
+      release = list.release;
       group = read;
       error = null;
       if (forms.includes("networks")) {
@@ -69,9 +73,23 @@
     });
   }
   onMount(() => {
-    load(["networks", "names"]).catch((e: unknown) => (error = onFailure(e)));
-    const timer = window.setInterval(() => void load([], true).catch(() => undefined), 10_000);
-    return () => window.clearInterval(timer);
+    let timer = 0;
+    let shown = true;
+    const next = () => {
+      if (shown) {
+        timer = window.setTimeout(
+          () => void load([], true).catch(() => undefined).then(next),
+          refreshOf(group === null ? [] : [group]),
+        );
+      }
+    };
+    void load(["networks", "names"])
+      .catch((e: unknown) => (error = onFailure(e)))
+      .then(next);
+    return () => {
+      shown = false;
+      window.clearTimeout(timer);
+    };
   });
 
   async function run(at: Place, change: () => Promise<void>, message: Key) {
@@ -119,12 +137,32 @@
       void run("machines", () => gateways.revokeMachine(m.id), "gateways.revoked");
     }
   }
+  function update(m: GatewayMachine, whenIdle: boolean) {
+    const serial = release?.serial;
+    if (serial !== undefined) {
+      void run("machines", () => gateways.update(serial, [m.id], whenIdle), "updates.orderedOne");
+    }
+  }
+  const whyOf = (code: string) => t((EXPLAINED.includes(code) ? `updates.${code}` : "updates.why") as Key);
   const labelOf = (m: GatewayMachine) =>
     m.display_name ?? t("gateways.machineOf", { date: formatDate(m.enrolled_at) });
 </script>
 
 {#snippet notes(at: Place)}
   {#if place === at}<ChangeNotes {changes} {session} {onFailure} />{/if}
+{/snippet}
+
+{#snippet updateOf(m: GatewayMachine)}
+  {@const note = noteOf(m)}
+  {#if note !== null}
+    <span class="small {note.tone}">
+      {t(note.key as Key, {
+        version: m.update.order?.version ?? release?.version ?? "",
+        sessions: counted("updates.sessions", m.update.sessions),
+      })}
+      {#if note.code !== undefined}{whyOf(note.code)} <span class="code">({note.code})</span>{/if}
+    </span>
+  {/if}
 {/snippet}
 
 <section class="stack" aria-labelledby="titre-gateways">
@@ -178,14 +216,33 @@
                     {/if}
                     {#if m.address}<span class="mono">{m.address}</span>{/if}
                   </span>
-                  {#if m.version !== undefined && m.version !== version}
+                  {#if m.version !== undefined && m.version !== version && !underWay(m)}
                     <span class="small">{t("gateways.version", { own: m.version, core: version })}</span>
                   {/if}
+                  {@render updateOf(m)}
                 </span>
                 {#if m.link}
                   <span class="chip good"><Icon name="check" />{t("gateways.linked")}</span>
                 {:else}
                   <span class="chip bad">{t("gateways.down")}</span>
+                {/if}
+                {#if release !== undefined && updatable(m)}
+                  {@const again = m.update.order?.state === "failed"}
+                  <button
+                    type="button"
+                    disabled={changes.busy}
+                    aria-label={t(again ? "updates.retryLabel" : "updates.oneLabel", { name: labelOf(m) })}
+                    onclick={() => (updating = m)}>{t(again ? "updates.retry" : "updates.one")}</button
+                  >
+                {:else if m.update.order?.state === "waiting"}
+                  <button
+                    type="button"
+                    class="secondary"
+                    disabled={changes.busy}
+                    aria-label={t("updates.cancelLabel", { name: labelOf(m) })}
+                    onclick={() => void run("machines", () => gateways.cancelUpdates([m.id]), "updates.cancelledOne")}
+                    >{t("updates.cancelOne")}</button
+                  >
                 {/if}
                 <button
                   type="button"
@@ -275,4 +332,15 @@
       <button type="button" class="link wide" onclick={() => dialog?.close()}>{t("common.cancel")}</button>
     </form>
   </dialog>
+{/if}
+
+{#if updating !== null && release !== undefined}
+  {@const m = updating}
+  <UpdateDialog
+    {release}
+    machines={[m]}
+    name={labelOf(m)}
+    onOrder={(whenIdle) => update(m, whenIdle)}
+    onClose={() => (updating = null)}
+  />
 {/if}

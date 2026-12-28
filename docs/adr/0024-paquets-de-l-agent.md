@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté. Implémenté dans le jalon M2, PR 18, avec des certificats et une clé de test tirés à chaque exécution de la CI.
 - **Date** : 2026-11-26
+- **Révision** : 2026-12-28, les paquets installent aussi l'installateur des mises à jour, sans le démarrer ([ADR-0063](0063-mise-a-jour-des-agents-depuis-le-portail.md)) : unités `ostena-agent-update.path` et `.service` sous Debian, service `OstenaAgentUpdate` sous Windows
 
 ## Contexte
 

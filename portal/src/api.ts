@@ -4,6 +4,7 @@
 import type { ShownPassword } from "./envelope";
 import type { Block, Entry } from "./help";
 import * as webauthn from "./webauthn";
+import { toBase64url } from "./webauthn";
 import type { WebAuthnAssertion } from "./webauthn";
 
 /** The current session, as `GET /api/v1/session` returns it. */
@@ -1171,6 +1172,42 @@ export interface GatewayMachine {
   last_seen_at?: number;
   /** Absent: not connected now. */
   link?: { transport: "quic" | "tcp"; rtt_ms: number; channels: number };
+  update: MachineUpdate;
+}
+
+/** What the update of a machine is at (ADR-0063). */
+export interface UpdateOrder {
+  version: string;
+  state: "waiting" | "sent" | "installing" | "done" | "failed" | "cancelled";
+  /** Why it failed: AGU-E…. */
+  code?: string;
+  detail?: string;
+  when_idle: boolean;
+  ordered_at: number;
+  finished_at?: number;
+}
+export interface MachineUpdate {
+  readiness: "ready" | "current" | "refused" | "no_package" | "too_old" | "no_release";
+  code?: string;
+  detail?: string;
+  /** The sessions its update would cut. */
+  sessions: number;
+  order?: UpdateOrder;
+}
+/** The update file the core holds. */
+export interface AgentRelease {
+  version: string;
+  serial: number;
+  platforms: string[];
+  size: number;
+  added_at: number;
+  /** Whether the core itself knows the key that signed it. */
+  signature_checked: boolean;
+}
+export interface GatewayList {
+  version: string;
+  groups: GatewayGroup[];
+  release?: AgentRelease;
 }
 
 /** One gateway: a group of machines that reach the same networks. */
@@ -1199,11 +1236,16 @@ export interface GatewaySetup {
 
 const GATEWAYS = "/api/v1/admin/gateways";
 const MACHINES = "/api/v1/admin/gateway-machines";
+const RELEASE = "/api/v1/admin/agent-release";
+const UPDATES = "/api/v1/admin/gateway-updates";
+/** The most the head of an update file takes, and one of its pieces. */
+const RELEASE_HEAD = 24 * 1024;
+const RELEASE_PIECE = 1024 * 1024;
 const gateway = (id: string) => `${GATEWAYS}/${encodeURIComponent(id)}`;
 
 /** The gateways (role admin): each change is audited by the core. */
 export const gateways = {
-  list: (background = false) => read<{ version: string; groups: GatewayGroup[] }>(GATEWAYS, background),
+  list: (background = false) => read<GatewayList>(GATEWAYS, background),
   setup: () => read<GatewaySetup>(`${GATEWAYS}/setup`),
   add: (name: string, allow: AllowedNetworks[], own_host: boolean) =>
     create<{ id: string }>(GATEWAYS, { name, allow, own_host }),
@@ -1221,6 +1263,23 @@ export const gateways = {
   nameMachine: (id: string, name: string) =>
     change("POST", `${MACHINES}/${encodeURIComponent(id)}/name`, name === "" ? {} : { display_name: name }),
   revokeMachine: (id: string) => change("POST", `${MACHINES}/${encodeURIComponent(id)}/revoke`, {}),
+  /** Sends an update file, by pieces: `sent` hears the bytes received. The
+   *  core offers it only once whole (ADR-0063). */
+  async addRelease(file: File, sent: (bytes: number) => void): Promise<void> {
+    const read = async (from: number, length: number) => toBase64url(await file.slice(from, from + length).arrayBuffer());
+    const { id, start } = await create<{ id: string; start: number; size: number }>(RELEASE, {
+      head: await read(0, RELEASE_HEAD),
+    });
+    const deposit = `${RELEASE}/${encodeURIComponent(id)}`;
+    for (let offset = 0; start + offset < file.size; offset += RELEASE_PIECE) {
+      await change("POST", `${deposit}/pieces`, { offset, data: await read(start + offset, RELEASE_PIECE) });
+      sent(Math.min(file.size, start + offset + RELEASE_PIECE));
+    }
+    await change("POST", `${deposit}/complete`, {});
+  },
+  update: (serial: number, machines: string[], when_idle: boolean) =>
+    change("POST", UPDATES, { serial, machines, when_idle }),
+  cancelUpdates: (machines: string[]) => change("POST", `${UPDATES}/cancel`, { machines }),
 };
 
 /** A web application of a destination (ADR-0030). */

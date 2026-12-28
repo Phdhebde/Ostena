@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO agent_release_chunk (release_id, position, data)\n         SELECT $1::text::uuid, p, d FROM unnest($2::int[], $3::bytea[]) AS c (p, d)\n         ON CONFLICT (release_id, position) DO UPDATE SET data = excluded.data",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4Array",
+        "ByteaArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "334df705a7c31644eeb32237a3caf220170d1c5f96e5e7b196157685dc6cd6f0"
+}
