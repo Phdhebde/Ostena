@@ -32,7 +32,9 @@ use ostena_grant::{
     SignedGrant, SubjectId, Verifier,
 };
 use ostena_tunnel::Uuid;
-use ostena_tunnel::control::{CoreMessage, SessionProtocol};
+use ostena_tunnel::control::{
+    CoreMessage, MESSAGES_VERSION, Message as _, OWN_HOST_SINCE, SessionProtocol,
+};
 use ostena_tunnel::enroll::AgentRegistry;
 use sqlx::PgPool;
 
@@ -1153,9 +1155,7 @@ fn pushed_versions_never_go_back() {
         // that keeps the old key until its grants expire.
         let CoreMessage::KeySet {
             version: v1, keys, ..
-        } = f
-            .authority
-            .key_set_message(ostena_tunnel::control::MESSAGES_VERSION)
+        } = f.authority.key_set_message(MESSAGES_VERSION)
         else {
             panic!("pas un jeu de clés");
         };
@@ -1164,7 +1164,7 @@ fn pushed_versions_never_go_back() {
         let again = GrantAuthority::load(&f.pool, next).await.unwrap().0;
         let CoreMessage::KeySet {
             version: v2, keys, ..
-        } = again.key_set_message(ostena_tunnel::control::MESSAGES_VERSION)
+        } = again.key_set_message(MESSAGES_VERSION)
         else {
             panic!("pas un jeu de clés");
         };
@@ -1172,10 +1172,7 @@ fn pushed_versions_never_go_back() {
         assert_eq!(keys.len(), 2);
         assert!(keys[0].retire_at.is_none());
         assert!(keys[1].retire_at.is_some());
-        again
-            .key_set_message(ostena_tunnel::control::MESSAGES_VERSION)
-            .validate()
-            .unwrap();
+        again.key_set_message(MESSAGES_VERSION).validate().unwrap();
         assert_eq!(audit_count(&f.pool, "grant.key_activated").await, 2);
 
         // Policies.
@@ -1200,13 +1197,33 @@ fn pushed_versions_never_go_back() {
             .await
             .unwrap();
         assert!(p1 > v2 && p2 > p1);
-        let Some(message @ CoreMessage::Policy { version, .. }) =
-            pushes::policy_message(&f.pool, GROUP).await.unwrap()
-        else {
-            panic!("pas de politique");
-        };
-        assert_eq!(version, p2);
+        let push = pushes::policy_message(&f.pool, GROUP)
+            .await
+            .unwrap()
+            .expect("a policy");
+        let message = push.message(MESSAGES_VERSION);
+        assert!(matches!(&message, CoreMessage::Policy { version, .. } if *version == p2));
         message.validate().unwrap();
+        // An agent that does not know `own_host` gets the rest.
+        let own = PolicySpec {
+            own_host: true,
+            ..policy.clone()
+        };
+        inventory::set_group_policy(&f.pool, "lab", &own)
+            .await
+            .unwrap();
+        let push = pushes::policy_message(&f.pool, GROUP)
+            .await
+            .unwrap()
+            .expect("a policy");
+        for (messages, sent) in [(OWN_HOST_SINCE, true), (OWN_HOST_SINCE - 1, false)] {
+            let message = push.message(messages);
+            assert!(message.since() <= messages);
+            let CoreMessage::Policy { policy, .. } = message else {
+                panic!("not a policy");
+            };
+            assert_eq!((policy.own_host, policy.allow.len()), (sent, 1));
+        }
         let weak = PolicySpec {
             allow_short_names: true,
             ..policy.clone()

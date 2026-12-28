@@ -119,6 +119,8 @@ pub struct GatewayGroup {
     pub allow: Vec<AllowedNetworks>,
     /// What it never reaches.
     pub deny: Vec<RefusedNetworks>,
+    /// Whether its own machines can be destinations (ADR-0062).
+    pub own_host: bool,
     /// Destinations it serves.
     pub destinations: u32,
     /// Its machines, without the revoked ones, oldest first.
@@ -226,6 +228,9 @@ pub struct NewGatewayGroup {
     /// What it may reach.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub allow: Vec<AllowedNetworks>,
+    /// Whether its own machines can be destinations; absent: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_host: bool,
 }
 
 /// `POST /api/v1/admin/gateways/{id}/names`: its name and SSH names.
@@ -250,6 +255,9 @@ pub struct GatewayScope {
     pub allow: Vec<AllowedNetworks>,
     /// What it never reaches.
     pub deny: Vec<RefusedNetworks>,
+    /// Whether its own machines can be destinations; absent: no.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_host: bool,
 }
 
 /// `POST /api/v1/admin/gateways/{id}/tokens`.
