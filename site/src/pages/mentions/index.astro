@@ -1,0 +1,18 @@
+---
+import Page from "../../layouts/Page.astro";
+import { REPO, url } from "../../data/site";
+---
+
+<Page title="Mentions légales du site d’Ostena" description="Qui publie ce site, qui l’héberge, et ce qu’il fait de vos données : rien." path="mentions/">
+<div class="phead"><h1 class="mid">Mentions légales</h1></div>
+<div class="art"><article class="prose">
+<h2>Éditeur</h2>
+<p>Ce site est publié à titre non professionnel par les mainteneurs du projet libre Ostena. Pour les joindre : <a href={`${REPO}/issues`}>les tickets du dépôt</a>, ou un <a href={`${REPO}/security/advisories/new`}>signalement privé</a> pour une vulnérabilité.</p>
+<h2>Hébergeur</h2>
+<p>GitHub, Inc., 88 Colin P. Kelly Jr. Street, San Francisco, CA 94107, États-Unis (GitHub Pages).</p>
+<h2>Vos données</h2>
+<p>Le site ne dépose aucun cookie, ne mesure pas votre visite et ne charge rien d’un autre domaine. Ce que vous tapez dans la console de démonstration et dans la recherche reste dans votre navigateur. Comme tout hébergeur, GitHub reçoit votre adresse IP : voir sa <a href="https://docs.github.com/fr/site-policy/privacy-policies/github-general-privacy-statement">déclaration de confidentialité</a>.</p>
+<h2>Licence</h2>
+<p>Le code du site et la documentation sont sous licence <a href={`${REPO}/blob/main/LICENSE`}>AGPL-3.0-or-later</a>. Les polices Inter et JetBrains Mono sont sous licence SIL OFL 1.1, et la bibliothèque three.js sous licence MIT : <a href={url("licences.txt")}>textes complets</a>.</p>
+</article></div>
+</Page>

@@ -1,0 +1,8 @@
+{
+  "name": "sharp",
+  "version": "0.35.6",
+  "description": "Stands in for sharp: the site optimises no image at build time, and libvips is under the LGPL.",
+  "license": "AGPL-3.0-or-later",
+  "type": "module",
+  "exports": "./index.js"
+}

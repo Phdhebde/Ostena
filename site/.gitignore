@@ -1,0 +1,9 @@
+/node_modules/
+/dist/
+/.astro/
+# Written by scripts/docs.mjs from the guides of docs/
+/src/content/docs/
+/src/data/docs.json
+/public/documentation/
+/public/llms.txt
+/public/licences.txt

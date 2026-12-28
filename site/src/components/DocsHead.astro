@@ -1,0 +1,33 @@
+---
+import Default from "@astrojs/starlight/components/Head.astro";
+import { absolute } from "../data/site";
+
+const { entry, id, lastUpdated } = Astro.locals.starlightRoute;
+const page = absolute(`${id}/`);
+const graph = JSON.stringify({
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "TechArticle",
+      headline: entry.data.title,
+      description: entry.data.description,
+      inLanguage: "fr",
+      mainEntityOfPage: page,
+      ...(lastUpdated && { dateModified: lastUpdated.toISOString().slice(0, 10) }),
+      about: { "@type": "SoftwareApplication", name: "Ostena", url: absolute() },
+    },
+    {
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Ostena", item: absolute() },
+        { "@type": "ListItem", position: 2, name: "Documentation", item: absolute("documentation/") },
+        { "@type": "ListItem", position: 3, name: entry.data.title, item: page },
+      ],
+    },
+  ],
+}).replaceAll("<", "\\u003c");
+---
+
+<Default />
+<meta property="og:image" content={absolute("partage/documentation.jpg")} />
+<script is:inline type="application/ld+json" set:html={graph} />

@@ -1,0 +1,45 @@
+---
+import Page from "../../layouts/Page.astro";
+import { absolute, url } from "../../data/site";
+
+const crumbs = {
+  "@type": "BreadcrumbList",
+  itemListElement: [
+    { "@type": "ListItem", position: 1, name: "Ostena", item: absolute() },
+    { "@type": "ListItem", position: 2, name: "Documentation", item: absolute("documentation/") },
+  ],
+};
+---
+
+<Page title="Documentation d’Ostena : essayer, installer, utiliser, auditer" description="Les guides d’Ostena : essai avec Docker, installation hors ligne, agent passerelle, coffre-fort, vérification de la chaîne d’audit et codes d’erreur." path="documentation/" over="dark" image="documentation" data={[crumbs]}>
+<section class="world w-doc"><div class="stage" data-world="docs"><div class="dtxt"><h1 class="big">Que voulez-vous faire ?</h1><div class="dfind"><label class="find" for="dq" aria-label="Chercher dans la documentation"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-4-4"/></svg><input id="dq" type="search" placeholder="Une tâche, une commande, un code d’erreur" autocomplete="off"></label><div class="res" aria-live="polite" hidden></div></div></div></div></section>
+
+<div class="roles"><section><h2>Essayer</h2><p>Voir le produit tourner sur votre poste.</p>
+<ul><li><a href={url("documentation/exploitation/docker/#essai-en-une-commande")}>En une commande, avec Docker</a></li>
+<li><a href={url("documentation/exploitation/docker/#les-comptes-de-test")}>Les huit comptes de test</a></li>
+<li><a href={url("documentation/exploitation/docker/#installer-un-agent-sur-son-poste")}>Ajouter un agent sur votre PC</a></li></ul></section>
+
+<section><h2>Installer</h2><p>Un nœud complet, hors ligne, de la clé USB à la première session.</p>
+<ul><li><a href={url("documentation/guide-installation/")}>Guide d’installation</a></li>
+<li><a href={url("documentation/exploitation/agent-installation/")}>Agent Windows ou Debian</a></li>
+<li><a href={url("documentation/exploitation/paire-de-noeuds/")}>Paire de nœuds</a></li>
+<li><a href={url("documentation/exploitation/coffre-installation/")}>Coffre-fort</a></li></ul></section>
+
+<section><h2>Utiliser</h2><p>Rejoindre vos machines, demander un accès, revoir une session.</p>
+<ul><li><a href={url("documentation/guide-utilisateur/")}>Le portail</a></li>
+<li><a href={url("documentation/guide-utilisateur/#3-clients-natifs")}>SSH, RDP et VNC natifs</a></li>
+<li><a href={url("documentation/guide-utilisateur/#28-demandes-daccès-et-validation")}>Demander un accès</a></li></ul></section>
+
+<section><h2>Auditer</h2><p>Contrôler sans faire confiance au bastion.</p>
+<ul><li><a href={url("documentation/exploitation/audit-verification/")}>Vérifier la chaîne d’audit</a></li>
+<li><a href={url("documentation/exploitation/siem/")}>Export vers un SIEM</a></li>
+<li><a href={url("documentation/conformite/")}>Protection des données</a></li>
+<li><a href={url("documentation/adr/")}>Décisions d’architecture</a></li></ul></section>
+</div>
+<div class="under-head"><div class="answer">Cette documentation est aussi livrée dans le produit. Sur un réseau fermé, vous la lisez depuis le portail.</div></div>
+</Page>
+
+<script>
+  import "../../scripts/scene-loader.js";
+  import "../../scripts/docs-search.js";
+</script>

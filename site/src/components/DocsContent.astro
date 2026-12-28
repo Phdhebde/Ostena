@@ -1,0 +1,17 @@
+---
+import Default from "@astrojs/starlight/components/MarkdownContent.astro";
+import VerifySimulation from "./VerifySimulation.astro";
+
+const { id } = Astro.locals.starlightRoute;
+// In the search, the guides come first: a decision record explains a choice, it does not say how to do.
+const weight = id.startsWith("documentation/adr") ? "0.05" : undefined;
+const verify = id === "documentation/exploitation/audit-verification";
+---
+
+{verify && <VerifySimulation />}
+<div data-pagefind-weight={weight}><Default><slot /></Default></div>
+{verify && (
+  <script>
+    import "../scripts/scene-loader.js";
+  </script>
+)}
