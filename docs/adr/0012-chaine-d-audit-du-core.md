@@ -64,6 +64,7 @@
 - **Révision** : 2026-12-26, administration des destinations dans le portail ([ADR-0054](0054-administration-des-destinations.md)) : `resource.changed` (champ `changed_settings`, les noms des réglages changés, et les réglages comme `resource.created`), `resource.enabled`, `resource.deleted`, `resource.tested` et `target_account.enabled` (accordants) ; `resource.disabled` et `target_account.disabled` (protecteurs)
 - **Révision** : 2026-12-26, journal lu dans le portail ([ADR-0055](0055-journal-coffre-et-vue-d-ensemble.md)) : `audit.journal_read` (accordant, écrit avant de répondre), champs `topic` (en clair, les thèmes séparés par des virgules, `-` devant un thème exclu, `all` sans thème), `looked_for` (le texte cherché et les autres filtres, par référence), `results`, `first_seq` et `last_seq` ; `target_account.custody_set` aussi par le portail (`channel = web`)
 - **Révision** : 2026-12-27, vérification des accès ([ADR-0056](0056-parcours-de-bout-en-bout.md), section 10) : champ `keep_unanswered` de `recertification.opened`, champ `kept` de `recertification.closed`
+- **Révision** : 2026-12-28, machine de la passerelle ([ADR-0062](0062-machine-de-la-passerelle.md)) : `ADV-E005` dans le champ `advice` de `gateway_group.updated`, seul ou après `ADV-E004` (codes séparés par une virgule)
 
 ## Contexte
 
