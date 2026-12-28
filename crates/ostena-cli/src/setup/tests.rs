@@ -116,6 +116,7 @@ fn toml_strings_are_escaped() {
         None,
         &[],
         None,
+        false,
         &Layout {
             root: PathBuf::from("/etc/ostena/root.pem"),
             state: PathBuf::from("/var/lib/ostena"),
@@ -138,6 +139,7 @@ fn new_configuration_is_production_and_valid() {
         Some("core.example.test:9444"),
         &[],
         None,
+        false,
         &layout,
     )
     .unwrap();
@@ -166,10 +168,38 @@ fn new_configuration_is_production_and_valid() {
             None,
             &[],
             None,
+            false,
             &layout
         )
         .is_err()
     );
+}
+
+#[test]
+fn the_machine_itself_is_a_target_only_when_asked() {
+    let dir = Dir::new("own-host");
+    let (pem, fingerprint) = root_pem("Root A");
+    let layout = dir.layout();
+    for (answer, own) in [(None, false), (Some("no"), false), (Some("yes"), true)] {
+        assert_eq!(parse_own_host(answer), Ok(own));
+    }
+    assert!(
+        parse_own_host(Some("oui"))
+            .unwrap_err()
+            .contains("AGT-E012")
+    );
+    // A configuration in place is never completed.
+    let mut args = args(&dir, Some(dir.file("root.pem", &pem)), Some(&fingerprint));
+    run(&args, &layout).0.unwrap();
+    let before = fs::read_to_string(dir.config()).unwrap();
+    assert!(!before.contains("own_host"));
+    args.own_host = Some("yes".into());
+    let refused = run(&args, &layout).0.unwrap_err();
+    assert!(
+        refused.contains("AGT-E012") && refused.contains("own_host = true"),
+        "{refused}"
+    );
+    assert_eq!(fs::read_to_string(dir.config()).unwrap(), before);
 }
 
 #[test]
@@ -185,6 +215,7 @@ fn a_new_configuration_serves_what_is_asked() {
         None,
         &all,
         Some("10.0.0.0/8, 192.168.0.0/16"),
+        true,
         &layout,
     )
     .unwrap();
@@ -193,12 +224,14 @@ fn a_new_configuration_serves_what_is_asked() {
     assert!(Served::ALL.iter().all(|s| s.is_in(&agent)));
     let scope = agent.scope_policy();
     assert_eq!(scope.allow[0].networks, ["10.0.0.0/8", "192.168.0.0/16"]);
+    assert!(scope.own_host);
     let wrong = render_config(
         "a.example.test:1",
         GROUP,
         None,
         &[],
         Some("serveur"),
+        false,
         &layout,
     );
     assert!(wrong.is_err());
@@ -228,7 +261,7 @@ fn several_cores_make_a_list() {
     let dir = Dir::new("pair");
     let layout = dir.layout();
     let render = |core: &str, enrollment: Option<&str>| {
-        render_config(core, GROUP, enrollment, &[], None, &layout).map(|text| {
+        render_config(core, GROUP, enrollment, &[], None, false, &layout).map(|text| {
             let config = ostena_common::config::Config::from_toml_str(&text).unwrap();
             config.agent.unwrap()
         })
@@ -399,7 +432,16 @@ fn an_agent_not_enrolled_is_not_started() {
     let d = Dir::new("start");
     let layout = d.layout();
     let config = d.0.join("ostena.toml");
-    let text = render_config("core.example.test:8443", GROUP, None, &[], None, &layout).unwrap();
+    let text = render_config(
+        "core.example.test:8443",
+        GROUP,
+        None,
+        &[],
+        None,
+        false,
+        &layout,
+    )
+    .unwrap();
     fs::write(&config, text).unwrap();
     // No certificate nor key yet: installed, not started.
     assert!(!start_after_setup(false, &config).unwrap());

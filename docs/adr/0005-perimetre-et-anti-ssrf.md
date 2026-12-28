@@ -3,6 +3,7 @@
 - **Statut** : Accepté
 - **Date** : 2026-11-11
 - **Révisé** : 2026-11-11 — échéance obligatoire de la dérogation aux noms courts (`SCP-E017`, `SCP-E018`)
+- **Révisé** : 2026-12-28 — les adresses propres de la passerelle peuvent être permises ([ADR-0062](0062-machine-de-la-passerelle.md)) ; leur refus devient `SCP-E019`
 
 ## Contexte
 
@@ -45,7 +46,7 @@ Refusé quelle que soit la politique (`SCP-E007`, avec la cause) :
 | `2001::/32` | Teredo : refusé en entier, sans normalisation |
 | `2002::/16` | 6to4 : refusé en entier, sans normalisation |
 | `64:ff9b:1::/48` | NAT64 à usage local (RFC 8215) ; une option `nat64_prefixes` viendra plus tard |
-| adresses des interfaces de la passerelle et leurs adresses de diffusion | adresse propre (`if-addrs`, liste rafraîchie toutes les 60 s) |
+| adresses des interfaces de la passerelle et leurs adresses de diffusion | adresse propre, `SCP-E019`, sauf `own_host` ([ADR-0062](0062-machine-de-la-passerelle.md)) ; diffusion, `SCP-E007` (`if-addrs`, liste rafraîchie toutes les 60 s) |
 
 Adresses de métadonnées et de services de plateforme cloud, avec leurs sources :
 
@@ -112,11 +113,12 @@ La fiche d'exploitation recommande de désactiver LLMNR et NetBIOS sur l'hôte d
 | `SCP-E016` | adresse de l'infrastructure Ostena |
 | `SCP-E017` | dérogation aux noms courts invalide : justification de moins de 20 caractères, échéance absente, mal formée ou à plus d'un an |
 | `SCP-E018` | dérogation aux noms courts expirée (au démarrage en production, ou à la décision) |
+| `SCP-E019` | adresse de la passerelle elle-même, sans `own_host` |
 
 Événements :
 - **`scope.refused`** : code, cible demandée, adresse jugée (normalisée), adresse d'origine si elle cachait une IPv4, identifiant de la règle (`floor:cloud-metadata`, `deny[2]`, `infrastructure[0]`, `default-deny`, `port`…) et groupe de passerelles. Il est prêt pour l'audit ;
 - **`scope.pinned`** : adresses retenues ;
-- **`scope.weakening`**, **`scope.weakening_expired`**, **`scope.floor_exception_used`**, **`scope.short_name_used`** ;
+- **`scope.weakening`**, **`scope.weakening_expired`**, **`scope.floor_exception_used`**, **`scope.own_host_used`**, **`scope.short_name_used`** ;
 - **`scope.local_addresses_failed`** : la liste des adresses de la passerelle n'a pas pu être rafraîchie ; l'ancienne est conservée.
 
 ### Vérification
@@ -124,7 +126,7 @@ La fiche d'exploitation recommande de désactiver LLMNR et NetBIOS sur l'hôte d
 - **Tests unitaires** : un par règle et par code.
 - **Propriétés proptest** :
   - aucune adresse du plancher n'est jamais acceptée, même avec une politique qui autorise `0.0.0.0/0` et `::/0`, y compris sous ses formes IPv6 ;
-  - les adresses de la passerelle et de l'infrastructure ne sont jamais acceptées ;
+  - les adresses de la passerelle (sans `own_host`) et de l'infrastructure ne sont jamais acceptées ;
   - une IPv4 et ses formes IPv6 donnent toujours la même décision ;
   - la politique compilée décide comme un oracle naïf, ce qui inclut « l'interdit l'emporte ». Ce test a révélé un défaut de compilation (deux réseaux imbriqués d'une même règle), corrigé et couvert par un test de régression.
 - **Deux cibles de fuzz** (`scope_target`, `scope_policy`) ; leurs corpus sont rejoués sur la toolchain stable.

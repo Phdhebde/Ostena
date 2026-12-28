@@ -134,7 +134,7 @@ fn one_bad_address_refuses_the_whole_name() {
 fn gateway_own_address_is_refused() {
     let s = scope(FakeResolver::default(), false, Mode::Production);
     let err = block_on(s.pin("10.0.0.2", 22)).unwrap_err();
-    assert_eq!(err.code(), Code::Floor);
+    assert_eq!(err.code(), Code::OwnHost);
 }
 
 #[test]

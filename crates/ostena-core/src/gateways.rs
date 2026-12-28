@@ -27,6 +27,9 @@ use crate::store::{self, Notice, i64_of, notify_notice, truncate, unix_now, uuid
 /// A network wider than a /16 (IPv4) or a /48 (IPv6) is advised against:
 /// the gateway would reach machines nobody thought of.
 pub const WIDE_NETWORK: &str = "ADV-E004";
+/// Opening the machine of the gateway itself is advised against: it holds
+/// the keys and the passwords of the gateway (ADR-0062).
+pub const OWN_HOST: &str = "ADV-E005";
 
 /// Why a change is refused.
 #[derive(Debug)]
@@ -104,13 +107,18 @@ fn is_wide(network: &str) -> bool {
         .is_ok_and(|p| p < if address.contains(':') { 48 } else { 16 })
 }
 
-/// The advice that `allow` goes against.
-fn advice(allow: &[AllowRuleSpec]) -> Option<&'static str> {
-    allow
+/// The advice that `spec` goes against, codes separated by commas.
+fn advice(spec: &PolicySpec) -> Option<String> {
+    let wide = spec
+        .allow
         .iter()
         .flat_map(|r| &r.networks)
-        .any(|n| is_wide(n))
-        .then_some(WIDE_NETWORK)
+        .any(|n| is_wide(n));
+    let codes: Vec<&str> = [(wide, WIDE_NETWORK), (spec.own_host, OWN_HOST)]
+        .into_iter()
+        .filter_map(|(against, code)| against.then_some(code))
+        .collect();
+    (!codes.is_empty()).then(|| codes.join(","))
 }
 
 /// Stores `spec` as the scope of `group`, once compiled as the agents do.
@@ -163,12 +171,13 @@ pub async fn create(pool: &PgPool, by: Admin, new: &NewGatewayGroup) -> Result<U
         .uuid(field::GROUP_ID, id.to_bytes())
         .text(field::NAME, new.name.as_str())
         .text(field::HOST_NAMES, truncate(&new.ssh_names.join(",")));
-    if !allow.is_empty() {
-        let advice = advice(&allow);
+    if !allow.is_empty() || new.own_host {
         let mut spec = PolicySpec {
             allow,
+            own_host: new.own_host,
             ..PolicySpec::default()
         };
+        let advice = advice(&spec);
         let version = write_scope(&mut tx, id, &mut spec).await?;
         event = event.u64(field::POLICY_VERSION, version);
         if let Some(code) = advice {
@@ -256,12 +265,13 @@ pub async fn set_scope(
     if row.policy_version.and_then(|v| u64::try_from(v).ok()) != scope.from_version {
         return Err(GatewayError::Changed);
     }
-    let advice = advice(&allow);
     let mut spec = PolicySpec {
         allow,
         deny,
+        own_host: scope.own_host,
         ..stored(row.policy.as_deref())?
     };
+    let advice = advice(&spec);
     let version = write_scope(&mut tx, id, &mut spec).await?;
     notify_notice(&mut tx, &Notice::Group(id)).await?;
     let mut event = by
@@ -475,6 +485,7 @@ pub async fn list(
                         networks: r.networks,
                     })
                     .collect(),
+                own_host: spec.own_host,
                 destinations: u32::try_from(g.destinations).unwrap_or(u32::MAX),
                 machines: own,
             })
