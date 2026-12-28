@@ -36,6 +36,12 @@ Ce qui ne sert qu'à construire le site, et n'est ni servi ni livré : quatre pa
 
 Le workflow `site.yml` construit et contrôle le site sur chaque PR qui touche `site/` ou `docs/`. Il ne le met en ligne que depuis `main`, et seulement si GitHub Pages est activé dans les réglages du dépôt. Ce geste du mainteneur est l'accord de publication ; ensuite, chaque fusion dans `main` met le site à jour.
 
+### 7. Deux langues
+
+Le site est en français et en anglais (demande du mainteneur, 2026-12-28), l'anglais sous `/en/`. Le français reste la langue des guides et fait foi. Une traduction (`site/translations/en/`) porte l'empreinte du texte français dont elle vient : si le guide change, la page anglaise l'annonce, sans arrêter la construction, pour qu'une correction de `docs/` n'attende jamais sa traduction. Un guide sans traduction s'affiche en français sous `/en/`, avec un avis ; son adresse canonique est alors la page française, et le plan du site ne l'annonce pas.
+
+Sont traduits : l'essai Docker, le guide d'installation, le guide utilisateur, `ostena login` et la vérification de l'audit. Les ADR et les documents de conformité au droit français restent en français.
+
 ## Conséquences
 
 - Un guide corrigé dans `docs/` est corrigé sur le site à la fusion suivante dans `main`.
