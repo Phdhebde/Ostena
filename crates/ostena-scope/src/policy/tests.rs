@@ -113,17 +113,64 @@ fn e007_floor_wins_over_allow() {
 }
 
 #[test]
-fn e007_gateway_addresses() {
+fn e019_gateway_addresses() {
     let p = compiled();
     let local = LocalAddresses::from_addrs(["10.1.0.5".parse().unwrap()]);
     let r = p.check(sa("10.1.0.5:22"), &local).unwrap_err();
     assert_eq!(
         (r.code, r.rule),
-        (Code::Floor, Rule::Floor(FloorCause::AgentAddress))
+        (Code::OwnHost, Rule::Floor(FloorCause::AgentAddress))
     );
     let r = p.check(sa("[::ffff:10.1.0.5]:22"), &local).unwrap_err();
     assert_eq!(r.rule, Rule::Floor(FloorCause::AgentAddress));
     assert_eq!(r.original, Some("::ffff:10.1.0.5".parse().unwrap()));
+}
+
+#[test]
+fn own_host_lifts_the_addresses_of_the_gateway_only() {
+    let everything = PolicySpec {
+        own_host: true,
+        allow: vec![allow(&["0.0.0.0/0", "::/0"], &["22"])],
+        ..spec()
+    };
+    let p = CompiledPolicy::compile(&everything, Mode::Production).unwrap();
+    assert_eq!(p.weakenings()[0].kind, "own_host");
+    let ip = |s: &str| s.parse().unwrap();
+    let local = LocalAddresses::from_addrs(
+        [
+            "10.1.0.5",
+            "10.2.0.10",
+            "10.1.99.7",
+            "127.0.0.1",
+            "::1",
+            "fe80::5",
+        ]
+        .map(ip),
+    )
+    .with_broadcast(["10.1.255.255".parse().unwrap()]);
+    for own in ["10.1.0.5:22", "[::ffff:10.1.0.5]:22"] {
+        assert!(p.check(sa(own), &local).unwrap().own_host, "{own}");
+    }
+    assert!(!p.check(sa("10.1.0.6:22"), &local).unwrap().own_host);
+    let refused = |addr: &str| p.check(sa(addr), &local).unwrap_err().code;
+    // The rest of the floor, Ostena, the denied networks and the ports.
+    assert_eq!(refused("127.0.0.1:22"), Code::Floor);
+    assert_eq!(refused("[::1]:22"), Code::Floor);
+    assert_eq!(refused("[fe80::5]:22"), Code::Floor);
+    assert_eq!(refused("10.1.255.255:22"), Code::Floor);
+    assert_eq!(refused("10.2.0.10:22"), Code::Infrastructure);
+    assert_eq!(refused("10.1.99.7:22"), Code::Denied);
+    assert_eq!(refused("10.1.0.5:23"), Code::PortNotAllowed);
+    // It allows nothing by itself.
+    let only = PolicySpec {
+        allow: vec![],
+        ..everything
+    };
+    let p = CompiledPolicy::compile(&only, Mode::Production).unwrap();
+    assert_eq!(
+        p.check(sa("10.1.0.5:22"), &local).unwrap_err().code,
+        Code::NotAllowed
+    );
 }
 
 #[test]
@@ -207,7 +254,8 @@ fn e013_floor_exception_only_in_development() {
     assert_eq!(
         p.check(sa("127.0.0.1:2222"), &none()),
         Ok(Allowed {
-            floor_exception: Some(0)
+            floor_exception: Some(0),
+            own_host: false,
         })
     );
     // The exception lifts the floor, not the policy.
