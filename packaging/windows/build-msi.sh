@@ -4,14 +4,15 @@
 # archives) is the only prerequisite. wixl is a build tool: nothing of it is
 # linked to or shipped with Ostena.
 #
-#   packaging/windows/build-msi.sh <ostena.exe> <output directory>
+#   packaging/windows/build-msi.sh <ostena.exe> <ostena-agent-gui.exe> <output directory>
 #
-# The executable should already be signed (Authenticode): the MSI embeds it
-# as is. The MSI itself is signed afterwards, on Windows (CI job msi-sign).
+# The executables should already be signed (Authenticode): the MSI embeds them
+# as they are. The MSI itself is signed afterwards, on Windows (CI job msi-sign).
 set -euo pipefail
 
 exe=${1:?path to ostena.exe}
-out=${2:?output directory}
+gui=${2:?path to ostena-agent-gui.exe}
+out=${3:?output directory}
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../.." && pwd)
 
@@ -23,10 +24,11 @@ version=$(sed -n '/^\[workspace.package\]/,/^\[/s/^version = "\([0-9]*\.[0-9]*\.
 mkdir -p "$out"
 msi="$out/ostena-agent-$version-x64.msi"
 rm -f "$msi"
-exe_abs="$(cd "$(dirname "$exe")" && pwd)/$(basename "$exe")"
+absolute() { echo "$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; }
 wixl --arch x64 \
     -D "Version=$version" \
-    -D "Exe=$exe_abs" \
+    -D "Exe=$(absolute "$exe")" \
+    -D "Gui=$(absolute "$gui")" \
     -D "License=$root/LICENSE" \
     -o "$msi" "$here/ostena-agent.wxs"
 
@@ -47,5 +49,14 @@ if command -v msiinfo >/dev/null; then
         || { echo "OstenaUninstall is not right before RemoveFiles" >&2; exit 1; }
     grep -q $'^RemoveExistingProducts\t\t1501' <<<"$sequence" \
         || { echo "RemoveExistingProducts is not right after InstallInitialize" >&2; exit 1; }
+    # The window, after the installation and only in the user interface
+    # sequence (ADR-0061): asynchronous, from a property (type 242).
+    window=$(msiinfo export "$msi" InstallUISequence)
+    grep -q $'^OstenaOpenWindow\t242\tOSTENA_SHELL\t' <<<"$actions" \
+        || { echo "OstenaOpenWindow is not an asynchronous action" >&2; exit 1; }
+    grep -q $'^ExecuteAction\t.*\t1300' <<<"$window" && grep -q $'^OstenaOpenWindow\t.*\t1301' <<<"$window" \
+        || { echo "OstenaOpenWindow is not right after ExecuteAction" >&2; exit 1; }
+    ! grep -q '^OstenaOpenWindow' <<<"$sequence" \
+        || { echo "a silent installation would open the window" >&2; exit 1; }
 fi
 echo "$msi"
