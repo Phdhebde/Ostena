@@ -146,6 +146,7 @@ fn product() -> Result<Option<Product>, Failure> {
 
 pub(super) struct Msi {
     health: Health,
+    config: PathBuf,
     /// Holds `ostena.exe` and `release`.
     program: PathBuf,
     log: PathBuf,
@@ -171,6 +172,7 @@ impl Msi {
         }
         Ok(Self {
             health,
+            config: args.config.clone(),
             program,
             log,
             details,
@@ -208,6 +210,30 @@ impl Msi {
             }
         }
     }
+
+    /// Registers and starts the services of the installed program, as its
+    /// package does. Not a repair by Windows Installer, which may ask for the
+    /// file it was installed from, that no longer exists.
+    fn register(&self) -> Result<(), String> {
+        let program = self.program.join("ostena.exe");
+        let status = Command::new(&program)
+            .args(["agent", "setup", "--quiet", "--config"])
+            .arg(&self.config)
+            .arg("--executable")
+            .arg(&program)
+            .arg("--log")
+            .arg(self.config.with_file_name("setup.log"))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|e| format!("{} : {e}", program.display()))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!("agent setup : {status}, voir setup.log"))
+        }
+    }
 }
 
 impl Host for Msi {
@@ -235,11 +261,14 @@ impl Host for Msi {
     fn restore(&self, saved: &[PathBuf]) -> Result<(), String> {
         let previous = saved.first().ok_or("aucun paquet précédent")?;
         match product().map_err(|e| e.to_string())? {
-            // Windows Installer took its own changes back, but the removal
-            // of the previous version had unregistered the service: a repair
-            // registers it again.
+            // Windows Installer took its own changes back: the files of the
+            // previous version are there, only its services are not.
             Some(now) if Some(&now.code) == self.before.get().map(|p| &p.code) => {
-                return self.msiexec("/i", previous, &["REINSTALL=ALL", "REINSTALLMODE=omus"]);
+                match self.register() {
+                    Ok(()) => return Ok(()),
+                    Err(e) => self.say(&format!("{e} ; réinstallation complète")),
+                }
+                self.msiexec("/x", Path::new(&now.code), &[])?;
             }
             // The package refuses to replace a more recent one.
             Some(now) => self.msiexec("/x", Path::new(&now.code), &[])?,

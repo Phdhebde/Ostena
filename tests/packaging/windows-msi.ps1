@@ -52,6 +52,11 @@ function Fail([string] $Message) {
         Write-Host "--- $MsiLog (errors)"
         Select-String -Path $MsiLog -Pattern 'Return value 3|error|CustomAction' | Select-Object -Last 30 | ForEach-Object { $_.Line }
     }
+    $updateLog = Join-Path $Updater 'msi.log'
+    if (Test-Path $updateLog) {
+        Write-Host "--- $updateLog (errors)"
+        Select-String -Path $updateLog -Pattern 'Return value 3|error|CustomAction|source' | Select-Object -Last 60 | ForEach-Object { $_.Line }
+    }
     Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Service Control Manager' } -MaxEvents 10 -ErrorAction SilentlyContinue |
         Format-List TimeCreated, Id, Message
     exit 1
@@ -240,10 +245,17 @@ function Test-Connected {
 
 # Another process installs: this waits for what it says of its run.
 # Returns its code, empty when the update is installed.
-function Invoke-Update([string] $File) {
+# With -Core, that process does not answer from the installation to its failure.
+function Invoke-Update([string] $File, [int] $Core = 0) {
     Remove-Item $Result -ErrorAction SilentlyContinue
     & $Exe agent update --config (Join-Path $Data 'ostena.toml') (Join-Path $Updates $File) | Out-Host
     if ($LASTEXITCODE -ne 0) { Fail "agent update ${File}: exit $LASTEXITCODE" }
+    if ($Core) {
+        if (-not (Wait-UpdateLog ' installation de ' 60)) { Fail "the update $File does not start" }
+        Set-Suspended $Core $true
+        try { $failed = Wait-UpdateLog 'chec : ' 300 } finally { Set-Suspended $Core $false }
+        if (-not $failed) { Fail "the update $File was kept without its core" }
+    }
     for ($i = 0; $i -lt 480 -and -not (Test-Path $Result); $i++) { Start-Sleep -Seconds 1 }
     if (-not (Test-Path $Result)) { Fail "the update $File said nothing" }
     Get-Content -Encoding UTF8 (Join-Path $Updater 'update.log') | Out-Host
@@ -252,9 +264,28 @@ function Invoke-Update([string] $File) {
     return [string](Get-Content -Raw -Encoding UTF8 $Result | ConvertFrom-Json).code
 }
 
-function Assert-Refused([string] $Code, [string] $File) {
+function Wait-UpdateLog([string] $Pattern, [int] $Seconds) {
+    $file = Join-Path $Updater 'update.log'
+    for ($i = 0; $i -lt $Seconds * 5; $i++) {
+        if ((Test-Path $file) -and (Select-String -Path $file -Pattern $Pattern -Quiet)) { return $true }
+        Start-Sleep -Milliseconds 200
+    }
+    return $false
+}
+
+Add-Type -Namespace OstenaTest -Name Native -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("ntdll.dll")] public static extern int NtSuspendProcess(System.IntPtr process);
+[System.Runtime.InteropServices.DllImport("ntdll.dll")] public static extern int NtResumeProcess(System.IntPtr process);
+'@
+function Set-Suspended([int] $Id, [bool] $Suspended) {
+    $handle = (Get-Process -Id $Id).Handle
+    $status = if ($Suspended) { [OstenaTest.Native]::NtSuspendProcess($handle) } else { [OstenaTest.Native]::NtResumeProcess($handle) }
+    if ($status -ne 0) { Fail "process ${Id}: suspended=$Suspended, status $status" }
+}
+
+function Assert-Refused([string] $Code, [string] $File, [int] $Core = 0) {
     $serial = Get-Serial
-    $got = Invoke-Update $File
+    $got = Invoke-Update $File $Core
     if ($got -ne $Code) { Fail "${File}: '$got' instead of $Code" }
     if ((Get-Serial) -ne $serial) { Fail "${File}: another version is installed" }
     if (-not (Test-Connected)) { Fail "${File}: the agent is no longer connected" }
@@ -267,6 +298,12 @@ Assert-Refused 'AGU-E001' 'next.ostena'
 & $Exe agent trust-key --config (Join-Path $Data 'ostena.toml') (Join-Path $Updates 'publication.pub') `
     --fingerprint (Get-Content -Raw (Join-Path $Updates 'fingerprint')).Trim()
 if ($LASTEXITCODE -ne 0) { Fail "agent trust-key: exit $LASTEXITCODE" }
+Write-Host '--- the core does not answer: the previous version comes back'
+$port = [int]($CoreAddress -split ':')[-1]
+$core = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
+if ($core.Count -eq 0) { Fail "no process listens on $port" }
+Assert-Refused 'AGU-E010' 'next.ostena' $core[0].OwningProcess
+Write-Host '--- installed, then never again'
 $got = Invoke-Update 'next.ostena'
 if ($got) { Fail "the update is refused: $got" }
 if ((Get-Serial) -le $first) { Fail 'the update is not installed' }

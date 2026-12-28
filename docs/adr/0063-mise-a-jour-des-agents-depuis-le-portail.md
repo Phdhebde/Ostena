@@ -46,7 +46,7 @@ Le core le range dans PostgreSQL, par morceaux : la réplique d'une paire et la 
 
 Un agent compromis peut donc, au pire, demander l'installation d'une version plus récente, signée par le projet.
 
-**Paquets précédents.** Windows garde le MSI installé (`LocalPackage`) : il est copié avant l'installation. Debian ne garde rien : l'installateur reconstruit les deux `.deb` à partir des fichiers installés et de leurs scripts, comme le fait `dpkg-repack`.
+**Paquets précédents.** Windows garde le MSI installé (`LocalPackage`) : il est copié avant l'installation. Debian ne garde rien : l'installateur reconstruit les deux `.deb` à partir des fichiers installés et de leurs scripts, comme le fait `dpkg-repack`. Si Windows Installer a annulé lui-même une installation ratée, les fichiers précédents sont déjà là : l'installateur réinscrit seulement les services (`agent setup`), et ne réinstalle le paquet que si cela échoue.
 
 ### 4. Quelles clés font foi
 
