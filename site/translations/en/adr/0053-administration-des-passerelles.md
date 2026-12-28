@@ -1,9 +1,10 @@
-<!-- source: 355da39a06cb -->
+<!-- source: e959f318f58a -->
 # ADR-0053: Administration of the gateways in the portal
 
 - **Status**: Accepted (step 3 of the administration plan, validated by the maintainer on 2026-12-26). Migration 61.
 - **Date**: 2026-12-26
 - **Complements**: ADR-0007 (agent service), ADR-0008 (tunnel), ADR-0020 (portal), ADR-0024 (packages of the agent), ADR-0052 (advising without blocking)
+- **Revision**: 2026-12-28, the machines are updated from these pages ([ADR-0063](0063-mise-a-jour-des-agents-depuis-le-portail.md))
 
 ## Context
 
