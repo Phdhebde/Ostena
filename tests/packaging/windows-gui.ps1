@@ -96,6 +96,10 @@ function Fail([string] $Message) {
         Select-String -Path $MsiLog -Pattern 'Return value 3|error|Ostena(ByHand|Window|Open)|OSTENA_WINDOW|INSTALLDIR|ostena-agent-gui' | Select-Object -Last 60 | ForEach-Object { $_.Line }
     }
     Get-Process | Where-Object { $_.ProcessName -match 'ostena|msiexec|explorer|consent' } | Format-Table Id, SessionId, ProcessName
+    if (Test-Path $MsiLog) {
+        Write-Host '--- around the action that opens the window'
+        Select-String -Path $MsiLog -Pattern 'Doing action: OstenaOpenWindow' -Context 5, 12 | Out-String -Width 400 | Write-Host
+    }
     # A window that never opened: why Windows does not start the program.
     $exe = Join-Path $Dir 'ostena-agent-gui.exe'
     if ($w -eq [IntPtr]::Zero -and (Test-Path $exe)) {
@@ -108,6 +112,18 @@ function Fail([string] $Message) {
             if ($p.WaitForExit(5000)) { Write-Host ('it ended at once: 0x{0:X8}' -f $p.ExitCode) }
             else { Write-Host 'it runs'; Save-Capture 'echec'; $p.Kill() }
         } catch { Write-Host $_.Exception.ToString() }
+        # The same package outside the job object of the runner.
+        Invoke-Msiexec @('/x', "`"$Msi`"", '/qn', '/norestart') | Out-Null
+        $log = Join-Path $env:TEMP 'ostena-gui-task.log'
+        $action = New-ScheduledTaskAction -Execute msiexec.exe -Argument "/i `"$Msi`" /l*v `"$log`""
+        $principal = New-ScheduledTaskPrincipal -UserId "$env:USERDOMAIN\$env:USERNAME" -LogonType Interactive -RunLevel Highest
+        Register-ScheduledTask -TaskName OstenaTry -Action $action -Principal $principal -Force | Out-Null
+        Start-ScheduledTask -TaskName OstenaTry
+        Start-Sleep -Seconds 40
+        Get-ScheduledTaskInfo -TaskName OstenaTry | Format-List LastTaskResult | Out-String | Write-Host
+        if (Test-Path $log) { Select-String -Path $log -Pattern 'Action ended.*OstenaOpenWindow' | ForEach-Object { Write-Host "task: $($_.Line)" } }
+        Write-Host "task: window $(Get-Window)"
+        Save-Capture 'tache'
         Get-WinEvent -FilterHashtable @{ LogName = 'Application'; StartTime = (Get-Date).AddMinutes(-10); Level = 1, 2 } -ErrorAction SilentlyContinue |
             Select-Object -First 10 | Format-List ProviderName, Id, Message | Out-String -Width 400 | Write-Host
     }
