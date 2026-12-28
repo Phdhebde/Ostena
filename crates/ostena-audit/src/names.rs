@@ -96,6 +96,7 @@ const PLAIN: &[&str] = &[
     field::RDP_FILE_MODE,
     field::RDP_MODE,
     field::RECORDING_KID,
+    field::RELEASE,
     field::ROLE,
     field::ROLES,
     field::ROUTE,
