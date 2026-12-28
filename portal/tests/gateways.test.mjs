@@ -31,6 +31,7 @@ const joining = {
   enrollmentPort: 9444,
   serve: ["web", "ssh", "rdp"],
   reach: ["10.0.0.0/8", "fc00::/7"],
+  ownHost: false,
 };
 
 test("the Linux command is one command, without the token", () => {
@@ -50,6 +51,14 @@ test("the Windows command holds on one line, its list quoted for PowerShell", ()
   assert.ok(command.includes(' SERVE="rdp,ssh,web" '));
   assert.ok(!command.includes("\n") && command.includes("ENROLLTOKENFILE=C:\\ostena-install\\jeton.txt"));
   assert.ok(!commandOf({ ...joining, os: "windows", serve: [] }, setup).includes("SERVE"));
+});
+
+test("the machine itself is a destination only when asked", () => {
+  for (const os of ["linux", "windows"]) {
+    assert.ok(!/own-?host/i.test(commandOf({ ...joining, os }, setup)));
+  }
+  assert.ok(commandOf({ ...joining, ownHost: true }, setup).includes("  --own-host yes \\\n"));
+  assert.ok(commandOf({ ...joining, os: "windows", ownHost: true }, setup).includes(" OWNHOST=yes "));
 });
 
 test("an address never adds to the command", () => {

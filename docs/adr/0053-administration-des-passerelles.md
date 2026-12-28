@@ -46,7 +46,7 @@ Les réseaux se changent à l'écran et partent aussitôt vers les machines reli
 - **les réseaux privés** (RFC 1918 et fc00::/7), plus les réseaux publics déjà permis : c'est le choix proposé. Les réseaux se changent ensuite depuis Ostena, et un core compromis ne peut toujours pas se servir de la passerelle vers Internet ;
 - **seulement les réseaux permis aujourd'hui** : plus strict ; en ajouter un demandera de modifier un fichier sur la machine, et l'assistant le dit.
 
-Les refus permanents de l'ADR-0005 (boucle locale, métadonnées, composants d'Ostena) s'appliquent dans les deux cas. Les composants d'Ostena et les noms courts protégés de la politique (`infrastructure`, `short_names`) sont gardés tels quels.
+Les refus permanents de l'ADR-0005 (boucle locale, métadonnées, composants d'Ostena) s'appliquent dans les deux cas ; la machine elle-même s'ouvre si la passerelle et la machine l'acceptent ([ADR-0062](0062-machine-de-la-passerelle.md)). Les composants d'Ostena et les noms courts protégés de la politique (`infrastructure`, `short_names`) sont gardés tels quels.
 
 - Un changement porte la version lue (`from_version`) : si quelqu'un d'autre a changé les réseaux entre-temps, il est refusé (409) au lieu d'effacer ce travail.
 - Un réseau plus large qu'un /16 en IPv4 ou un /48 en IPv6 est déconseillé (`ADV-E004`) : dit avant, permis, écrit ensuite dans le champ `advice` de `gateway_group.updated`.

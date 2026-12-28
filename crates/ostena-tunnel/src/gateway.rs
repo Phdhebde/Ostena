@@ -56,7 +56,8 @@ pub struct GatewayParams {
     /// Ostena components resolved by the agent (`CFG-P010`), refused as
     /// targets whatever the policies.
     pub infrastructure: Arc<Mutex<Vec<InfrastructureSpec>>>,
-    /// Addresses of the agent itself, refused as targets.
+    /// Addresses of the agent itself, refused as targets unless both
+    /// policies say `own_host`.
     pub local_addresses: SharedLocalAddresses,
     /// The last key set version accepted.
     pub keyset_state: PathBuf,
@@ -334,6 +335,9 @@ impl GatewayState {
         let mut inner = self.lock();
         if inner.policy.as_ref().is_some_and(|p| p.version >= version) {
             return Ok(Applied::Unchanged);
+        }
+        for policy in [&local, &pushed] {
+            policy.log_weakenings();
         }
         inner.policy = Some(Applies {
             version,

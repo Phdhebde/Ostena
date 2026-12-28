@@ -1,8 +1,8 @@
 //! Scope policy: specification, compilation and allocation-free decision.
 //!
-//! Decision order for a normalised address: floor (static, gateway addresses,
-//! Ostena infrastructure) unless a development exception covers it, then deny
-//! rules, then allow rules (default deny), then the port.
+//! Decision order for a normalised address: floor (static, gateway addresses
+//! unless `own_host`, Ostena infrastructure) unless a development exception
+//! covers it, then deny rules, then allow rules (default deny), then the port.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
@@ -187,6 +187,8 @@ fn first(set: &BTreeMap<u32, usize>) -> u32 {
 pub struct Allowed {
     /// A development floor exception was needed (index in the specification).
     pub floor_exception: Option<u32>,
+    /// It is the gateway host itself, allowed by `own_host`.
+    pub own_host: bool,
 }
 
 /// A policy ready for decisions.
@@ -201,6 +203,7 @@ pub struct CompiledPolicy {
     deny_labels: Vec<String>,
     infrastructure_roles: Vec<InfrastructureRole>,
     exception_reasons: Vec<String>,
+    own_host: bool,
     short_names: ShortNamesWaiver,
     weakenings: Vec<Weakening>,
 }
@@ -289,6 +292,13 @@ impl CompiledPolicy {
         let exception_items = c.floor_exceptions(&spec.floor_exceptions, mode);
         let short_names = c.short_names(spec, mode, now);
 
+        if spec.own_host {
+            c.weakenings.push(Weakening {
+                kind: "own_host",
+                message: "own_host : la machine de la passerelle peut être une cible".into(),
+            });
+        }
+
         let Checker { issues, weakenings } = c;
         if !issues.is_empty() {
             return Err(PolicyError(issues));
@@ -327,6 +337,7 @@ impl CompiledPolicy {
                 .iter()
                 .map(|e| e.reason.clone())
                 .collect(),
+            own_host: spec.own_host,
             short_names,
             weakenings,
         })
@@ -349,12 +360,17 @@ impl CompiledPolicy {
             rule,
         };
         let exception = self.exceptions.get(family, k);
+        let own = local.is_own(ip);
         if exception.is_none() {
             if let Some(cause) = static_floor(family, k) {
                 return Err(refuse(Code::Floor, Rule::Floor(cause)));
             }
-            if local.contains(ip) {
-                return Err(refuse(Code::Floor, Rule::Floor(FloorCause::AgentAddress)));
+            if own && !self.own_host {
+                return Err(refuse(Code::OwnHost, Rule::Floor(FloorCause::AgentAddress)));
+            }
+            // What is left is a broadcast address of its networks.
+            if !own && local.contains(ip) {
+                return Err(refuse(Code::Floor, Rule::Floor(FloorCause::Broadcast)));
             }
             if let Some(i) = self.infrastructure.get(family, k) {
                 return Err(refuse(Code::Infrastructure, Rule::Infrastructure(i)));
@@ -376,6 +392,7 @@ impl CompiledPolicy {
         }
         Ok(Allowed {
             floor_exception: exception,
+            own_host: own && exception.is_none(),
         })
     }
 

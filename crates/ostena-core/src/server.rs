@@ -2011,7 +2011,7 @@ async fn push_on_connect(tunnel: &CoreTunnel, agent: Uuid, group: Uuid, shared: 
     }
     match pushes::policy_message(pool, group).await {
         Ok(Some(policy)) => {
-            send(tunnel, agent, &policy).await;
+            send(tunnel, agent, &policy.message(tunnel.peer_messages())).await;
         }
         Ok(None) => {}
         Err(e) => {
@@ -3143,7 +3143,7 @@ async fn apply_group_change(shared: &Shared, group: Uuid) -> bool {
             continue;
         }
         if let Some(policy) = &policy {
-            send(&tunnel, agent, policy).await;
+            send(&tunnel, agent, &policy.message(tunnel.peer_messages())).await;
         }
         if shared.ssh.is_none() {
             continue;

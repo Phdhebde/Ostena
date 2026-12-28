@@ -77,13 +77,22 @@ fn dir(name: &str) -> Dir {
 }
 
 fn state(dir: &Dir, file: &str, local: PolicySpec) -> Arc<GatewayState> {
+    state_at(dir, file, local, LocalAddresses::from_addrs([]))
+}
+
+fn state_at(
+    dir: &Dir,
+    file: &str,
+    local: PolicySpec,
+    addresses: LocalAddresses,
+) -> Arc<GatewayState> {
     Arc::new(
         GatewayState::open(GatewayParams {
             gateway_group: group(),
             mode: Mode::Production,
             local_policy: local,
             infrastructure: Arc::new(Mutex::new(Vec::new())),
-            local_addresses: SharedLocalAddresses::new(LocalAddresses::from_addrs([])),
+            local_addresses: SharedLocalAddresses::new(addresses),
             keyset_state: dir.0.join(file),
             write_private: |path, bytes| private_file::create(path, bytes, Reader::CurrentProcess),
             grant_policy: ostena_grant::Policy::default(),
@@ -646,6 +655,35 @@ fn unreadable_keyset_state_refuses_to_open() {
         grant_policy: ostena_grant::Policy::default(),
     });
     assert_eq!(opened.unwrap_err().code(), "TUN-E015");
+}
+
+/// The host of the agent is a target only if the machine and the core both
+/// say so (ADR-0062).
+#[test]
+fn the_host_of_the_agent_needs_both_policies() {
+    run(async {
+        let dir = dir("own-host");
+        let policy = |own_host| PolicySpec {
+            own_host,
+            ..allow(&["10.0.0.0/8"])
+        };
+        for (machine, core) in [(false, false), (false, true), (true, false), (true, true)] {
+            let state = state_at(
+                &dir,
+                &format!("{machine}-{core}.version"),
+                policy(machine),
+                LocalAddresses::from_addrs(["10.20.0.5".parse().unwrap()]),
+            );
+            state.apply_policy(1, &policy(core)).unwrap();
+            let pinned = state.pin("10.20.0.5", 22).await;
+            if machine && core {
+                assert_eq!(pinned.unwrap().addrs().len(), 1);
+            } else {
+                assert_eq!(pinned.unwrap_err().code(), "SCP-E019", "{machine} {core}");
+            }
+            assert!(state.pin("10.20.0.6", 22).await.is_ok());
+        }
+    });
 }
 
 #[test]

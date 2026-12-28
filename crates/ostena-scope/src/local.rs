@@ -4,7 +4,7 @@
 //! is swapped atomically and refreshed periodically (DHCP, new interfaces).
 
 use std::io;
-use std::net::IpAddr;
+use std::net::{IpAddr, Ipv4Addr};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::sync::{Arc, RwLock};
 use std::thread::JoinHandle;
@@ -20,6 +20,9 @@ pub const DEFAULT_REFRESH: Duration = Duration::from_secs(60);
 pub struct LocalAddresses {
     v4: Vec<u128>,
     v6: Vec<u128>,
+    /// IPv4 broadcast addresses that are not also the address of an
+    /// interface.
+    broadcast: Vec<u128>,
 }
 
 impl LocalAddresses {
@@ -40,6 +43,21 @@ impl LocalAddresses {
         out
     }
 
+    /// Adds the broadcast addresses of the interfaces.
+    #[must_use]
+    pub fn with_broadcast(mut self, addrs: impl IntoIterator<Item = Ipv4Addr>) -> Self {
+        for ip in addrs {
+            let (_, k) = key(IpAddr::V4(ip));
+            // The broadcast of a /32 is the address itself.
+            if self.v4.binary_search(&k).is_err() {
+                self.broadcast.push(k);
+            }
+        }
+        self.broadcast.sort_unstable();
+        self.broadcast.dedup();
+        self
+    }
+
     /// Every interface address of the host, with IPv4 broadcast addresses.
     ///
     /// # Errors
@@ -47,18 +65,27 @@ impl LocalAddresses {
     /// The operating system refuses to list the interfaces.
     pub fn system() -> io::Result<Self> {
         let interfaces = if_addrs::get_if_addrs()?;
-        let addrs = interfaces.iter().flat_map(|i| {
-            let broadcast = match &i.addr {
-                if_addrs::IfAddr::V4(v4) => v4.broadcast.map(IpAddr::V4),
-                if_addrs::IfAddr::V6(v6) => v6.broadcast.map(IpAddr::V6),
-            };
-            std::iter::once(i.ip()).chain(broadcast)
+        // IPv6 has no broadcast.
+        let broadcast = interfaces.iter().filter_map(|i| match &i.addr {
+            if_addrs::IfAddr::V4(v4) => v4.broadcast,
+            if_addrs::IfAddr::V6(_) => None,
         });
-        Ok(Self::from_addrs(addrs))
+        Ok(
+            Self::from_addrs(interfaces.iter().map(if_addrs::Interface::ip))
+                .with_broadcast(broadcast),
+        )
     }
 
-    /// Whether a normalised address belongs to the host. Never allocates.
+    /// Whether a normalised address is one of the host, or a broadcast
+    /// address of its networks. Never allocates.
     pub fn contains(&self, ip: IpAddr) -> bool {
+        self.is_own(ip)
+            || matches!(key(ip), (Family::V4, k) if self.broadcast.binary_search(&k).is_ok())
+    }
+
+    /// Whether a normalised address is the one of an interface of the host.
+    /// Never allocates.
+    pub fn is_own(&self, ip: IpAddr) -> bool {
         match key(ip) {
             (Family::V4, k) => self.v4.binary_search(&k).is_ok(),
             (Family::V6, k) => self.v6.binary_search(&k).is_ok(),
@@ -67,7 +94,7 @@ impl LocalAddresses {
 
     /// Number of addresses.
     pub fn len(&self) -> usize {
-        self.v4.len() + self.v6.len()
+        self.v4.len() + self.v6.len() + self.broadcast.len()
     }
 
     /// Whether the snapshot is empty.
@@ -166,6 +193,18 @@ mod tests {
         assert!(local.contains("10.0.0.6".parse().unwrap()));
         assert!(local.contains("2001:db8::5".parse().unwrap()));
         assert!(!local.contains("10.0.0.7".parse().unwrap()));
+        assert_eq!(local.len(), 3);
+    }
+
+    #[test]
+    fn a_broadcast_address_is_not_the_host() {
+        let ip = |s: &str| s.parse::<IpAddr>().unwrap();
+        let local = LocalAddresses::from_addrs([ip("10.0.0.5"), ip("192.0.2.1")])
+            .with_broadcast(["10.0.0.255".parse().unwrap(), "192.0.2.1".parse().unwrap()]);
+        assert!(local.contains(ip("10.0.0.255")) && !local.is_own(ip("10.0.0.255")));
+        assert!(local.is_own(ip("10.0.0.5")));
+        // A /32 is its own broadcast address.
+        assert!(local.is_own(ip("192.0.2.1")));
         assert_eq!(local.len(), 3);
     }
 

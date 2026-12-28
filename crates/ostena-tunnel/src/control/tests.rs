@@ -313,7 +313,7 @@ fn opening<M: Message>() -> String {
 /// a peer that knows it, then update this list.
 #[test]
 fn the_messages_of_this_version_are_frozen() {
-    assert_eq!(MESSAGES_VERSION, 11);
+    assert_eq!(MESSAGES_VERSION, 12);
     assert_eq!(
         schema::<CoreMessage>(),
         [
@@ -536,6 +536,22 @@ fn pushed_policy_is_compiled_as_for_production() {
         version: 1,
         policy: floor
     }));
+}
+
+#[test]
+fn own_host_is_for_an_agent_that_knows_it() {
+    let message = |own_host: bool| CoreMessage::Policy {
+        version: 1,
+        policy: PolicySpec {
+            own_host,
+            ..policy()
+        },
+    };
+    assert_eq!(message(true).since(), OWN_HOST_SINCE);
+    assert!(message(true).validate().is_ok());
+    assert_eq!(message(false).since(), 0);
+    let text = String::from_utf8(encode(&message(false)).unwrap()).unwrap();
+    assert!(!text.contains("own_host"), "{text}");
 }
 
 #[test]
@@ -1556,7 +1572,7 @@ fn update_status() -> UpdateStatus {
     }
 }
 
-/// Whether the peer accepts `message`, which must be of the version 11.
+/// Whether the peer accepts `message`, which must be of the version 12.
 fn carried<M: Message + PartialEq + std::fmt::Debug>(message: &M) -> bool {
     assert_eq!(message.since(), UPDATES_SINCE);
     let frame = encode(message).unwrap();

@@ -1,6 +1,6 @@
 # ADR-0063 : Mise à jour des agents depuis le portail
 
-- **Statut** : Accepté (demande du mainteneur, 2026-12-28). Migration 67, messages du tunnel version 11.
+- **Statut** : Accepté (demande du mainteneur, 2026-12-28). Migration 67, messages du tunnel version 12.
 - **Date** : 2026-12-28
 - **Complète** : ADR-0007 (service agent), ADR-0008 (tunnel), ADR-0017 (signature des livrables), ADR-0024 (paquets de l'agent), ADR-0053 (passerelles dans le portail)
 

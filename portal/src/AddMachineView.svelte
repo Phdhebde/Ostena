@@ -33,6 +33,8 @@
   let serve = $state<Protocol[]>([...SERVED.linux]);
   /** Its own ceiling: the networks of today, or the private ones. */
   let strict = $state(false);
+  /** Whether it accepts to be a destination itself: as its gateway says. */
+  let ownHost = $state(false);
   let host = $state("");
   let corePort = $state(8443);
   let enrollmentPort = $state(8444);
@@ -49,7 +51,7 @@
     setup === null
       ? null
       : commandOf(
-          { os, group: id, host: host.trim(), corePort, enrollmentPort, serve, reach: reachOf(networks, strict) },
+          { os, group: id, host: host.trim(), corePort, enrollmentPort, serve, reach: reachOf(networks, strict), ownHost },
           setup,
         ),
   );
@@ -76,6 +78,7 @@
         host = hostOf(read.names, window.location.hostname);
         corePort = read.core_port;
         enrollmentPort = read.enrollment_port;
+        ownHost = group?.own_host ?? false;
         setup = read;
       } catch (e) {
         error = onFailure(e);
@@ -180,6 +183,16 @@
             >
           </fieldset>
         {/if}
+        <fieldset class="roles">
+          <legend>{t("gateways.ownHost")}</legend>
+          <label
+            ><input type="checkbox" bind:checked={ownHost} /><span
+              >{t("gateways.ownHostAccept")}<br /><span class="hint"
+                >{t(group?.own_host === true ? "gateways.ownHostAcceptHint" : "gateways.ownHostElsewhere")}</span
+              ></span
+            ></label
+          >
+        </fieldset>
         <div class="field">
           <label for="gateway-host">{t("gateways.host")}</label>
           <input

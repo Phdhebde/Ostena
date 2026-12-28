@@ -9,6 +9,7 @@
   import ErrorNote from "./ErrorNote.svelte";
   import Icon from "./Icon.svelte";
   import NetworkLines from "./NetworkLines.svelte";
+  import OwnHost from "./OwnHost.svelte";
   import { keepTitle } from "./focus";
   import { allowOf, denyOf, EXPLAINED, itemsOf, lineOf, nameOf, noteOf, refreshOf, underWay, updatable } from "./gateways";
   import type { Line } from "./gateways";
@@ -34,6 +35,7 @@
   let from: GatewayGroup | null = null;
   let allow = $state<Line[]>([]);
   let deny = $state<Line[]>([]);
+  let ownHost = $state(false);
   let name = $state("");
   let sshNames = $state("");
   let naming = $state<string | null>(null);
@@ -62,6 +64,7 @@
         from = read;
         allow = read.allow.map(lineOf);
         deny = read.deny.map(lineOf);
+        ownHost = read.own_host;
       }
       if (forms.includes("names")) {
         name = read.name;
@@ -104,7 +107,7 @@
     event.preventDefault();
     const base = from;
     if (base !== null) {
-      void run("networks", () => gateways.setScope(base, allowOf(allow), denyOf(deny)), "gateways.networksDone");
+      void run("networks", () => gateways.setScope(base, allowOf(allow), denyOf(deny), ownHost), "gateways.networksDone");
     }
   }
   function saveNames(event: SubmitEvent) {
@@ -274,6 +277,10 @@
         <p class="muted">{t("gateways.neverHint")}</p>
       </div>
       <NetworkLines kind="deny" bind:lines={deny} fault={place === "networks" ? changes.field : null} />
+      <OwnHost bind:checked={ownHost} />
+      {#if ownHost && g.machines.length > 0}
+        <p class="hint">{t("gateways.ownHostInPlace")} <code translate="no">own_host = true</code></p>
+      {/if}
       {@render notes("networks")}
       <div class="actions"><button type="submit" disabled={changes.busy}>{t("gateways.saveNetworks")}</button></div>
     </form>
