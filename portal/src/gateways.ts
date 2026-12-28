@@ -27,6 +27,8 @@ export interface Joining {
   serve: readonly Protocol[];
   /** The networks it may reach at most, whatever the core allows. */
   reach: readonly string[];
+  /** Whether it accepts to be a destination itself (ADR-0062). */
+  ownHost: boolean;
 }
 
 const PRIVATE = ["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"];
@@ -66,6 +68,7 @@ export function commandOf(j: Joining, setup: Pick<GatewaySetup, "version" | "roo
       `  --gateway-group ${j.group}`,
       ...(serve === "" ? [] : [`  --serve ${serve}`]),
       `  --reach ${j.reach.join(",")}`,
+      ...(j.ownHost ? ["  --own-host yes"] : []),
       `  --root-ca ${ROOT_FILE} --root-fingerprint ${setup.root_fingerprint}`,
       `  --token-file ${TOKEN_FILE} && shred -u ${TOKEN_FILE}`,
     ].join(" \\\n");
@@ -76,6 +79,7 @@ export function commandOf(j: Joining, setup: Pick<GatewaySetup, "version" | "roo
     `COREADDRESS=${core} ENROLLMENTADDRESS=${enrollment} GATEWAYGROUP=${j.group}`,
     ...(serve === "" ? [] : [`SERVE="${serve}"`]),
     `REACH="${j.reach.join(",")}"`,
+    ...(j.ownHost ? ["OWNHOST=yes"] : []),
     `ROOTCAFILE=${WINDOWS_FOLDER}\\${ROOT_FILE} ROOTFINGERPRINT=${setup.root_fingerprint}`,
     `ENROLLTOKENFILE=${WINDOWS_FOLDER}\\${TOKEN_FILE}`,
   ].join(" ");

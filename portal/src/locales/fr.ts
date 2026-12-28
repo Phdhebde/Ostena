@@ -848,6 +848,7 @@ export const fr = {
   "refusal.SCP-E011": "Ce nom mène à une adresse que la passerelle n'a pas le droit de joindre.",
   "refusal.SCP-E014": "Nom trop court pour la passerelle : la destination doit porter son nom complet, comme srv01.exemple.fr.",
   "refusal.SCP-E016": "Cette adresse est celle d'un composant d'Ostena : elle n'est jamais une destination.",
+  "refusal.SCP-E019": "C'est la machine de la passerelle elle-même. Un administrateur peut le permettre sur la page de la passerelle ; la machine doit aussi l'accepter.",
 } as const;
 
 export type Key = keyof typeof fr;

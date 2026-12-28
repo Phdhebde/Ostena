@@ -1181,6 +1181,8 @@ export interface GatewayGroup {
   scope_version?: number;
   allow: AllowedNetworks[];
   deny: RefusedNetworks[];
+  /** Whether its own machines can be destinations (ADR-0062). */
+  own_host: boolean;
   destinations: number;
   machines: GatewayMachine[];
 }
@@ -1203,13 +1205,15 @@ const gateway = (id: string) => `${GATEWAYS}/${encodeURIComponent(id)}`;
 export const gateways = {
   list: (background = false) => read<{ version: string; groups: GatewayGroup[] }>(GATEWAYS, background),
   setup: () => read<GatewaySetup>(`${GATEWAYS}/setup`),
-  add: (name: string, allow: AllowedNetworks[]) => create<{ id: string }>(GATEWAYS, { name, allow }),
+  add: (name: string, allow: AllowedNetworks[], own_host: boolean) =>
+    create<{ id: string }>(GATEWAYS, { name, allow, own_host }),
   rename: (id: string, name: string, ssh_names: string[]) => change("POST", `${gateway(id)}/names`, { name, ssh_names }),
-  setScope: (g: GatewayGroup, allow: AllowedNetworks[], deny: RefusedNetworks[]) =>
+  setScope: (g: GatewayGroup, allow: AllowedNetworks[], deny: RefusedNetworks[], own_host: boolean) =>
     change("POST", `${gateway(g.id)}/scope`, {
       ...(g.scope_version === undefined ? {} : { from_version: g.scope_version }),
       allow,
       deny,
+      own_host,
     }),
   /** The secret of one new machine, given once. */
   token: (id: string, minutes: number) =>
