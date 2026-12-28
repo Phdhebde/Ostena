@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent_update u SET state = 'sent', news_at = $2,\n                    previous_run = (SELECT update_last_run FROM agent a WHERE a.id = u.agent_id)\n             WHERE agent_id = $1::text::uuid AND state = 'waiting'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "618cfbf1d878b614010bb76da131c78551383909a79f734fb5562c5a9d12c8c0"
+}

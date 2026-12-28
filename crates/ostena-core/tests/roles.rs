@@ -51,6 +51,12 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("admin_permission", &["SELECT"]),
     ("agent", &["INSERT", "SELECT", "UPDATE"]),
     ("agent_certificate", &["INSERT", "SELECT", "UPDATE"]),
+    ("agent_release", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
+    (
+        "agent_release_chunk",
+        &["DELETE", "INSERT", "SELECT", "UPDATE"],
+    ),
+    ("agent_update", &["DELETE", "INSERT", "SELECT", "UPDATE"]),
     ("agent_ssh", &["INSERT", "SELECT", "UPDATE"]),
     ("approval_requirement", &["DELETE", "INSERT", "SELECT"]),
     ("approval_requirement.approvals", &["UPDATE"]),

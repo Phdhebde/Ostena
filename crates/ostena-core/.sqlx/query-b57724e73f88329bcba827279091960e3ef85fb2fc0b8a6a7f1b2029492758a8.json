@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM agent_release WHERE complete",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "b57724e73f88329bcba827279091960e3ef85fb2fc0b8a6a7f1b2029492758a8"
+}

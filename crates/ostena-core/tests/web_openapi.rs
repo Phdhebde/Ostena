@@ -417,9 +417,10 @@ fn destinations_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the administration of the gateways (ADR-0053).
 fn gateways_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::gateways::{
-        AllowedNetworks, EnrollmentSecret, GatewayGroup, GatewayGroupChange, GatewayLink,
-        GatewayList, GatewayMachine, GatewayScope, GatewaySetup, MachineName, NewGatewayGroup,
-        RefusedNetworks, TokenRequest,
+        AgentRelease, AllowedNetworks, EnrollmentSecret, GatewayGroup, GatewayGroupChange,
+        GatewayLink, GatewayList, GatewayMachine, GatewayScope, GatewaySetup, MachineName,
+        MachineUpdate, NewAgentRelease, NewGatewayGroup, RefusedNetworks, ReleaseDeposit,
+        ReleasePiece, TokenRequest, UpdateCancel, UpdateOrder, UpdateRequest,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
@@ -439,6 +440,14 @@ fn gateways_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "GatewayScope" => serde_json::to_value(GatewayScope::parse(bytes).unwrap()).unwrap(),
         "TokenRequest" => serde_json::to_value(TokenRequest::parse(bytes).unwrap()).unwrap(),
+        "AgentRelease" => strict::<AgentRelease>(bytes),
+        "MachineUpdate" => strict::<MachineUpdate>(bytes),
+        "UpdateOrder" => strict::<UpdateOrder>(bytes),
+        "ReleaseDeposit" => strict::<ReleaseDeposit>(bytes),
+        "NewAgentRelease" => serde_json::to_value(NewAgentRelease::parse(bytes).unwrap()).unwrap(),
+        "ReleasePiece" => serde_json::to_value(ReleasePiece::parse(bytes).unwrap()).unwrap(),
+        "UpdateRequest" => serde_json::to_value(UpdateRequest::parse(bytes).unwrap()).unwrap(),
+        "UpdateCancel" => serde_json::to_value(UpdateCancel::parse(bytes).unwrap()).unwrap(),
         "MachineName" => serde_json::to_value(MachineName::parse(bytes).unwrap()).unwrap(),
         _ => return None,
     })

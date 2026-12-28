@@ -1,0 +1,36 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS \"id!\", r.head FROM agent_update u\n             JOIN agent_release r ON r.id = u.release_id\n           WHERE u.agent_id = $1::text::uuid AND u.serial = $2 AND u.state = 'sent'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "head",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "agent_release",
+            "name": "head"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      false
+    ]
+  },
+  "hash": "8f8abc6806e9071f425b578886c71eef9cbddad423e1df69ce6532b6792d7a33"
+}

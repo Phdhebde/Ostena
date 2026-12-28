@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent_update SET news_at = $2\n         WHERE agent_id = $1::text::uuid AND state IN ('sent', 'installing')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fcc442a61bf1912fab4f122c30de9f3856469d11cfe4d1fc9b976013ce0243b0"
+}

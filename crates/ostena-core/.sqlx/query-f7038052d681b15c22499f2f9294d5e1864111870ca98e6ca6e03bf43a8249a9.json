@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO agent_release (id, version, serial, head, platforms, size, added_by,\n                                    added_at, signature_checked)\n         VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Int8",
+        "Bytea",
+        "TextArray",
+        "Int8",
+        "Text",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f7038052d681b15c22499f2f9294d5e1864111870ca98e6ca6e03bf43a8249a9"
+}

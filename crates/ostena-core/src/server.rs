@@ -32,7 +32,7 @@ use ostena_crypto::tls::{self, ClientAuth, Identity, TrustAnchor, WebGroups};
 use ostena_grant::Issuer;
 use ostena_tunnel::control::{
     ASSERTIONS_SINCE, AgentMessage, CoreMessage, HYBRID_GRANTS_SINCE, OBSERVATION_SINCE,
-    PROTOCOL_VERSION,
+    PROTOCOL_VERSION, UPDATES_SINCE,
 };
 use ostena_tunnel::enroll::{AgentRegistry, EnrollmentService};
 use ostena_tunnel::{ALPN, CoreListener, CoreTunnel, Limits, TunnelError, Uuid, renewal};
@@ -40,6 +40,7 @@ use sqlx::postgres::PgListener;
 use tokio::task::JoinHandle;
 
 use crate::access::{self, Refusal, SshRequest};
+use crate::agent_updates::{self, Followed};
 use crate::api::{Attempts, Limits as LoginLimits, LoginListener};
 use crate::audit::{self, Cadence, HeadSigner, Recorder, SystemClock};
 use crate::authn::PgAuthenticator;
@@ -1065,6 +1066,7 @@ fn background(
         tokio::spawn(follow_policy_changes(shared.clone())),
         tokio::spawn(repeat_deadlines(shared.clone())),
         tokio::spawn(follow_observations(shared.clone())),
+        tokio::spawn(order_updates(shared.clone())),
     ];
     // The synchronisation of the identity sources (ADR-0021).
     if let Some(identity) = identity {
@@ -2697,6 +2699,39 @@ async fn control(
             AgentMessage::ProbeReport { request_id, report } => {
                 shared.probes.answered(agent, request_id, report);
             }
+            AgentMessage::UpdateStatus { status } => {
+                let told = agent_updates::told(shared.store.pool(), agent, &status).await;
+                follow_update(&tunnel, agent, told, &shared).await;
+            }
+            AgentMessage::UpdateProgress {
+                serial,
+                step,
+                code,
+                detail,
+            } => {
+                let refusal = code.as_deref().map(|c| (c, detail.as_str()));
+                let pool = shared.store.pool();
+                let told = agent_updates::progress(pool, agent, serial, step, refusal).await;
+                let told = told.map(|events| Followed {
+                    events,
+                    offer: None,
+                });
+                follow_update(&tunnel, agent, told, &shared).await;
+            }
+            AgentMessage::UpdateFetch {
+                serial,
+                name,
+                offset,
+            } => {
+                let pool = shared.store.pool();
+                match agent_updates::chunk(pool, agent, serial, &name, offset).await {
+                    Ok(chunk) => {
+                        send(&tunnel, agent, &chunk).await;
+                    }
+                    // The machine asks again.
+                    Err(e) => update_untold(agent, &e),
+                }
+            }
             message @ AgentMessage::ReportsLost { .. } => {
                 reports_lost(&tunnel, agent, &message, &shared).await;
             }
@@ -2704,6 +2739,62 @@ async fn control(
         }
     }
     note_seen(&shared, &[agent]).await;
+}
+
+fn update_untold(agent: Uuid, e: &CoreError) {
+    tracing::warn!(event = "agent.update_unrecorded", agent = %agent, code = e.code(), "{e}");
+}
+
+/// What follows from what `agent` says of its update (ADR-0063).
+async fn follow_update(
+    tunnel: &CoreTunnel,
+    agent: Uuid,
+    told: Result<Followed, CoreError>,
+    shared: &Shared,
+) {
+    match told {
+        Ok(followed) => {
+            for event in followed.events {
+                shared.recorder.emit(event);
+            }
+            if let Some(offer) = followed.offer {
+                send(tunnel, agent, &offer).await;
+            }
+        }
+        // It tells its state again at its next connection, and an order
+        // without news ends by itself.
+        Err(e) => update_untold(agent, &e),
+    }
+}
+
+/// Sends the updates ordered, each when its turn comes (ADR-0063).
+async fn order_updates(shared: Arc<Shared>) {
+    let agents = Directory {
+        tunnels: shared.tunnels.clone(),
+        cache: shared.cache.clone(),
+    };
+    loop {
+        tokio::time::sleep(agent_updates::PERIOD).await;
+        let busy = |agent| {
+            let tunnel = agents.tunnel(agent)?;
+            (tunnel.peer_messages() >= UPDATES_SINCE).then(|| tunnel.open_channels())
+        };
+        match agent_updates::pass(shared.store.pool(), busy).await {
+            Ok((events, offers)) => {
+                for event in events {
+                    shared.recorder.emit(event);
+                }
+                for (agent, offer) in offers {
+                    if let Some(tunnel) = agents.tunnel(agent) {
+                        send(&tunnel, agent, &offer).await;
+                    }
+                }
+            }
+            Err(e) => {
+                tracing::warn!(event = "agent.updates_unread", code = e.code(), "{e}");
+            }
+        }
+    }
 }
 
 /// Notes the version of `agent` and where it connects from, for the portal.

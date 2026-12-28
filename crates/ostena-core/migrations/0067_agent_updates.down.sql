@@ -1,0 +1,11 @@
+DROP TABLE agent_update;
+ALTER TABLE agent
+    DROP COLUMN update_last_run,
+    DROP COLUMN update_detail,
+    DROP COLUMN update_code,
+    DROP COLUMN release_platform,
+    DROP COLUMN release_serial,
+    DROP COLUMN release_version,
+    DROP COLUMN release_told_at;
+DROP TABLE agent_release_chunk;
+DROP TABLE agent_release;

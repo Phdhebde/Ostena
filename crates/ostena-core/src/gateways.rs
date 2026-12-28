@@ -10,8 +10,8 @@ use std::time::Duration;
 
 use ostena_audit::{EventKind, field};
 use ostena_common::api::gateways::{
-    AllowedNetworks, EnrollmentSecret, GatewayGroup, GatewayLink, GatewayMachine, GatewayScope,
-    NewGatewayGroup, RefusedNetworks,
+    AllowedNetworks, EnrollmentSecret, GatewayGroup, GatewayLink, GatewayList, GatewayMachine,
+    GatewayScope, NewGatewayGroup, RefusedNetworks,
 };
 use ostena_common::api::portal::is_display_name;
 use ostena_common::config::scope::{AllowRuleSpec, DenyRuleSpec, PolicySpec};
@@ -19,6 +19,7 @@ use ostena_scope::{Network, PortRange};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
+use crate::agent_updates;
 use crate::audit::Tx;
 use crate::error::CoreError;
 use crate::inventory::{Admin, check_host_names, check_policy, commit_granting, new_id, unique};
@@ -35,6 +36,9 @@ pub enum GatewayError {
     Field(&'static str, String),
     /// Someone changed the scope since it was read.
     Changed,
+    /// The state of a machine or of its update forbids it (ADR-0063): the
+    /// field at fault, and why.
+    Conflict(&'static str, String),
     /// Anything else.
     Core(CoreError),
 }
@@ -405,7 +409,7 @@ pub async fn seen(pool: &PgPool, agents: &[Uuid]) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Every group with its machines, `link` telling how each is connected.
+/// Every group with its machines and the update deposited for them, `link` telling how each is connected.
 ///
 /// # Errors
 ///
@@ -414,7 +418,7 @@ pub async fn seen(pool: &PgPool, agents: &[Uuid]) -> Result<(), CoreError> {
 pub async fn list(
     pool: &PgPool,
     link: impl Fn(Uuid) -> Option<GatewayLink>,
-) -> Result<Vec<GatewayGroup>, CoreError> {
+) -> Result<GatewayList, CoreError> {
     let machines = sqlx::query!(
         r#"SELECT id::text AS "id!", gateway_group::text AS "group!", display_name,
                   extract(epoch FROM enrolled_at)::bigint AS "enrolled_at!",
@@ -431,13 +435,19 @@ pub async fn list(
     )
     .fetch_all(pool)
     .await?;
+    let release = agent_updates::offered(pool).await?;
+    let mut updates = agent_updates::of_machines(pool, release.as_ref()).await?;
     let now = unix_now();
-    groups
+    let groups = groups
         .into_iter()
         .map(|g| {
             let spec = stored(g.policy.as_deref())?;
             let mut own = Vec::new();
             for m in machines.iter().filter(|m| m.group == g.id) {
+                // Revoked between the two readings.
+                let Some(update) = updates.remove(&m.id) else {
+                    continue;
+                };
                 let link = link(uuid(&m.id)?);
                 own.push(GatewayMachine {
                     id: m.id.clone(),
@@ -451,6 +461,7 @@ pub async fn list(
                         m.last_seen_at.and_then(|t| u64::try_from(t).ok())
                     },
                     link,
+                    update,
                 });
             }
             Ok(GatewayGroup {
@@ -479,7 +490,12 @@ pub async fn list(
                 machines: own,
             })
         })
-        .collect()
+        .collect::<Result<_, CoreError>>()?;
+    Ok(GatewayList {
+        version: env!("CARGO_PKG_VERSION").into(),
+        release,
+        groups,
+    })
 }
 
 #[cfg(test)]
