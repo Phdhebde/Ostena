@@ -13,7 +13,7 @@ mod windows;
 #[cfg(target_os = "linux")]
 pub use systemd::notify;
 #[cfg(windows)]
-pub use windows::{SERVICE_NAME, ServiceContext, run_service};
+pub use windows::{SERVICE_NAME, ServiceContext, UPDATE_SERVICE_NAME, run_service};
 
 /// Name of the systemd unit.
 pub const UNIT_NAME: &str = "ostena-agent.service";
@@ -107,6 +107,47 @@ pub fn service_manager() -> Result<&'static dyn ServiceManager, PlatformError> {
             Code::State,
             "gestionnaire de services non pris en charge sur cette plateforme",
         ))
+    }
+}
+
+/// The unit that watches for an update left by the agent (ADR-0063), of the
+/// package `ostena-agent`.
+#[cfg(target_os = "linux")]
+pub const UPDATE_UNIT: &str = "ostena-agent-update.path";
+
+/// Whether the installer of the updates is there (ADR-0063): the units of
+/// the package on Debian, the service `OstenaAgentUpdate` on Windows.
+pub fn updater_installed() -> bool {
+    #[cfg(windows)]
+    {
+        windows::updater_installed()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        ["/usr/lib/systemd/system", "/lib/systemd/system"]
+            .iter()
+            .any(|dir| Path::new(dir).join(UPDATE_UNIT).exists())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
+    {
+        false
+    }
+}
+
+/// Wakes the installer up, from the agent. On Debian, systemd watches the
+/// file that the agent has just written: nothing to do.
+///
+/// # Errors
+///
+/// `AGT-E005` when Windows refuses to start the service.
+pub fn start_updater() -> Result<(), PlatformError> {
+    #[cfg(windows)]
+    {
+        windows::start_updater()
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(())
     }
 }
 

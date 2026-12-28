@@ -27,6 +27,12 @@ use crate::acl::{ADMINISTRATORS, SERVICE_ACCOUNT, SYSTEM, account_sid};
 
 /// SCM name of the agent service; its virtual account is `NT SERVICE\OstenaAgent`.
 pub const SERVICE_NAME: &str = "OstenaAgent";
+/// SCM name of the installer of the updates (ADR-0063): `LocalSystem`, started
+/// on demand, stopped otherwise.
+pub const UPDATE_SERVICE_NAME: &str = "OstenaAgentUpdate";
+const UPDATE_DISPLAY_NAME: &str = "Ostena - mise à jour de l'agent";
+const UPDATE_DESCRIPTION: &str =
+    "Vérifie puis installe une mise à jour signée de l'agent Ostena. Arrêté le reste du temps.";
 const DISPLAY_NAME: &str = "Ostena - agent passerelle";
 const DESCRIPTION: &str = "Passerelle d'administration Ostena : sessions SSH, RDP et VNC tracées.";
 /// Upper bound announced to the SCM while stopping (grace of at most 300 s).
@@ -174,6 +180,100 @@ pub(crate) fn service_info(o: &InstallOptions) -> ServiceInfo {
     }
 }
 
+/// The installer of the updates, as SYSTEM: it only runs on demand.
+pub(crate) fn update_service_info(o: &InstallOptions) -> ServiceInfo {
+    ServiceInfo {
+        name: OsString::from(UPDATE_SERVICE_NAME),
+        display_name: OsString::from(UPDATE_DISPLAY_NAME),
+        service_type: ServiceType::OWN_PROCESS,
+        start_type: ServiceStartType::OnDemand,
+        error_control: ServiceErrorControl::Normal,
+        executable_path: o.executable.clone(),
+        launch_arguments: ["agent", "update-run", "--service", "--config"]
+            .into_iter()
+            .map(OsString::from)
+            .chain(std::iter::once(o.config.clone().into_os_string()))
+            .collect(),
+        dependencies: vec![],
+        account_name: None,
+        account_password: None,
+    }
+}
+
+/// Who may do what with the installer: SYSTEM and the Administrators as for
+/// any service (the Administrators may change it), the agent only starts it
+/// (`RP`) and reads its state (`LC`).
+fn update_service_sddl(agent_sid: &str) -> String {
+    format!(
+        "D:(A;;CCLCSWRPWPDTLOCRRC;;;SY)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;BA)(A;;LCRP;;;{agent_sid})"
+    )
+}
+
+fn install_updater(
+    manager: &WinManager,
+    o: &InstallOptions,
+    agent_sid: &str,
+) -> Result<(), PlatformError> {
+    let info = update_service_info(o);
+    let access = ServiceAccess::QUERY_STATUS | ServiceAccess::CHANGE_CONFIG;
+    let service = match manager.open_service(UPDATE_SERVICE_NAME, access) {
+        Ok(service) => {
+            service
+                .change_config(&info)
+                .map_err(|e| fail(Code::Install, "service de mise à jour", &e))?;
+            service
+        }
+        Err(e) if os_error(&e) == Some(ERROR_SERVICE_DOES_NOT_EXIST) => manager
+            .create_service(&info, access)
+            .map_err(|e| fail(Code::Install, "création du service de mise à jour", &e))?,
+        Err(e) => return Err(fail(Code::Install, "service de mise à jour", &e)),
+    };
+    service
+        .set_description(UPDATE_DESCRIPTION)
+        .map_err(|e| fail(Code::Install, "description", &e))?;
+    let out = Command::new("sc.exe")
+        .args(["sdset", UPDATE_SERVICE_NAME])
+        .arg(update_service_sddl(agent_sid))
+        .output()
+        .map_err(|e| PlatformError::new(Code::Install, format!("sc.exe : {e}")))?;
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(PlatformError::new(
+            Code::Install,
+            format!(
+                "droits du service de mise à jour : {}",
+                String::from_utf8_lossy(&out.stdout).trim()
+            ),
+        ))
+    }
+}
+
+/// Unregisters the installer. It has already exited when a package is
+/// installed: its work goes on in a process of its own.
+fn uninstall_updater(manager: &WinManager) -> Result<(), PlatformError> {
+    match manager.open_service(UPDATE_SERVICE_NAME, ServiceAccess::DELETE) {
+        Ok(service) => service
+            .delete()
+            .map_err(|e| fail(Code::Uninstall, "service de mise à jour", &e)),
+        Err(e) if os_error(&e) == Some(ERROR_SERVICE_DOES_NOT_EXIST) => Ok(()),
+        Err(e) => Err(fail(Code::Uninstall, "service de mise à jour", &e)),
+    }
+}
+
+pub(super) fn updater_installed() -> bool {
+    WinManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|m| m.open_service(UPDATE_SERVICE_NAME, ServiceAccess::QUERY_STATUS))
+        .is_ok()
+}
+
+pub(super) fn start_updater() -> Result<(), PlatformError> {
+    WinManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
+        .and_then(|m| m.open_service(UPDATE_SERVICE_NAME, ServiceAccess::START))
+        .and_then(|service| service.start::<&OsStr>(&[]))
+        .map_err(|e| fail(Code::Runtime, "service de mise à jour", &e))
+}
+
 impl ServiceManager for Scm {
     fn install(&self, o: &InstallOptions) -> Result<(), PlatformError> {
         let manager = WinManager::local_computer(
@@ -241,6 +341,7 @@ impl ServiceManager for Scm {
             })?;
             protect(dir, &sid, "(OI)(CI)M", true)?;
         }
+        install_updater(&manager, o, &sid)?;
         if o.start {
             service
                 .start::<&OsStr>(&[])
@@ -259,6 +360,7 @@ impl ServiceManager for Scm {
     fn uninstall(&self) -> Result<(), PlatformError> {
         let manager = WinManager::local_computer(None::<&str>, ServiceManagerAccess::CONNECT)
             .map_err(|e| fail(Code::Uninstall, "gestionnaire de services", &e))?;
+        uninstall_updater(&manager)?;
         let service = match manager.open_service(
             SERVICE_NAME,
             ServiceAccess::QUERY_STATUS | ServiceAccess::STOP | ServiceAccess::DELETE,
@@ -476,6 +578,23 @@ mod tests {
             info.launch_arguments[..3],
             ["agent", "run", "--service"].map(OsString::from)
         );
+    }
+
+    #[test]
+    fn the_agent_can_only_start_the_installer() {
+        let info = update_service_info(&InstallOptions {
+            executable: PathBuf::from("C:\\Program Files\\Ostena\\ostena.exe"),
+            config: PathBuf::from("C:\\ProgramData\\Ostena\\ostena.toml"),
+            private_key: None,
+            state_dir: None,
+            start: false,
+        });
+        // As SYSTEM, never at boot.
+        assert_eq!(info.account_name, None);
+        assert_eq!(info.start_type, ServiceStartType::OnDemand);
+        let sddl = update_service_sddl("S-1-5-80-1");
+        assert!(sddl.ends_with("(A;;LCRP;;;S-1-5-80-1)"), "{sddl}");
+        assert_eq!(sddl.matches("S-1-5-80-1").count(), 1);
     }
 
     #[test]
