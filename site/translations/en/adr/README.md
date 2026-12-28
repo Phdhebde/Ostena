@@ -1,4 +1,4 @@
-<!-- source: e4e9ea0f04d4 -->
+<!-- source: 5341e5c383d0 -->
 # Architecture decisions (ADR)
 
 Each structuring choice is the subject of a short ADR, in the format described in [ADR-0001](0001-format-des-adr.md).
@@ -67,4 +67,5 @@ Each structuring choice is the subject of a short ADR, in the format described i
 | [0060](0060-page-securite-et-tableau-de-bord-vivant.md) | Security page: where things stand, who had access to what, report to print; live sessions drawn on the dashboard | Accepted |
 | [0061](0061-fenetre-de-l-agent-windows.md) | Window of the Windows agent and invitation file | Accepted |
 | [0062](0062-machine-de-la-passerelle.md) | Opening the machine of the gateway: `own_host` setting, refused by default, granted by the core and by the machine | Accepted |
+| [0063](0063-mise-a-jour-des-agents-depuis-le-portail.md) | Updating the agents from the portal: signed file, separate installer, rollback | Accepted |
 | [0065](0065-site-vitrine-et-documentation.md) | Showcase site and documentation: Astro, a single source, GitHub Pages | Accepted |

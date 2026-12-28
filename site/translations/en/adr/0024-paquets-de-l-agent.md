@@ -1,8 +1,9 @@
-<!-- source: 35bb7a65b557 -->
+<!-- source: 750d5037f6d9 -->
 # ADR-0024: Packages of the agent
 
 - **Status**: Accepted. Implemented in milestone M2, PR 18, with test certificates and a test key drawn at each run of the CI.
 - **Date**: 2026-11-26
+- **Revision**: 2026-12-28, the packages also install the installer of the updates, without starting it ([ADR-0063](0063-mise-a-jour-des-agents-depuis-le-portail.md)): units `ostena-agent-update.path` and `.service` on Debian, service `OstenaAgentUpdate` on Windows
 
 ## Context
 

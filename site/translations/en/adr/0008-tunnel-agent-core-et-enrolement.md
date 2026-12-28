@@ -1,4 +1,4 @@
-<!-- source: 8735bb94f4ad -->
+<!-- source: fe1797eeafe5 -->
 # ADR-0008: Tunnel between the agent and the core, and enrolment
 
 - **Status**: Accepted in part. The transport, TLS, the multiplexing, the bounds, the heartbeat, the control messages and the two-level PKI are decided and implemented (PR 1, 2 and 3a of work package L2, part 2). The protection at rest of the CA key is decided and will be implemented with the core. The enrolment, the renewal and the revocation are implemented (work package L2, PR 3b). The reconnection (bounded backoff with full jitter, state in `ostena agent status`) is implemented (work package L2). The TLS 1.3 over TCP fallback, with its multiplexer and the `auto` mode, is implemented (milestone M2, PR 2a and 2b). The grace that keeps the SSH sessions during a short cut is implemented (milestone M2, PR 2c, ADR-0016). The messages of the native SSH access are implemented on the agent side and in the test core (milestone M1, PR 4); their processing by the core will come with PR 5 of milestone M1.
@@ -12,6 +12,7 @@
 - **Revision**: 2026-12-24, term of the core (milestone M4, PR 12b, [ADR-0041](0041-haute-disponibilite.md)): optional field `term` of `hello` and `hello_ack`, `TUN-E031`
 - **Revision**: 2026-12-24, several core addresses, term kept by the agent, version of the messages (milestone M4, PR 12c, ADR-0041): `core.term`, field `messages`, `TUN-E032`
 - **Revision**: 2026-12-26, all the IP addresses of the name of the core are tried; messages `target_probe` and `probe_report` ([ADR-0054](0054-administration-des-destinations.md))
+- **Revision**: 2026-12-28, update of the agents (version 12 of the messages, [ADR-0063](0063-mise-a-jour-des-agents-depuis-le-portail.md))
 
 ## Context
 
@@ -143,6 +144,8 @@ The recording stream goes before the display and the transfer: an output is rela
 **Version of the messages** (`messages`, ADR-0041): each announces the version of the messages that it understands, the agent in `hello`, the core in `hello_ack` (omitted if the agent did not send it). A peer that announces nothing counts as 0, that is, all the messages from before 2026-12-24. A message more recent than the peer is not sent (`TUN-E032`). The unknown fields of `hello` and `hello_ack` are ignored, so that these two messages can still evolve; everywhere else, an unknown field remains a violation. **Adding a message or a field**: raise `MESSAGES_VERSION` and say so in `Message::since`; a test that freezes the fields recalls it.
 
 `target_probe` and `probe_report` (version 10, ADR-0054): the core asks the agent to try a target (`request_id`, protocol, host, port, expected identity, optional SSH account), the agent answers with the step where it stopped, what the target presented and its SSH public key. Four trials at a time per agent; beyond that, it answers `busy`. No session is opened.
+
+`update_offer`, `update_chunk`, `update_status`, `update_fetch` and `update_progress` (version 12, ADR-0063): at each connection, the agent says its version, its series and whether it can update itself (`update_status`). The core offers it a signed file (`update_offer`), whose chunks the agent asks for one by one, 32 KiB at most (`update_fetch`, `update_chunk`): there is never more than one on the way, and a keystroke does not pass behind it. `update_progress` says the step reached, or the code of the refusal. The core serves only the file whose order it gave to this machine.
 
 `session_closed` carries `report_id` and `closed_at`; `reports_lost` (number of reports discarded, first and last instant, `unreadable`) and `report_ack` serve the encrypted queue of the reports of the agent (ADR-0012, PR 11d).
 

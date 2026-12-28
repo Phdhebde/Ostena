@@ -1,4 +1,4 @@
-<!-- source: adc1d57e075d -->
+<!-- source: 6e30025371d5 -->
 # ADR-0017: Signing of the deliverables
 
 - **Status**: Accepted. Implemented in work package M1, PR 9a, with a test key drawn at each run of the CI.
@@ -28,7 +28,7 @@ ostena-release-manifest-v1
 ```
 
 - One line per file, **sorted** by name (byte order), each line ended by `\n`, without an empty line. After the header, the lines are those of `sha256sum`: `tail -n +2 manifest | sha256sum -c` also checks the fingerprints, but not the signature.
-- Name: 1 to 128 bytes among `A-Z a-z 0-9 . _ + -`, beginning with a letter or a digit. No directory, no hidden file, nothing that a terminal or a shell would interpret.
+- Name: 1 to 128 bytes among `A-Z a-z 0-9 . _ + - ~` (the `~` of the Debian versions since ADR-0063), beginning with a letter or a digit. No directory, no hidden file, nothing that a terminal or a shell would interpret.
 - 1 to 256 files; manifest of 50 KiB at most.
 - **Strict decoder**: only the canonical encoding is accepted, hence `encode(decode(b)) == b`.
 
