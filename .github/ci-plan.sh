@@ -58,11 +58,12 @@ everything() {
     emit true "$ALL"
 }
 
-# Whether the files between two commits are documentation only.
+# Whether the files between two commits are documentation only, its site
+# included: site.yml builds and checks it.
 docs_only() {
     local files
     files="$(git diff --name-only "$1" "$2")" || return 1
-    ! grep -qvE '^docs/|\.md$|^LICENSE$|^$' <<< "$files" \
+    ! grep -qvE '^docs/|^site/|\.md$|^LICENSE$|^$' <<< "$files" \
         && ! grep -qxE 'docs/(guide-installation|exploitation/(coffre-installation|sauvegarde|paire-de-noeuds))\.md' <<< "$files"
 }
 
@@ -87,7 +88,7 @@ jobs_of() {
         docs/exploitation/paire-de-noeuds.md) echo "core-db" ;;
         tests/packaging/all-in-one* | tests/packaging/previous-* | tests/packaging/replay.mjs) echo "$AIO" ;;
         xtask/src/bundle.rs) echo "linux windows-tests $AIO $VAULT $BACKUP $APPLIANCE" ;;
-        docs/* | *.md | LICENSE) ;;
+        docs/* | site/* | *.md | LICENSE) ;;
         # Used by everything, or the CI itself.
         Cargo.toml | Cargo.lock | rust-toolchain.toml | .cargo/*) echo "$ALL" ;;
         .github/workflows/ci.yml | .github/ci-plan.sh) echo "$ALL" ;;
