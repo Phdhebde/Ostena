@@ -172,6 +172,20 @@ fn endpoint_of(config: &Path) -> String {
         .unwrap_or_else(|| DEFAULT_ENDPOINT.to_owned())
 }
 
+/// What the running agent says of itself through its control plane.
+pub(crate) fn service_status(
+    config: &Path,
+    expected: ExpectedServer,
+) -> Result<serde_json::Value, String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime
+        .block_on(control::query(&endpoint_of(config), expected, "status"))
+        .map_err(|e| e.to_string())
+}
+
 /// `ostena agent status`: the service state, then, if it runs, what its
 /// control plane reports. `pid` targets a foreground agent (development).
 pub(crate) fn status(config: &Path, pid: Option<u32>) -> ExitCode {
@@ -197,17 +211,9 @@ pub(crate) fn status(config: &Path, pid: Option<u32>) -> ExitCode {
         }
         ExpectedServer::Service
     };
-    let runtime = match tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-    {
-        Ok(r) => r,
-        Err(e) => return fail(&e.to_string()),
-    };
-    let endpoint = endpoint_of(config);
-    let answer = match runtime.block_on(control::query(&endpoint, expected, "status")) {
+    let answer = match service_status(config, expected) {
         Ok(a) => a,
-        Err(e) => return fail(&e.to_string()),
+        Err(e) => return fail(&e),
     };
     let field = |k: &str| {
         answer[k]
@@ -234,6 +240,9 @@ pub(crate) fn status(config: &Path, pid: Option<u32>) -> ExitCode {
     core_details(&answer);
     ssh_details(&answer["ssh"]);
     local_secrets(config);
+    if let Some(last) = crate::agent_update::Outcome::last(config) {
+        say(false, &format!("Dernière mise à jour : {}", last.summary()));
+    }
     ExitCode::SUCCESS
 }
 
@@ -454,6 +463,8 @@ struct Running {
     info: Arc<control::AgentInfo>,
     /// The anti-replay journal, for the SSH sessions.
     journal: Arc<FileReplayStore>,
+    /// The configuration file, whose directory places the updates.
+    config: PathBuf,
 }
 
 /// Whether this binary serves the sections of `agent`: a build for the
@@ -605,6 +616,7 @@ fn agent_main(config_path: &Path, stop: StopSource, ready: Box<dyn FnOnce() + Se
         Running {
             info,
             journal: journal.clone(),
+            config: config_path.to_path_buf(),
         },
         grace,
         stop,
@@ -815,7 +827,11 @@ async fn serve_until_stopped(
     stop: StopSource,
     ready: Box<dyn FnOnce() + Send>,
 ) -> bool {
-    let Running { info, journal } = running;
+    let Running {
+        info,
+        journal,
+        config,
+    } = running;
     let mode = loaded.mode;
     let listener = match ControlListener::bind(endpoint) {
         Ok(l) => Arc::new(l),
@@ -1052,6 +1068,8 @@ async fn serve_until_stopped(
         &info.gateway,
         ssh.as_ref().map(crate::ssh::SshService::driver),
     );
+    // The updates of this agent, from the portal (ADR-0063).
+    let updates = crate::agent_update::follow::follow(config, info.gateway.clone());
     let browsers = serve_browser_streams(info.gateway.clone(), journal, drivers, transfers);
     let server = tokio::spawn(control::serve(Arc::clone(&listener), Arc::clone(&info)));
     let footprint = tokio::spawn(async {
@@ -1082,6 +1100,9 @@ async fn serve_until_stopped(
     drop(metrics);
     if let Some(vault) = vault {
         vault.abort();
+    }
+    if let Some(updates) = updates {
+        updates.abort();
     }
     #[cfg(feature = "ssh")]
     if let Some(probes) = probes {

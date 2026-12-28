@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod agent_update;
 mod agent_vault;
 #[cfg(target_os = "linux")]
 mod appliance;
@@ -1798,6 +1799,27 @@ enum ReleaseCommand {
         #[arg(required = true)]
         files: Vec<PathBuf>,
     },
+    /// Make the signed file that updates the agents, to drop in the portal
+    /// (ADR-0063): it holds the packages, so nothing else is to be carried.
+    Agents {
+        /// Private key file, from `ostena release key new`.
+        #[arg(long)]
+        key: PathBuf,
+        /// Version of the packages, as `ostena_<VERSION>_amd64.deb`.
+        #[arg(long)]
+        version: String,
+        /// Their serial, in the file `release` they hold: the time of the
+        /// commit (`git log -1 --format=%ct`).
+        #[arg(long)]
+        serial: u64,
+        /// File to create.
+        #[arg(long)]
+        out: PathBuf,
+        /// The MSI of the agent, and the packages `ostena` and
+        /// `ostena-agent` of Debian; one of the systems may be left out.
+        #[arg(required = true)]
+        files: Vec<PathBuf>,
+    },
     /// Verify the signature of a manifest, then every file it lists. Exit
     /// code 0 verified, 1 error, 3 usage or input/output error.
     Verify {
@@ -2163,6 +2185,31 @@ enum AgentCommand {
         #[arg(long)]
         line: bool,
     },
+    /// Update the agent from a signed file (`ostena release agents`), as the
+    /// portal does: signature checked against the release keys this machine
+    /// trusts, previous version put back if the agent does not come back.
+    Update {
+        /// The signed file.
+        file: PathBuf,
+        /// Configuration file.
+        #[arg(long, default_value_os_t = agent::default_config())]
+        config: PathBuf,
+    },
+    /// What installs the updates, started by systemd or the Windows SCM.
+    #[command(hide = true)]
+    UpdateRun(agent_update::RunArgs),
+    /// Trust a release key for the updates of this agent, beside those of
+    /// the program itself.
+    TrustKey {
+        /// Public key file, from `ostena release key new`.
+        public: PathBuf,
+        /// SHA-256 of the key, read from a trusted source; asked if absent.
+        #[arg(long)]
+        fingerprint: Option<String>,
+        /// Configuration file.
+        #[arg(long, default_value_os_t = agent::default_config())]
+        config: PathBuf,
+    },
     /// Anti-replay journal of the gateway.
     ReplayStore {
         #[command(subcommand)]
@@ -2289,6 +2336,13 @@ fn run_agent(command: AgentCommand) -> ExitCode {
             pty,
             line,
         } => agent::ssh_key(&config, &from, pty, line),
+        AgentCommand::Update { file, config } => agent_update::update(&config, &file),
+        AgentCommand::UpdateRun(args) => agent_update::run(&args),
+        AgentCommand::TrustKey {
+            public,
+            fingerprint,
+            config,
+        } => agent_update::trust_key(&config, &public, fingerprint.as_deref()),
         AgentCommand::ReplayStore {
             command:
                 ReplayStoreCommand::Repair {
@@ -2491,6 +2545,13 @@ fn run_release(command: ReleaseCommand) -> ExitCode {
             command: ReleaseKeyCommand::Approve { key, next, out },
         } => release::key_approve(&key, &next, &out),
         ReleaseCommand::Sign { key, out, files } => release::sign(&key, &out, &files),
+        ReleaseCommand::Agents {
+            key,
+            version,
+            serial,
+            out,
+            files,
+        } => release::agents(&key, &version, serial, &out, &files),
         ReleaseCommand::Verify {
             manifest,
             keys,
