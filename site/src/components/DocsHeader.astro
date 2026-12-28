@@ -1,0 +1,21 @@
+---
+import Search from "@astrojs/starlight/components/Search.astro";
+import Logo from "./Logo.astro";
+import { NAV, PATHS, REPO, url } from "../data/site";
+
+const { id, locale } = Astro.locals.starlightRoute;
+const lang = locale === "en" ? "en" : "fr";
+const other = lang === "fr" ? "en" : "fr";
+// The same guide in the other language: only the prefix changes.
+const twin = lang === "fr" ? `en/${id}/` : `${id.replace(/^en\//, "")}/`;
+---
+
+<div class="top in-docs">
+  <a class="logo" href={url(PATHS.home[lang])} aria-label={lang === "fr" ? "Ostena, accueil" : "Ostena, home"}><Logo />ostena</a>
+  <div class="search"><Search /></div>
+  <nav aria-label="Site">
+    {NAV.map((item) => <a href={url(PATHS[item.key][lang])} aria-current={item.key === "docs" ? "true" : undefined}>{item[lang]}</a>)}
+    <a href={REPO}>{lang === "fr" ? "Code source" : "Source code"}</a>
+    <a class="lang" href={url(twin)} hreflang={other} lang={other} aria-label={other === "en" ? "English" : "Français"}>{other.toUpperCase()}</a>
+  </nav>
+</div>

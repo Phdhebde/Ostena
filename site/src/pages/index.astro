@@ -1,0 +1,144 @@
+---
+import Page from "../layouts/Page.astro";
+import { REPO, absolute, url } from "../data/site";
+
+const TRY = `git clone ${REPO}.git
+cd Ostena
+docker compose up -d --build`;
+
+const FAQ = [
+  ["Qu’est-ce qu’Ostena ?", "Ostena est un bastion d’administration (PAM) libre, installé sur site. Les accès SSH, RDP, VNC et web aux serveurs passent par lui : il les autorise, les limite dans le temps, les enregistre et scelle leur trace dans un journal vérifiable hors du bastion."],
+  ["Faut-il installer quelque chose sur les serveurs ?", "Non. Un agent passerelle est installé par groupe de machines, sur Windows Server 2016 et suivants ou Debian 12 et suivants. Il ouvre les sessions à la place de l’administrateur. RDP demande un agent Windows."],
+  ["Ostena fonctionne-t-il sans Internet ?", "Oui. L’installation, l’exécution, les mises à jour et la documentation fonctionnent hors ligne. Seules les fonctions qui dépendent d’un service en ligne, comme Entra ID, demandent une connexion."],
+  ["Ostena est-il certifié par l’ANSSI ?", "Non. Il est conçu selon les guides publics de l’agence, comme s’il devait passer une CSPN, mais il n’est pas certifié à ce jour."],
+  ["Peut-on l’utiliser en production ?", "Pas encore. Aucune version n’est publiée. L’essentiel des fonctions de la 1.0 est écrit et testé automatiquement ; il reste des essais sur de vrais serveurs Windows, dont le client Bureau à distance."],
+  ["Quelle est la licence ?", "AGPL-3.0-or-later. Vous pouvez l’utiliser, le lire et le modifier. Qui propose une version modifiée par le réseau doit en donner le code source à ses utilisateurs."],
+];
+
+// docs/bancs.md, 2026-12-23, 99th percentile. Widths on a scale of 24 ms.
+const LATENCY: [string, string, number, number][] = [
+  ["SSH natif", "0,09 ms", 0.37, 12.5],
+  ["Terminal dans le navigateur", "0,53 ms", 2.21, 41.67],
+  ["Bureau VNC dans le navigateur", "0,48 ms", 1.98, 33.33],
+  ["Bureau Windows dans le navigateur", "6,22 ms", 25.92, 41.67],
+  ["Navigateur isolé, page lourde", "19 à 24 ms", 100.0, 41.67],
+];
+
+const description =
+  "Bastion d’administration (PAM) libre, installé sur site : accès SSH, RDP, VNC et web limités dans le temps, enregistrés, avec un journal que chacun peut vérifier.";
+const data = [
+  {
+    "@type": "SoftwareApplication",
+    "@id": absolute("#ostena"),
+    name: "Ostena",
+    description,
+    url: absolute(),
+    applicationCategory: "SecurityApplication",
+    operatingSystem: "Linux, Windows Server",
+    license: "https://www.gnu.org/licenses/agpl-3.0.html",
+    offers: { "@type": "Offer", price: "0", priceCurrency: "EUR" },
+    screenshot: absolute("captures/accueil.webp"),
+    inLanguage: "fr",
+  },
+  { "@type": "WebSite", name: "Ostena", url: absolute(), inLanguage: "fr" },
+  { "@type": "SoftwareSourceCode", name: "Ostena", codeRepository: REPO, programmingLanguage: "Rust", targetProduct: { "@id": absolute("#ostena") } },
+];
+---
+
+<Page title="Ostena, le bastion d’administration libre et vérifiable" description={description} page="home" over="dark" data={data}>
+<section id="hero" class="world" aria-label="Une enfilade de portes. Chaque accès passe par l’ouverture de la première ; quand on retire une porte, toutes les suivantes tombent."><div class="stage" data-world="home">
+<div class="beat pitch on-dark" data-a="0" data-z=".17"><h1>Chaque accès,<br>prouvé.</h1><p class="lead">Ostena est un bastion d’administration libre. SSH, RDP, VNC et applications web passent par un seul point : autorisés, limités dans le temps, et vérifiables par quelqu’un d’autre que nous.</p>
+<div class="btns"><a class="btn full" href={url("console/")}>Prendre la console en main</a><a class="btn" href={url("#essayer")}>Installer en local</a></div><p class="small">En développement, pas encore pour la production. <a href={url("etat/")}>Voir où on en est</a></p>
+</div>
+<div class="beat say" data-a=".31" data-z=".61"><h2 class="big">Qui, quand, pour quoi faire.</h2><p class="lead">Chaque geste devient une porte, scellée à celle qui la précède.</p>
+</div>
+<div class="beat say" data-a=".71" data-z="1"><h2 class="big">Retirez-en une. Tout tombe.</h2><p class="lead">On ne peut pas effacer une ligne sans que cela se voie.</p>
+</div></div></section>
+
+
+<section class="band chain on-dark" id="chaine"><h2 class="big">À vous. Essayez de tricher.</h2><p class="lead">Voici cinq événements scellés les uns aux autres. Modifiez-en un, effacez-en un, refaites même toute la chaîne. Le calcul est réel, il a lieu dans cette page.</p>
+<div class="links"></div>
+<noscript><p>Cette démonstration demande JavaScript.</p></noscript>
+<div class="verdict" aria-live="polite"><div><strong></strong><p></p>
+</div><div class="btns"><button class="btn full" id="drop" type="button">Effacer « rm audit.log »</button><button class="btn" id="forge" type="button">Tout recalculer</button><button class="btn" id="reset" type="button">Recommencer</button></div></div>
+<p class="small" style="margin-top:40px;color:#C9BDC1;max-width:52em">Version simplifiée, en SHA-256. Le produit y ajoute une clé, des têtes signées et un horodatage. <a href={url("documentation/exploitation/audit-verification/")}>Comment un auditeur vérifie la vraie chaîne</a></p>
+</section>
+
+
+<section class="band gest"><h2 class="big">Le même geste qu’hier.</h2>
+<p class="cmd" aria-label="ssh root@srv-lab01@bastion.exemple.fr"><span>ssh </span><span class="n">root@srv-lab01</span><span>@bastion.exemple.fr<i></i></span></p>
+<div class="legend"><p>Votre client SSH habituel. Une commande le matin, <code>ostena login</code>, puis vos gestes ne changent pas.</p>
+<p>Le compte et la machine, dans la même commande. Vous n’avez pas à connaître le mot de passe du serveur.</p>
+<p>Le bastion décide à chaque connexion. Un droit retiré coupe aussi les sessions ouvertes, en 30 secondes au plus.</p>
+</div>
+<ul class="ways"><li><h3>SSH</h3><p>OpenSSH, scp et sftp, avec un certificat de 8 heures au plus. Ou un terminal dans le navigateur.</p>
+<p class="mute">Natif et navigateur</p>
+</li>
+<li><h3>Bureau Windows</h3><p>Un fichier .rdp signé ou un mot de passe de 60 secondes à usage unique. Ou le bureau dans le navigateur.</p>
+<p class="mute">Navigateur essayé contre un vrai Windows Server ; client Windows à essayer</p>
+</li>
+<li><h3>VNC</h3><p>Un client qui sait VeNCrypt, ou l’écran distant du portail.</p>
+<p class="mute">Natif et navigateur</p>
+</li>
+<li><h3>Applications web</h3><p>Par un proxy, dans un navigateur isolé, ou avec Ostena comme fournisseur d’identité.</p>
+<p class="mute">Trois modes au choix, application par application</p>
+</li></ul></section>
+
+
+<section class="band prod"><div class="pin"><h2 class="big">Une porte claire pour chacun.</h2><div class="in">
+<div class="tabs" role="tablist" aria-label="Écrans du produit" aria-orientation="vertical">
+<button role="tab">Se connecter<span><b>Vos destinations, par leur nom. Un clic ouvre la session.</b></span></button>
+<button role="tab">Travailler<span><b>Le temps restant et la mention d’enregistrement, toujours visibles.</b></span></button>
+<button role="tab">Donner un accès<span><b>Qui va où, sur une carte. Avec une date de fin et des heures d’ouverture.</b></span></button>
+<button role="tab">Surveiller<span><b>Ce qui mérite un regard aujourd’hui, pour le responsable sécurité.</b></span></button>
+<button role="tab">Retrouver<span><b>Qui a fait quoi, quand et sur quoi. Chaque consultation est inscrite aussi.</b></span></button></div>
+<figure><div class="shot"><img src={url("captures/accueil.webp")} alt="Portail Ostena : la page d’accueil et ses destinations" width="1800" height="1013" loading="lazy" decoding="async"><img src={url("captures/terminal.webp")} alt="Une session SSH enregistrée dans le navigateur" width="1800" height="1013" loading="lazy" decoding="async"><img src={url("captures/qui-va-ou.webp")} alt="La carte des accès, des personnes vers les machines" width="1800" height="1187" loading="lazy" decoding="async"><img src={url("captures/securite.webp")} alt="La page Sécurité" width="1800" height="1069" loading="lazy" decoding="async"><img src={url("captures/journal.webp")} alt="Le journal des événements et ses filtres" width="1800" height="1250" loading="lazy" decoding="async"></div><figcaption class="cap small">Captures du portail, avec des données de test. <a href={url("console/")}>Prendre la console en main</a></figcaption></figure></div></div></section>
+
+
+
+
+<section class="band lat"><div class="hd"><h2 class="big">0,09 ms de plus en SSH.</h2><p class="lead">Ce que le bastion ajoute à une frappe, dans les cas les plus lents (99e centile). Le trait marque la limite que le projet s’est fixée.</p>
+</div><div class="rows">{LATENCY.map(([name, value, width, limit]) => <div class:list={["row", width > limit && "over"]}><span>{name}</span><span class="t"><b style={`width:${width}%`}></b><i style={`left:${limit}%`}></i></span><span class="v">{value}</span></div>)}</div>
+<p class="small mute" style="margin-top:24px;max-width:56em">Mesures du 23 décembre 2026 sur des machines partagées de 4 cœurs, bastion et cibles sur la même machine ou le même réseau virtuel. Le navigateur isolé dépasse sa limite de 10 ms : c’est écrit ici aussi. <a href={url("documentation/bancs/")}>Méthode et chiffres bruts</a></p>
+</section>
+
+
+<section class="band arch"><h2 class="mid">Rien sur vos serveurs. Rien hors de chez vous.</h2><div class="flow">
+<div class="node"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg><h3>Votre poste</h3><p>Le client que vous utilisez déjà, ou un navigateur.</p>
+</div>
+<div class="node core"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15.8 18.4a8 8 0 1 0-7.6 0"/><path d="M12 13v8"/></svg><h3>Le core</h3><p>Il connaît les personnes et les droits, décide, et scelle le journal. Sous Linux.</p>
+</div>
+<div class="node"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h12M12 7l5 5-5 5M21 4v16"/></svg><h3>L’agent passerelle</h3><p>Un par groupe de machines. Il appelle le core, jamais l’inverse, et ouvre la session.</p>
+</div>
+<div class="node"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M8 6.5h.01M8 17.5h.01"/></svg><h3>Vos machines</h3><p>Aucun logiciel à y installer.</p>
+</div></div>
+<div class="under"><p><strong>Sans Internet.</strong> Installation, mises à jour et documentation fonctionnent sur un réseau fermé.</p>
+<p><strong>Le coffre-fort à part.</strong> Facultatif, sur une autre machine, installable plus tard.</p>
+<p><strong>Votre existant d’abord.</strong> Active Directory, LDAPS, SSO OIDC et SAML, fermes RDS, SIEM.</p>
+</div></section>
+
+
+<section class="band frank"><h2 class="big">Ne nous croyez pas.</h2><p class="lead" style="margin-top:24px;max-width:36em">Un outil qui garde les clés doit dire ce qu’il ne sait pas encore. Chaque exigence a son état et sa preuve, à rejouer chez vous.</p>
+<div class="cols"><div><h3>Prouvé</h3><ul><li>SSH et VNC, natifs et dans le navigateur</li>
+<li>Toute altération du journal détectée hors ligne</li>
+<li>5 000 sessions SSH sur un agent pendant 5 heures, aucune perdue</li>
+<li>Droits, demandes, approbations et fin d’accès</li></ul></div>
+<div><h3>Pas encore</h3><ul><li>Le client Bureau à distance de Windows, jamais essayé</li>
+<li>Une vraie ferme RDS, un vrai Active Directory, Entra ID</li>
+<li>500 sessions RDP sur une passerelle, non mesurées</li>
+<li>Aucun audit externe, aucune certification</li></ul></div></div>
+<div class="btns" style="margin-top:40px"><a class="btn" href={url("etat/")}>Voir le dossier complet</a></div></section>
+
+
+<section class="band try on-dark" id="essayer"><div class="in"><div><h2 class="mid">Sur votre poste, en une commande.</h2><p class="lead" style="margin:22px 0 0">Un environnement complet : huit comptes, un serveur SSH, des applications web, un coffre. Ouvrez ensuite <code>ostena-test/comptes.html</code>. Une seconde commande efface tout.</p>
+</div><div class="code"><button type="button">Copier</button><pre><span class="c"># il faut Docker, sur une machine x86_64</span>
+<Fragment set:text={TRY} /></pre></div></div></section>
+
+
+<section class="band faq"><div class="in"><h2 class="mid">Questions directes</h2><div>{FAQ.map(([question, answer]) => <div class="q"><h3>{question}</h3><p>{answer}</p></div>)}</div></div></section>
+</Page>
+
+<script>
+  import "../scripts/scene-loader.js";
+  import "../scripts/home.js";
+</script>

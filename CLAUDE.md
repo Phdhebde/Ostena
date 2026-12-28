@@ -81,7 +81,8 @@ packaging/  lab/  tests/  docs/  xtask/
 - Pas de `unwrap()`/`expect()` hors tests et hors invariants documentés. Erreurs typées (`thiserror`), `anyhow` seulement dans les binaires et `xtask`.
 - Dépendances : licences MIT, Apache 2.0, BSD, ISC, Zlib, MPL 2.0 uniquement, contrôlées par `cargo-deny`. Préférer peu de dépendances, bien maintenues. Toute nouvelle dépendance se justifie dans la PR.
   Exceptions :
-  - `OFL-1.1`, admise pour les seules polices embarquées dans le portail (Inter, JetBrains Mono), avec leur licence livrée dans le paquet et dans la SBOM ; aucune crate ni aucun paquet npm sous OFL-1.1 (ADR-0009, amendement du 2026-11-26) ;
+  - `OFL-1.1`, admise pour les seules polices embarquées dans le portail (Inter, JetBrains Mono), avec leur licence livrée dans le paquet et dans la SBOM ; aucune crate ni aucun paquet npm sous OFL-1.1 (ADR-0009, amendement du 2026-11-26) ; les mêmes polices, par leurs deux paquets npm `@fontsource`, sont admises sur le site public (`site/`, ADR-0065, accepté le 2026-12-28) ;
+  - `BlueOak-1.0.0` et `CC0-1.0`, admises pour les seuls paquets npm qui construisent le site public, ni servis ni livrés (ADR-0065, accepté le 2026-12-28) ;
   - `Unicode-3.0`, admise uniquement pour les crates suivantes, déclarées dans `deny.toml` :
     - `unicode-ident` (tables Unicode, dépendance de compilation des macros procédurales, non liée au binaire) ;
     - `unicode-normalization` et `unicode-properties`, liées au binaire du core, et seulement par le chemin `sqlx-postgres` → `stringprep` (ADR-0011). Les crates `icu_*` et toute autre crate sous Unicode-3.0 restent refusées.

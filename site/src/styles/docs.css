@@ -1,0 +1,160 @@
+/* The documentation: Starlight, with the colours, the fonts and the header of the site. */
+@import "./scene.css";
+/* Starlight declares its colours in a layer: these win. */
+:root {
+    --sl-font: "Inter Variable";
+    --sl-font-mono: "JetBrains Mono";
+    --sl-nav-height: 4.5rem;
+    --sl-nav-pad-x: 0px;
+    --sl-nav-pad-y: 0px;
+    --sl-content-width: 47rem;
+    --sl-text-h1: clamp(2.1rem, 4.4vw, 3.5rem);
+    --sl-text-h2: 1.9rem;
+    --sl-text-h3: 1.4rem;
+    --sl-line-height: 1.65;
+    --sl-color-white: var(--ink);
+    --sl-color-gray-1: var(--ink);
+    --sl-color-gray-2: light-dark(#33272b, #e5dadd);
+    --sl-color-gray-3: var(--mute);
+    --sl-color-gray-4: light-dark(#8e8186, #7b676f);
+    --sl-color-gray-5: var(--line);
+    --sl-color-gray-6: var(--soft);
+    --sl-color-gray-7: var(--soft);
+    --sl-color-black: var(--paper);
+    --sl-color-accent-low: var(--soft);
+    --sl-color-accent: var(--act);
+    --sl-color-accent-high: var(--act);
+    --sl-color-text: light-dark(#33272b, #e5dadd);
+    --sl-color-text-accent: var(--act);
+    --sl-color-text-invert: light-dark(#fff, #1a1214);
+    --sl-color-bg: var(--paper);
+    --sl-color-bg-nav: var(--paper);
+    --sl-color-bg-sidebar: var(--paper);
+    --sl-color-bg-inline-code: var(--soft);
+    --sl-color-bg-accent: var(--act);
+    --sl-color-hairline-light: var(--line);
+    --sl-color-hairline: var(--line);
+    --sl-color-hairline-shade: var(--line);
+}
+:root[data-theme="light"] {
+    color-scheme: light;
+}
+:root[data-theme="dark"] {
+    color-scheme: dark;
+}
+.header .top a {
+    color: inherit;
+}
+.header .top {
+    position: static;
+    height: 100%;
+    border: 0;
+    padding: 0 24px;
+}
+.top.in-docs nav a:not(.lang) {
+    margin-left: 0;
+}
+.top.in-docs .search {
+    flex: 1;
+    max-width: 420px;
+    margin-inline: auto;
+}
+.top.in-docs .search button[data-open-modal] {
+    border-radius: 99px;
+    min-height: 46px;
+    max-width: none;
+    width: 100%;
+    border: 1.5px solid light-dark(#8e8186, #7b676f);
+    background: var(--surface);
+    color: var(--mute);
+    padding-inline: 18px;
+    font-size: 15px;
+}
+h1#_top {
+    font-size: var(--sl-text-h1);
+    letter-spacing: -0.045em;
+    line-height: 1.05;
+    font-weight: 600;
+    margin: 0;
+    text-wrap: balance;
+    color: var(--ink);
+}
+.crumb {
+    margin: 1rem 0 12px;
+    font-size: 14.5px;
+    color: var(--mute);
+}
+.crumb a,
+.meta a {
+    color: inherit;
+}
+.meta {
+    margin: 16px 0 0;
+    font-size: 14.5px;
+    color: var(--mute);
+}
+.sl-markdown-content :is(h2, h3, h4) {
+    letter-spacing: -0.03em;
+    font-weight: 600;
+}
+.sl-markdown-content :is(h2) {
+    margin-top: 3.2rem;
+}
+.sl-markdown-content table {
+    font-size: 15px;
+}
+.sl-markdown-content :not(pre) > code {
+    border-radius: 5px;
+    overflow-wrap: anywhere;
+}
+.sidebar-content a[aria-current="page"] {
+    background: var(--soft);
+    color: var(--act);
+    font-weight: 600;
+    border-radius: 9px;
+    position: relative;
+}
+.sidebar-content a[aria-current="page"]::before {
+    content: "";
+    position: absolute;
+    left: -2px;
+    top: 22%;
+    bottom: 22%;
+    width: 5px;
+    border-radius: 5px;
+    background: var(--act);
+}
+.sim {
+    margin: 0 0 2.5rem;
+}
+@media (max-width: 1300px) {
+    .top.in-docs nav a:nth-child(-n + 4):not(.lang) {
+        display: none;
+    }
+}
+@media (max-width: 820px) {
+    :root {
+        --sl-nav-pad-x: 1rem;
+    }
+    .top.in-docs nav a:not(.lang) {
+        display: none;
+    }
+    .header .top {
+        padding: 0;
+        gap: 14px;
+    }
+    .top.in-docs .search {
+        flex: none;
+        margin-left: auto;
+        margin-right: 0;
+        width: auto;
+    }
+    .top.in-docs .search button[data-open-modal] {
+        width: 46px;
+        justify-content: center;
+        padding: 0;
+    }
+}
+::backdrop {
+    --sl-color-backdrop-overlay: #150d10b3;
+}
