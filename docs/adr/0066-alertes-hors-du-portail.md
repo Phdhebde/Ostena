@@ -14,7 +14,7 @@ Le core ne parle aujourd'hui qu'aux annuaires, aux fournisseurs d'identité, au 
 
 ### 1. Des destinations, réglées dans le portail
 
-Une **destination** (`alert_destination`) est un serveur de messagerie avec ses destinataires, un canal Teams ou un webhook. Vingt au plus. Aucune n'existe au départ : sans destination, rien ne sort et rien ne tourne en plus.
+Une **destination** (`alert_destination`) est un serveur de messagerie avec ses destinataires, un canal Teams ou un webhook. Trente-deux au plus. Aucune n'existe au départ : sans destination, rien ne sort et rien ne tourne en plus.
 
 La permission est nouvelle, `alerts.manage`, dans le rôle `admin`. Chaque création, changement, essai ou suppression demande une authentification récente et s'écrit dans l'audit avant d'être appliqué.
 
