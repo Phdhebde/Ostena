@@ -260,6 +260,7 @@ const ABOUT = [
   "group_id",
   "agent_id",
   "schedule",
+  "network",
   "farm_member",
   "identity_source",
   "scim_client",

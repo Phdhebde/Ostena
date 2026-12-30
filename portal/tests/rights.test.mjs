@@ -18,6 +18,7 @@ import {
   mainToggles,
   mapOf,
   meaningful,
+  networkOf,
   pageOf,
   protocolsOf,
   rangeOf,
@@ -44,6 +45,33 @@ test("an access that ends soon", () => {
   assert.equal(endsSoon(right({ valid_until: NOW + 14 * 86_400 }), NOW), true);
   assert.equal(endsSoon(right({ valid_until: NOW + 15 * 86_400 }), NOW), false);
   assert.equal(endsSoon(right({ effect: "deny", valid_until: NOW + 60 }), NOW), false);
+});
+
+test("a network is typed as people write it", () => {
+  const read = (text) => networkOf("Siège de Lyon", text);
+  assert.equal(read("").name, "siege-de-lyon");
+  assert.equal(networkOf(" ._É!", "").name, "e");
+  // Bits after the length, an address alone, twice the same.
+  assert.deepEqual(read("10.2.3.4/16, 10.2.0.0/16\n192.0.2.7 10.129.1.1/9 1.2.3.4/0 10.0.0.7/30").prefixes, [
+    "10.2.0.0/16",
+    "192.0.2.7/32",
+    "10.128.0.0/9",
+    "0.0.0.0/0",
+    "10.0.0.4/30",
+  ]);
+  assert.deepEqual(read("2001:DB8::/32 ::1").prefixes, ["2001:db8::/32", "::1/128"]);
+  assert.deepEqual(read("10.2.0/16 siege 256.0.0.1 10.0.0.0/33 ::/129").wrong, [
+    "10.2.0/16",
+    "siege",
+    "256.0.0.1",
+    "10.0.0.0/33",
+    "::/129",
+  ]);
+});
+
+test("another end keeps the hours and the network", () => {
+  const kept = withEnd(right({ schedule: "nuit", network: "siege" }), NOW);
+  assert.deepEqual([kept.schedule, kept.network, kept.replaces], ["nuit", "siege", "r"]);
 });
 
 test("the functions follow the way in", () => {

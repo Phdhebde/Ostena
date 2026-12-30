@@ -103,6 +103,7 @@ export const eventsEn: Record<string, string> = {
   "event.access_rule.created": "Right given",
   "event.access_rule.revoked": "Right removed",
   "event.access_schedule.created": "Schedule created",
+  "event.source_network.created": "Network of origin created",
   "event.policy.installed": "New rights applied",
   "event.policy.invalidated": "Rights to compute again",
   "event.access_request.created": "Access requested",

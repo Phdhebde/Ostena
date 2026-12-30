@@ -113,6 +113,9 @@
         if (r.schedule !== undefined) {
           add(c.verdict === "outside_window" ? "wait" : "good", t("check.hours", { hours: hoursOf(r.schedule, schedules) }));
         }
+        if (r.network !== undefined) {
+          add("wait", t("check.network", { network: r.network }));
+        }
         add("good", `${endOf(r.valid_until)}.`);
       }
     }

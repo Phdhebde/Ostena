@@ -128,6 +128,7 @@
                     {:else}
                       {r.schedule === undefined ? t("terms.anytime") : hoursOf(r.schedule, schedules)}
                     {/if}
+                    {#if r.network !== undefined}<span class="muted">{t("rights.from", { network: r.network })}</span>{/if}
                   </td>
                   <td>{endOf(r.valid_until)}</td>
                   <td class="last">

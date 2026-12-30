@@ -125,6 +125,7 @@ export const fr = {
   "home.native": "Avec votre logiciel habituel",
   "home.supervised": "Superviseur exigé : pas d'accès par ce moyen",
   "home.closed": "Fermé à cette heure. Demander",
+  "home.elsewhere": "Fermé depuis ce réseau",
   "home.waiting": "Demande en attente",
   "home.opens": "S'ouvre {when}",
   "home.request": "Demander l'accès",
@@ -162,6 +163,9 @@ export const fr = {
 
   "details.until": "Ouvert jusqu'à la fin de votre autorisation, {until}. {duration} au plus par session.",
   "details.request": "{kind} : fermé à cette heure. Demander",
+  "details.elsewhere":
+    "Cet accès ne s'ouvre que depuis un réseau autorisé, et vous n'y êtes pas. Connectez-vous depuis ce réseau, ou voyez avec votre administrateur.",
+  "details.partlyElsewhere": "D'autres moyens d'y aller ne s'ouvrent que depuis un réseau autorisé.",
   "details.copy": "Copier : {label}",
   "details.rdp": "Avec Bureau à distance",
   "details.rdpIntro": "Le fichier s'ouvre avec votre client RDP. L'accès direct demande un mot de passe à usage unique.",
@@ -738,6 +742,7 @@ export const fr = {
   "refusal.INV-E006": "Cette ressource n'a pas de réglages RDP.",
   "refusal.POL-E001": "Aucune règle ne vous autorise cet accès : faites une demande.",
   "refusal.POL-E007": "Cet accès est hors de sa fenêtre horaire : faites une demande.",
+  "refusal.POL-E008": "Cet accès ne s'ouvre que depuis un réseau autorisé, et vous n'y êtes pas.",
   "refusal.APR-E001": "Demande d'accès inconnue.",
   "refusal.APR-E002": "Compte ou ressource inconnu.",
   "refusal.APR-E003": "Une interdiction s'applique à cet accès : une approbation ne la lève pas.",
@@ -798,6 +803,7 @@ export const fr = {
   "refusal.CKO-E021": "Le coffre ne répond pas. Réessayez plus tard.",
   "refusal.CKO-E022": "La décision d'accès est indisponible. Réessayez plus tard.",
   "refusal.CKO-E023": "Un superviseur doit suivre les sessions de ce compte : son mot de passe ne s'affiche pas.",
+  "refusal.CKO-E024": "Ce compte ne s'utilise que depuis un réseau autorisé, et vous n'y êtes pas.",
   "refusal.VLT-E001": "Le coffre est scellé : ses dépositaires doivent l'ouvrir.",
   "refusal.VLT-E005": "Aucune fiche du coffre ne couvre ce compte.",
   "refusal.VLT-E006": "Le coffre a affiché le nombre de mots de passe permis par heure. Réessayez plus tard.",

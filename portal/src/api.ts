@@ -341,6 +341,9 @@ export interface CatalogAccess {
   /** Granted by a rule whose window is closed now: no session (0 s), an
    *  access request instead (ADR-0031). */
   window_closed?: boolean;
+  /** Granted, but not from the network of this page (ADR-0064): nothing
+   *  opens from here. */
+  elsewhere?: boolean;
   /** Out of its window, the user may open it at once as an emergency
    *  access, for this long at most (ADR-0039). */
   emergency_secs?: number;
@@ -1023,6 +1026,8 @@ export interface RightItem {
   functions: string[];
   /** Its hours, by name; absent: at any time. */
   schedule?: string;
+  /** The network it opens from, by name; absent: from anywhere. */
+  network?: string;
   /** Someone agrees each time. */
   on_request: boolean;
   /** Absent: no end. */
@@ -1054,6 +1059,7 @@ export interface RightChoices {
   accounts: AccountChoice[];
   account_groups: { id: string; name: string; privileged: boolean }[];
   schedules: string[];
+  networks: string[];
   truncated: boolean;
 }
 
@@ -1067,6 +1073,7 @@ export interface NewRight {
   effect: "allow" | "deny";
   functions?: string[];
   schedule?: string;
+  network?: string;
   on_request?: boolean;
   valid_until?: number;
   max_session_secs?: number;
@@ -1095,7 +1102,15 @@ export interface ScheduleItem {
   slots: string[];
 }
 
+/** A network that accesses may be limited to (ADR-0064). */
+export interface NetworkItem {
+  name: string;
+  /** As `10.2.0.0/16`. */
+  prefixes: string[];
+}
+
 const RIGHTS = "/api/v1/admin/rights";
+const NETWORKS = "/api/v1/admin/networks";
 const SCHEDULES = "/api/v1/admin/schedules";
 
 export type RightsFilter = "all" | "soon" | "single" | "unused" | "powerful";
@@ -1149,6 +1164,8 @@ export const rights = {
     create<AccessAnswer>(`${RIGHTS}/check`, { user, resource, ...(at === undefined ? {} : { at }) }),
   schedules: async () => (await read<{ schedules: ScheduleItem[] }>(SCHEDULES)).schedules,
   addSchedule: (schedule: ScheduleItem) => change("POST", SCHEDULES, schedule),
+  networks: async () => (await read<{ networks: NetworkItem[] }>(NETWORKS)).networks,
+  addNetwork: (network: NetworkItem) => change("POST", NETWORKS, network),
 };
 
 /** Networks a gateway may reach, or never reaches. */
@@ -1711,6 +1728,7 @@ export interface ReviewedRight extends RightRef {
   protocols: Protocol[];
   functions: string[];
   schedule: string | null;
+  network: string | null;
   valid_until: number;
   /** The start of the day of its last use, if any is known. */
   last_used_at: number | null;

@@ -125,6 +125,7 @@ export function withEnd(r: RightItem, valid_until: number | undefined): NewRight
     effect: r.effect === "allow" ? "allow" : "deny",
     ...(r.effect === "allow" ? { functions: r.functions } : {}),
     ...(r.schedule === undefined ? {} : { schedule: r.schedule }),
+    ...(r.network === undefined ? {} : { network: r.network }),
     ...(r.on_request ? { on_request: true } : {}),
     ...(valid_until === undefined ? {} : { valid_until }),
     ...(r.max_session_secs === undefined ? {} : { max_session_secs: r.max_session_secs }),
@@ -146,7 +147,8 @@ export interface Link {
   from: number;
   to: number;
   effect: "allow" | "deny";
-  /** Not at any moment: hours, or someone who agrees. */
+  /** Not at any moment nor from anywhere: hours, a network, or someone who
+   *  agrees. */
   partial: boolean;
 }
 
@@ -191,7 +193,7 @@ export function mapOf(
       from: rows.get(r.subject.id) ?? 0,
       to,
       effect: r.effect === "allow" ? ("allow" as const) : ("deny" as const),
-      partial: r.on_request || r.schedule !== undefined,
+      partial: r.on_request || r.schedule !== undefined || r.network !== undefined,
     })),
   );
   return { targets: shown.map((one) => one.node), links, others: sorted.length - shown.length };
@@ -291,6 +293,48 @@ export function windowOf(days: readonly Day[], from: string, to: string): { name
     name: `${text.replaceAll(",", ".")}-${from.replace(":", "")}-${to.replace(":", "")}`,
     slot: `${text}/${from}-${to}`,
   };
+}
+
+/** A network as it is typed: its name in the letters the core takes, its
+ *  prefixes one by one. An address alone is a prefix of one address, and
+ *  `10.2.0.1/16` is the network it is in. What cannot be read is left out
+ *  of the prefixes and told in `wrong`. */
+export function networkOf(name: string, text: string): { name: string; prefixes: string[]; wrong: string[] } {
+  const prefixes: string[] = [];
+  const wrong: string[] = [];
+  for (const typed of text.split(/[\s,;]+/).filter((x) => x !== "")) {
+    const prefix = typed.includes(":") ? prefix6(typed) : prefix4(typed);
+    if (prefix === null) {
+      wrong.push(typed);
+    } else if (!prefixes.includes(prefix)) {
+      prefixes.push(prefix);
+    }
+  }
+  const slug = name
+    .normalize("NFD")
+    .replace(/\p{M}/gu, "")
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^[._-]+|-+$/g, "")
+    .slice(0, 63);
+  return { name: slug, prefixes, wrong };
+}
+
+function prefix4(typed: string): string | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})(?:\/(\d{1,2}))?$/.exec(typed);
+  const length = Number(m?.[5] ?? 32);
+  const parts = m?.slice(1, 5).map(Number) ?? [];
+  if (m === null || length > 32 || parts.some((p) => p > 255)) {
+    return null;
+  }
+  const kept = parts.map((p, i) => p & (0xff00 >> Math.max(0, Math.min(8, length - 8 * i))) & 0xff);
+  return `${kept.join(".")}/${length}`;
+}
+
+/** Only its form: the core reads it. */
+function prefix6(typed: string): string | null {
+  const m = /^([0-9a-f:.]{2,45})(?:\/(\d{1,3}))?$/i.exec(typed);
+  return m === null || Number(m[2] ?? 128) > 128 ? null : `${(m[1] ?? "").toLowerCase()}/${m[2] ?? "128"}`;
 }
 
 /** The last second of the local day `date` (`YYYY-MM-DD`), Unix time. */

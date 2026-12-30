@@ -2,7 +2,7 @@
 // a click opens, the search as people type, the last used first.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { byLastUse, mainAccess, matches, nameOf, techOf } from "../src/targets.ts";
+import { byLastUse, isAway, mainAccess, matches, nameOf, techOf } from "../src/targets.ts";
 
 const access = (protocol, more = {}) => ({
   protocol,
@@ -29,6 +29,14 @@ test("a click opens the desktop first, then what the browser can open", () => {
   assert.equal(mainAccess(item("a", [access("ssh"), access("rdp")]))?.protocol, "rdp");
   assert.equal(mainAccess(item("a", [access("rdp", { browser: false }), access("ssh")]))?.protocol, "ssh");
   assert.equal(mainAccess(item("a", [access("rdp", { browser: false })]))?.browser, false);
+});
+
+test("another network opens nothing, and asking changes nothing", () => {
+  const away = access("ssh", { elsewhere: true });
+  assert.equal(mainAccess(item("a", [away])), null);
+  assert.equal(isAway(item("a", [away])), true);
+  assert.equal(isAway(item("a", [away, access("rdp", { window_closed: true })])), false);
+  assert.equal(mainAccess(item("a", [access("rdp", { elsewhere: true }), access("ssh")]))?.protocol, "ssh");
 });
 
 test("a closed window opens nothing", () => {
