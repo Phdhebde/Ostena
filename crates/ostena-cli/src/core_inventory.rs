@@ -1018,6 +1018,7 @@ pub(crate) fn approval_require(
         }
         inventory::set_requirement(
             &pool,
+            inventory::Admin::Database,
             requirement_scope(resource, group),
             inventory::Requirement { approvals, ticket },
         )
@@ -1034,8 +1035,12 @@ pub(crate) fn approval_remove(
 ) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
-        let removed =
-            inventory::remove_requirement(&pool, requirement_scope(resource, group)).await?;
+        let removed = inventory::remove_requirement(
+            &pool,
+            inventory::Admin::Database,
+            requirement_scope(resource, group),
+        )
+        .await?;
         Ok(if removed {
             String::new()
         } else {
@@ -1073,8 +1078,12 @@ pub(crate) fn supervision_require(
 ) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
-        let added =
-            inventory::require_supervision(&pool, requirement_scope(resource, group)).await?;
+        let added = inventory::require_supervision(
+            &pool,
+            inventory::Admin::Database,
+            requirement_scope(resource, group),
+        )
+        .await?;
         Ok(if added {
             String::new()
         } else {
@@ -1091,8 +1100,12 @@ pub(crate) fn supervision_remove(
 ) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
-        let removed =
-            inventory::remove_supervision(&pool, requirement_scope(resource, group)).await?;
+        let removed = inventory::remove_supervision(
+            &pool,
+            inventory::Admin::Database,
+            requirement_scope(resource, group),
+        )
+        .await?;
         Ok(if removed {
             String::new()
         } else {
@@ -1228,9 +1241,15 @@ pub(crate) fn farm_add(
 ) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
-        let changed =
-            inventory::set_farm_member(&pool, resource, member, certificate_sha256, replace)
-                .await?;
+        let changed = inventory::set_farm_member(
+            &pool,
+            inventory::Admin::Database,
+            resource,
+            member,
+            certificate_sha256,
+            replace,
+        )
+        .await?;
         Ok(if changed {
             String::new()
         } else {
@@ -1245,7 +1264,9 @@ pub(crate) fn farm_remove(path: &Path, resource: &str, member: &str) -> ExitCode
     init_admin_logging(path);
     done(admin(path, async move |pool| {
         Ok(
-            match inventory::remove_farm_member(&pool, resource, member).await? {
+            match inventory::remove_farm_member(&pool, inventory::Admin::Database, resource, member)
+                .await?
+            {
                 FarmRemoval::Absent => "déjà absent".into(),
                 FarmRemoval::Removed => String::new(),
                 FarmRemoval::Last => format!(
@@ -1261,7 +1282,9 @@ pub(crate) fn farm_remove(path: &Path, resource: &str, member: &str) -> ExitCode
 pub(crate) fn farm_load_balance_info(path: &Path, resource: &str, info: Option<&str>) -> ExitCode {
     init_admin_logging(path);
     done(admin(path, async move |pool| {
-        let changed = inventory::set_load_balance_info(&pool, resource, info).await?;
+        let changed =
+            inventory::set_load_balance_info(&pool, inventory::Admin::Database, resource, info)
+                .await?;
         Ok(if changed {
             String::new()
         } else {

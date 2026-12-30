@@ -17,6 +17,7 @@ pub mod listing;
 pub mod login;
 pub mod people;
 pub mod portal;
+pub mod requirements;
 pub mod review;
 pub mod rights;
 pub mod scim;

@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.id::text AS resource_id, COALESCE(r.display_name, r.name) AS resource,\n                  g.id::text AS group_id, g.name AS \"group_name?\",\n                  q.approvals AS \"approvals!\", q.ticket AS \"ticket!\",\n                  q.supervised AS \"supervised!\", count(*) OVER () AS \"total!\"\n             FROM (SELECT resource_id, account_group_id, max(approvals) AS approvals,\n                          bool_or(ticket) AS ticket, bool_or(supervised) AS supervised\n                     FROM (SELECT resource_id, account_group_id, approvals,\n                                  ticket_required AS ticket, false AS supervised\n                             FROM approval_requirement\n                           UNION ALL\n                           SELECT resource_id, account_group_id, 1::smallint, false, true\n                             FROM supervision_requirement) every\n                    GROUP BY resource_id, account_group_id) q\n             LEFT JOIN resource r ON r.id = q.resource_id\n             LEFT JOIN account_group g ON g.id = q.account_group_id\n            WHERE plain_text(concat_ws(' ', r.name, r.display_name, g.name)) LIKE ALL ($1)\n            ORDER BY (r.id IS NULL AND g.id IS NULL) DESC,\n                     lower(COALESCE(r.display_name, r.name, g.name)), r.id, g.id\n            LIMIT $2 OFFSET $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "resource_id",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "resource",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "group_id",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 3,
+        "name": "group_name?",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "account_group",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "approvals!",
+        "type_info": "Int2",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 5,
+        "name": "ticket!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 6,
+        "name": "supervised!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 7,
+        "name": "total!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      false,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "c8ffd64f664bfd44bdec7e369fd641096d4f0eb852c525a0d7c6e806f92ebc5c"
+}

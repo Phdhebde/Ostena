@@ -741,7 +741,7 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         // Unknown names, then the three scopes: each one is enough.
         for scope in [Scope::Resource("rien"), Scope::AccountGroup("rien")] {
             assert!(
-                inventory::require_supervision(&f.pool, scope)
+                inventory::require_supervision(&f.pool, inventory::Admin::Database, scope)
                     .await
                     .is_err()
             );
@@ -759,20 +759,28 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         ] {
             assert!(!supervised(&web().await));
             assert!(
-                inventory::require_supervision(&f.pool, scope)
+                inventory::require_supervision(&f.pool, inventory::Admin::Database, scope)
                     .await
                     .unwrap()
             );
             assert!(
-                !inventory::require_supervision(&f.pool, scope)
+                !inventory::require_supervision(&f.pool, inventory::Admin::Database, scope)
                     .await
                     .unwrap()
             );
             assert_eq!(f.code(&native).await, access::SUPERVISED_ONLY);
             assert!(supervised(&web().await), "{scope:?}");
             assert_eq!(inventory::list_supervision(&f.pool).await.unwrap().len(), 1);
-            assert!(inventory::remove_supervision(&f.pool, scope).await.unwrap());
-            assert!(!inventory::remove_supervision(&f.pool, scope).await.unwrap());
+            assert!(
+                inventory::remove_supervision(&f.pool, inventory::Admin::Database, scope)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !inventory::remove_supervision(&f.pool, inventory::Admin::Database, scope)
+                    .await
+                    .unwrap()
+            );
         }
         assert_eq!(audit_count(&f.pool, "supervision_requirement.set").await, 3);
         assert_eq!(
@@ -782,7 +790,7 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         // Another resource changes nothing here.
         let other = Scope::Resource("srv-other");
         assert!(
-            inventory::require_supervision(&f.pool, other)
+            inventory::require_supervision(&f.pool, inventory::Admin::Database, other)
                 .await
                 .unwrap()
         );
@@ -790,7 +798,11 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
 
         // A grant from before opens nothing once it is required.
         let here = Scope::Resource("srv-lab01");
-        assert!(inventory::require_supervision(&f.pool, here).await.unwrap());
+        assert!(
+            inventory::require_supervision(&f.pool, inventory::Admin::Database, here)
+                .await
+                .unwrap()
+        );
         for grant in &before {
             assert_eq!(
                 f.open(grant).await.unwrap_err().code,
@@ -804,7 +816,11 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         let record = last_record(&f.pool, "access.web_granted").await;
         assert_eq!(record.field("supervised"), yes);
         // Once signed, it holds, even if no longer required.
-        assert!(inventory::remove_supervision(&f.pool, here).await.unwrap());
+        assert!(
+            inventory::remove_supervision(&f.pool, inventory::Admin::Database, here)
+                .await
+                .unwrap()
+        );
         f.open(&issued.grant).await.unwrap();
         let record = last_record(&f.pool, "access.session_opened").await;
         assert_eq!(record.field("supervised"), yes);
@@ -2653,7 +2669,17 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         // What is refused, and changes nothing.
         let add = |resource: &'static str, member: &'static str, pin: Option<String>| {
             let f = &f;
-            async move { set_farm_member(&f.pool, resource, member, pin.as_deref(), false).await }
+            async move {
+                set_farm_member(
+                    &f.pool,
+                    Admin::Database,
+                    resource,
+                    member,
+                    pin.as_deref(),
+                    false,
+                )
+                .await
+            }
         };
         for (resource, member, pin, code) in [
             (
@@ -2691,7 +2717,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
             assert_eq!(e.code(), code, "{resource} {member}: {e}");
         }
         assert_eq!(
-            set_load_balance_info(&f.pool, "farm", Some("tsv://x"))
+            set_load_balance_info(&f.pool, Admin::Database, "farm", Some("tsv://x"))
                 .await
                 .unwrap_err()
                 .code(),
@@ -2729,16 +2755,31 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         let replace = |pin: Option<String>| {
             let f = &f;
             async move {
-                set_farm_member(&f.pool, "farm", "rdsh1.corp.example", pin.as_deref(), true).await
+                set_farm_member(
+                    &f.pool,
+                    Admin::Database,
+                    "farm",
+                    "rdsh1.corp.example",
+                    pin.as_deref(),
+                    true,
+                )
+                .await
             }
         };
         assert!(replace(None).await.is_err());
         assert!(replace(Some(one.clone())).await.unwrap());
         assert!(!replace(Some(one.clone())).await.unwrap());
         assert!(
-            set_farm_member(&f.pool, "farm", "rdsh9.corp.example", Some(&one), true)
-                .await
-                .is_err()
+            set_farm_member(
+                &f.pool,
+                Admin::Database,
+                "farm",
+                "rdsh9.corp.example",
+                Some(&one),
+                true
+            )
+            .await
+            .is_err()
         );
         let record = last_record(&f.pool, "rdp_farm.member_set").await;
         assert_eq!(
@@ -2754,12 +2795,12 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         assert_eq!(audit_count(&f.pool, "rdp_farm.member_set").await, 4);
         let info = "tsv://MS Terminal Services Plugin.1.Admins";
         assert!(
-            set_load_balance_info(&f.pool, "farm", Some(info))
+            set_load_balance_info(&f.pool, Admin::Database, "farm", Some(info))
                 .await
                 .unwrap()
         );
         assert!(
-            !set_load_balance_info(&f.pool, "farm", Some(info))
+            !set_load_balance_info(&f.pool, Admin::Database, "farm", Some(info))
                 .await
                 .unwrap()
         );
@@ -2865,13 +2906,13 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
 
         // Removed while a session is open on it: said undeclared at its end.
         assert_eq!(
-            remove_farm_member(&f.pool, "farm", "rdsh9.corp.example")
+            remove_farm_member(&f.pool, Admin::Database, "farm", "rdsh9.corp.example")
                 .await
                 .unwrap(),
             FarmRemoval::Absent
         );
         assert_eq!(
-            remove_farm_member(&f.pool, "farm", "RDSH2.corp.example")
+            remove_farm_member(&f.pool, Admin::Database, "farm", "RDSH2.corp.example")
                 .await
                 .unwrap(),
             FarmRemoval::Removed
@@ -2882,7 +2923,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         );
         // The last one takes the load balancing information with it.
         assert_eq!(
-            remove_farm_member(&f.pool, "farm", "rdsh1.corp.example")
+            remove_farm_member(&f.pool, Admin::Database, "farm", "rdsh1.corp.example")
                 .await
                 .unwrap(),
             FarmRemoval::Last
@@ -2898,6 +2939,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         for n in 0..MAX_FARM_MEMBERS - 1 {
             set_farm_member(
                 &f.pool,
+                Admin::Database,
                 "farm",
                 &format!("h{n}.corp.example"),
                 Some(&one),
@@ -2907,8 +2949,22 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
             .unwrap();
         }
         let (a, b) = tokio::join!(
-            set_farm_member(&f.pool, "farm", "a.corp.example", Some(&one), false),
-            set_farm_member(&f.pool, "farm", "b.corp.example", Some(&one), false),
+            set_farm_member(
+                &f.pool,
+                Admin::Database,
+                "farm",
+                "a.corp.example",
+                Some(&one),
+                false
+            ),
+            set_farm_member(
+                &f.pool,
+                Admin::Database,
+                "farm",
+                "b.corp.example",
+                Some(&one),
+                false
+            ),
         );
         assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1);
         f.db.drop_database().await;
@@ -2973,6 +3029,7 @@ fn a_machine_of_entra_id_opens_in_the_portal_only() {
         let fingerprint = "cd".repeat(32);
         let farm = set_farm_member(
             &f.pool,
+            Admin::Database,
             "pc7",
             "sh1.corp.example",
             Some(&fingerprint),
@@ -3274,6 +3331,7 @@ fn an_account_waits_for_the_target_to_end_the_session_of_someone_else() {
         // In a farm, the agent logs the sessions off.
         set_farm_member(
             &f.pool,
+            Admin::Database,
             "desk",
             "rdsh1.corp.example",
             Some(&"cd".repeat(32)),
@@ -3330,7 +3388,9 @@ fn a_farm_member_with_a_short_name_follows_the_policy_of_the_group() {
         )
         .await
         .unwrap();
-        let add = |name: &'static str| set_farm_member(&f.pool, "farm", name, None, false);
+        let add = |name: &'static str| {
+            set_farm_member(&f.pool, Admin::Database, "farm", name, None, false)
+        };
         // No policy pushed by the core: only the agents know.
         assert!(add("rdsh1").await.unwrap());
         inventory::set_group_policy(&f.pool, "lab", &PolicySpec::default())

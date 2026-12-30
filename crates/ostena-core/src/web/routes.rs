@@ -166,6 +166,23 @@ pub enum DestinationsRoute {
     AccountState,
     /// Who keeps the password of one of its accounts (ADR-0055).
     Custody,
+    /// The RDS farm behind one (ADR-0068).
+    Farm,
+    /// Sets the load balancing information of its farm.
+    FarmInfo,
+    /// Declares a host of its farm.
+    FarmMember,
+    /// Removes a host of its farm.
+    FarmMemberDelete,
+}
+
+/// What the requests require (`/api/v1/admin/requirements`, ADR-0068).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RequirementsRoute {
+    /// What applies, and to what.
+    List,
+    /// Sets what applies to one scope.
+    Set,
 }
 
 /// The machines of the directories (`/api/v1/admin/discovery`, ADR-0067).
@@ -321,6 +338,8 @@ pub enum Handler {
     Discovery(DiscoveryRoute),
     /// The alerts outside the portal (ADR-0066).
     Alerts(AlertsRoute),
+    /// What the requests require.
+    Requirements(RequirementsRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
     LiveSessions,
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -1257,6 +1276,37 @@ pub static ROUTES: &[Route] = &[
             Handler::Destinations(DestinationsRoute::Custody),
         )
     },
+    // The RDS farm behind one (ADR-0068). Removing a host only takes away.
+    route(
+        Verb::Get,
+        "/api/v1/admin/destinations/{id}/farm",
+        Access::May(&[Permission::MachinesView]),
+        Handler::Destinations(DestinationsRoute::Farm),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/farm",
+            Access::May(&[Permission::MachinesChange]),
+            Handler::Destinations(DestinationsRoute::FarmInfo),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/destinations/{id}/farm/members",
+            Access::May(&[Permission::MachinesChange]),
+            Handler::Destinations(DestinationsRoute::FarmMember),
+        )
+    },
+    route(
+        Verb::Post,
+        "/api/v1/admin/destinations/{id}/farm/members/delete",
+        Access::May(&[Permission::MachinesChange]),
+        Handler::Destinations(DestinationsRoute::FarmMemberDelete),
+    ),
     // The gateways (ADR-0053): the role `admin`. Revoking only takes away;
     // the name of a machine is only read.
     route(
@@ -1385,6 +1435,23 @@ pub static ROUTES: &[Route] = &[
         Access::May(&[Permission::MachinesChange]),
         Handler::Discovery(DiscoveryRoute::Machines),
     ),
+    // What the requests require and which sessions are watched (ADR-0068): a
+    // change may ask for less than before.
+    route(
+        Verb::Get,
+        "/api/v1/admin/requirements",
+        Access::May(&[Permission::RequirementsManage]),
+        Handler::Requirements(RequirementsRoute::List),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/requirements",
+            Access::May(&[Permission::RequirementsManage]),
+            Handler::Requirements(RequirementsRoute::Set),
+        )
+    },
     // The alerts outside the portal (ADR-0066). They tell another system
     // what waits here: a fresh authentication for all that says where.
     route(

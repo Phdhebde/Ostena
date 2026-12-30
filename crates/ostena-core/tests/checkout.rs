@@ -690,9 +690,13 @@ fn requirements_ends_and_the_database_hold() {
         // (ADR-0045): neither asked, nor shown once approved.
         let asked = f.ask("alice", "root", t).await.unwrap();
         assert!(f.approve("polly", asked, t).await.unwrap());
-        inventory::require_supervision(&f.pool, RequirementScope::Everything)
-            .await
-            .unwrap();
+        inventory::require_supervision(
+            &f.pool,
+            inventory::Admin::Database,
+            RequirementScope::Everything,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             code(f.show("alice", asked, t).await.map(|_| ())),
             CheckoutCode::Supervised
@@ -705,9 +709,13 @@ fn requirements_ends_and_the_database_hold() {
             code(f.ask("alice", "root", t).await),
             CheckoutCode::Supervised
         );
-        inventory::remove_supervision(&f.pool, RequirementScope::Everything)
-            .await
-            .unwrap();
+        inventory::remove_supervision(
+            &f.pool,
+            inventory::Admin::Database,
+            RequirementScope::Everything,
+        )
+        .await
+        .unwrap();
 
         // Refused with a reason; what is ended stays so.
         let denied = f.ask("alice", "root", t).await.unwrap();
@@ -901,9 +909,14 @@ fn simultaneous_decisions_and_displays_count_once() {
             approvals: 2,
             ticket: false,
         };
-        inventory::set_requirement(&f.pool, RequirementScope::Resource("srv"), two)
-            .await
-            .unwrap();
+        inventory::set_requirement(
+            &f.pool,
+            inventory::Admin::Database,
+            RequirementScope::Resource("srv"),
+            two,
+        )
+        .await
+        .unwrap();
         let id = f.ask("alice", "root", t).await.unwrap();
         let (given, again) = tokio::join!(f.approve("polly", id, t), f.approve("polly", id, t));
         let (given, again) = if given.is_ok() {

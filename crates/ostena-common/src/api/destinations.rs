@@ -121,7 +121,7 @@ pub struct Destination {
     pub settings: DestinationSettings,
     /// Its accounts, by name.
     pub accounts: Vec<DestinationAccount>,
-    /// Hosts of the RDS farm behind it, declared by the commands.
+    /// Hosts of the RDS farm behind it, see [`Farm`].
     #[serde(default, skip_serializing_if = "is_zero")]
     pub farm_hosts: u32,
     /// An application that trusts Ostena (ADR-0047): declared by the
@@ -688,6 +688,120 @@ impl DestinationTest {
     }
 }
 
+/// A host of an RDS farm (ADR-0042).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarmMember {
+    /// Its DNS name.
+    pub name: String,
+    /// The SHA-256 of its certificate, lower-case hex.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+}
+
+/// `GET /api/v1/admin/destinations/{id}/farm`: the hosts that a Connection
+/// Broker may send the sessions of a destination to.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Farm {
+    /// Its hosts, by name.
+    pub members: Vec<FarmMember>,
+    /// What tells a broker the collection asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_balance_info: Option<String>,
+}
+
+/// `POST /api/v1/admin/destinations/{id}/farm/members`: a host to declare.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarmMemberChange {
+    /// Its DNS name.
+    pub name: String,
+    /// The SHA-256 of its certificate, lower-case hex; required when the
+    /// certificate of the destination is pinned.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub certificate_sha256: Option<String>,
+    /// It is declared already, and its certificate changes.
+    pub replace: bool,
+}
+
+impl FarmMemberChange {
+    /// Reads a body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let change: Self = parse_bounded(body)?;
+        check_member(&change.name)?;
+        if (change.certificate_sha256.as_deref()).is_some_and(|hex| !is_sha256_hex(hex)) {
+            return Err(WireError::Field(
+                "farm.certificate_sha256",
+                "SHA-256 en hexadécimal minuscule attendu",
+            ));
+        }
+        Ok(change)
+    }
+}
+
+/// `POST /api/v1/admin/destinations/{id}/farm/members/delete`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarmMemberName {
+    /// The DNS name of the host.
+    pub name: String,
+}
+
+impl FarmMemberName {
+    /// Reads a body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let member: Self = parse_bounded(body)?;
+        check_member(&member.name)?;
+        Ok(member)
+    }
+}
+
+/// `POST /api/v1/admin/destinations/{id}/farm`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FarmInfo {
+    /// What tells a broker the collection asked for: 1 to 238 printable
+    /// ASCII characters; empty: nothing.
+    pub load_balance_info: String,
+}
+
+impl FarmInfo {
+    /// Reads a body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let farm: Self = parse_bounded(body)?;
+        let info = farm.load_balance_info.as_bytes();
+        if info.len() > 238 || !info.iter().all(|b| (0x20..=0x7E).contains(b)) {
+            return Err(WireError::Field(
+                "farm.load_balance_info",
+                "238 caractères ASCII imprimables au plus attendus",
+            ));
+        }
+        Ok(farm)
+    }
+}
+
+/// The name of a host of a farm; the core then checks it as the scope does.
+fn check_member(name: &str) -> Result<(), WireError> {
+    if is_dns_name(name) {
+        Ok(())
+    } else {
+        Err(WireError::Field("farm.name", "nom DNS attendu"))
+    }
+}
+
 /// Exercises the parsers of the browser with arbitrary bytes (fuzz target
 /// `web_messages`): what is accepted encodes back to the same value.
 ///
@@ -712,7 +826,10 @@ pub fn fuzz(data: &[u8]) {
         AccountState,
         CustodyChange,
         DestinationTest,
-        DestinationNames
+        DestinationNames,
+        FarmMemberChange,
+        FarmMemberName,
+        FarmInfo
     );
     let _ = DestinationsQuery::parse(std::str::from_utf8(data).ok());
 }
