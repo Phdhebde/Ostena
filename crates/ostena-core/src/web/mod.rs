@@ -29,6 +29,7 @@
 pub mod alerts;
 pub mod apps;
 pub mod destinations;
+pub mod discovery;
 mod federation;
 pub mod gateway;
 pub mod gateways;
@@ -1528,6 +1529,7 @@ async fn run<B: WebBackend>(
         Handler::Vault(route) => vault::respond(route, &c, body).await,
         Handler::Destinations(route) => destinations::respond(route, &c, body).await,
         Handler::Gateways(route) => gateways::respond(route, &c, body).await,
+        Handler::Discovery(route) => discovery::respond(route, &c, body).await,
         Handler::Alerts(route) => alerts::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,

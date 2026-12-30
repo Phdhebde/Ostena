@@ -5652,6 +5652,193 @@
         }
       }
     },
+    "/api/v1/admin/discovery": {
+      "get": {
+        "operationId": "adminDiscoverySources",
+        "summary": "Les annuaires, et ce qui y a été lu.",
+        "description": "Une lecture est gardée une demi-heure en mémoire (ADR-0067).",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les annuaires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverySources"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/DiscoveryUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminReadDirectory",
+        "summary": "Lit les machines et les comptes à privilèges d'un annuaire.",
+        "description": "Par le compte de service qui lit ses utilisateurs, sans jamais y écrire. Événement `identity.discovered`, écrit avant de répondre.",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoveryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les annuaires, celui-ci relu.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverySources"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DiscoveryUnread"
+          },
+          "429": {
+            "$ref": "#/components/responses/DestinationRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/DirectoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/DiscoveryUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/discovery/machines": {
+      "get": {
+        "operationId": "adminDiscoveredMachines",
+        "summary": "Les machines lues dans un annuaire.",
+        "description": "Par nom et par pages, avec la destination qui mène déjà à chacune.",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les machines.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DiscoveryUnread"
+          },
+          "503": {
+            "$ref": "#/components/responses/DiscoveryUnavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "description": "L'annuaire.",
+            "schema": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, le système et l'emplacement, sans tenir compte des majuscules.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Machines à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Machines à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "De ce genre seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/MachineKind"
+            }
+          },
+          {
+            "name": "known",
+            "in": "query",
+            "required": false,
+            "description": "Celles qui sont déjà des destinations, ou celles qui ne le sont pas.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "yes",
+                "no"
+              ]
+            }
+          }
+        ]
+      }
+    },
     "/api/v1/admin/alerts": {
       "get": {
         "operationId": "adminListAlerts",
@@ -8107,6 +8294,36 @@
       },
       "AlertConflict": {
         "description": "Nom déjà pris (`field` : `name`) (CORE-E012).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DiscoveryUnread": {
+        "description": "Annuaire inconnu, qui ne se lit pas (OpenLDAP), ou qui n'a pas été lu depuis une demi-heure (CORE-E009).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DirectoryRefused": {
+        "description": "L'annuaire ne répond pas ou refuse (IDN-E001 à IDN-E005). La cause est au journal du core.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DiscoveryUnavailable": {
+        "description": "Aucun annuaire configuré, ou chaîne d'audit indisponible.",
         "content": {
           "application/json": {
             "schema": {
@@ -19879,6 +20096,361 @@
               }
             ],
             "truncated": false
+          }
+        ]
+      },
+      "MachineKind": {
+        "type": "string",
+        "description": "Serveur Windows, poste Windows, contrôleur de domaine, ou autre (Linux surtout).",
+        "enum": [
+          "server",
+          "workstation",
+          "controller",
+          "other"
+        ],
+        "examples": [
+          "server"
+        ]
+      },
+      "DiscoveryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un annuaire à lire.",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Son nom.",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "examples": [
+          {
+            "source": "corp"
+          }
+        ]
+      },
+      "DiscoveredMachine": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une machine d'un annuaire.",
+        "required": [
+          "name",
+          "host",
+          "kind",
+          "place"
+        ],
+        "x-ostena-optional": [
+          "system",
+          "seen_at",
+          "destination"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Son nom court."
+          },
+          "host": {
+            "type": "string",
+            "description": "Son nom DNS."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MachineKind"
+          },
+          "system": {
+            "type": "string",
+            "description": "Son système, tel qu'elle le dit."
+          },
+          "place": {
+            "type": "string",
+            "description": "Où elle est dans l'annuaire, depuis le haut."
+          },
+          "seen_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand l'annuaire l'a vue, en secondes Unix, à deux semaines près."
+          },
+          "destination": {
+            "type": "string",
+            "description": "La destination qui y mène déjà."
+          }
+        },
+        "examples": [
+          {
+            "name": "srv-paie",
+            "host": "srv-paie.corp.example",
+            "kind": "server",
+            "system": "Windows Server 2022 Standard",
+            "place": "Serveurs / Paris",
+            "seen_at": 1798000000,
+            "destination": "paie"
+          }
+        ]
+      },
+      "MachineList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une page de machines.",
+        "required": [
+          "machines",
+          "total"
+        ],
+        "properties": {
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredMachine"
+            },
+            "description": "Par nom."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien correspondent."
+          }
+        },
+        "examples": [
+          {
+            "machines": [
+              {
+                "name": "srv-paie",
+                "host": "srv-paie.corp.example",
+                "kind": "server",
+                "system": "Windows Server 2022 Standard",
+                "place": "Serveurs / Paris",
+                "seen_at": 1798000000,
+                "destination": "paie"
+              }
+            ],
+            "total": 1
+          }
+        ]
+      },
+      "DiscoveredAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un compte qui administre un annuaire.",
+        "required": [
+          "account",
+          "display_name",
+          "groups",
+          "never_expires",
+          "destinations"
+        ],
+        "x-ostena-optional": [
+          "seen_at",
+          "password_changed_at"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Son nom tel qu'une destination le prend."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Le nom à lire."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "description": "Les groupes dont il est directement membre."
+          },
+          "seen_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa dernière connexion, en secondes Unix, à deux semaines près."
+          },
+          "password_changed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand son mot de passe a changé, en secondes Unix."
+          },
+          "never_expires": {
+            "type": "boolean",
+            "description": "Son mot de passe n'expire jamais."
+          },
+          "destinations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de destinations il ouvre."
+          }
+        },
+        "examples": [
+          {
+            "account": "adm-paul@corp.example",
+            "display_name": "Paul Martin (admin)",
+            "groups": [
+              "Domain Admins"
+            ],
+            "seen_at": 1798000000,
+            "password_changed_at": 1760000000,
+            "never_expires": true,
+            "destinations": 3
+          }
+        ]
+      },
+      "DiscoveryReading": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qui a été lu d'un annuaire.",
+        "required": [
+          "read_at",
+          "machines",
+          "known",
+          "skipped",
+          "accounts"
+        ],
+        "properties": {
+          "read_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand, en secondes Unix."
+          },
+          "machines": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de machines."
+          },
+          "known": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien sont déjà des destinations."
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entrées laissées de côté, sans nom utilisable."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredAccount"
+            },
+            "maxItems": 500,
+            "description": "Les comptes qui l'administrent, par nom."
+          }
+        },
+        "examples": [
+          {
+            "read_at": 1798650000,
+            "machines": 4980,
+            "known": 120,
+            "skipped": 2,
+            "accounts": [
+              {
+                "account": "adm-paul@corp.example",
+                "display_name": "Paul Martin (admin)",
+                "groups": [
+                  "Domain Admins"
+                ],
+                "seen_at": 1798000000,
+                "password_changed_at": 1760000000,
+                "never_expires": true,
+                "destinations": 3
+              }
+            ]
+          }
+        ]
+      },
+      "DiscoverySource": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un annuaire de la configuration.",
+        "required": [
+          "name",
+          "readable"
+        ],
+        "x-ostena-optional": [
+          "reading"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Son nom."
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Ses machines peuvent être lues : pas celles d'un OpenLDAP."
+          },
+          "reading": {
+            "$ref": "#/components/schemas/DiscoveryReading"
+          }
+        },
+        "examples": [
+          {
+            "name": "corp",
+            "readable": true,
+            "reading": {
+              "read_at": 1798650000,
+              "machines": 4980,
+              "known": 120,
+              "skipped": 2,
+              "accounts": [
+                {
+                  "account": "adm-paul@corp.example",
+                  "display_name": "Paul Martin (admin)",
+                  "groups": [
+                    "Domain Admins"
+                  ],
+                  "seen_at": 1798000000,
+                  "password_changed_at": 1760000000,
+                  "never_expires": true,
+                  "destinations": 3
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "DiscoverySources": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les annuaires.",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoverySource"
+            },
+            "description": "Dans l'ordre de la configuration."
+          }
+        },
+        "examples": [
+          {
+            "sources": [
+              {
+                "name": "corp",
+                "readable": true,
+                "reading": {
+                  "read_at": 1798650000,
+                  "machines": 4980,
+                  "known": 120,
+                  "skipped": 2,
+                  "accounts": [
+                    {
+                      "account": "adm-paul@corp.example",
+                      "display_name": "Paul Martin (admin)",
+                      "groups": [
+                        "Domain Admins"
+                      ],
+                      "seen_at": 1798000000,
+                      "password_changed_at": 1760000000,
+                      "never_expires": true,
+                      "destinations": 3
+                    }
+                  ]
+                }
+              }
+            ]
           }
         ]
       }

@@ -770,6 +770,10 @@ event_kinds! {
     AlertFailed => "alert.failed",
     /// They reach it again. Best effort.
     AlertRestored => "alert.restored",
+    /// The machines and the privileged accounts of a directory were read,
+    /// to choose destinations among them (ADR-0067): the source and how
+    /// many. Granting, written before they are shown.
+    IdentityDiscovered => "identity.discovered",
     /// A backup of the database was written (`backup_id`, `sha256`, `size`,
     /// `backup_time`). Granting, after the file (ADR-0043).
     BackupCreated => "backup.created",
@@ -1329,6 +1333,10 @@ pub mod field {
     pub const COUNT: &str = "count";
     /// Whether it receives anything.
     pub const ENABLED: &str = "enabled";
+    /// How many machines a reading of a directory found (ADR-0067).
+    pub const MACHINES: &str = "machines";
+    /// How many privileged accounts it found.
+    pub const PRIVILEGED_ACCOUNTS: &str = "privileged_accounts";
 
     /// Whether the people of a revoked SCIM client go back to what their
     /// provider asserts at their logins.
@@ -1780,7 +1788,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 259);
+        assert_eq!(names.len(), 260);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

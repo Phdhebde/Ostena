@@ -10,6 +10,7 @@ mod alerts;
 mod approval;
 mod checkout;
 mod destinations;
+mod discovery;
 mod emergency;
 mod gateways;
 mod journal;
@@ -88,6 +89,7 @@ use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use crate::transcripts::Transcripts;
 use crate::web::alerts::{AlertsAnswer, AlertsRequest};
 use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
+use crate::web::discovery::{DiscoveryAnswer, DiscoveryAsked};
 use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
 use crate::web::security::{SecurityAnswer, SecurityRequest};
@@ -238,6 +240,8 @@ pub struct PgWebBackend {
     gateway_setup: Option<GatewaySetup>,
     /// The alerts outside the portal (ADR-0066).
     alerts: Option<Arc<crate::alerts::Alerts>>,
+    /// The machines of the directories (ADR-0067).
+    discovery: Option<Arc<crate::discovery::Discovery>>,
 }
 
 impl PgWebBackend {
@@ -268,6 +272,7 @@ impl PgWebBackend {
             stalled: None,
             gateway_setup: None,
             alerts: None,
+            discovery: None,
         }
     }
 
@@ -283,6 +288,13 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_gateway_setup(mut self, setup: GatewaySetup) -> Self {
         self.gateway_setup = Some(setup);
+        self
+    }
+
+    /// The same store, with the discovery of the machines.
+    #[must_use]
+    pub fn with_discovery(mut self, discovery: Option<Arc<crate::discovery::Discovery>>) -> Self {
+        self.discovery = discovery;
         self
     }
 
@@ -1586,6 +1598,14 @@ impl WebBackend for PgWebBackend {
         request: GatewaysRequest,
     ) -> Result<GatewaysAnswer, WebError> {
         self.gateways_of(session, request).await
+    }
+
+    async fn discovery(
+        &self,
+        session: &SessionRecord,
+        asked: DiscoveryAsked,
+    ) -> Result<DiscoveryAnswer, WebError> {
+        self.discovery_of(session, asked).await
     }
 
     async fn alerts(

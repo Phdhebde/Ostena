@@ -208,6 +208,7 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| rights_round_trip(name, bytes))
                 .or_else(|| gateways_round_trip(name, bytes))
                 .or_else(|| alerts_round_trip(name, bytes))
+                .or_else(|| discovery_round_trip(name, bytes))
                 .or_else(|| destinations_round_trip(name, bytes))
                 .or_else(|| journal_round_trip(name, bytes));
         }
@@ -457,6 +458,29 @@ fn gateways_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 }
 
 /// The messages of the alerts outside the portal (ADR-0066).
+fn discovery_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::discovery::{
+        DiscoveredAccount, DiscoveredMachine, DiscoveryReading, DiscoveryRequest, DiscoverySource,
+        DiscoverySources, MachineKind, MachineList,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "MachineKind" => strict::<MachineKind>(bytes),
+        "DiscoveryRequest" => {
+            serde_json::to_value(DiscoveryRequest::parse(bytes).unwrap()).unwrap()
+        }
+        "DiscoveredMachine" => strict::<DiscoveredMachine>(bytes),
+        "MachineList" => strict::<MachineList>(bytes),
+        "DiscoveredAccount" => strict::<DiscoveredAccount>(bytes),
+        "DiscoveryReading" => strict::<DiscoveryReading>(bytes),
+        "DiscoverySource" => strict::<DiscoverySource>(bytes),
+        "DiscoverySources" => strict::<DiscoverySources>(bytes),
+        _ => return None,
+    })
+}
+
 fn alerts_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::alerts::{
         AlertDestinationChange, AlertDestinationItem, AlertDestinationList, AlertKind,

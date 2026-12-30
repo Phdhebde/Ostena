@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT lower(name) AS \"name!\", count(DISTINCT resource_id) AS \"n!\"\n                 FROM target_account\n                WHERE lower(name) = ANY ($1)\n                   OR (strpos(name, '\\') > 0 AND lower(split_part(name, '\\', 2)) = ANY ($2))\n                GROUP BY 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "n!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "c641ab3024a1881799c0ec97d4426f55565af19a0a406d2ae380e6fd082152e2"
+}
