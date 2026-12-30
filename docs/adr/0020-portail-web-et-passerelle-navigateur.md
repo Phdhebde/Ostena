@@ -18,6 +18,7 @@
 - **Révision** : 2026-12-24, jalon M4, PR 14a à 14c ([ADR-0041](0041-haute-disponibilite.md#état-après-la-pr-14)) : reprise d'une session du portail par un ticket à usage unique, codes `GTW-E008` à `GTW-E010` et `APP-E006`, fermetures 4001, 4004 et 4005, événement `gateway.resumed` (« Mise en œuvre de la PR 14 du jalon M4 »)
 - **Révision** : 2026-12-25, Ostena fournisseur d'identité (jalon M5, ligne 12a, [ADR-0047](0047-ostena-fournisseur-d-identite.md)) : routes publiques `/.well-known/openid-configuration` et `/api/v1/federation/oidc/…` ; routes du portail `GET`, `POST` et `DELETE /api/v1/federation/requests/{id}`, authentifiées par la session ; page « Entrer dans une application » ; `start_url` au catalogue ; SAML (ligne 12b) : `/api/v1/federation/saml/{sso,metadata,metadata-rsa}`, publiques, et `GET /api/v1/federation/requests/{id}/response`, page qui poste la réponse avec sa propre politique de contenu
 - **Révision** : 2026-12-26 : champ facultatif `field` des refus (`WEB-E006`, `CORE-E012`), refus de l'agent rendus après le `101` (fermeture 4004), code `GTW-E011`, « Administration » dans la navigation du rôle `admin`
+- **Révision** : 2026-12-30 (version 1.1) : budget total porté de 400 à 440 Ko, pour les pages d'administration des alertes, de la découverte et des exigences d'accord. Elles ne se chargent qu'à leur ouverture : le seuil de la page de connexion reste à 150 Ko, et c'est lui qui borne ce qu'attend un utilisateur
 
 ## Contexte
 
@@ -85,7 +86,7 @@ Application Svelte représentative (connexion, catalogue, i18n, thèmes, termina
 3. `xtask check-release` refuse un binaire sans portail. `ostena core portal-manifest` affiche l'empreinte du manifeste embarqué : un évaluateur peut reconstruire le portail depuis les sources et comparer.
 4. **Reproductibilité vérifiée en CI** : le portail est construit deux fois, dans deux dossiers propres, et les manifestes doivent être identiques. La signature des livrables (ADR-0017) couvre le binaire, donc le portail qu'il contient.
 
-**Budget.** `xtask portal` échoue si la somme des fichiers compressés (brotli, polices comprises, hors `.wasm`) dépasse 400 Ko, ou si ce que charge la page de connexion dépasse 150 Ko. La CI affiche les deux valeurs à chaque PR. Le client WebAssembly a son propre suivi, sans seuil bloquant au jalon M2.
+**Budget.** `xtask portal` échoue si la somme des fichiers compressés (brotli, polices comprises, hors `.wasm`) dépasse 440 Ko (400 Ko jusqu'à la version 1.1), ou si ce que charge la page de connexion dépasse 150 Ko. La CI affiche les deux valeurs à chaque PR. Le client WebAssembly a son propre suivi, sans seuil bloquant au jalon M2.
 
 ### 2. Serveur web du core
 
