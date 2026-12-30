@@ -76,6 +76,7 @@
     "rights",
     "admin",
     "gateways",
+    "alerts",
     "groups",
     "campaigns",
     "suspended",

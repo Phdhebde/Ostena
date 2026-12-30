@@ -17,7 +17,7 @@ export const AREAS: readonly { area: Area; permissions: readonly Permission[] }[
     permissions: ["machines.view", "machines.change", "machines.accounts", "gateways.manage", "vault.view", "passwords.approve"],
   },
   { area: "sessions", permissions: ["sessions.view", "sessions.observe", "sessions.message", "sessions.cut", "sessions.replay"] },
-  { area: "journal", permissions: ["journal.read"] },
+  { area: "journal", permissions: ["journal.read", "alerts.manage"] },
   { area: "rights", permissions: ["roles.give"] },
 ];
 const ALL = AREAS.flatMap((a) => a.permissions);
@@ -34,6 +34,7 @@ const ROLE_OF: Readonly<Record<Permission, AdminRole>> = {
   "machines.change": "admin",
   "machines.accounts": "admin",
   "gateways.manage": "admin",
+  "alerts.manage": "admin",
   "vault.view": "admin",
   "reviews.launch": "admin",
   "accesses.view": "policy",

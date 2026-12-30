@@ -23,6 +23,7 @@ export const fr = {
   "title.request": "Nouvelle demande",
   "title.sessions": "Historique",
   "title.security": "Sécurité",
+  "title.alerts": "Alertes",
   "title.live": "Sessions en cours",
   "title.approvals": "Demandes à valider",
   "title.audit": "Toutes les sessions",

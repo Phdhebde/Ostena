@@ -310,7 +310,7 @@ for project in chromium firefox; do
   # gateways.spec.ts, destinations.spec.ts, journal.spec.ts,
   # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # federation.spec.ts, review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 50); do
+  for slot in $(seq 1 51); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -336,6 +336,7 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-48" admin > /dev/null
   core user role-grant "e2e-$project-49" admin > /dev/null
   core user role-grant "e2e-$project-50" admin > /dev/null
+  core user role-grant "e2e-$project-51" admin > /dev/null
   # The approver of the access requests (ADR-0031, § 8).
   core user role-grant "e2e-$project-16" policy > /dev/null
   core user role-grant "e2e-$project-24" policy > /dev/null
@@ -472,7 +473,7 @@ EOF
   [ "$target_user" != root ] || mkdir -p /run/sshd
   $SUDO ip netns exec "$ns" ${SUDO:+sudo -u "$target_user"} "$sshd_bin" \
     -f "$work/target/sshd_config" -E "$work/target/sshd.log"
-  for _ in $(seq 1 50); do [ -f "$work/target/sshd.pid" ] && break; sleep 0.1; done
+  for _ in $(seq 1 51); do [ -f "$work/target/sshd.pid" ] && break; sleep 0.1; done
   [ -f "$work/target/sshd.pid" ] \
     || die "sshd de la cible n'a pas démarré : $(cat "$work/target/sshd.log" 2>/dev/null)"
   wait_log agent.ssh_identity_ready agent

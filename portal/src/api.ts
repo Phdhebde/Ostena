@@ -840,6 +840,7 @@ export type Permission =
   | "machines.change"
   | "machines.accounts"
   | "gateways.manage"
+  | "alerts.manage"
   | "vault.view"
   | "reviews.launch"
   | "accesses.view"
@@ -1297,6 +1298,49 @@ export const gateways = {
   update: (serial: number, machines: string[], when_idle: boolean) =>
     change("POST", UPDATES, { serial, machines, when_idle }),
   cancelUpdates: (machines: string[]) => change("POST", `${UPDATES}/cancel`, { machines }),
+};
+
+export type AlertKind = "email" | "teams" | "webhook";
+export type AlertTopic = "requests" | "emergencies" | "gateways" | "expiring" | "accounts" | "health";
+export type AlertLanguage = "fr" | "en";
+/** What an administrator chooses of a destination of the alerts (ADR-0066). */
+export interface AlertSettings {
+  name: string;
+  topics: AlertTopic[];
+  with_names: boolean;
+  language: AlertLanguage;
+  classic_tls: boolean;
+  enabled: boolean;
+  mail?: { security: "tls" | "starttls"; sender: string; recipients: string[]; login?: string };
+}
+export interface AlertDestination {
+  id: string;
+  kind: AlertKind;
+  server: string;
+  settings: AlertSettings;
+  has_secret: boolean;
+  has_authority: boolean;
+  sent_at?: number;
+  failing_since?: number;
+  error?: string;
+}
+/** What is absent is kept; an empty secret or authority is removed. */
+export interface AlertChange {
+  settings: AlertSettings;
+  address?: string;
+  secret?: string;
+  authority?: string;
+}
+
+const ALERTS = "/api/v1/admin/alerts";
+const alert = (id: string, what = "") => `${ALERTS}/${encodeURIComponent(id)}${what}`;
+/** The alerts outside the portal: each change is audited by the core. */
+export const alerts = {
+  list: () => read<{ destinations: AlertDestination[]; system_authorities: boolean }>(ALERTS),
+  add: (kind: AlertKind, destination: AlertChange) => create<{ id: string }>(ALERTS, { kind, destination }),
+  set: (id: string, to: AlertChange) => change("POST", alert(id), to),
+  test: (id: string) => create<{ sent: boolean; error?: string }>(alert(id, "/test"), {}),
+  remove: (id: string) => change("POST", alert(id, "/delete"), {}),
 };
 
 /** A web application of a destination (ADR-0030). */

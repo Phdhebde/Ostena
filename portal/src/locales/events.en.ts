@@ -207,4 +207,13 @@ export const eventsEn: Record<string, string> = {
   "event.checkout.ordered": "Showing asked to the vault",
   "event.checkout.shown": "Password shown",
   "event.checkout.refused": "Showing refused by the vault",
+  "event.agent.silent": "Gateway silent",
+  "event.agent.back": "Gateway back",
+  "event.right.ending_soon": "Accesses ending soon",
+  "event.alert_destination.created": "Alert destination added",
+  "event.alert_destination.changed": "Alert destination changed",
+  "event.alert_destination.deleted": "Alert destination deleted",
+  "event.alert.tested": "Trial alert sent",
+  "event.alert.failed": "Alerts no longer arriving",
+  "event.alert.restored": "Alerts arriving again",
 };
