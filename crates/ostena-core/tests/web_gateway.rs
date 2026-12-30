@@ -356,14 +356,20 @@ enum Upgrade {
     Refused(StatusCode, String),
 }
 
+/// Where the browser of the tests connects from.
+const LOCAL: [u8; 4] = [127, 0, 0, 1];
+
 async fn open_ws(
+    from: [u8; 4],
     addr: SocketAddr,
     cookie: &str,
     protocols: &str,
     origin: &str,
     root: &tls::TrustAnchor,
 ) -> Upgrade {
-    let tcp = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind((from, 0).into()).unwrap();
+    let tcp = socket.connect(addr).await.unwrap();
     tcp.set_nodelay(true).unwrap();
     let config = browser_client_config(Offer::X25519MlKem768, root).unwrap();
     let tls = tokio_rustls::TlsConnector::from(config)
@@ -627,12 +633,23 @@ fn browser_gateway_end_to_end() {
             Upgrade::Open(_) => panic!("WebSocket ouverte"),
         };
         assert_eq!(
-            refused(open_ws(web, &cookie, &protocols(&grant), "https://evil.test", &root).await),
+            refused(
+                open_ws(
+                    LOCAL,
+                    web,
+                    &cookie,
+                    &protocols(&grant),
+                    "https://evil.test",
+                    &root
+                )
+                .await
+            ),
             (StatusCode::FORBIDDEN, "WEB-E002".into())
         );
         assert_eq!(
             refused(
                 open_ws(
+                    LOCAL,
                     web,
                     &cookie,
                     &format!("ostena-grant.{grant}"),
@@ -644,19 +661,20 @@ fn browser_gateway_end_to_end() {
             (StatusCode::BAD_REQUEST, "GTW-E002".into())
         );
         assert_eq!(
-            refused(open_ws(web, "AAAA", &protocols(&grant), ORIGIN, &root).await).0,
+            refused(open_ws(LOCAL, web, "AAAA", &protocols(&grant), ORIGIN, &root).await).0,
             StatusCode::UNAUTHORIZED
         );
         // Not the same one: the last character of a signature is any.
         let (kept, last) = grant.split_at(grant.len() - 1);
         let forged = format!("{kept}{}", if last == "B" { "C" } else { "B" });
         assert_eq!(
-            refused(open_ws(web, &cookie, &protocols(&forged), ORIGIN, &root).await),
+            refused(open_ws(LOCAL, web, &cookie, &protocols(&forged), ORIGIN, &root).await),
             (StatusCode::FORBIDDEN, "GTW-E001".into())
         );
 
         // The gateway session: negotiation, then pings measured.
-        let Upgrade::Open(mut ws) = open_ws(web, &cookie, &protocols(&grant), ORIGIN, &root).await
+        let Upgrade::Open(mut ws) =
+            open_ws(LOCAL, web, &cookie, &protocols(&grant), ORIGIN, &root).await
         else {
             panic!("WebSocket refusée");
         };
@@ -712,7 +730,7 @@ fn browser_gateway_end_to_end() {
 
         // The same grant again: already presented.
         assert_eq!(
-            refused(open_ws(web, &cookie, &protocols(&grant), ORIGIN, &root).await),
+            refused(open_ws(LOCAL, web, &cookie, &protocols(&grant), ORIGIN, &root).await),
             (StatusCode::FORBIDDEN, "GTW-E001".into())
         );
 
@@ -724,7 +742,7 @@ fn browser_gateway_end_to_end() {
 
         // A text message closes the session (1003).
         let Upgrade::Open(mut ws) =
-            open_ws(web, &cookie, &protocols(&ask().await), ORIGIN, &root).await
+            open_ws(LOCAL, web, &cookie, &protocols(&ask().await), ORIGIN, &root).await
         else {
             panic!("WebSocket refusée");
         };
@@ -743,7 +761,7 @@ fn browser_gateway_end_to_end() {
 
         // The logout revokes the login session: its gateway session is cut.
         let Upgrade::Open(mut ws) =
-            open_ws(web, &cookie, &protocols(&ask().await), ORIGIN, &root).await
+            open_ws(LOCAL, web, &cookie, &protocols(&ask().await), ORIGIN, &root).await
         else {
             panic!("WebSocket refusée");
         };
@@ -813,6 +831,10 @@ struct Bench {
     port: u16,
     totp: Vec<(&'static str, ostena_crypto::totp::TotpSecret)>,
     rights: Vec<Uuid>,
+    /// `core.web.bind_source`, read at the start of a core.
+    bind_source: bool,
+    /// Where the browser connects from.
+    from: [u8; 4],
     running: Option<RunningCore>,
     gateway: Option<Arc<Gateway>>,
 }
@@ -900,6 +922,8 @@ impl Bench {
             port: free_port(),
             totp: totps,
             rights: Vec::new(),
+            bind_source: true,
+            from: LOCAL,
             running: None,
             gateway: None,
         };
@@ -964,7 +988,13 @@ impl Bench {
         let running = loop {
             // The streams of the former one hold its address a moment.
             match RunningCore::start(
-                &config(self.port),
+                &CoreConfig {
+                    web: config(self.port).web.map(|mut web| {
+                        web.bind_source = self.bind_source;
+                        web
+                    }),
+                    ..config(self.port)
+                },
                 PgStore::new(self.pool.clone(), Arc::new(AgentCache::default())),
                 &self.keys,
                 &StartInfo::default(),
@@ -1015,7 +1045,15 @@ impl Bench {
 
     async fn ws(&self, cookie: &str, protocols: &str) -> Upgrade {
         let protocols = format!("ostena-frame.v1, {protocols}");
-        open_ws(self.web(), cookie, &protocols, ORIGIN, &self.keys.root).await
+        open_ws(
+            self.from,
+            self.web(),
+            cookie,
+            &protocols,
+            ORIGIN,
+            &self.keys.root,
+        )
+        .await
     }
 
     async fn open(&self, cookie: &str) -> Page {
@@ -1166,6 +1204,69 @@ impl Page {
     }
 }
 
+/// ADR-0064: a session of the portal goes on from the network of its rule,
+/// and is not resumed from elsewhere. By default the whole login ends with
+/// the address of the browser; without it, the decision point refuses.
+#[test]
+fn a_session_is_not_resumed_from_another_network() {
+    block_on(async {
+        let Some(mut b) = Bench::start("a_session_is_not_resumed_from_another_network").await
+        else {
+            return;
+        };
+        for right in b.rights.clone() {
+            inventory::revoke_right(&b.pool, right).await.unwrap();
+        }
+        let site = inventory::NewNetwork {
+            name: "site",
+            prefixes: vec![ostena_policy::Prefix::parse("127.0.0.0/31").unwrap()],
+        };
+        inventory::create_network(&b.pool, &site).await.unwrap();
+        let rule = NewRule {
+            subject: RuleSubject::User("alice"),
+            target: RuleTarget::Account {
+                resource: "srv-lab01",
+                account: "root",
+            },
+            protocols: vec![ostena_policy::Protocol::Ssh],
+            effect: RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 1800,
+                max_file_mib: None,
+                emergency_secs: None,
+            },
+            valid_until: Some(now() + 86_400),
+            schedule: None,
+            network: Some("site"),
+            on_request: false,
+        };
+        inventory::create_rule(&b.pool, &rule).await.unwrap();
+        let alice = b.login("alice").await;
+        let mut page = b.open(&alice).await;
+        page.cut().await;
+        b.from = [127, 0, 0, 2];
+        let answer = b.resume(&alice, &page.ticket, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), Err((4004, "WEB-E001".to_owned())));
+
+        b.bind_source = false;
+        b.core().await;
+        b.from = LOCAL;
+        let alice = b.login("alice").await;
+        let mut page = b.open(&alice).await;
+        page.cut().await;
+        b.from = [127, 0, 0, 2];
+        let answer = b.resume(&alice, &page.ticket, &ticket()).await;
+        assert_eq!(answer.map(|_| ()), Err((4004, "POL-E008".to_owned())));
+        assert_eq!(b.count("gateway.resumed").await, page.resumed);
+
+        // Back on the network: it goes on where it was.
+        b.from = LOCAL;
+        b.go_on(&mut page).await;
+        page.ping(2).await;
+        b.end().await;
+    });
+}
+
 /// ADR-0041, section 9: the page that opened a session, and no other,
 /// resumes it, once for each ticket, on this core or on the one that takes
 /// its place, as long as the policy allows it.
@@ -1198,6 +1299,7 @@ fn a_session_is_resumed_by_its_page_only() {
         // Another site, and tickets malformed or missing.
         let protocols = format!("ostena-frame.v1, ostena-resume.{first}, ostena-ticket.{first}");
         let evil = open_ws(
+            b.from,
             b.web(),
             &alice,
             &protocols,
