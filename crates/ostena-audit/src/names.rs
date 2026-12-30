@@ -105,6 +105,7 @@ const PLAIN: &[&str] = &[
     field::SIGNATURE_ALGORITHM,
     field::TICKET_CHECK,
     field::TOPIC,
+    field::TOPICS,
     field::TIME_ZONE,
     field::TRANSFER,
     field::VERDICT,
