@@ -1,6 +1,6 @@
 // The destinations of a CSV file (ADR-0054): read here, shown, then
 // created one by one as if they were typed.
-import type { DestinationSettings, Protocol } from "./api";
+import type { DestinationSettings, DiscoveredMachine, Protocol } from "./api";
 import { PROTOCOLS, emptyDraft, onlyWeb, originsOf } from "./destinations.ts";
 import type { Draft } from "./destinations.ts";
 import { itemsOf, nameOf } from "./gateways.ts";
@@ -199,6 +199,30 @@ export function readImport(text: string, gateways: readonly string[], taken: rea
     return { line, name, draft, accounts: accountsOf(get("accounts")), problem };
   });
   return { lines, ignored, empty: false, cut: rows.length > MAX_LINES };
+}
+
+/** The destinations of the machines of a directory (ADR-0067): Windows is
+ *  opened with RDP under its DNS name, the others with SSH. */
+export function linesOf(
+  machines: readonly DiscoveredMachine[],
+  group: string,
+  accounts: string,
+  taken: readonly string[],
+): ImportLine[] {
+  const seen = new Set<string>();
+  return machines.map((m, i) => {
+    const draft = emptyDraft(group);
+    const name = nameOf(m.name);
+    draft.label = m.name === name ? "" : m.name;
+    draft.host = m.host;
+    if (m.kind !== "other") {
+      draft.serves = ["rdp"];
+      draft.rdp.name = m.host;
+    }
+    const problem = name === "" ? "badName" : seen.has(name) ? "twice" : taken.includes(name) ? "taken" : null;
+    seen.add(name);
+    return { line: i + 1, name, draft, accounts: accountsOf(accounts), problem };
+  });
 }
 
 /** The text of a file: UTF-8, or what older spreadsheets write. */

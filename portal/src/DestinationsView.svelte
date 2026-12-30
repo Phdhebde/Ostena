@@ -52,6 +52,7 @@
     <h1 id="titre-admin" tabindex="-1">{t("admin.resources")}</h1>
     {#if may(session, "machines.change")}
       <div class="actions">
+        <a class="button secondary" href="#admin/discovery"><Icon name="search" />{t("discovery.go")}</a>
         <a class="button secondary" href="#admin/import"><Icon name="down" />{t("destinations.import")}</a>
         <a class="button" href="#admin/new"><Icon name="plus" />{t("admin.addResource")}</a>
       </div>

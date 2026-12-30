@@ -80,6 +80,7 @@ export const eventsEn: Record<string, string> = {
   "event.webauthn.credential_registered": "Security key added",
   "event.webauthn.credential_disabled": "Security key removed",
   "event.identity.sync_completed": "Directory synchronised",
+  "event.identity.discovered": "Machines read in a directory",
   "event.identity.source_unavailable": "Directory unreachable",
   "event.identity.source_restored": "Directory reachable again",
   "event.identity.user_provisioned": "User created by the directory",

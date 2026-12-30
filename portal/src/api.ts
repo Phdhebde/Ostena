@@ -1482,6 +1482,49 @@ export const destinations = {
     (await create<{ machines: MachineTest[] }>(`${DESTINATIONS}/test`, asked)).machines,
 };
 
+export type MachineKind = "server" | "workstation" | "controller" | "other";
+/** A machine of a directory (ADR-0067). */
+export interface DiscoveredMachine {
+  name: string;
+  host: string;
+  kind: MachineKind;
+  system?: string;
+  place: string;
+  seen_at?: number;
+  /** The destination that leads to it already. */
+  destination?: string;
+}
+/** An account that administers a directory. */
+export interface DiscoveredAccount {
+  account: string;
+  display_name: string;
+  groups: string[];
+  seen_at?: number;
+  password_changed_at?: number;
+  never_expires: boolean;
+  destinations: number;
+}
+export interface DiscoverySource {
+  name: string;
+  /** Not those of an OpenLDAP. */
+  readable: boolean;
+  /** Kept half an hour by the core. */
+  reading?: { read_at: number; machines: number; known: number; skipped: number; accounts: DiscoveredAccount[] };
+}
+export interface MachinesAsked {
+  source: string;
+  kind?: MachineKind | undefined;
+  known?: "yes" | "no" | undefined;
+}
+const DISCOVERY = "/api/v1/admin/discovery";
+/** The machines of the directories: read on demand, never written. */
+export const discovery = {
+  sources: async () => (await read<{ sources: DiscoverySource[] }>(DISCOVERY)).sources,
+  read: async (source: string) => (await create<{ sources: DiscoverySource[] }>(DISCOVERY, { source })).sources,
+  machines: (part: Part, { source, kind, known }: MachinesAsked) =>
+    read<{ machines: DiscoveredMachine[]; total: number }>(paged(`${DISCOVERY}/machines`, part, { source, kind, known })),
+};
+
 /** What an event is about (ADR-0055). */
 export type JournalTopic =
   | "people"

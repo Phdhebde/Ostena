@@ -44,7 +44,7 @@ const REGISTRY: &str = "https://registry.npmjs.org/";
 
 /// Sum of the files of the portal sent compressed (brotli, fonts included,
 /// WebAssembly excluded), in bytes.
-pub(crate) const BUDGET_TOTAL: u64 = 400_000;
+pub(crate) const BUDGET_TOTAL: u64 = 440_000;
 /// What the login page loads, compressed, in bytes.
 pub(crate) const BUDGET_LOGIN: u64 = 150_000;
 

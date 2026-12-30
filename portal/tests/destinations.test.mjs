@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { draftOf, emptyDraft, originOf, pinOf, placeOf, readable, settingsOf, trialsOf, trust } from "../src/destinations.ts";
-import { MAX_LINES, cellsOf, readImport, templateOf, textOf, unknownOf } from "../src/destinations-import.ts";
+import { MAX_LINES, cellsOf, linesOf, readImport, templateOf, textOf, unknownOf } from "../src/destinations-import.ts";
 
 const PIN = "ab".repeat(32);
 const KEY = "ecdsa-sha2-nistp256 AAAA";
@@ -162,4 +162,24 @@ test("a file that is not a list, or too long a one", () => {
   assert.equal(long.lines.length, MAX_LINES);
   assert.equal(long.cut, true);
   assert.equal(textOf(Uint8Array.of(0xe9).buffer), "é");
+});
+
+test("the machines of a directory become destinations to create", () => {
+  const machine = (name, kind, host = `${name.toLowerCase()}.example.com`) => ({ name, host, kind, place: "" });
+  const lines = linesOf(
+    [machine("SRV-01", "server"), machine("lin01", "other"), machine("old", "workstation"), machine("srv 01", "server", "b.example.com"), machine("***", "other", "c.example.com")],
+    "paris",
+    "admin@example.com, admin@example.com; Local Admin",
+    ["old"],
+  );
+  assert.deepEqual(lines.map((l) => [l.name, l.problem]), [["srv-01", null], ["lin01", null], ["old", "taken"], ["srv-01", "twice"], ["", "badName"]]);
+  const [windows, linux] = lines.map((l) => settingsOf(l.draft));
+  assert.equal(windows.display_name, "SRV-01");
+  assert.equal(windows.host, "srv-01.example.com");
+  assert.equal(windows.rdp.target_name, "srv-01.example.com");
+  assert.equal(windows.ssh_host_key, undefined);
+  assert.equal(linux.rdp, undefined);
+  // Its key is still to read.
+  assert.deepEqual(unknownOf(linux), ["ssh"]);
+  assert.deepEqual(lines[0].accounts, ["admin@example.com", "Local Admin"]);
 });
