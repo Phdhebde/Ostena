@@ -139,9 +139,32 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await check("Oui");
   await expect(page.getByText("Une passerelle connectée rejoint cette destination.")).toBeVisible();
 
-  // The same right, on request from now on.
+  // Bound to a network the person is not on (ADR-0064): the destination
+  // stays in sight, closed, and says why.
   await page.getByRole("link", { name: "Modifier cet accès" }).click();
   await expect(heading("Modifier un accès")).toBeFocused();
+  await page.getByRole("radio", { name: "Un autre réseau…" }).check();
+  await page.getByLabel("Nom du réseau").fill(`Site ${info.project.name}`);
+  const addresses = page.getByLabel("Ses adresses");
+  await addresses.fill("203.0.113.0/24\nici");
+  await expect(page.getByText("Adresse illisible : ici")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Enregistrer" })).toBeDisabled();
+  await addresses.fill("203.0.113.0/24");
+  await bothThemes(page);
+  await page.getByRole("button", { name: "Enregistrer" }).click();
+  await expect(page.getByText(`Accès de ${person} modifié.`)).toBeVisible();
+  await page.getByLabel("Chercher un accès").fill(person);
+  await expect(line).toContainText(`depuis le réseau site-${info.project.name}`);
+  await own.reload();
+  await expect(tile.first()).toBeVisible();
+  await expect(own.getByText("Fermé depuis ce réseau").first()).toBeVisible();
+  await bothThemes(own);
+
+  // The same right, from anywhere again, and on request from now on.
+  await check("Oui");
+  await page.getByRole("link", { name: "Modifier cet accès" }).click();
+  await expect(heading("Modifier un accès")).toBeFocused();
+  await page.getByRole("radio", { name: "De partout" }).check();
   await page.getByRole("radio", { name: "Avec un accord à chaque fois" }).check();
   await bothThemes(page);
   await page.getByRole("button", { name: "Enregistrer" }).click();

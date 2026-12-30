@@ -161,6 +161,7 @@ async fn fixture(test: &str) -> Option<Fixture> {
             effect: RuleEffect::Deny,
             valid_until: None,
             schedule: None,
+            network: None,
             on_request: false,
         },
     )
@@ -210,6 +211,7 @@ async fn rule(
             },
             valid_until: Some(now() + 300 * DAY),
             schedule,
+            network: None,
             on_request: false,
         },
     )
@@ -266,6 +268,7 @@ impl Fixture {
             protocol: Protocol::Ssh,
             wanted: ostena_policy::Functions::NONE,
             wanted_file_mib: 0,
+            origin: ostena_policy::Origin::Any,
             now: at,
         })
     }
@@ -534,6 +537,49 @@ fn an_emergency_never_goes_beyond_the_rule() {
         )
         .await;
         assert!(!f.decide("bob", "root", t).await.is_allowed());
+
+        // Nor to another network than the one of the rule (ADR-0064).
+        inventory::create_network(
+            &f.pool,
+            &inventory::NewNetwork {
+                name: "siege",
+                prefixes: vec![ostena_policy::Prefix::parse("10.2.0.0/16").unwrap()],
+            },
+        )
+        .await
+        .unwrap();
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("carol"),
+                target: RuleTarget::Account {
+                    resource: "srv",
+                    account: "root",
+                },
+                protocols: vec![Protocol::Ssh],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 7_200,
+                    max_file_mib: None,
+                    emergency_secs: Some(1_800),
+                },
+                valid_until: Some(t + DAY),
+                schedule: Some("later"),
+                network: Some("siege"),
+                on_request: false,
+            },
+        )
+        .await
+        .unwrap();
+        f.policies.reload(&f.pool, t).await.unwrap();
+        f.open("carol", "root", t).await.unwrap();
+        let opened = f
+            .count(
+                "SELECT count(*) FROM access_rule r JOIN source_network n ON n.id = r.network_id
+                  WHERE r.emergency_id IS NOT NULL AND n.name = 'siege'",
+            )
+            .await;
+        assert_eq!(opened, 1);
         f.end().await;
     });
 }
@@ -564,6 +610,7 @@ fn a_new_refusal_or_a_suspension_ends_an_emergency() {
                 effect: RuleEffect::Deny,
                 valid_until: None,
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -895,8 +942,8 @@ fn what_is_kept_exported_and_erased() {
         assert_eq!(
             schema::revert(&owner, 40).await.unwrap(),
             [
-                67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48, 47,
-                46, 45, 44, 43, 42, 41
+                68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49, 48,
+                47, 46, 45, 44, 43, 42, 41
             ]
         );
         owner.close().await;

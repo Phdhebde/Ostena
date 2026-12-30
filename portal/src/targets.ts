@@ -58,10 +58,17 @@ export function centreOf(event: Event): Point {
 
 const ORDER: readonly AccessProtocol[] = ["rdp", "vnc", "ssh", "web"];
 
+/** Whether it opens now, from here. */
+export const opensNow = (a: CatalogAccess): boolean => a.window_closed !== true && a.elsewhere !== true;
+
+/** Whether only another network opens it (ADR-0064): asking changes
+ *  nothing. */
+export const isAway = (item: CatalogItem): boolean => item.accesses.every((a) => a.elsewhere === true);
+
 /** What a click on the destination does: the access the browser opens,
  *  one for a native client only, or none open now. */
 export function mainAccess(item: CatalogItem): CatalogAccess | null {
-  const open = item.accesses.filter((a) => a.window_closed !== true);
+  const open = item.accesses.filter(opensNow);
   const inBrowser = open
     .filter((a) => a.browser)
     .sort((a, b) => ORDER.indexOf(a.protocol) - ORDER.indexOf(b.protocol));

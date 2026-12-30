@@ -9,9 +9,9 @@ use std::hint::black_box;
 use std::sync::Arc;
 
 use ostena_policy::{
-    AccountGroupId, AccountId, CompiledPolicy, Effect, Function, Functions, Pdp, Protocol,
-    Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot, Subject, Target,
-    UserGroupId, UserId, Weekdays,
+    AccountGroupId, AccountId, CompiledPolicy, Effect, Function, Functions, NetworkId, Origin, Pdp,
+    Prefix, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot,
+    SourceNetwork, Subject, Target, UserGroupId, UserId, Weekdays,
 };
 
 #[global_allocator]
@@ -45,6 +45,8 @@ fn main() {
             valid_until: 1_000_000,
             // One allowing rule in three has a window (ADR-0031).
             schedule: (i % 10 > 1 && i % 3 == 0).then_some(ScheduleId(u128::from(i % 2 == 0))),
+            // One in four is bound to a network (ADR-0064).
+            network: (i % 10 > 1 && i % 4 == 0).then_some(NetworkId(0)),
         })
         .collect();
     let snapshot = Snapshot {
@@ -78,6 +80,13 @@ fn main() {
                 }],
             },
         ],
+        networks: vec![SourceNetwork {
+            id: NetworkId(0),
+            prefixes: vec![
+                Prefix::parse("2001:db8::/32").unwrap(),
+                Prefix::parse("10.0.0.0/27").unwrap(),
+            ],
+        }],
         account_zones: vec![(AccountId(3), "Asia/Tokyo".to_owned())],
         suspended: (0..20u128)
             .map(|i| (RuleId(i * 3), UserId(i % 7)))
@@ -93,6 +102,7 @@ fn main() {
             protocol: Protocol::ALL[(i % 4) as usize],
             wanted: Functions::TRANSFER,
             wanted_file_mib: 0,
+            origin: Origin::Address([10, 0, 0, u8::try_from(i).unwrap()].into()),
             now: 400_000 + u64::try_from(i).unwrap() * 7_919,
         })
         .collect();

@@ -385,6 +385,10 @@ pub enum Handler {
     AdminSchedules,
     /// Creates an access window.
     AdminAddSchedule,
+    /// The networks of origin (ADR-0064).
+    AdminNetworks,
+    /// Creates a network of origin.
+    AdminAddNetwork,
     /// The campaigns of review the user decides on (ADR-0040, section 10).
     Reviews,
     /// The rights of a campaign still to decide.
@@ -1516,6 +1520,21 @@ pub static ROUTES: &[Route] = &[
             "/api/v1/admin/schedules",
             Access::May(&[Permission::AccessesGive]),
             Handler::AdminAddSchedule,
+        )
+    },
+    route(
+        Verb::Get,
+        "/api/v1/admin/networks",
+        Access::May(&[Permission::AccessesView]),
+        Handler::AdminNetworks,
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/networks",
+            Access::May(&[Permission::AccessesGive]),
+            Handler::AdminAddNetwork,
         )
     },
     // The review of the rights (ADR-0040, section 10): the role `policy`

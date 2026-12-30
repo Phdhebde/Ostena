@@ -14,7 +14,7 @@
   import { offered } from "./emergencies";
   import type { NoticeGate } from "./native-notice";
   import NoticeText from "./NoticeText.svelte";
-  import { mainAccess, nameOf, techOf } from "./targets";
+  import { isAway, mainAccess, nameOf, opensNow, techOf } from "./targets";
 
   interface Props {
     item: CatalogItem;
@@ -40,12 +40,12 @@
   let clock: number | undefined;
 
   let main = $derived(mainAccess(item));
-  let inBrowser = $derived(item.accesses.filter((a) => a.browser && a.window_closed !== true));
+  let inBrowser = $derived(item.accesses.filter((a) => a.browser && opensNow(a)));
   let closed = $derived(item.accesses.filter((a) => a.window_closed === true));
   // Watched by a supervisor: the usual clients are refused (ADR-0045).
   const openNow = (p: string) =>
     item.supervised !== true &&
-    item.accesses.some((a) => a.protocol === p && a.window_closed !== true && a.entra !== true);
+    item.accesses.some((a) => a.protocol === p && opensNow(a) && a.entra !== true);
   let secondsLeft = $derived(native === null ? 0 : Math.ceil(native.grant.expires_at - now / 1000));
   // A file of the RD Gateway carries the grant itself: nothing to paste.
   let viaGateway = $derived(native?.grant.rdp_file?.includes("\r\ngatewayaccesstoken:") ?? false);
@@ -163,6 +163,9 @@
       {t((a.isolated === true ? "open.isolated" : `open.${a.protocol}`) as Key)}
     </button>
   {/each}
+  {#if item.accesses.some((a) => a.elsewhere === true)}
+    <p>{t(isAway(item) ? "details.elsewhere" : "details.partlyElsewhere")}</p>
+  {/if}
   {#each closed as a (a.protocol)}
     <button
       type="button"

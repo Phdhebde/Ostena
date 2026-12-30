@@ -36,11 +36,12 @@
 
   onMount(async () => {
     try {
-      const [list, hours] = await Promise.all([rights.list({}, { id }), rights.schedules()]);
+      const [list, hours, networks] = await Promise.all([rights.list({}, { id }), rights.schedules(), rights.networks()]);
       const found = list.rights[0] ?? null;
       const all = found === null ? null : await rights.choices("where", {}, found.target.id);
       await keepTitle("titre-rights", () => {
         terms.schedules = hours;
+        terms.networks = networks;
         if (found !== null) {
           terms.fill(found);
           const account = all?.accounts[0];

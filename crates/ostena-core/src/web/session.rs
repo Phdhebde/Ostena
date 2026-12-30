@@ -32,7 +32,8 @@ use ostena_tunnel::Uuid;
 use zeroize::Zeroizing;
 
 use ostena_common::api::approval::{
-    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+    AccessRequestList, NetworkItem, NetworkList, NewAccessRequest, RequestDecision, ScheduleItem,
+    ScheduleList,
 };
 use ostena_common::api::checkout::{
     CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword,
@@ -438,14 +439,15 @@ pub trait WebBackend: Send + Sync + 'static {
     }
 
     /// The catalogue of the user of `session` (`GET /api/v1/catalog`): the
-    /// accounts and protocols the decision point allows now, narrowed by
+    /// accounts and protocols the decision point allows now from `peer`, narrowed by
     /// `filter`. A store without access decision has none.
     fn catalog(
         &self,
         session: &SessionRecord,
+        peer: SocketAddr,
         filter: Option<String>,
     ) -> impl Future<Output = Result<Catalog, WebError>> + Send {
-        let _ = (session, filter);
+        let _ = (session, peer, filter);
         std::future::ready(Ok(Catalog {
             items: vec![],
             truncated: false,
@@ -796,8 +798,9 @@ pub trait WebBackend: Send + Sync + 'static {
     fn requestable(
         &self,
         session: &SessionRecord,
+        peer: SocketAddr,
     ) -> impl Future<Output = Result<RequestableList, WebError>> + Send {
-        let _ = session;
+        let _ = (session, peer);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
@@ -821,8 +824,9 @@ pub trait WebBackend: Send + Sync + 'static {
         &self,
         session: &SessionRecord,
         request: NewCheckout,
+        peer: SocketAddr,
     ) -> impl Future<Output = Result<Created, WebError>> + Send {
-        let _ = (session, request);
+        let _ = (session, request, peer);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
@@ -843,8 +847,9 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
         id: Uuid,
         request: ShowCheckout,
+        peer: SocketAddr,
     ) -> impl Future<Output = Result<ShownPassword, WebError>> + Send {
-        let _ = (session, id, request);
+        let _ = (session, id, request, peer);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 
@@ -901,6 +906,23 @@ pub trait WebBackend: Send + Sync + 'static {
         schedule: ScheduleItem,
     ) -> impl Future<Output = Result<Created, WebError>> + Send {
         let _ = (session, schedule);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// The networks of origin (`GET /api/v1/admin/networks`, ADR-0064).
+    fn networks(&self) -> impl Future<Output = Result<NetworkList, WebError>> + Send {
+        std::future::ready(Ok(NetworkList { networks: vec![] }))
+    }
+
+    /// Creates `network` for the user of `session`
+    /// (`POST /api/v1/admin/networks`). A store without inventory refuses
+    /// (`503`).
+    fn add_network(
+        &self,
+        session: &SessionRecord,
+        network: NetworkItem,
+    ) -> impl Future<Output = Result<Created, WebError>> + Send {
+        let _ = (session, network);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 

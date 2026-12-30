@@ -21,7 +21,7 @@ use ostena_common::api::federation::{FederatedAccount, PendingFederation};
 use ostena_common::secret::SecretString;
 use ostena_crypto::assertion::PublicKey;
 use ostena_crypto::{constant_time_eq, sha256};
-use ostena_policy::Protocol;
+use ostena_policy::{Origin, Protocol};
 use ostena_tunnel::Uuid;
 use serde_json::{Map, Value, json};
 
@@ -378,6 +378,7 @@ impl Federation {
         &self,
         session: &SessionRecord,
         id: Uuid,
+        origin: Origin,
     ) -> Result<PendingFederation, Refused> {
         let now = unix_now();
         let row = sqlx::query!(
@@ -392,15 +393,18 @@ impl Federation {
         .fetch_optional(&self.pool)
         .await?
         .ok_or_else(expired)?;
-        let (_, entries) = self.policies.catalog(session.user, now).ok_or_else(|| {
-            Refused::Core(CoreError::Policy {
-                code: "POL-E003",
-                message: "aucune politique d'accès en place".into(),
-            })
-        })?;
+        let (_, entries) = self
+            .policies
+            .catalog(session.user, origin, now)
+            .ok_or_else(|| {
+                Refused::Core(CoreError::Policy {
+                    code: "POL-E003",
+                    message: "aucune politique d'accès en place".into(),
+                })
+            })?;
         let ids: Vec<String> = entries
             .iter()
-            .filter(|e| e.protocol == Protocol::Web && !e.window_closed)
+            .filter(|e| e.protocol == Protocol::Web && !e.window_closed && !e.elsewhere)
             .map(|e| policy::uuid_of(e.account.0).to_string())
             .collect();
         let accounts = sqlx::query_scalar!(

@@ -41,6 +41,7 @@ const EXPECTED: &[(&str, &[&str])] = &[
     ("access_rule.revoked_at", &["UPDATE"]),
     ("access_rule.revoked_by", &["UPDATE"]),
     ("access_schedule", &["INSERT", "SELECT"]),
+    ("source_network", &["INSERT", "SELECT"]),
     ("access_schedule_slot", &["INSERT", "SELECT"]),
     ("account_group", &["INSERT", "SELECT"]),
     ("account_group_member", &["DELETE", "INSERT", "SELECT"]),

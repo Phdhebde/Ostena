@@ -31,7 +31,7 @@ use ostena_common::api::checkout::{
 use ostena_common::ticket::TicketFormat;
 use ostena_crypto::p256::PUBLIC_KEY_LEN;
 use ostena_grant::{Checkout as Order, Issuer, ResourceId, SignedCheckout, SubjectId};
-use ostena_policy::{AccountId, Code, Decision, Protocol, Request, UserId};
+use ostena_policy::{AccountId, Code, Decision, Origin, Protocol, Request, UserId};
 use ostena_tunnel::Uuid;
 use ostena_vault_proto::checkout::{CheckoutOrder, MAX_APPROVERS};
 use ostena_vault_proto::message::{Answer, Blob, Bytes, PeerRequest};
@@ -108,11 +108,13 @@ pub enum CheckoutCode {
     Unavailable,
     /// The account is only used under the eyes of a supervisor (ADR-0045).
     Supervised,
+    /// Only from another network (`POL-E008`, ADR-0064).
+    Elsewhere,
 }
 
 impl CheckoutCode {
     /// Every code.
-    pub const ALL: [Self; 23] = [
+    pub const ALL: [Self; 24] = [
         Self::Disabled,
         Self::UnknownAccount,
         Self::Forbidden,
@@ -136,6 +138,7 @@ impl CheckoutCode {
         Self::VaultUnavailable,
         Self::Unavailable,
         Self::Supervised,
+        Self::Elsewhere,
     ];
 
     /// The code, e.g. `CKO-E001`.
@@ -164,6 +167,7 @@ impl CheckoutCode {
             Self::VaultUnavailable => "CKO-E021",
             Self::Unavailable => "CKO-E022",
             Self::Supervised => "CKO-E023",
+            Self::Elsewhere => "CKO-E024",
         }
     }
 
@@ -175,6 +179,7 @@ impl CheckoutCode {
             | Self::Forbidden
             | Self::Supervised
             | Self::NotAllowed
+            | Self::Elsewhere
             | Self::TicketRefused
             | Self::SelfDecision
             | Self::NotApprover => StatusCode::FORBIDDEN,
@@ -218,6 +223,7 @@ impl CheckoutCode {
             Self::ApprovalsMissing => "il manque des approbations valables : refaites une demande",
             Self::BadKey => "clé de la page invalide",
             Self::VaultUnavailable => "le coffre ne répond pas : réessayez",
+            Self::Elsewhere => "ce compte ne s'utilise que depuis un autre réseau",
             Self::Unavailable => "décision d'accès indisponible",
             Self::Supervised => {
                 "ce compte ne s'utilise que sous la surveillance d'un superviseur : son mot de passe ne s'affiche pas"
@@ -516,16 +522,17 @@ impl Checkouts {
         self.settings.enabled
     }
 
-    /// The person may use `account` now, by one protocol at least, and no
+    /// The person may use `account` now, from `origin`, by one protocol at least, and no
     /// refusal applies to any.
     async fn entitled(
         &self,
         tx: &mut Tx<'_>,
         person: Uuid,
         account: Uuid,
+        origin: Origin,
         now: u64,
     ) -> Result<(), CheckoutError> {
-        let mut allowed = false;
+        let (mut allowed, mut elsewhere) = (false, false);
         for protocol in Protocol::ALL {
             let request = Request {
                 user: UserId(id128(person)),
@@ -533,6 +540,7 @@ impl Checkouts {
                 protocol,
                 wanted: ostena_policy::Functions::NONE,
                 wanted_file_mib: 0,
+                origin,
                 now,
             };
             match decide_fresh(&self.policies, &self.pool, tx, &request).await? {
@@ -540,13 +548,18 @@ impl Checkouts {
                 Some(Decision::Deny(d)) => match d.code {
                     Code::DeniedByRule => return refused(CheckoutCode::Forbidden),
                     Code::NoRule | Code::OutsideWindow => {}
+                    Code::OutsideNetwork => elsewhere = true,
                     _ => return refused(CheckoutCode::Unavailable),
                 },
                 None => return refused(CheckoutCode::Unavailable),
             }
         }
         if !allowed {
-            return refused(CheckoutCode::NotAllowed);
+            return refused(if elsewhere {
+                CheckoutCode::Elsewhere
+            } else {
+                CheckoutCode::NotAllowed
+            });
         }
         // Known by the person, the password would open sessions nobody
         // watches (ADR-0045, section 7).
@@ -621,9 +634,10 @@ impl Checkouts {
         &self,
         person: Uuid,
         r: &NewCheckout,
+        origin: Origin,
         now: u64,
     ) -> Result<Uuid, CheckoutError> {
-        let result = self.try_create(person, r, now).await;
+        let result = self.try_create(person, r, origin, now).await;
         if let Some(code) = result.as_ref().err().and_then(CheckoutError::code) {
             self.note_refusal(person, None, Some((&r.resource, &r.account)), code);
         }
@@ -636,6 +650,7 @@ impl Checkouts {
         tx: &mut Tx<'_>,
         person: Uuid,
         r: &NewCheckout,
+        origin: Origin,
         now: u64,
     ) -> Result<(Uuid, Target, Requirement), CheckoutError> {
         let Some(account) = sqlx::query_scalar!(
@@ -652,7 +667,7 @@ impl Checkouts {
         let account = uuid(&account)?;
         // Whether it is allowed first: what the vault keeps is told to who
         // may use it only.
-        self.entitled(tx, person, account, now).await?;
+        self.entitled(tx, person, account, origin, now).await?;
         let target = target(tx, account).await?;
         let needed = requirement_of(tx, account).await?;
         Self::check_ticket(needed, r.ticket.as_deref())?;
@@ -663,6 +678,7 @@ impl Checkouts {
         &self,
         person: Uuid,
         r: &NewCheckout,
+        origin: Origin,
         now: u64,
     ) -> Result<Uuid, CheckoutError> {
         if !self.settings.enabled {
@@ -674,13 +690,13 @@ impl Checkouts {
         }
         if ticket.is_some() && self.settings.webhook.is_some() {
             let mut tx = self.pool.begin().await?;
-            let (_, target, _) = self.admit(&mut tx, person, r, now).await?;
+            let (_, target, _) = self.admit(&mut tx, person, r, origin, now).await?;
             tx.rollback().await?;
             self.ask_ticket((Purpose::Request, ticket), &target, person, now)
                 .await?;
         }
         let mut tx = self.pool.begin().await?;
-        let (account, target, needed) = self.admit(&mut tx, person, r, now).await?;
+        let (account, target, needed) = self.admit(&mut tx, person, r, origin, now).await?;
         // One request of a person at a time: counted, then inserted.
         sqlx::query!(
             "SELECT 1 AS one FROM app_user WHERE id = $1::text::uuid FOR UPDATE",
@@ -839,7 +855,7 @@ impl Checkouts {
         let open = Self::decidable(&mut tx, approver, id, now).await?;
         let target = target(&mut tx, open.account).await?;
         // An approval gives no right: the person must still have it.
-        self.entitled(&mut tx, open.person, open.account, now)
+        self.entitled(&mut tx, open.person, open.account, Origin::Any, now)
             .await?;
         let current = requirement_of(&mut tx, open.account).await?;
         Self::check_ticket(current, open.ticket.as_deref())?;
@@ -961,9 +977,10 @@ impl Checkouts {
         person: Uuid,
         id: Uuid,
         page_key: [u8; PUBLIC_KEY_LEN],
+        origin: Origin,
         now: u64,
     ) -> Result<Shown, CheckoutError> {
-        let result = self.try_show(person, id, page_key, now).await;
+        let result = self.try_show(person, id, page_key, origin, now).await;
         if let Some(code) = result.as_ref().err().and_then(CheckoutError::code) {
             self.note_refusal(person, Some(id), None, code);
         }
@@ -975,9 +992,10 @@ impl Checkouts {
         person: Uuid,
         id: Uuid,
         page_key: [u8; PUBLIC_KEY_LEN],
+        origin: Origin,
         now: u64,
     ) -> Result<Shown, CheckoutError> {
-        let (order, account, target) = self.order(person, id, page_key, now).await?;
+        let (order, account, target) = self.order(person, id, page_key, origin, now).await?;
         let approvers = order.approvers.len();
         let signed = self
             .issuer
@@ -1046,6 +1064,7 @@ impl Checkouts {
         person: Uuid,
         id: Uuid,
         page_key: [u8; PUBLIC_KEY_LEN],
+        origin: Origin,
         now: u64,
     ) -> Result<(Order, Uuid, Target), CheckoutError> {
         if !self.settings.enabled {
@@ -1063,7 +1082,8 @@ impl Checkouts {
             return refused(CheckoutCode::NotUsable);
         }
         let target = target(&mut tx, open.account).await?;
-        self.entitled(&mut tx, person, open.account, now).await?;
+        self.entitled(&mut tx, person, open.account, origin, now)
+            .await?;
         let mut approvers = counted(&mut tx, id).await?;
         let needed = requirement(open.approvals_required, false)
             .approvals
@@ -1137,7 +1157,12 @@ impl Checkouts {
     /// # Errors
     ///
     /// [`CoreError`].
-    pub async fn requestable(&self, person: Uuid, now: u64) -> Result<RequestableList, CoreError> {
+    pub async fn requestable(
+        &self,
+        person: Uuid,
+        origin: Origin,
+        now: u64,
+    ) -> Result<RequestableList, CoreError> {
         let ticket_formats = self
             .settings
             .tickets
@@ -1152,13 +1177,13 @@ impl Checkouts {
         if !self.settings.enabled {
             return Ok(list);
         }
-        let Some((_, entries)) = self.policies.catalog(person, now) else {
+        let Some((_, entries)) = self.policies.catalog(person, origin, now) else {
             list.available = false;
             return Ok(list);
         };
         let usable: BTreeSet<String> = entries
             .iter()
-            .filter(|e| !e.window_closed)
+            .filter(|e| !e.window_closed && !e.elsewhere)
             .map(|e| policy::uuid_of(e.account.0).to_string())
             .collect();
         let usable: Vec<String> = usable.into_iter().collect();

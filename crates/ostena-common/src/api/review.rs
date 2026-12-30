@@ -319,6 +319,8 @@ pub struct ReviewedRight {
     pub functions: Vec<String>,
     /// The access window, if any.
     pub schedule: Option<String>,
+    /// The network of origin, if any (ADR-0064).
+    pub network: Option<String>,
     /// The end of the right, Unix seconds.
     pub valid_until: u64,
     /// The day of its last use (its start, Unix seconds), if any is known.

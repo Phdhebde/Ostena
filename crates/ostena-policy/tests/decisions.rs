@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use ostena_policy::{
     AccountGroupId, AccountId, Code, CompiledPolicy, Decision, Effect, Function, Functions, NO_END,
-    Pdp, PolicyError, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Snapshot,
-    Subject, Target, UserGroupId, UserId,
+    NetworkId, Origin, Pdp, PolicyError, Prefix, Protocol, Protocols, Request, Rule, RuleId,
+    Schedule, ScheduleId, Snapshot, SourceNetwork, Subject, Target, UserGroupId, UserId,
 };
 
 const NOW: u64 = 1_800_000_000;
@@ -44,6 +44,7 @@ fn allow(id: u128, subject: Subject, target: Target, functions: Functions) -> Ru
         valid_from: NOW - DAY,
         valid_until: NOW + 30 * DAY,
         schedule: None,
+        network: None,
     }
 }
 
@@ -57,6 +58,7 @@ fn deny(id: u128, subject: Subject, target: Target, effect: Effect) -> Rule {
         valid_from: 0,
         valid_until: u64::MAX,
         schedule: None,
+        network: None,
     }
 }
 
@@ -77,6 +79,7 @@ fn request(user: UserId, account: AccountId) -> Request {
         protocol: Protocol::Ssh,
         wanted: Functions::NONE,
         wanted_file_mib: 0,
+        origin: Origin::Unknown,
         now: NOW,
     }
 }
@@ -416,7 +419,7 @@ fn a_rule_on_request_never_opens() {
             (denied.code, denied.rule),
             (Code::OutsideWindow, Some(RuleId(1)))
         );
-        let catalog = policy.catalog(ALICE, now);
+        let catalog = policy.catalog(ALICE, Origin::Any, now);
         assert_eq!(catalog.len(), 1);
         assert!(catalog[0].window_closed);
         assert_eq!(catalog[0].valid_until, NO_END);
@@ -441,6 +444,119 @@ fn a_rule_on_request_never_opens() {
         CompiledPolicy::compile(&s).unwrap_err(),
         PolicyError::DuplicateSchedule(ScheduleId::ON_REQUEST)
     );
+}
+
+/// A rule bound to a network allows from there only; from an address that
+/// is not known, not at all (ADR-0064).
+#[test]
+fn a_rule_bound_to_a_network_allows_from_there_only() {
+    const SITE: NetworkId = NetworkId(5);
+    let mut bound = allow(
+        3,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Functions::NONE,
+    );
+    bound.network = Some(SITE);
+    let mut s = snapshot(vec![bound]);
+    s.networks = vec![SourceNetwork {
+        id: SITE,
+        prefixes: vec![
+            Prefix::parse("10.20.0.0/16").unwrap(),
+            Prefix::parse("2001:db8::/32").unwrap(),
+        ],
+    }];
+    let from = |s: &Snapshot, origin| {
+        CompiledPolicy::compile(s).unwrap().decide(&Request {
+            origin,
+            ..request(ALICE, ROOT_WEB1)
+        })
+    };
+    let at = |a: &str| Origin::Address(a.parse().unwrap());
+    for inside in [
+        Origin::Any,
+        at("10.20.3.4"),
+        at("::ffff:10.20.3.4"),
+        at("2001:db8::9"),
+    ] {
+        assert!(from(&s, inside).is_allowed(), "{inside:?}");
+    }
+    for outside in [Origin::Unknown, at("10.21.0.1"), at("2001:db9::9")] {
+        let Decision::Deny(denied) = from(&s, outside) else {
+            panic!("allowed from {outside:?}")
+        };
+        assert_eq!(
+            (denied.code, denied.rule),
+            (Code::OutsideNetwork, Some(RuleId(3)))
+        );
+        let catalog = CompiledPolicy::compile(&s)
+            .unwrap()
+            .catalog(ALICE, outside, NOW);
+        assert_eq!(catalog.len(), 1);
+        assert!(catalog[0].elsewhere && !catalog[0].window_closed);
+    }
+    // A closed window says so first: an approval opens that one.
+    let mut ask = allow(
+        9,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Functions::NONE,
+    );
+    ask.schedule = Some(ScheduleId::ON_REQUEST);
+    s.rules.push(ask);
+    assert_eq!(code(from(&s, Origin::Unknown)), Code::OutsideWindow);
+    assert!(from(&s, at("10.20.3.4")).is_allowed());
+}
+
+#[test]
+fn malformed_networks_are_refused() {
+    let network = |id, count: u8| SourceNetwork {
+        id: NetworkId(id),
+        prefixes: (0..count)
+            .map(|i| Prefix::new([10, 0, 0, i].into(), 32).unwrap())
+            .collect(),
+    };
+    let mut rule = allow(
+        1,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Functions::NONE,
+    );
+    rule.network = Some(NetworkId(1));
+    let mut refusal = deny(
+        1,
+        Subject::User(ALICE),
+        Target::Account(ROOT_WEB1),
+        Effect::Deny,
+    );
+    refusal.network = Some(NetworkId(1));
+    for (rule, networks, error) in [
+        (
+            rule,
+            vec![network(1, 1), network(1, 1)],
+            PolicyError::DuplicateNetwork(NetworkId(1)),
+        ),
+        (
+            rule,
+            vec![network(1, 0)],
+            PolicyError::Prefixes(NetworkId(1)),
+        ),
+        (
+            rule,
+            vec![network(1, 33)],
+            PolicyError::Prefixes(NetworkId(1)),
+        ),
+        (rule, vec![], PolicyError::UnknownNetwork(RuleId(1))),
+        (
+            refusal,
+            vec![network(1, 1)],
+            PolicyError::NetworkOnRefusal(RuleId(1)),
+        ),
+    ] {
+        let mut s = snapshot(vec![rule]);
+        s.networks = networks;
+        assert_eq!(CompiledPolicy::compile(&s).unwrap_err(), error);
+    }
 }
 
 /// Without end: only the reserved instant, nothing just before it.
@@ -567,7 +683,7 @@ fn a_suspended_rule_allows_the_others() {
     };
     assert_eq!((d.code, d.rule), (Code::NoRule, Some(RuleId(4))));
     assert!(policy.decide(&request(BOB, ROOT_WEB1)).is_allowed());
-    assert_eq!(policy.catalog(ALICE, NOW), vec![]);
+    assert_eq!(policy.catalog(ALICE, Origin::Any, NOW), vec![]);
     // Named by the history, among the refused accesses.
     assert_eq!(policy.decisions_of_user(ALICE, NOW).len(), 2);
 

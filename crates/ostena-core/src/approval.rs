@@ -33,7 +33,7 @@ use ostena_common::api::approval::{
 };
 use ostena_common::api::portal::Protocol as WireProtocol;
 use ostena_common::ticket::TicketFormat;
-use ostena_policy::{AccountId, Code, Decision, Protocol, Request, UserId};
+use ostena_policy::{AccountId, Code, Decision, Origin, Protocol, Request, UserId};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
@@ -284,37 +284,64 @@ pub(crate) fn user_event(kind: EventKind, outcome: Outcome, user: Uuid) -> Event
     Event::new(kind, outcome, ActorKind::User, user.to_string()).text(field::CHANNEL, "web")
 }
 
-/// The limit on the files that an approval keeps, from the decision taken
-/// without it; or why it cannot be approved.
-async fn kept_limit(
+/// What an approval keeps of the rule it extends.
+#[derive(Default)]
+struct Kept {
+    /// The limit on the files transferred.
+    max_file_mib: Option<NonZeroU16>,
+    /// The network it may be used from, by identifier and name (ADR-0064).
+    network: Option<(Uuid, String)>,
+}
+
+/// What an approval keeps, from the decision taken without it; or why it
+/// cannot be approved.
+async fn kept_terms(
     tx: &mut Tx<'_>,
     decision: Decision,
-) -> Result<Result<Option<NonZeroU16>, ApprovalCode>, CoreError> {
+) -> Result<Result<Kept, ApprovalCode>, CoreError> {
     Ok(match decision {
-        Decision::Allow(a) => Ok(a.max_file_mib),
+        Decision::Allow(a) => {
+            let of_rule = terms_of(tx, policy::uuid_of(a.rule.0)).await?;
+            Ok(Kept {
+                max_file_mib: a.max_file_mib,
+                ..of_rule
+            })
+        }
         Decision::Deny(d) => match (d.code, d.rule) {
             (Code::DeniedByRule, _) => Err(ApprovalCode::Forbidden),
-            (Code::NoRule | Code::OutsideWindow, None) => Ok(None),
+            (Code::NoRule | Code::OutsideWindow, None) => Ok(Kept::default()),
             // Out of its window, or suspended for the requester: an approval
             // gives no more than the rule did.
             (Code::NoRule | Code::OutsideWindow, Some(rule)) => {
-                Ok(limit_of(tx, policy::uuid_of(rule.0)).await?)
+                Ok(terms_of(tx, policy::uuid_of(rule.0)).await?)
             }
             _ => Err(ApprovalCode::Unavailable),
         },
     })
 }
 
-/// The limit on the files transferred of the rule or right `id`.
-async fn limit_of(tx: &mut Tx<'_>, id: Uuid) -> Result<Option<NonZeroU16>, CoreError> {
-    let stored = sqlx::query_scalar!(
-        "SELECT max_file_mib FROM access_rule WHERE id = $1::text::uuid
-         UNION ALL SELECT max_file_mib FROM access_right WHERE id = $1::text::uuid",
+/// What an approval keeps of the rule or right `id`.
+async fn terms_of(tx: &mut Tx<'_>, id: Uuid) -> Result<Kept, CoreError> {
+    let Some(row) = sqlx::query!(
+        r#"SELECT r.max_file_mib, n.id::text AS network_id, n.name AS "network?"
+             FROM access_rule r LEFT JOIN source_network n ON n.id = r.network_id
+            WHERE r.id = $1::text::uuid
+           UNION ALL SELECT max_file_mib, NULL, NULL FROM access_right WHERE id = $1::text::uuid"#,
         id.to_string(),
     )
     .fetch_optional(&mut **tx)
-    .await?;
-    policy::stored_file_limit(stored.flatten())
+    .await?
+    else {
+        return Ok(Kept::default());
+    };
+    Ok(Kept {
+        max_file_mib: policy::stored_file_limit(row.max_file_mib)?,
+        network: row
+            .network_id
+            .zip(row.network)
+            .map(|(id, name)| Ok::<_, CoreError>((uuid(&id)?, name)))
+            .transpose()?,
+    })
 }
 
 /// The account of `r`, once the user `requester` may ask for it: account
@@ -604,6 +631,9 @@ impl Approvals {
                     protocol,
                     wanted: policy::functions(functions),
                     wanted_file_mib: 0,
+                    // Whoever asks comes from the right network when they use
+                    // it: the rule keeps it.
+                    origin: Origin::Any,
                     now: r.starts_at.map_or(now, |s| s.max(now)),
                 },
             )
@@ -925,18 +955,24 @@ impl Approvals {
                     protocol: p.protocol,
                     wanted: policy::functions(p.functions),
                     wanted_file_mib: 0,
+                    // Whoever asks comes from the right network when they use
+                    // it: the rule keeps it.
+                    origin: Origin::Any,
                     now: valid_from,
                 },
             )
             .await?;
         // Nor does it lift a limit on the files transferred: the rule keeps
-        // that of the one it extends, in its window or not.
-        let max_file_mib = match kept_limit(&mut tx, decision).await? {
-            Ok(limit) => limit.filter(|_| {
-                !policy::functions(p.functions)
-                    .intersection(ostena_policy::Functions::TRANSFER)
-                    .is_empty()
-            }),
+        // that of the one it extends, in its window or not, and its network.
+        let kept = match kept_terms(&mut tx, decision).await? {
+            Ok(kept) => Kept {
+                max_file_mib: kept.max_file_mib.filter(|_| {
+                    !policy::functions(p.functions)
+                        .intersection(ostena_policy::Functions::TRANSFER)
+                        .is_empty()
+                }),
+                ..kept
+            },
             Err(code) => return refused(code),
         };
         sqlx::query!(
@@ -962,7 +998,7 @@ impl Approvals {
         if counted.len() < usize::from(required) {
             return self.add(tx, &accepted).await;
         }
-        self.grant(tx, &accepted, (valid_from, valid_until), max_file_mib, now)
+        self.grant(tx, &accepted, (valid_from, valid_until), &kept, now)
             .await
     }
 
@@ -1036,7 +1072,7 @@ impl Approvals {
         mut tx: Tx<'_>,
         a: &Accepted<'_>,
         range: (u64, u64),
-        max_file_mib: Option<NonZeroU16>,
+        kept: &Kept,
         now: u64,
     ) -> Result<Approval, ApprovalError> {
         let (id, p) = (a.id, a.request);
@@ -1047,9 +1083,9 @@ impl Approvals {
         sqlx::query!(
             "INSERT INTO access_rule (id, user_id, account_id, protocols, effect, functions,
                                       max_session_secs, valid_from, valid_until, created_by,
-                                      request_id, max_file_mib)
+                                      request_id, max_file_mib, network_id)
              VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, 'allow', $5, $6, $7,
-                     $8, $9, $10::text::uuid, $11)",
+                     $8, $9, $10::text::uuid, $11, $12::text::uuid)",
             rule.to_string(),
             p.requester.to_string(),
             p.account.to_string(),
@@ -1060,7 +1096,8 @@ impl Approvals {
             i64_of(valid_until),
             actor,
             id.to_string(),
-            max_file_mib.map(|m| i32::from(m.get())),
+            kept.max_file_mib.map(|m| i32::from(m.get())),
+            kept.network.as_ref().map(|(id, _)| id.to_string()),
         )
         .execute(&mut *tx)
         .await?;
@@ -1083,7 +1120,12 @@ impl Approvals {
             .u64(field::MAX_SESSION_SECS, u64::from(max_session_secs))
             .u64(field::VALID_FROM, valid_from)
             .u64(field::VALID_UNTIL, valid_until);
-        event = crate::inventory::with_file_limit(event, max_file_mib);
+        event = crate::inventory::with_file_limit(event, kept.max_file_mib);
+        if let Some((network, name)) = &kept.network {
+            event = event
+                .uuid(field::NETWORK_ID, network.to_bytes())
+                .text(field::NETWORK, name.as_str());
+        }
         let earlier: Vec<String> = a
             .counted
             .iter()

@@ -98,6 +98,7 @@ const NOT_TEXT: &[&str] = &[
     field::MAX_SESSION_SECS,
     field::NAMES,
     field::NAME_HMAC,
+    field::NETWORK_ID,
     field::NEXT_VERSION,
     field::NOTICES,
     field::NOTIFIED_AGENTS,

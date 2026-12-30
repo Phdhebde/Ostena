@@ -4249,6 +4249,79 @@
         }
       }
     },
+    "/api/v1/admin/networks": {
+      "get": {
+        "operationId": "adminListNetworks",
+        "summary": "Les réseaux d'origine, par nom (ADR-0064).",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les réseaux.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminAddNetwork",
+        "summary": "Crée un réseau d'origine.",
+        "description": "Un réseau n'est jamais modifié : on en crée un autre et un droit qui le nomme. Un droit qui nomme un réseau n'ouvre que depuis ses adresses (POL-E008). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `source_network.created`, acteur `user:<id>`, canal `web`.",
+        "x-ostena-permissions": [
+          "accesses.give"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkItem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/reviews": {
       "get": {
         "operationId": "listReviews",
@@ -7579,7 +7652,7 @@
         }
       },
       "CheckoutRefused": {
-        "description": "CKO-E001 : affichage non activé sur ce core ; CKO-E003 : une interdiction s'applique (POL-E002) ; CKO-E004 : aucune règle n'ouvre ce compte à la personne en ce moment ; CKO-E010 : ticket refusé par le système de tickets ; CKO-E013 : personne n'approuve sa propre demande ; CKO-E014, WEB-E004 : rôle policy absent ou compte inactif ; WEB-E011 : reconnexion par la source d'identité.",
+        "description": "CKO-E001 : affichage non activé sur ce core ; CKO-E003 : une interdiction s'applique (POL-E002) ; CKO-E004 : aucune règle n'ouvre ce compte à la personne en ce moment ; CKO-E010 : ticket refusé par le système de tickets ; CKO-E013 : personne n'approuve sa propre demande ; CKO-E014, WEB-E004 : rôle policy absent ou compte inactif ; CKO-E024 : ce compte ne s'utilise que depuis un autre réseau (POL-E008) ; WEB-E011 : reconnexion par la source d'identité.",
         "content": {
           "application/json": {
             "schema": {
@@ -8946,7 +9019,7 @@
           "max_session_secs": {
             "type": "integer",
             "minimum": 0,
-            "description": "Durée maximale d'une session ouverte maintenant, en secondes ; 0 hors fenêtre."
+            "description": "Durée maximale d'une session ouverte maintenant, en secondes ; 0 hors fenêtre ou hors réseau."
           },
           "valid_until": {
             "type": "integer",
@@ -8956,6 +9029,10 @@
           "window_closed": {
             "type": "boolean",
             "description": "Une règle l'autorise, hors de sa fenêtre maintenant (POL-E007, ADR-0031) : rien ne s'ouvre, l'utilisateur peut faire une demande d'accès (POST /api/v1/access-requests). Absent si faux."
+          },
+          "elsewhere": {
+            "type": "boolean",
+            "description": "Une règle l'autorise, mais pas depuis le réseau de l'appelant (POL-E008, ADR-0064) : rien ne s'ouvre d'ici. Jamais avec window_closed. Absent si faux."
           },
           "emergency_secs": {
             "type": "integer",
@@ -9005,10 +9082,18 @@
             "valid_until": 1800086400,
             "window_closed": true,
             "emergency_secs": 3600
+          },
+          {
+            "protocol": "ssh",
+            "browser": true,
+            "max_session_secs": 0,
+            "valid_until": 1800086400,
+            "elsewhere": true
           }
         ],
         "x-ostena-optional": [
           "window_closed",
+          "elsewhere",
           "emergency_secs",
           "isolated",
           "entra"
@@ -12223,6 +12308,69 @@
           }
         ]
       },
+      "NetworkItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un réseau d'origine : des préfixes, sous un nom.",
+        "required": [
+          "name",
+          "prefixes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "prefixes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 43
+            },
+            "description": "Préfixes IPv4 ou IPv6 en écriture CIDR, sans bit après la longueur (`10.2.0.0/16`, `192.0.2.7/32`)."
+          }
+        },
+        "examples": [
+          {
+            "name": "siege",
+            "prefixes": [
+              "10.2.0.0/16",
+              "2001:db8::/32"
+            ]
+          }
+        ]
+      },
+      "NetworkList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "networks"
+        ],
+        "properties": {
+          "networks": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/NetworkItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "networks": [
+              {
+                "name": "siege",
+                "prefixes": [
+                  "10.2.0.0/16",
+                  "2001:db8::/32"
+                ]
+              }
+            ]
+          }
+        ]
+      },
       "NewReview": {
         "type": "object",
         "additionalProperties": false,
@@ -12585,6 +12733,7 @@
           "protocols",
           "functions",
           "schedule",
+          "network",
           "valid_until",
           "last_used_at",
           "dormant"
@@ -12636,6 +12785,13 @@
             ],
             "description": "Fenêtre horaire."
           },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Réseau d'origine."
+          },
           "valid_until": {
             "type": "integer",
             "minimum": 0,
@@ -12670,6 +12826,7 @@
               "transfer"
             ],
             "schedule": null,
+            "network": null,
             "valid_until": 1820000000,
             "last_used_at": 1799971200,
             "dormant": false
@@ -12717,6 +12874,7 @@
                   "transfer"
                 ],
                 "schedule": null,
+                "network": null,
                 "valid_until": 1820000000,
                 "last_used_at": 1799971200,
                 "dormant": false
@@ -12789,6 +12947,7 @@
                 "transfer"
               ],
               "schedule": null,
+              "network": null,
               "valid_until": 1820000000,
               "last_used_at": 1799971200,
               "dormant": false
@@ -12843,6 +13002,7 @@
                 "transfer"
               ],
               "schedule": null,
+              "network": null,
               "valid_until": 1820000000,
               "last_used_at": null,
               "dormant": true
@@ -12906,6 +13066,7 @@
                     "transfer"
                   ],
                   "schedule": null,
+                  "network": null,
                   "valid_until": 1820000000,
                   "last_used_at": 1799971200,
                   "dormant": false
@@ -12933,6 +13094,7 @@
                     "transfer"
                   ],
                   "schedule": null,
+                  "network": null,
                   "valid_until": 1820000000,
                   "last_used_at": null,
                   "dormant": true
@@ -14699,6 +14861,10 @@
             "type": "string",
             "description": "Fenêtre d'accès ; absente : à toute heure."
           },
+          "network": {
+            "type": "string",
+            "description": "Réseau d'origine ; absent : de partout."
+          },
           "on_request": {
             "type": "boolean",
             "description": "Une personne donne son accord à chaque fois."
@@ -14743,6 +14909,7 @@
               "transfer"
             ],
             "schedule": "jours-ouvres",
+            "network": "siege",
             "on_request": false,
             "valid_until": 1802592000,
             "max_session_secs": 28800,
@@ -14771,6 +14938,7 @@
         ],
         "x-ostena-optional": [
           "schedule",
+          "network",
           "valid_until",
           "max_session_secs",
           "last_used_at"
@@ -14986,6 +15154,7 @@
           "accounts",
           "account_groups",
           "schedules",
+          "networks",
           "truncated"
         ],
         "properties": {
@@ -15029,6 +15198,14 @@
             },
             "description": "Fenêtres d'accès, par nom."
           },
+          "networks": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "string"
+            },
+            "description": "Réseaux d'origine, par nom."
+          },
           "truncated": {
             "type": "boolean",
             "description": "Une liste est coupée."
@@ -15058,6 +15235,9 @@
             "account_groups": [],
             "schedules": [
               "jours-ouvres"
+            ],
+            "networks": [
+              "siege"
             ],
             "truncated": false
           }
@@ -15128,6 +15308,11 @@
             "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
             "description": "Fenêtre d'accès ; pas avec on_request."
           },
+          "network": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Réseau d'origine : le droit n'ouvre que de là (ADR-0064)."
+          },
           "on_request": {
             "type": "boolean",
             "description": "Une personne donne son accord à chaque fois."
@@ -15159,6 +15344,7 @@
               "transfer"
             ],
             "schedule": "jours-ouvres",
+            "network": "siege",
             "valid_until": 1802592000,
             "replaces": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b"
           },
@@ -15188,6 +15374,7 @@
           "account_group",
           "functions",
           "schedule",
+          "network",
           "on_request",
           "valid_until",
           "max_session_secs",

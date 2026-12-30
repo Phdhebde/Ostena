@@ -29,7 +29,8 @@ use std::sync::Arc;
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::approval::{
-    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+    AccessRequestList, NetworkItem, NetworkList, NewAccessRequest, RequestDecision, ScheduleItem,
+    ScheduleList,
 };
 use ostena_common::api::checkout::{
     CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword,
@@ -1427,9 +1428,10 @@ impl WebBackend for PgWebBackend {
     async fn catalog(
         &self,
         session: &SessionRecord,
+        peer: SocketAddr,
         filter: Option<String>,
     ) -> Result<Catalog, WebError> {
-        self.catalog_of(session.user, filter).await
+        self.catalog_of(session.user, peer, filter).await
     }
 
     async fn access_sessions(
@@ -1646,8 +1648,12 @@ impl WebBackend for PgWebBackend {
         self.security_of(session, request, peer).await
     }
 
-    async fn requestable(&self, session: &SessionRecord) -> Result<RequestableList, WebError> {
-        self.requestable_of(session).await
+    async fn requestable(
+        &self,
+        session: &SessionRecord,
+        peer: SocketAddr,
+    ) -> Result<RequestableList, WebError> {
+        self.requestable_of(session, peer).await
     }
 
     async fn checkouts(
@@ -1662,8 +1668,9 @@ impl WebBackend for PgWebBackend {
         &self,
         session: &SessionRecord,
         request: NewCheckout,
+        peer: SocketAddr,
     ) -> Result<Created, WebError> {
-        self.checkout_created(session, request).await
+        self.checkout_created(session, request, peer).await
     }
 
     async fn cancel_checkout(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
@@ -1675,8 +1682,9 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
         id: Uuid,
         request: ShowCheckout,
+        peer: SocketAddr,
     ) -> Result<ShownPassword, WebError> {
-        self.checkout_shown(session, id, request).await
+        self.checkout_shown(session, id, request, peer).await
     }
 
     async fn decide_checkout(
@@ -1728,6 +1736,18 @@ impl WebBackend for PgWebBackend {
         schedule: ScheduleItem,
     ) -> Result<Created, WebError> {
         self.create_schedule(session, schedule).await
+    }
+
+    async fn networks(&self) -> Result<NetworkList, WebError> {
+        self.network_list().await
+    }
+
+    async fn add_network(
+        &self,
+        session: &SessionRecord,
+        network: NetworkItem,
+    ) -> Result<Created, WebError> {
+        self.create_network(session, network).await
     }
 
     async fn reviews(&self, session: &SessionRecord, all: bool) -> Result<ReviewList, WebError> {

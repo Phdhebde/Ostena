@@ -14,7 +14,7 @@
   import { keepTitle } from "./focus";
   import { formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
-  import { byLastUse, centreOf, mainAccess, matches, nameOf, techOf } from "./targets";
+  import { byLastUse, centreOf, isAway, mainAccess, matches, nameOf, techOf } from "./targets";
   import type { Point, Target } from "./targets";
   import type { NoticeGate } from "./native-notice";
 
@@ -134,7 +134,9 @@
 
   function go(item: CatalogItem, access: CatalogAccess | null, event: Event) {
     if (access === null) {
-      if (requestOf(item) !== undefined) {
+      if (isAway(item)) {
+        show(item, event);
+      } else if (requestOf(item) !== undefined) {
         window.location.hash = "#requests";
       } else {
         onRequest(item.resource, item.account, item.accesses[0]?.protocol ?? "ssh");
@@ -175,6 +177,9 @@
         return t("home.supervised");
       }
       return t((access.browser ? `kind.${access.protocol}` : "home.native") as Key);
+    }
+    if (isAway(item)) {
+      return t("home.elsewhere");
     }
     const asked = requestOf(item);
     if (asked === undefined) {

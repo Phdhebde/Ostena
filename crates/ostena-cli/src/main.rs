@@ -452,6 +452,11 @@ enum CoreCommand {
         #[command(subcommand)]
         command: CoreScheduleCommand,
     },
+    /// Networks of origin that the rules name (ADR-0064).
+    Network {
+        #[command(subcommand)]
+        command: CoreNetworkCommand,
+    },
     /// Access requests of the portal and their decisions (ADR-0031): they
     /// are asked and decided in the portal only, by a second account with
     /// the role `policy`.
@@ -1171,6 +1176,11 @@ struct RuleCreate {
     /// the rule does not apply, and a session ends with it (ADR-0031).
     #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
     schedule: Option<String>,
+    /// Network of origin of an allowing rule (`ostena core network`): the
+    /// rule applies to who comes from there only, and a session opened
+    /// under it does not outlive it elsewhere (ADR-0064).
+    #[arg(long, conflicts_with_all = ["deny", "deny_function"])]
+    network: Option<String>,
     /// Let whoever the rule covers in at once, out of its window and
     /// without approver, for at most this long, in minutes, 5 to 240
     /// (ADR-0039): off by default. Each use alerts the SIEM and is
@@ -1223,6 +1233,30 @@ enum CoreScheduleCommand {
         slots: Vec<String>,
     },
     /// List the windows.
+    List {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+    },
+}
+
+#[cfg(target_os = "linux")]
+#[derive(Debug, Subcommand)]
+enum CoreNetworkCommand {
+    /// Create a network; prints its identifier. A network is never changed:
+    /// create another one and a rule that names it.
+    Create {
+        /// Configuration file.
+        #[arg(long, default_value_os_t = core_config())]
+        config: PathBuf,
+        /// Its name, `[a-z0-9][a-z0-9._-]{0,62}`.
+        name: String,
+        /// A prefix, e.g. `10.2.0.0/16`, `2001:db8::/32`, `192.0.2.7/32`.
+        /// Repeatable, 1 to 32.
+        #[arg(long = "prefix", value_name = "PREFIX", required = true)]
+        prefixes: Vec<String>,
+    },
+    /// List the networks.
     List {
         /// Configuration file.
         #[arg(long, default_value_os_t = core_config())]
@@ -2760,6 +2794,7 @@ fn run_rule(command: CoreRuleCommand) -> ExitCode {
             allow: &rule.allow,
             max_file_mib: rule.max_file_mib,
             schedule: rule.schedule.as_deref(),
+            network: rule.network.as_deref(),
             emergency_mins: rule.emergency_mins,
             no_end: rule.no_end,
             on_request: rule.on_request,
@@ -2943,6 +2978,20 @@ fn run_schedule(command: CoreScheduleCommand) -> ExitCode {
     }
 }
 
+/// `ostena core network`.
+#[cfg(target_os = "linux")]
+fn run_network(command: CoreNetworkCommand) -> ExitCode {
+    use core_inventory as inv;
+    match command {
+        CoreNetworkCommand::Create {
+            config,
+            name,
+            prefixes,
+        } => inv::network_create(&config, &name, &prefixes),
+        CoreNetworkCommand::List { config } => inv::network_list(&config),
+    }
+}
+
 /// `ostena core approval`.
 #[cfg(target_os = "linux")]
 fn run_approval(command: CoreApprovalCommand) -> ExitCode {
@@ -3057,6 +3106,7 @@ fn run_core_inventory(command: CoreCommand) -> ExitCode {
         CoreCommand::Rule { command } => run_rule(command),
         CoreCommand::AccountGroup { command } => run_account_group(command),
         CoreCommand::Schedule { command } => run_schedule(command),
+        CoreCommand::Network { command } => run_network(command),
         CoreCommand::Approval { command } => run_approval(command),
         CoreCommand::Supervision { command } => run_supervision(command),
         CoreCommand::AccessRequest {

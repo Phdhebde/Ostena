@@ -1619,7 +1619,9 @@ async fn run<B: WebBackend>(
         | Handler::Approve
         | Handler::Deny
         | Handler::AdminSchedules
-        | Handler::AdminAddSchedule => approval_view(route.handler, &c, body).await,
+        | Handler::AdminAddSchedule
+        | Handler::AdminNetworks
+        | Handler::AdminAddNetwork => approval_view(route.handler, &c, body).await,
         Handler::EmergencyAccesses
         | Handler::OpenEmergency
         | Handler::EndEmergency
@@ -1654,7 +1656,9 @@ async fn approval_view<B: WebBackend>(
     c: &Context<'_, B>,
     body: &[u8],
 ) -> Result<Response<Full<Bytes>>, WebError> {
-    use ostena_common::api::approval::{NewAccessRequest, RequestDecision, ScheduleItem};
+    use ostena_common::api::approval::{
+        NetworkItem, NewAccessRequest, RequestDecision, ScheduleItem,
+    };
     let bad = |e: WireError| WebError::body(&e);
     let backend = &c.shared.backend;
     let session = c.session()?;
@@ -1682,6 +1686,12 @@ async fn approval_view<B: WebBackend>(
             Ok(empty(StatusCode::NO_CONTENT))
         }
         Handler::AdminSchedules => Ok(json(StatusCode::OK, &backend.schedules().await?)),
+        Handler::AdminNetworks => Ok(json(StatusCode::OK, &backend.networks().await?)),
+        Handler::AdminAddNetwork => {
+            let network = NetworkItem::parse(body).map_err(bad)?;
+            let created = backend.add_network(session, network).await?;
+            Ok(json(StatusCode::CREATED, &created))
+        }
         _ => {
             let schedule = ScheduleItem::parse(body).map_err(bad)?;
             let created = backend.add_schedule(session, schedule).await?;
@@ -1741,7 +1751,10 @@ async fn vault_view<B: WebBackend>(
     let session = c.session()?;
     let id = || c.params.id.ok_or_else(|| WebError::from(WebCode::NotFound));
     match handler {
-        Handler::Requestable => Ok(json(StatusCode::OK, &backend.requestable(session).await?)),
+        Handler::Requestable => Ok(json(
+            StatusCode::OK,
+            &backend.requestable(session, c.peer).await?,
+        )),
         Handler::Checkouts | Handler::CheckoutApprovals => {
             let others = handler == Handler::CheckoutApprovals;
             let list = backend.checkouts(session, others).await?;
@@ -1749,7 +1762,7 @@ async fn vault_view<B: WebBackend>(
         }
         Handler::CreateCheckout => {
             let request = NewCheckout::parse(body).map_err(bad)?;
-            let created = backend.create_checkout(session, request).await?;
+            let created = backend.create_checkout(session, request, c.peer).await?;
             Ok(json(StatusCode::CREATED, &created))
         }
         Handler::CancelCheckout => {
@@ -1758,7 +1771,9 @@ async fn vault_view<B: WebBackend>(
         }
         Handler::ShowCheckout => {
             let request = ShowCheckout::parse(body).map_err(bad)?;
-            let shown = backend.show_checkout(session, id()?, request).await?;
+            let shown = backend
+                .show_checkout(session, id()?, request, c.peer)
+                .await?;
             Ok(json(StatusCode::OK, &shown))
         }
         _ => {
@@ -2150,7 +2165,11 @@ async fn portal_view<B: WebBackend>(
         Handler::Catalog => {
             let filter = ostena_common::api::portal::catalog_filter(c.query.as_deref())
                 .map_err(|e| WebError::body(&e))?;
-            let catalog = c.shared.backend.catalog(c.session()?, filter).await?;
+            let catalog = c
+                .shared
+                .backend
+                .catalog(c.session()?, c.peer, filter)
+                .await?;
             Ok(json(StatusCode::OK, &catalog))
         }
         Handler::AccessSessions => {

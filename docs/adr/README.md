@@ -67,4 +67,5 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0061](0061-fenetre-de-l-agent-windows.md) | Fenêtre de l'agent Windows et fichier d'invitation | Accepté |
 | [0062](0062-machine-de-la-passerelle.md) | Ouvrir la machine de la passerelle : réglage `own_host`, refusé par défaut, accordé par le core et par la machine | Accepté |
 | [0063](0063-mise-a-jour-des-agents-depuis-le-portail.md) | Mise à jour des agents depuis le portail : fichier signé, installateur séparé, retour arrière | Accepté |
+| [0064](0064-reseau-d-origine.md) | Limiter un accès à son réseau d'origine : réseaux nommés, refus `POL-E008`, adresse effacée à la fermeture | Accepté |
 | [0065](0065-site-vitrine-et-documentation.md) | Site vitrine et documentation : Astro, une seule source, GitHub Pages | Accepté |

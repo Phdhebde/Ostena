@@ -1,12 +1,15 @@
 // The terms of an access: when, until when, what a session allows. The same
 // for one access that changes and for many that are given at once.
 import { rights } from "./api";
-import type { NewRight, Protocol, RightItem, ScheduleItem } from "./api";
-import { PROTOCOLS, dateField, endOfDay, functionsOf, meaningful, windowOf } from "./rights";
+import type { NetworkItem, NewRight, Protocol, RightItem, ScheduleItem } from "./api";
+import { PROTOCOLS, dateField, endOfDay, functionsOf, meaningful, networkOf, windowOf } from "./rights";
 import type { Day } from "./rights";
 
 const DAY = 86_400;
 export type Until = "0" | "30" | "90" | "365" | "date" | "none";
+
+/** The choice "another network": never the name of one (no name holds a "?"). */
+export const OTHER_NETWORK = "?";
 
 export class Terms {
   allow = $state(true);
@@ -15,6 +18,11 @@ export class Terms {
   days = $state<Day[]>(["mon", "tue", "wed", "thu", "fri"]);
   from = $state("08:00");
   to = $state("19:00");
+  /** The name of the network it opens from; empty for anywhere, `OTHER_NETWORK` for
+   *  a new one, whose name and addresses are typed. */
+  network = $state("");
+  networkName = $state("");
+  addresses = $state("");
   /** Days from now, `0` for tonight. */
   until = $state<Until>("90");
   date = $state(dateField(Date.now() / 1000 + 90 * DAY));
@@ -24,6 +32,7 @@ export class Terms {
   /** The protocols left out. */
   without = $state<Protocol[]>([]);
   schedules = $state.raw<ScheduleItem[]>([]);
+  networks = $state.raw<NetworkItem[]>([]);
   /** The end of the right that changes: kept to the second. */
   #end: number | undefined;
 
@@ -31,6 +40,7 @@ export class Terms {
   fill(r: RightItem): void {
     this.allow = r.effect === "allow";
     this.when = r.schedule ?? "";
+    this.network = r.network ?? "";
     this.functions = r.functions;
     this.onRequest = r.on_request;
     this.longest = r.max_session_secs ?? this.longest;
@@ -57,13 +67,34 @@ export class Terms {
     }
   }
 
-  /** No day is chosen for the hours of its own. */
-  get incomplete(): boolean {
-    return this.allow && !this.onRequest && this.when === "other" && this.days.length === 0;
+  /** The network being typed. */
+  get typed(): ReturnType<typeof networkOf> {
+    return networkOf(this.networkName, this.addresses);
   }
 
-  /** Creates the hours of its own, unless the core has them already. */
+  /** No day is chosen for the hours of its own, or its own network has no
+   *  name or no address. */
+  get incomplete(): boolean {
+    if (!this.allow) {
+      return false;
+    }
+    const { name, prefixes, wrong } = this.typed;
+    return (
+      (!this.onRequest && this.when === "other" && this.days.length === 0) ||
+      (this.network === OTHER_NETWORK && (name === "" || prefixes.length === 0 || wrong.length > 0))
+    );
+  }
+
+  /** Creates the hours and the network of its own, unless the core has them
+   *  already. */
   async prepare(): Promise<void> {
+    if (this.allow && this.network === OTHER_NETWORK) {
+      const { name, prefixes } = this.typed;
+      await rights.addNetwork({ name, prefixes });
+      // Refused after that: it is there, and chosen.
+      this.networks = await rights.networks();
+      this.network = name;
+    }
     if (!this.allow || this.onRequest || this.when !== "other") {
       return;
     }
@@ -84,6 +115,7 @@ export class Terms {
     const protocols = this.protocolsOf(offered);
     const end = this.end();
     const schedule = this.when === "other" ? windowOf(this.days, this.from, this.to).name : this.when;
+    const network = this.network === OTHER_NETWORK ? this.typed.name : this.network;
     return {
       protocols,
       effect: this.allow ? "allow" : "deny",
@@ -92,6 +124,7 @@ export class Terms {
         ? {
             functions: meaningful(this.functions, protocols),
             max_session_secs: this.longest,
+            ...(network === "" ? {} : { network }),
             ...(this.onRequest ? { on_request: true } : schedule === "" ? {} : { schedule }),
           }
         : {}),

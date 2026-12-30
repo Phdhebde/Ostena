@@ -269,6 +269,7 @@ impl Retention {
                 break;
             }
         }
+        self.forget_unused_addresses().await?;
         self.purge_accounts(&mut purged).await?;
         if purged != Purged::default() {
             tracing::info!(
@@ -291,6 +292,20 @@ impl Retention {
             );
         }
         Ok(purged)
+    }
+
+    /// The addresses of the grants no session came of (ADR-0064): expired
+    /// for a pass, they are of no use. The close of a session erases its own.
+    async fn forget_unused_addresses(&self) -> Result<(), CoreError> {
+        sqlx::query!(
+            "UPDATE access_grant g SET client_addr = NULL
+              WHERE g.client_addr IS NOT NULL AND g.expires_at <= $1
+                AND NOT EXISTS (SELECT 1 FROM access_session s WHERE s.jti = g.jti)",
+            i64_of(self.now().saturating_sub(PURGE_INTERVAL.as_secs())),
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
     }
 
     /// The limit of a period: what ended before it goes.

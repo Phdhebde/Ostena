@@ -13,7 +13,7 @@ use ostena_common::api::people::{
 };
 use ostena_common::api::portal::Created;
 use ostena_common::api::web::SessionRequest;
-use ostena_policy::CatalogEntry;
+use ostena_policy::{CatalogEntry, Origin};
 use ostena_tunnel::Uuid;
 
 use super::views::protocol_of;
@@ -76,7 +76,7 @@ impl PgWebBackend {
         for person in people.iter() {
             let entries = web
                 .policies
-                .catalog(uuid(&person.id)?, now)
+                .catalog(uuid(&person.id)?, Origin::Any, now)
                 .map(|(_, entries)| entries)
                 .unwrap_or_default();
             accounts.push(entries.into_iter().map(|e| e.account.0).collect());
@@ -142,7 +142,7 @@ impl PgWebBackend {
         .map_err(|e| failed(e.into()))?
         .ok_or_else(|| people_refused(&CoreError::NotFound("personne inconnue".into()).into()))?;
         let entries = match &self.access {
-            Some(web) => web.policies.catalog(id, unix_now()),
+            Some(web) => web.policies.catalog(id, Origin::Any, unix_now()),
             None => None,
         };
         let mut by_account: BTreeMap<u128, Vec<CatalogEntry>> = BTreeMap::new();

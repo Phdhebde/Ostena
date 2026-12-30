@@ -92,6 +92,11 @@ pub struct CatalogAccess {
     /// approval (`POST /api/v1/access-requests`). Absent when false.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub window_closed: bool,
+    /// A rule allows it, but not from the network of the caller
+    /// (`POL-E008`, ADR-0064): `max_session_secs` is 0 and nothing opens.
+    /// Absent when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub elsewhere: bool,
     /// Out of its window, the user may open it at once as an emergency
     /// access, for this long at most (`POST /api/v1/emergency-accesses`,
     /// ADR-0039). Absent: not under this rule.
@@ -179,14 +184,14 @@ impl Catalog {
                     "protocoles non vides, triés, sans doublon",
                 ));
             }
-            if item
-                .accesses
-                .iter()
-                .any(|a| (a.max_session_secs == 0) != a.window_closed || a.valid_until == 0)
-            {
+            if item.accesses.iter().any(|a| {
+                (a.max_session_secs == 0) != (a.window_closed || a.elsewhere)
+                    || (a.window_closed && a.elsewhere)
+                    || a.valid_until == 0
+            }) {
                 return Err(WireError::Field(
                     "accesses",
-                    "échéance non nulle ; durée nulle si et seulement si hors fenêtre",
+                    "échéance non nulle ; durée nulle si et seulement si hors fenêtre ou hors réseau",
                 ));
             }
             if item
@@ -1582,6 +1587,7 @@ mod tests {
             max_session_secs: 3_600,
             valid_until: 1_800_000_000,
             window_closed: false,
+            elsewhere: false,
             emergency_secs: None,
             isolated: false,
             entra: false,
@@ -1791,6 +1797,15 @@ mod tests {
         assert_eq!(Catalog::parse(&body).unwrap(), closed);
         closed.items[0].accesses[1].max_session_secs = 60;
         assert!(Catalog::parse(&serde_json::to_vec(&closed).unwrap()).is_err());
+        // From another network: the same, and never both.
+        let mut elsewhere = catalog.clone();
+        elsewhere.items[0].accesses[1].elsewhere = true;
+        assert!(Catalog::parse(&serde_json::to_vec(&elsewhere).unwrap()).is_err());
+        elsewhere.items[0].accesses[1].max_session_secs = 0;
+        let body = serde_json::to_vec(&elsewhere).unwrap();
+        assert_eq!(Catalog::parse(&body).unwrap(), elsewhere);
+        elsewhere.items[0].accesses[1].window_closed = true;
+        assert!(Catalog::parse(&serde_json::to_vec(&elsewhere).unwrap()).is_err());
         let mut bad = catalog;
         bad.items[0].resource = "Srv".into();
         assert!(Catalog::parse(&serde_json::to_vec(&bad).unwrap()).is_err());

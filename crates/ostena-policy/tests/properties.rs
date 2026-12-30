@@ -10,12 +10,14 @@
 )]
 
 use std::cmp::Reverse;
+use std::net::{IpAddr, Ipv4Addr};
 use std::num::NonZeroU16;
 
 use ostena_policy::{
     AccountGroupId, AccountId, CatalogEntry, Code, CompiledPolicy, Decision, Effect, Function,
-    Functions, MAX_SESSION_SECS, NamedDecision, Protocol, Protocols, Request, Rule, RuleId,
-    Schedule, ScheduleId, Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekdays,
+    Functions, MAX_SESSION_SECS, NamedDecision, NetworkId, Origin, Prefix, Protocol, Protocols,
+    Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot, SourceNetwork, Subject, Target,
+    UserGroupId, UserId, Weekdays,
 };
 use proptest::prelude::*;
 
@@ -67,21 +69,69 @@ fn rule() -> impl Strategy<Value = Rule> {
         NOW - 3_000..NOW + 3_000,
         1u64..6_000,
         prop::option::weighted(0.5, 0u128..SCHEDULES),
+        prop::option::weighted(0.3, 0u128..2),
     )
         .prop_map(
-            |(id, subject, target, protocols, effect, valid_from, length, schedule)| Rule {
-                id: RuleId(id),
-                subject,
-                target,
-                protocols,
-                effect,
-                valid_from,
-                valid_until: valid_from + length,
-                schedule: schedule
-                    .filter(|_| matches!(effect, Effect::Allow { .. }))
-                    .map(ScheduleId),
+            |(id, subject, target, protocols, effect, valid_from, length, schedule, network)| {
+                Rule {
+                    id: RuleId(id),
+                    subject,
+                    target,
+                    protocols,
+                    effect,
+                    valid_from,
+                    valid_until: valid_from + length,
+                    schedule: schedule
+                        .filter(|_| matches!(effect, Effect::Allow { .. }))
+                        .map(ScheduleId),
+                    network: network
+                        .filter(|_| matches!(effect, Effect::Allow { .. }))
+                        .map(NetworkId),
+                }
             },
         )
+}
+
+/// Networks 0 and 1 exist in every snapshot: every other address, and the
+/// lower half of them.
+fn networks() -> Vec<SourceNetwork> {
+    let odd = (0..8u8).map(|i| Prefix::new(IpAddr::from([10, 0, 0, 2 * i + 1]), 32).unwrap());
+    vec![
+        SourceNetwork {
+            id: NetworkId(0),
+            prefixes: odd.collect(),
+        },
+        SourceNetwork {
+            id: NetworkId(1),
+            prefixes: vec![Prefix::parse("10.0.0.0/29").unwrap()],
+        },
+    ]
+}
+
+/// Whether `rule` may be used from `origin`, by arithmetic on the last byte.
+fn reaches(rule: &Rule, origin: Origin) -> bool {
+    let last = match origin {
+        Origin::Any => return true,
+        Origin::Unknown => None,
+        Origin::Address(IpAddr::V4(a)) => Some(a.octets()[3]),
+        Origin::Address(IpAddr::V6(a)) => Some(a.octets()[15]),
+    };
+    match (rule.network, last) {
+        (None, _) => true,
+        (Some(_), None) => false,
+        (Some(NetworkId(0)), Some(last)) => last % 2 == 1,
+        (Some(_), Some(last)) => last < 8,
+    }
+}
+
+fn origin() -> impl Strategy<Value = Origin> {
+    prop_oneof![
+        1 => Just(Origin::Any),
+        1 => Just(Origin::Unknown),
+        4 => (0u8..16).prop_map(|i| Origin::Address(IpAddr::from([10, 0, 0, i]))),
+        1 => (0u8..16).prop_map(|i| Origin::Address(
+            Ipv4Addr::new(10, 0, 0, i).to_ipv6_mapped().into())),
+    ]
 }
 
 /// Windows 0 to `SCHEDULES - 1` exist in every snapshot.
@@ -203,6 +253,7 @@ fn snapshot() -> impl Strategy<Value = Snapshot> {
                     .collect(),
                 rules,
                 schedules: vec![s0, s1, s2],
+                networks: networks(),
                 account_zones: zones
                     .into_iter()
                     .map(|(a, (z, _))| (AccountId(a), z.to_owned()))
@@ -219,16 +270,20 @@ fn request() -> impl Strategy<Value = Request> {
         protocol(),
         functions(),
         prop::sample::select(vec![0u32, 1, 2, 3, 1 << 16]),
+        origin(),
         NOW - 3_500..NOW + 6_500,
     )
-        .prop_map(|(u, a, protocol, wanted, wanted_file_mib, now)| Request {
-            user: UserId(u),
-            account: AccountId(a),
-            protocol,
-            wanted,
-            wanted_file_mib,
-            now,
-        })
+        .prop_map(
+            |(u, a, protocol, wanted, wanted_file_mib, origin, now)| Request {
+                user: UserId(u),
+                account: AccountId(a),
+                protocol,
+                wanted,
+                wanted_file_mib,
+                origin,
+                now,
+            },
+        )
 }
 
 /// Whether `rule` concerns the request, whatever its effect.
@@ -272,6 +327,7 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
         .min();
     let wanted = r.wanted.for_protocol(r.protocol);
     let mut closed = None;
+    let mut elsewhere = None;
     let mut suspended = None;
     let best = rules
         .iter()
@@ -283,6 +339,10 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
             } => {
                 if s.suspended.contains(&(rule.id, r.user)) {
                     suspended = suspended.min(Some(rule.id)).or(Some(rule.id));
+                    return None;
+                }
+                if !reaches(rule, r.origin) {
+                    elsewhere = elsewhere.min(Some(rule.id)).or(Some(rule.id));
                     return None;
                 }
                 let horizon = rule.valid_until.min(r.now + u64::from(MAX_SESSION_SECS));
@@ -319,10 +379,12 @@ fn naive(s: &Snapshot, r: &Request) -> Decision {
             version: Some(1),
             code: if closed.is_some() {
                 Code::OutsideWindow
+            } else if elsewhere.is_some() {
+                Code::OutsideNetwork
             } else {
                 Code::NoRule
             },
-            rule: closed.or(suspended),
+            rule: closed.or(elsewhere).or(suspended),
         });
     };
     let granted = functions.difference(taken).for_protocol(r.protocol);
@@ -355,7 +417,7 @@ proptest! {
     }
 
     #[test]
-    fn the_catalogue_is_every_allowed_or_closed_access(s in snapshot(), user in 0u128..7, now in NOW - 3_500..NOW + 6_500) {
+    fn the_catalogue_is_every_allowed_or_closed_access(s in snapshot(), user in 0u128..7, origin in origin(), now in NOW - 3_500..NOW + 6_500) {
         let policy = CompiledPolicy::compile(&s).unwrap();
         let mut expected = Vec::new();
         for account in 0u128..9 {
@@ -366,6 +428,7 @@ proptest! {
                     protocol,
                     wanted: Functions::NONE,
                     wanted_file_mib: 0,
+                    origin,
                     now,
                 };
                 match naive(&s, &r) {
@@ -375,23 +438,26 @@ proptest! {
                         max_session_secs: a.max_session_secs,
                         valid_until: a.valid_until,
                         window_closed: false,
+                        elsewhere: false,
                     }),
                     // Out of its window: listed for an approval (ADR-0031).
-                    Decision::Deny(d) if d.code == Code::OutsideWindow => {
+                    // From elsewhere: listed, to say so (ADR-0064).
+                    Decision::Deny(d) if matches!(d.code, Code::OutsideWindow | Code::OutsideNetwork) => {
                         let rule = s.rules.iter().find(|x| Some(x.id) == d.rule).unwrap();
                         expected.push(CatalogEntry {
                             account: AccountId(account),
                             protocol,
                             max_session_secs: 0,
                             valid_until: rule.valid_until,
-                            window_closed: true,
+                            window_closed: d.code == Code::OutsideWindow,
+                            elsewhere: d.code == Code::OutsideNetwork,
                         });
                     }
                     Decision::Deny(_) => {}
                 }
             }
         }
-        prop_assert_eq!(policy.catalog(UserId(user), now), expected);
+        prop_assert_eq!(policy.catalog(UserId(user), origin, now), expected);
     }
 
     /// The history (ADR-0040): both views give every decision that names a
@@ -420,6 +486,7 @@ proptest! {
                         protocol,
                         wanted: Functions::NONE,
                         wanted_file_mib: 0,
+                        origin: Origin::Any,
                         now,
                     });
                     if !matches!(decision, Decision::Deny(d) if d.rule.is_none()) {
@@ -455,6 +522,7 @@ proptest! {
             valid_from: 0,
             valid_until: u64::MAX,
             schedule: None,
+            network: None,
         });
         let decision = CompiledPolicy::compile(&with_deny).unwrap().decide(&r);
         let Decision::Deny(d) = decision else {
@@ -513,11 +581,12 @@ proptest! {
     }
 
     #[test]
-    fn a_closed_window_never_allows(s in snapshot(), r in request()) {
+    fn a_closed_window_or_another_network_never_allows(s in snapshot(), r in request()) {
         if let Decision::Allow(a) = CompiledPolicy::compile(&s).unwrap().decide(&r) {
             let rule = s.rules.iter().find(|x| x.id == a.rule).unwrap();
             let window = window_of(&s, rule, r.account, r.now, u64::MAX);
             prop_assert_ne!(window, Some(None));
+            prop_assert!(reaches(rule, r.origin));
         }
     }
 }

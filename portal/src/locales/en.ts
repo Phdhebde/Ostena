@@ -125,6 +125,7 @@ export const en: Record<Key, string> = {
   "home.native": "With your usual client",
   "home.supervised": "Supervisor required: no access this way",
   "home.closed": "Closed at this hour. Ask",
+  "home.elsewhere": "Closed from this network",
   "home.waiting": "Request waiting",
   "home.opens": "Opens {when}",
   "home.request": "Ask for the access",
@@ -162,6 +163,9 @@ export const en: Record<Key, string> = {
 
   "details.until": "Open until the end of your authorisation, {until}. {duration} at most per session.",
   "details.request": "{kind}: closed at this hour. Ask",
+  "details.elsewhere":
+    "This access opens from an allowed network only, and you are not on it. Connect from that network, or ask your administrator.",
+  "details.partlyElsewhere": "Other ways there open from an allowed network only.",
   "details.copy": "Copy: {label}",
   "details.rdp": "With Remote Desktop",
   "details.rdpIntro": "The file opens with your RDP client. The direct access asks for a one-time password.",
@@ -738,6 +742,7 @@ export const en: Record<Key, string> = {
   "refusal.INV-E006": "This resource has no RDP settings.",
   "refusal.POL-E001": "No rule allows you this access: send a request.",
   "refusal.POL-E007": "This access is outside its time window: send a request.",
+  "refusal.POL-E008": "This access opens from an allowed network only, and you are not on it.",
   "refusal.APR-E001": "Unknown access request.",
   "refusal.APR-E002": "Unknown account or resource.",
   "refusal.APR-E003": "A denial applies to this access: an approval does not lift it.",
@@ -798,6 +803,7 @@ export const en: Record<Key, string> = {
   "refusal.CKO-E021": "The vault does not answer. Try again later.",
   "refusal.CKO-E022": "The access decision is unavailable. Try again later.",
   "refusal.CKO-E023": "A supervisor must watch the sessions of this account: its password is not shown.",
+  "refusal.CKO-E024": "This account is used from an allowed network only, and you are not on it.",
   "refusal.VLT-E001": "The vault is sealed: its custodians must open it.",
   "refusal.VLT-E005": "No sheet of the vault covers this account.",
   "refusal.VLT-E006": "The vault has shown as many passwords as allowed per hour. Try again later.",

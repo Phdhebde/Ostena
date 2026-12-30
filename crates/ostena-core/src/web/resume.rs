@@ -23,12 +23,12 @@ use std::net::IpAddr;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_policy::{Functions, Protocol};
+use ostena_policy::{Code, Decision, Functions, Origin, Protocol};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 use zeroize::Zeroizing;
 
-use crate::access::{NO_AGENT, Presenter, Refusal};
+use crate::access::{self, NO_AGENT, Presenter, Refusal};
 use crate::audit::{self, Appended};
 use crate::deadlines::{self, Change, OpenSession};
 use crate::error::CoreError;
@@ -160,9 +160,14 @@ struct Candidate {
     group: Uuid,
 }
 
-/// Reads an open session, locked until the end of `tx`: its end, a new
+/// Reads an open session taken up from `origin`, locked until the end of `tx`: its end, a new
 /// deadline and its resumption come one after the other.
-async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate, Refused> {
+async fn candidate(
+    tx: &mut Tx<'_>,
+    session: Uuid,
+    origin: Origin,
+    now: u64,
+) -> Result<Candidate, Refused> {
     let row = sqlx::query!(
         r#"SELECT s.agent_id::text AS "agent!", encode(s.jti, 'hex') AS "jti!",
                   l.user_id::text AS "user!", a.id::text AS "account?",
@@ -220,6 +225,7 @@ async fn candidate(tx: &mut Tx<'_>, session: Uuid, now: u64) -> Result<Candidate
             functions: Functions::from_bits(stored_rights(row.rights).functions().bits())
                 .unwrap_or(Functions::NONE),
             max_file_mib: policy::stored_file_limit(row.max_file_mib)?,
+            origin,
             rule: row.rule.as_deref().map(uuid).transpose()?,
             deadline_at,
             refused: false,
@@ -253,6 +259,15 @@ async fn admit(
     }
     let decision = deadlines::decide(with.policies, open, with.now);
     let version = with.policies.version();
+    if let Decision::Deny(d) = decision
+        && d.code == Code::OutsideNetwork
+    {
+        // Taken up from another network than those of its rule (ADR-0064).
+        return Err(Refused::over(
+            access::OUTSIDE_NETWORK,
+            format!("session {} reprise hors du réseau autorisé", open.session),
+        ));
+    }
     if let Some(Change::Refused { code, .. }) = deadlines::change(open, decision, with.now) {
         let refused = Refused {
             refusal: Refusal {
@@ -265,6 +280,14 @@ async fn admit(
         };
         return Err(refused);
     }
+    // Decided again from there from now on.
+    sqlx::query!(
+        "UPDATE access_grant SET client_addr = $2::text::inet WHERE jti = $1",
+        &found.jti.to_bytes()[..],
+        policy::stored_origin(open.origin),
+    )
+    .execute(&mut **tx)
+    .await?;
     let mut event = Event::new(
         EventKind::GatewayResumed,
         Outcome::Success,
@@ -322,7 +345,8 @@ pub async fn take_ticket(
         )
     })?;
     let session = uuid(&row.session)?;
-    let found = candidate(&mut tx, session, with.now).await?;
+    let origin = policy::origin_of(by.client_address);
+    let found = candidate(&mut tx, session, origin, with.now).await?;
     let appended = admit(&mut tx, with, by, &found).await?;
     tx.commit().await?;
     Ok(Resumed {
@@ -497,7 +521,8 @@ pub async fn take_app(
     session: Uuid,
 ) -> Result<Resumed, Refused> {
     let mut tx = with.pool.begin().await?;
-    let found = candidate(&mut tx, session, with.now).await?;
+    let origin = policy::origin_of(by.client_address);
+    let found = candidate(&mut tx, session, origin, with.now).await?;
     if found.open.user != by.subject {
         return Err(Refused::over(
             UNKNOWN_TICKET,

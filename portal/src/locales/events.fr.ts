@@ -103,6 +103,7 @@ export const eventsFr: Record<string, string> = {
   "event.access_rule.created": "Droit donné",
   "event.access_rule.revoked": "Droit retiré",
   "event.access_schedule.created": "Horaire créé",
+  "event.source_network.created": "Réseau d'origine créé",
   "event.policy.installed": "Nouveaux droits appliqués",
   "event.policy.invalidated": "Droits à recalculer",
   "event.access_request.created": "Accès demandé",

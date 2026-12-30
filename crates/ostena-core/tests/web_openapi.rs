@@ -155,8 +155,8 @@ fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the access requests and of the windows (ADR-0031).
 fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::approval::{
-        AccessRequestItem, AccessRequestList, NewAccessRequest, RequestApproval, RequestBasis,
-        RequestDecision, RequestState, ScheduleItem, ScheduleList,
+        AccessRequestItem, AccessRequestList, NetworkItem, NetworkList, NewAccessRequest,
+        RequestApproval, RequestBasis, RequestDecision, RequestState, ScheduleItem, ScheduleList,
     };
     Some(match name {
         "NewAccessRequest" => {
@@ -193,6 +193,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "RequestDecision" => serde_json::to_value(RequestDecision::parse(bytes).unwrap()).unwrap(),
         "ScheduleItem" => serde_json::to_value(ScheduleItem::parse(bytes).unwrap()).unwrap(),
+        "NetworkItem" => serde_json::to_value(NetworkItem::parse(bytes).unwrap()).unwrap(),
+        "NetworkList" => serde_json::to_value(NetworkList::parse(bytes).unwrap()).unwrap(),
         "ScheduleList" => serde_json::to_value(ScheduleList::parse(bytes).unwrap()).unwrap(),
         _ => {
             return emergency_round_trip(name, bytes)

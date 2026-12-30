@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols, r.effect,\n                  r.functions, r.max_session_secs, r.valid_from, r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.on_request, r.max_file_mib,\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)",
+  "query": "SELECT r.id::text AS \"id!\", r.user_id::text AS \"user?\",\n                  r.user_group_id::text AS \"user_group?\", r.account_id::text AS \"account?\",\n                  r.account_group_id::text AS \"account_group?\", r.protocols AS \"protocols!\",\n                  r.effect AS \"effect!\", r.functions AS \"functions!\", r.max_session_secs,\n                  r.valid_from AS \"valid_from!\", r.valid_until,\n                  r.schedule_id::text AS \"schedule?\", r.on_request AS \"on_request!\",\n                  r.max_file_mib, r.network_id::text AS \"network?\",\n                  e.source_rule_id::text AS \"emergency_source?\"\n           FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id\n           WHERE r.created_at <= to_timestamp($1::bigint)\n             AND (r.revoked_at IS NULL OR r.revoked_at > to_timestamp($1::bigint))\n             AND (r.valid_until IS NULL OR r.valid_until > $1)",
   "describe": {
     "columns": [
       {
@@ -35,7 +35,7 @@
       },
       {
         "ordinal": 5,
-        "name": "protocols",
+        "name": "protocols!",
         "type_info": "TextArray",
         "origin": {
           "Table": {
@@ -46,7 +46,7 @@
       },
       {
         "ordinal": 6,
-        "name": "effect",
+        "name": "effect!",
         "type_info": "Text",
         "origin": {
           "Table": {
@@ -57,7 +57,7 @@
       },
       {
         "ordinal": 7,
-        "name": "functions",
+        "name": "functions!",
         "type_info": "TextArray",
         "origin": {
           "Table": {
@@ -79,7 +79,7 @@
       },
       {
         "ordinal": 9,
-        "name": "valid_from",
+        "name": "valid_from!",
         "type_info": "Int8",
         "origin": {
           "Table": {
@@ -107,7 +107,7 @@
       },
       {
         "ordinal": 12,
-        "name": "on_request",
+        "name": "on_request!",
         "type_info": "Bool",
         "origin": {
           "Table": {
@@ -129,6 +129,12 @@
       },
       {
         "ordinal": 14,
+        "name": "network?",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 15,
         "name": "emergency_source?",
         "type_info": "Text",
         "origin": "Expression"
@@ -145,17 +151,18 @@
       null,
       null,
       null,
-      false,
-      false,
-      false,
       true,
-      false,
+      true,
+      true,
+      true,
+      true,
       true,
       null,
-      false,
       true,
+      true,
+      null,
       null
     ]
   },
-  "hash": "2f78deb70bc00be5e2bd35c3a314c9d97b26a7d5b82f7b16371906147970ebe5"
+  "hash": "c0558a43f9153cc86f8cfee498a41b101e99ebea80ebd54f454cd1057225e4cf"
 }

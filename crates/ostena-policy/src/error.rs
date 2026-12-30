@@ -1,6 +1,6 @@
 //! Stable codes and errors (ADR-0022).
 
-use crate::model::{RuleId, ScheduleId};
+use crate::model::{NetworkId, RuleId, ScheduleId};
 
 /// Stable codes. Never renumber or reuse one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -19,6 +19,8 @@ pub enum Code {
     RoleCumulation,
     /// An allowing rule would apply, but outside its window (ADR-0031).
     OutsideWindow,
+    /// An allowing rule would apply, but from another network (ADR-0064).
+    OutsideNetwork,
 }
 
 impl Code {
@@ -32,6 +34,7 @@ impl Code {
             Self::StaleVersion => "POL-E005",
             Self::RoleCumulation => "POL-E006",
             Self::OutsideWindow => "POL-E007",
+            Self::OutsideNetwork => "POL-E008",
         }
     }
 
@@ -45,6 +48,7 @@ impl Code {
             Self::StaleVersion => "politique d'accès plus ancienne que celle en place",
             Self::RoleCumulation => "rôles d'administration incompatibles",
             Self::OutsideWindow => "hors de la fenêtre horaire autorisée",
+            Self::OutsideNetwork => "hors du réseau autorisé",
         }
     }
 }
@@ -95,6 +99,18 @@ pub enum PolicyError {
     /// A refusing rule names a schedule.
     #[error("POL-E004: règle {0} : une interdiction n'a pas de fenêtre")]
     ScheduleOnRefusal(RuleId),
+    /// Two networks have the same identifier.
+    #[error("POL-E004: réseau {0} en double")]
+    DuplicateNetwork(NetworkId),
+    /// A network without prefix, or with too many.
+    #[error("POL-E004: réseau {0} : préfixes absents ou trop nombreux")]
+    Prefixes(NetworkId),
+    /// A rule names a network absent from the snapshot.
+    #[error("POL-E004: règle {0} : réseau inconnu")]
+    UnknownNetwork(RuleId),
+    /// A refusing rule names a network.
+    #[error("POL-E004: règle {0} : une interdiction n'a pas de réseau")]
+    NetworkOnRefusal(RuleId),
     /// A version older than the installed one.
     #[error("POL-E005: version {offered} plus ancienne que la version en place {installed}")]
     Stale {

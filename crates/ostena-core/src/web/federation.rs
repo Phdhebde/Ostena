@@ -22,6 +22,7 @@ use hyper::{Response, StatusCode};
 use ostena_authn::saml_provider::Received;
 use ostena_common::api::federation::{FederationAnswer, FederationRedirect};
 use ostena_crypto::sha256;
+use ostena_policy::Origin;
 
 use super::routes::Handler;
 use super::session::{SessionRecord, WebBackend};
@@ -237,7 +238,10 @@ pub(super) async fn requests<B: WebBackend>(
     let refused = |e| refused(session, e);
     let redirect_url = match handler {
         Handler::FederationRequest => {
-            let pending = federation.pending(session, id).await.map_err(refused)?;
+            let pending = federation
+                .pending(session, id, Origin::Address(c.peer.ip()))
+                .await
+                .map_err(refused)?;
             return Ok(json(StatusCode::OK, &pending));
         }
         Handler::FederationAnswer => {

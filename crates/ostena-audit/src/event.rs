@@ -339,6 +339,9 @@ event_kinds! {
     /// An access window was created (ADR-0031): granting, a rule may name
     /// it.
     AccessScheduleCreated => "access_schedule.created",
+    /// A network of origin was created (ADR-0064): granting, a rule may
+    /// name it.
+    SourceNetworkCreated => "source_network.created",
     /// The time zone of a resource was set or cleared (ADR-0031): granting,
     /// it moves the windows that follow the target.
     ResourceTimeZoneSet => "resource.time_zone_set",
@@ -1003,6 +1006,12 @@ pub mod field {
     pub const TARGET_ZONE: &str = "target_zone";
     /// Ranges of an access window, e.g. `mon-fri/08:00-18:00`.
     pub const SLOTS: &str = "slots";
+    /// Network of origin UUID (ADR-0064).
+    pub const NETWORK_ID: &str = "network_id";
+    /// Name of a network of origin.
+    pub const NETWORK: &str = "network";
+    /// Prefixes of a network of origin, e.g. `10.2.0.0/16`.
+    pub const PREFIXES: &str = "prefixes";
     /// Group of target accounts UUID.
     pub const ACCOUNT_GROUP_ID: &str = "account_group_id";
     /// Name of a group of target accounts.
@@ -1735,7 +1744,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 249);
+        assert_eq!(names.len(), 250);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

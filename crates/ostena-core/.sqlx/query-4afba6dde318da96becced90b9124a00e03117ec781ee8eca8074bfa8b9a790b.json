@@ -1,0 +1,37 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.max_file_mib, n.id::text AS network_id, n.name AS \"network?\"\n             FROM access_rule r LEFT JOIN source_network n ON n.id = r.network_id\n            WHERE r.id = $1::text::uuid\n           UNION ALL SELECT max_file_mib, NULL, NULL FROM access_right WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "max_file_mib",
+        "type_info": "Int4",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "network_id",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 2,
+        "name": "network?",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "4afba6dde318da96becced90b9124a00e03117ec781ee8eca8074bfa8b9a790b"
+}
