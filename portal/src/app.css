@@ -3789,7 +3789,7 @@ kbd {
   overflow-wrap: anywhere;
 }
 
-tr:hover .list-name strong {
+tr:hover .list-go strong {
   text-decoration: underline;
 }
 
@@ -5930,4 +5930,35 @@ button.pick-one {
 
 .alert-form {
   align-items: stretch;
+}
+
+/* ---- The machines of a directory (ADR-0067) ---- */
+
+.discovery-source {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+}
+
+.discovery-source > [role="status"] {
+  flex: 1 1 18rem;
+}
+
+.discovery-look {
+  max-width: 34rem;
+}
+
+.discovery-look legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
+.discovery-back {
+  padding-left: 0;
+}
+
+.discovery-kind {
+  width: auto;
+  margin-right: auto;
 }

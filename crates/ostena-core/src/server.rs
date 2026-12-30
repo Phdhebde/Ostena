@@ -1174,6 +1174,15 @@ fn alerts(config: &CoreConfig, keys: &Keys, shared: &Shared) -> Option<Arc<crate
     )))
 }
 
+/// The machines of the directories (ADR-0067), if there is one.
+fn discovery(keys: &Keys, shared: &Shared) -> Option<Arc<crate::discovery::Discovery>> {
+    Some(Arc::new(crate::discovery::Discovery::new(
+        shared.store.pool().clone(),
+        keys.directories.clone()?,
+        Arc::new(SystemClock),
+    )))
+}
+
 /// The review of the rights (ADR-0040, section 10).
 fn reviews(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
     crate::review::Reviews::new(
@@ -1295,6 +1304,7 @@ async fn start_login(
         Arc::new(
             PgWebBackend::new(authenticator)
                 .with_alerts(alerts)
+                .with_discovery(discovery(keys, shared))
                 .with_stalled(shared.stalled.clone())
                 .with_separation(crate::policy::separation(&config.admin))
                 .with_approvals(approvals)

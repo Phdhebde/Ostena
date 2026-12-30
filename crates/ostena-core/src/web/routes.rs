@@ -168,6 +168,17 @@ pub enum DestinationsRoute {
     Custody,
 }
 
+/// The machines of the directories (`/api/v1/admin/discovery`, ADR-0067).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DiscoveryRoute {
+    /// The directories, and what was read of each.
+    Sources,
+    /// Reads one now.
+    Read,
+    /// The machines that match.
+    Machines,
+}
+
 /// The alerts outside the portal (`/api/v1/admin/alerts`, ADR-0066).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AlertsRoute {
@@ -306,6 +317,8 @@ pub enum Handler {
     Destinations(DestinationsRoute),
     /// The gateways, for the role `admin` (ADR-0053).
     Gateways(GatewaysRoute),
+    /// The machines of the directories (ADR-0067).
+    Discovery(DiscoveryRoute),
     /// The alerts outside the portal (ADR-0066).
     Alerts(AlertsRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
@@ -1353,6 +1366,25 @@ pub static ROUTES: &[Route] = &[
             Handler::Gateways(GatewaysRoute::CancelUpdate),
         )
     },
+    // The machines of the directories (ADR-0067): read, never written.
+    route(
+        Verb::Get,
+        "/api/v1/admin/discovery",
+        Access::May(&[Permission::MachinesChange]),
+        Handler::Discovery(DiscoveryRoute::Sources),
+    ),
+    route(
+        Verb::Post,
+        "/api/v1/admin/discovery",
+        Access::May(&[Permission::MachinesChange]),
+        Handler::Discovery(DiscoveryRoute::Read),
+    ),
+    route(
+        Verb::Get,
+        "/api/v1/admin/discovery/machines",
+        Access::May(&[Permission::MachinesChange]),
+        Handler::Discovery(DiscoveryRoute::Machines),
+    ),
     // The alerts outside the portal (ADR-0066). They tell another system
     // what waits here: a fresh authentication for all that says where.
     route(

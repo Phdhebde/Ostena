@@ -51,6 +51,7 @@ use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest
 use super::WebError;
 use super::alerts::{AlertsAnswer, AlertsRequest};
 use super::destinations::{DestinationsAnswer, DestinationsRequest};
+use super::discovery::{DiscoveryAnswer, DiscoveryAsked};
 use super::gateway::{GatewayStream, Relayed};
 use super::gateways::{GatewaysAnswer, GatewaysRequest};
 use super::people::{PeopleAnswer, PeopleRequest};
@@ -665,6 +666,18 @@ pub trait WebBackend: Send + Sync + 'static {
         request: GatewaysRequest,
     ) -> impl Future<Output = Result<GatewaysAnswer, WebError>> + Send {
         let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads the machines of the directories as the holder of
+    /// `machines.change` of `session` (ADR-0067). A store without them
+    /// refuses (`503`).
+    fn discovery(
+        &self,
+        session: &SessionRecord,
+        asked: DiscoveryAsked,
+    ) -> impl Future<Output = Result<DiscoveryAnswer, WebError>> + Send {
+        let _ = (session, asked);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }
 

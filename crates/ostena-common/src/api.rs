@@ -7,6 +7,7 @@ pub mod approval;
 pub mod checkout;
 pub mod destinations;
 pub mod device;
+pub mod discovery;
 pub mod emergency;
 pub mod federation;
 pub mod gateways;

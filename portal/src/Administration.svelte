@@ -17,6 +17,7 @@
   import EmergenciesView from "./EmergenciesView.svelte";
   import GatewayView from "./GatewayView.svelte";
   import GatewaysView from "./GatewaysView.svelte";
+  import DiscoveryView from "./DiscoveryView.svelte";
   import ImportView from "./ImportView.svelte";
   import InviteView from "./InviteView.svelte";
   import MissingView from "./MissingView.svelte";
@@ -175,6 +176,8 @@
       <NewDestinationView {session} onSaid={(text) => (said = text)} {onFailure} />
     {:else if page === "import"}
       <ImportView {session} {onFailure} />
+    {:else if page === "discovery"}
+      <DiscoveryView {session} {onFailure} />
     {:else}
       <DestinationView id={page} {session} {said} onSaid={(text) => (said = text)} {onFailure} />
     {/if}

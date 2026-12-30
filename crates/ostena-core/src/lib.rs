@@ -25,6 +25,7 @@ pub mod credential;
 pub mod db;
 pub mod deadlines;
 pub mod destinations;
+pub mod discovery;
 pub mod emergency;
 pub mod epochs;
 pub mod erasure;

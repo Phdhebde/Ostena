@@ -80,6 +80,7 @@ export const eventsFr: Record<string, string> = {
   "event.webauthn.credential_registered": "Clé de sécurité ajoutée",
   "event.webauthn.credential_disabled": "Clé de sécurité retirée",
   "event.identity.sync_completed": "Annuaire synchronisé",
+  "event.identity.discovered": "Machines lues dans un annuaire",
   "event.identity.source_unavailable": "Annuaire injoignable",
   "event.identity.source_restored": "Annuaire de nouveau joignable",
   "event.identity.user_provisioned": "Utilisateur créé par l'annuaire",

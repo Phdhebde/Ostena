@@ -310,7 +310,7 @@ for project in chromium firefox; do
   # gateways.spec.ts, destinations.spec.ts, journal.spec.ts,
   # isolated.spec.ts, keys.spec.ts, rdp.spec.ts, approval.spec.ts, vnc.spec.ts, web.spec.ts,
   # federation.spec.ts, review.spec.ts, emergency.spec.ts, vault.spec.ts, supervision.spec.ts).
-  for slot in $(seq 1 51); do
+  for slot in $(seq 1 52); do
     name="e2e-$project-$slot"
     password="mot de passe e2e $slot $RANDOM$RANDOM"
     core user add "$name" --display-name "E2E $project $slot" > /dev/null
@@ -337,6 +337,7 @@ for project in chromium firefox; do
   core user role-grant "e2e-$project-49" admin > /dev/null
   core user role-grant "e2e-$project-50" admin > /dev/null
   core user role-grant "e2e-$project-51" admin > /dev/null
+  core user role-grant "e2e-$project-52" admin > /dev/null
   # The approver of the access requests (ADR-0031, § 8).
   core user role-grant "e2e-$project-16" policy > /dev/null
   core user role-grant "e2e-$project-24" policy > /dev/null

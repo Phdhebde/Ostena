@@ -31,7 +31,7 @@ use std::time::Duration;
 use ostena_common::config::{CoreIdentityConfig, LOCAL_SOURCE};
 use ostena_common::secret::SecretString;
 
-pub use directory::{DirUser, DirectorySource, IdentityError, Listing};
+pub use directory::{DirUser, DirectorySource, Discovered, IdentityError, Listing};
 pub use kerberos::{KerberosRealm, Negotiated};
 pub use radius::RadiusFactor;
 pub use sync::Identity;
