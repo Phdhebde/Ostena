@@ -119,6 +119,7 @@ fn accepts_short_names(policy: &str, now: u64) -> bool {
 /// unknown resource; [`CoreError::AuditWrite`].
 pub async fn set_farm_member(
     pool: &PgPool,
+    by: Admin,
     resource: &str,
     name: &str,
     certificate_sha256: Option<&str>,
@@ -132,7 +133,6 @@ pub async fn set_farm_member(
             })
         })
         .transpose()?;
-    let by = Admin::Database;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let entry = entry(&mut tx, resource).await?;
@@ -234,11 +234,11 @@ pub enum FarmRemoval {
 /// [`CoreError::NotFound`], [`CoreError::Database`].
 pub async fn remove_farm_member(
     pool: &PgPool,
+    by: Admin,
     resource: &str,
     name: &str,
 ) -> Result<FarmRemoval, CoreError> {
     let member = member_name(name)?;
-    let by = Admin::Database;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let entry = entry(&mut tx, resource).await?;
@@ -309,6 +309,7 @@ async fn store_info(tx: &mut Tx<'_>, id: &str, info: Option<&str>) -> Result<(),
 /// farm, [`CoreError::NotFound`], [`CoreError::AuditWrite`].
 pub async fn set_load_balance_info(
     pool: &PgPool,
+    by: Admin,
     resource: &str,
     info: Option<&str>,
 ) -> Result<bool, CoreError> {
@@ -317,7 +318,6 @@ pub async fn set_load_balance_info(
             "information de répartition : 1 à 238 caractères ASCII imprimables",
         ));
     }
-    let by = Admin::Database;
     let mut tx = pool.begin().await?;
     let actor = by.actor(&mut tx).await?;
     let entry = entry(&mut tx, resource).await?;
@@ -362,6 +362,18 @@ pub(crate) async fn members_of(
             certificate_sha256: m.certificate_sha256.as_deref().map(hex_of),
         })
         .collect())
+}
+
+/// Whether the certificate of the resource `id` is pinned: then those of
+/// the members of its farm are too.
+pub(crate) async fn is_pinned(pool: &PgPool, id: Uuid) -> Result<bool, CoreError> {
+    Ok(sqlx::query_scalar!(
+        r#"SELECT EXISTS (SELECT 1 FROM resource WHERE id = $1::text::uuid
+                             AND rdp_certificate_sha256 IS NOT NULL) AS "is!""#,
+        id.to_string()
+    )
+    .fetch_one(pool)
+    .await?)
 }
 
 /// Whether `name` is now a member of the farm of the resource the session

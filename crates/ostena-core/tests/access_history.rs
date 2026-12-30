@@ -1179,6 +1179,7 @@ impl World {
             } => {
                 let _ = inventory::set_requirement(
                     pool,
+                    Admin::Database,
                     scope(*s),
                     Requirement {
                         approvals: *approvals,
@@ -1188,7 +1189,7 @@ impl World {
                 .await;
             }
             Op::Unrequire(s) => {
-                let _ = inventory::remove_requirement(pool, scope(*s)).await;
+                let _ = inventory::remove_requirement(pool, Admin::Database, scope(*s)).await;
             }
             Op::Request {
                 who,

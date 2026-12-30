@@ -36,6 +36,7 @@ pub mod gateways;
 pub mod people;
 pub mod pg;
 pub mod portal;
+pub mod requirements;
 pub mod resume;
 pub mod rights;
 pub mod routes;
@@ -1531,6 +1532,7 @@ async fn run<B: WebBackend>(
         Handler::Gateways(route) => gateways::respond(route, &c, body).await,
         Handler::Discovery(route) => discovery::respond(route, &c, body).await,
         Handler::Alerts(route) => alerts::respond(route, &c, body).await,
+        Handler::Requirements(route) => requirements::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {

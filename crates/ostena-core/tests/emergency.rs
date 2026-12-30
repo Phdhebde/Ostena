@@ -382,9 +382,13 @@ fn an_emergency_opens_at_once_and_is_reviewed_by_someone_else() {
         let t = now();
         assert!(!f.decide("alice", "backup", t).await.is_allowed());
         // Nobody can be asked to watch in an emergency (ADR-0045).
-        inventory::require_supervision(&f.pool, inventory::RequirementScope::Everything)
-            .await
-            .unwrap();
+        inventory::require_supervision(
+            &f.pool,
+            inventory::Admin::Database,
+            inventory::RequirementScope::Everything,
+        )
+        .await
+        .unwrap();
         let opened = f.open("alice", "backup", t).await.unwrap();
         let allowed = access::check(&f.pool, "alice", "srv", "backup", t).await;
         assert!(!allowed.unwrap().supervised);
@@ -942,8 +946,8 @@ fn what_is_kept_exported_and_erased() {
         assert_eq!(
             schema::revert(&owner, 40).await.unwrap(),
             [
-                69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50, 49,
-                48, 47, 46, 45, 44, 43, 42, 41
+                70, 69, 68, 67, 66, 65, 64, 63, 62, 61, 60, 59, 58, 57, 56, 55, 54, 53, 52, 51, 50,
+                49, 48, 47, 46, 45, 44, 43, 42, 41
             ]
         );
         owner.close().await;

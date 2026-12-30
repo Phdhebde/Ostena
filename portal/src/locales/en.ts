@@ -26,6 +26,7 @@ export const en: Record<Key, string> = {
   "title.alerts": "Alerts",
   "title.live": "Live sessions",
   "title.approvals": "Requests to approve",
+  "title.requirements": "Requirements",
   "title.audit": "All the sessions",
   "title.account": "Account",
   "title.federation": "Enter an application",

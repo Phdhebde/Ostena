@@ -9,7 +9,7 @@ export type Area = "accesses" | "people" | "machines" | "sessions" | "journal" |
 export const AREAS: readonly { area: Area; permissions: readonly Permission[] }[] = [
   {
     area: "accesses",
-    permissions: ["accesses.view", "accesses.give", "accesses.withdraw", "requests.answer", "reviews.answer", "reviews.launch", "emergency.review"],
+    permissions: ["accesses.view", "accesses.give", "accesses.withdraw", "requests.answer", "reviews.answer", "reviews.launch", "emergency.review", "requirements.manage"],
   },
   { area: "people", permissions: ["people.view", "people.invite", "people.unlock", "people.disable", "groups.change"] },
   {
@@ -34,6 +34,7 @@ const ROLE_OF: Readonly<Record<Permission, AdminRole>> = {
   "machines.change": "admin",
   "machines.accounts": "admin",
   "gateways.manage": "admin",
+  "requirements.manage": "admin",
   "alerts.manage": "admin",
   "vault.view": "admin",
   "reviews.launch": "admin",
@@ -63,6 +64,7 @@ const READ: Partial<Record<Permission, Permission>> = {
   "roles.give": "people.view",
   "machines.change": "machines.view",
   "machines.accounts": "machines.view",
+  "requirements.manage": "machines.view",
   "accesses.give": "accesses.view",
   "accesses.withdraw": "accesses.view",
   "sessions.observe": "sessions.view",

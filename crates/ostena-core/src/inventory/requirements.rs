@@ -127,6 +127,7 @@ fn with_requirement(event: Event, requirement: Requirement) -> Event {
 /// [`CoreError::AuditWrite`].
 pub async fn set_requirement(
     pool: &PgPool,
+    by: Admin,
     scope: RequirementScope<'_>,
     requirement: Requirement,
 ) -> Result<(), CoreError> {
@@ -140,7 +141,7 @@ pub async fn set_requirement(
     }
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = Admin::Database.actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let on = target(&mut tx, scope).await?;
     // One change of the requirements at a time: the uniqueness has three
     // indexes, `ON CONFLICT` names one.
@@ -181,7 +182,7 @@ pub async fn set_requirement(
         .execute(&mut *tx)
         .await?;
     }
-    let event = Admin::Database.event(EventKind::ApprovalRequirementSet, actor);
+    let event = by.event(EventKind::ApprovalRequirementSet, actor);
     commit_granting(
         tx,
         with_requirement(with_scope(event, scope, &on), requirement),
@@ -204,10 +205,11 @@ pub async fn set_requirement(
 /// [`CoreError::NotFound`], [`CoreError::AuditWrite`].
 pub async fn remove_requirement(
     pool: &PgPool,
+    by: Admin,
     scope: RequirementScope<'_>,
 ) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = Admin::Database.actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let on = target(&mut tx, scope).await?;
     let Some(removed) = sqlx::query!(
         "DELETE FROM approval_requirement
@@ -222,7 +224,7 @@ pub async fn remove_requirement(
     else {
         return Ok(false);
     };
-    let event = Admin::Database.event(EventKind::ApprovalRequirementRemoved, actor);
+    let event = by.event(EventKind::ApprovalRequirementRemoved, actor);
     let was = requirement(removed.approvals, removed.ticket_required);
     commit_granting(tx, with_requirement(with_scope(event, scope, &on), was)).await?;
     tracing::warn!(event = "approval_requirement.removed", scope = ?scope);

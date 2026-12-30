@@ -5046,6 +5046,201 @@
         }
       }
     },
+    "/api/v1/admin/destinations/{id}/farm": {
+      "get": {
+        "operationId": "adminDestinationFarm",
+        "summary": "La ferme RDS derrière une destination.",
+        "description": "Les hôtes vers lesquels un Connection Broker peut envoyer une session (ADR-0042, ADR-0068). Aucun hôte : pas de ferme.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La ferme.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Farm"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminSetDestinationFarmInfo",
+        "summary": "Règle l'information de répartition d'une ferme.",
+        "description": "La ligne `loadbalanceinfo` d'un fichier .rdp, vide pour aucune. Événement `rdp_farm.load_balance_info_set`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FarmInfo"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/farm/members": {
+      "post": {
+        "operationId": "adminSetDestinationFarmMember",
+        "summary": "Déclare un hôte d'une ferme, ou change son certificat.",
+        "description": "64 au plus. L'empreinte est obligatoire quand le certificat de la destination est épinglé. Événement `rdp_farm.member_set`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FarmMemberChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/farm/members/delete": {
+      "post": {
+        "operationId": "adminRemoveDestinationFarmMember",
+        "summary": "Retire un hôte d'une ferme.",
+        "description": "Les sessions ouvertes sur lui continuent. Avec le dernier, l'information de répartition part aussi. Événement `rdp_farm.member_removed`.",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FarmMemberName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/gateways": {
       "get": {
         "operationId": "adminListGateways",
@@ -5837,6 +6032,112 @@
             }
           }
         ]
+      }
+    },
+    "/api/v1/admin/requirements": {
+      "get": {
+        "operationId": "adminRequirements",
+        "summary": "Ce que les demandes et les sessions exigent.",
+        "description": "Pour tout, pour une destination ou pour un groupe de comptes (ADR-0039, ADR-0045, ADR-0068). L'exigence la plus stricte qui s'applique l'emporte.",
+        "x-ostena-permissions": [
+          "requirements.manage"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Exigences à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Exigences à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les exigences.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminSetRequirement",
+        "summary": "Règle ce qui s'applique à une portée.",
+        "description": "À la place de ce qui s'appliquait. Ni destination ni groupe : à tout. Une approbation, sans ticket ni superviseur : l'exigence est retirée. Les demandes en attente gardent au moins ce qu'elles avaient, les sessions ouvertes continuent. Événements `approval_requirement.set`, `approval_requirement.removed`, `supervision_requirement.set` et `supervision_requirement.removed`, pour ce qui change. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "requirements.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequirementChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
       }
     },
     "/api/v1/admin/alerts": {
@@ -14502,6 +14803,7 @@
           "machines.change",
           "machines.accounts",
           "gateways.manage",
+          "requirements.manage",
           "alerts.manage",
           "vault.view",
           "reviews.launch",
@@ -20451,6 +20753,302 @@
                 }
               }
             ]
+          }
+        ]
+      },
+      "FarmMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un hôte d'une ferme RDS.",
+        "required": [
+          "name"
+        ],
+        "x-ostena-optional": [
+          "certificate_sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Son nom DNS."
+          },
+          "certificate_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 de son certificat, en hexadécimal minuscule."
+          }
+        },
+        "examples": [
+          {
+            "name": "rdsh1.corp.example",
+            "certificate_sha256": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+          }
+        ]
+      },
+      "Farm": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La ferme RDS derrière une destination.",
+        "required": [
+          "members"
+        ],
+        "x-ostena-optional": [
+          "load_balance_info"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/FarmMember"
+            },
+            "description": "Ses hôtes, par nom."
+          },
+          "load_balance_info": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 238,
+            "description": "Ce qui dit au broker la collection demandée."
+          }
+        },
+        "examples": [
+          {
+            "members": [
+              {
+                "name": "rdsh1.corp.example",
+                "certificate_sha256": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+              }
+            ],
+            "load_balance_info": "tsv://MS Terminal Services Plugin.1.Bureaux"
+          }
+        ]
+      },
+      "FarmMemberChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un hôte à déclarer, ou dont le certificat change.",
+        "required": [
+          "name",
+          "replace"
+        ],
+        "x-ostena-optional": [
+          "certificate_sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Son nom DNS."
+          },
+          "certificate_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 de son certificat, en hexadécimal minuscule."
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Il est déjà déclaré, et son certificat change."
+          }
+        },
+        "examples": [
+          {
+            "name": "rdsh2.corp.example",
+            "certificate_sha256": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+            "replace": false
+          }
+        ]
+      },
+      "FarmMemberName": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un hôte d'une ferme.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Son nom DNS."
+          }
+        },
+        "examples": [
+          {
+            "name": "rdsh2.corp.example"
+          }
+        ]
+      },
+      "FarmInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "L'information de répartition d'une ferme.",
+        "required": [
+          "load_balance_info"
+        ],
+        "properties": {
+          "load_balance_info": {
+            "type": "string",
+            "maxLength": 238,
+            "description": "Caractères ASCII imprimables ; vide pour aucune."
+          }
+        },
+        "examples": [
+          {
+            "load_balance_info": "tsv://MS Terminal Services Plugin.1.Bureaux"
+          }
+        ]
+      },
+      "RequiredOn": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La destination ou le groupe de comptes d'une exigence.",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Le nom à lire."
+          }
+        },
+        "examples": [
+          {
+            "id": "6f1d3c0e-2b7a-4c58-9d41-0a5e8f7b2c13",
+            "display_name": "Serveur de paie"
+          }
+        ]
+      },
+      "RequirementItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qui s'applique à tout, à une destination ou à un groupe de comptes.",
+        "required": [
+          "approvals",
+          "ticket",
+          "supervised"
+        ],
+        "x-ostena-optional": [
+          "resource",
+          "account_group"
+        ],
+        "properties": {
+          "resource": {
+            "$ref": "#/components/schemas/RequiredOn"
+          },
+          "account_group": {
+            "$ref": "#/components/schemas/RequiredOn"
+          },
+          "approvals": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "Personnes différentes qui doivent approuver une demande."
+          },
+          "ticket": {
+            "type": "boolean",
+            "description": "Une demande donne un numéro de ticket."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur regarde la session."
+          }
+        },
+        "examples": [
+          {
+            "resource": {
+              "id": "6f1d3c0e-2b7a-4c58-9d41-0a5e8f7b2c13",
+              "display_name": "Serveur de paie"
+            },
+            "approvals": 2,
+            "ticket": true,
+            "supervised": false
+          }
+        ]
+      },
+      "RequirementList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des exigences.",
+        "required": [
+          "requirements",
+          "total"
+        ],
+        "properties": {
+          "requirements": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/RequirementItem"
+            },
+            "description": "Celles de la page : pour tout, puis par nom."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien correspondent."
+          }
+        },
+        "examples": [
+          {
+            "requirements": [
+              {
+                "approvals": 1,
+                "ticket": true,
+                "supervised": false
+              }
+            ],
+            "total": 1
+          }
+        ]
+      },
+      "RequirementChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qui s'applique désormais à une portée. Ni destination ni groupe : à tout.",
+        "required": [
+          "approvals",
+          "ticket",
+          "supervised"
+        ],
+        "x-ostena-optional": [
+          "resource",
+          "account_group"
+        ],
+        "properties": {
+          "resource": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "account_group": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "approvals": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "Personnes différentes qui doivent approuver une demande."
+          },
+          "ticket": {
+            "type": "boolean",
+            "description": "Une demande donne un numéro de ticket."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur regarde la session."
+          }
+        },
+        "examples": [
+          {
+            "account_group": "6f1d3c0e-2b7a-4c58-9d41-0a5e8f7b2c13",
+            "approvals": 2,
+            "ticket": false,
+            "supervised": true
           }
         ]
       }

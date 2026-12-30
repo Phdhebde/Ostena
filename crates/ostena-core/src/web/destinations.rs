@@ -4,7 +4,7 @@
 use ostena_common::api::destinations::{
     AccountGroupDetail, AccountGroupList, AccountState, CustodyChange, DestinationDetail,
     DestinationList, DestinationNames, DestinationSettings, DestinationTest, DestinationsQuery,
-    NewDestination, TestReport,
+    Farm, FarmInfo, FarmMemberChange, FarmMemberName, NewDestination, TestReport,
 };
 use ostena_common::api::listing::Part;
 use ostena_common::api::portal::Created;
@@ -42,6 +42,14 @@ pub enum DestinationsRequest {
     Account(Uuid, AccountState),
     /// Who keeps the password of one of its accounts.
     Custody(Uuid, CustodyChange),
+    /// The RDS farm behind it.
+    Farm(Uuid),
+    /// What tells the broker of its farm the collection asked for.
+    FarmInfo(Uuid, FarmInfo),
+    /// A host of its farm to declare.
+    FarmMember(Uuid, FarmMemberChange),
+    /// A host of its farm to remove.
+    FarmMemberDelete(Uuid, FarmMemberName),
 }
 
 /// What the store answers.
@@ -61,6 +69,8 @@ pub enum DestinationsAnswer {
     Created(Created),
     /// What the gateways saw.
     Tested(TestReport),
+    /// The RDS farm behind one.
+    Farm(Farm),
     /// Done, nothing to say.
     Done,
 }
@@ -99,6 +109,14 @@ pub(super) async fn respond<B: WebBackend>(
         DestinationsRoute::Custody => {
             Asked::Custody(id()?, CustodyChange::parse(body).map_err(bad)?)
         }
+        DestinationsRoute::Farm => Asked::Farm(id()?),
+        DestinationsRoute::FarmInfo => Asked::FarmInfo(id()?, FarmInfo::parse(body).map_err(bad)?),
+        DestinationsRoute::FarmMember => {
+            Asked::FarmMember(id()?, FarmMemberChange::parse(body).map_err(bad)?)
+        }
+        DestinationsRoute::FarmMemberDelete => {
+            Asked::FarmMemberDelete(id()?, FarmMemberName::parse(body).map_err(bad)?)
+        }
     };
     let answer = c.shared.backend.destinations(c.session()?, request).await?;
     Ok(match answer {
@@ -109,6 +127,7 @@ pub(super) async fn respond<B: WebBackend>(
         DestinationsAnswer::Group(group) => json(StatusCode::OK, &group),
         DestinationsAnswer::Created(created) => json(StatusCode::CREATED, &created),
         DestinationsAnswer::Tested(report) => json(StatusCode::OK, &report),
+        DestinationsAnswer::Farm(farm) => json(StatusCode::OK, &farm),
         DestinationsAnswer::Done => empty(StatusCode::NO_CONTENT),
     })
 }

@@ -1607,9 +1607,13 @@ fn a_supervised_session_waits_for_someone_else() {
         let alice = b.login("alice").await;
         let bob = b.login("bob").await;
         let _free = b.open(&alice).await;
-        inventory::require_supervision(&b.pool, inventory::RequirementScope::Everything)
-            .await
-            .unwrap();
+        inventory::require_supervision(
+            &b.pool,
+            Admin::Database,
+            inventory::RequirementScope::Everything,
+        )
+        .await
+        .unwrap();
         let _held = b.open(&alice).await;
         let catalog = b.send("GET", "/api/v1/catalog", Some(&alice), "").await;
         let catalog = Catalog::parse(&catalog.body).unwrap();
@@ -2053,9 +2057,13 @@ fn an_isolated_application_is_shown_by_the_page() {
         assert_eq!(reply.code(), "GTW-E007");
         // One of them can be watched: the only one offered where a
         // supervisor must watch.
-        inventory::require_supervision(&bench.pool, inventory::RequirementScope::Everything)
-            .await
-            .unwrap();
+        inventory::require_supervision(
+            &bench.pool,
+            Admin::Database,
+            inventory::RequirementScope::Everything,
+        )
+        .await
+        .unwrap();
         let reply = bench
             .send("GET", "/api/v1/catalog", Some(&cookie), "")
             .await;

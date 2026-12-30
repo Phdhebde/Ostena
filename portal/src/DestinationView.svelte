@@ -10,6 +10,7 @@
   import CustodyDialog from "./CustodyDialog.svelte";
   import DestinationForm from "./DestinationForm.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import FarmCard from "./FarmCard.svelte";
   import Icon from "./Icon.svelte";
   import { draftOf, emptyDraft, settingsOf } from "./destinations";
   import { keepTitle } from "./focus";
@@ -246,12 +247,16 @@
           <DestinationForm bind:draft {gateways} {changes} account={tested} {onFailure} />
         </fieldset>
       {/if}
-      {#if d.farm_hosts}<p class="hint">{t("destinations.farm", { count: d.farm_hosts })}</p>{/if}
       {@render notes("settings")}
       <div class="actions" hidden={!changing}>
         <button type="submit" disabled={changes.busy || (!d.federated && draft.serves.length === 0)}>{t("destinations.save")}</button>
       </div>
     </form>
+
+    {#if d.disabled_at === undefined && d.settings.rdp !== undefined && d.settings.rdp.mode !== "entra" && (changing || d.farm_hosts)}
+      <!-- The rules of its hosts follow the settings: read again with them. -->
+      {#key d.settings}<FarmCard {id} settings={d.settings} {changing} {session} {onFailure} />{/key}
+    {/if}
 
     <section class="card" aria-labelledby="titre-fin" hidden={!changing}>
       <h2 id="titre-fin">{t("destinations.end")}</h2>

@@ -55,6 +55,7 @@ use super::discovery::{DiscoveryAnswer, DiscoveryAsked};
 use super::gateway::{GatewayStream, Relayed};
 use super::gateways::{GatewaysAnswer, GatewaysRequest};
 use super::people::{PeopleAnswer, PeopleRequest};
+use super::requirements::{RequirementsAnswer, RequirementsRequest};
 use super::rights::{RightsAnswer, RightsRequest};
 use super::security::{SecurityAnswer, SecurityRequest};
 use super::sso::{self, Callback, SamlPost};
@@ -689,6 +690,18 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
         request: AlertsRequest,
     ) -> impl Future<Output = Result<AlertsAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads or sets what the requests require as the holder of
+    /// `requirements.manage` of `session` (ADR-0068). A store without them
+    /// refuses (`503`).
+    fn requirements(
+        &self,
+        session: &SessionRecord,
+        request: RequirementsRequest,
+    ) -> impl Future<Output = Result<RequirementsAnswer, WebError>> + Send {
         let _ = (session, request);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }

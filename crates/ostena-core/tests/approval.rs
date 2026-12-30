@@ -217,7 +217,7 @@ impl Fixture {
     }
 
     async fn require(&self, scope: RequirementScope<'_>, requirement: Requirement) {
-        inventory::set_requirement(&self.pool, scope, requirement)
+        inventory::set_requirement(&self.pool, inventory::Admin::Database, scope, requirement)
             .await
             .unwrap();
     }
@@ -856,9 +856,13 @@ fn the_strictest_requirement_wins_and_only_goes_up() {
         assert_eq!(required(before).await, 2);
         // The setting removed: the request keeps what it reached.
         assert!(
-            inventory::remove_requirement(&f.pool, RequirementScope::AccountGroup("sensibles"))
-                .await
-                .unwrap()
+            inventory::remove_requirement(
+                &f.pool,
+                inventory::Admin::Database,
+                RequirementScope::AccountGroup("sensibles")
+            )
+            .await
+            .unwrap()
         );
         assert!(
             sqlx::query("UPDATE access_request SET approvals_required = 1")
@@ -910,9 +914,14 @@ fn the_strictest_requirement_wins_and_only_goes_up() {
             },
         ] {
             assert!(
-                inventory::set_requirement(&f.pool, RequirementScope::Everything, bad)
-                    .await
-                    .is_err()
+                inventory::set_requirement(
+                    &f.pool,
+                    inventory::Admin::Database,
+                    RequirementScope::Everything,
+                    bad
+                )
+                .await
+                .is_err()
             );
         }
         for scope in [
@@ -920,15 +929,19 @@ fn the_strictest_requirement_wins_and_only_goes_up() {
             RequirementScope::AccountGroup("inconnu"),
         ] {
             assert!(
-                inventory::set_requirement(&f.pool, scope, TWO)
+                inventory::set_requirement(&f.pool, inventory::Admin::Database, scope, TWO)
                     .await
                     .is_err()
             );
         }
         assert!(
-            !inventory::remove_requirement(&f.pool, RequirementScope::AccountGroup("sensibles"))
-                .await
-                .unwrap()
+            !inventory::remove_requirement(
+                &f.pool,
+                inventory::Admin::Database,
+                RequirementScope::AccountGroup("sensibles")
+            )
+            .await
+            .unwrap()
         );
         records(&f.pool, "approval_requirement.set", 4).await;
         records(&f.pool, "approval_requirement.removed", 1).await;

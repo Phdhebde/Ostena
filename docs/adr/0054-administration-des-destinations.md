@@ -20,7 +20,7 @@ La page « Destinations » (rôle `admin`) liste tout, les désactivées compris
 
 - Un changement vaut pour les prochaines sessions. Les sessions ouvertes continuent là où elles sont.
 - Le nom technique ne change pas : l'audit, les droits et les habitudes le nomment.
-- Une application qui fait confiance à Ostena (ADR-0047) ne change ici que de nom affiché. Les hôtes d'une ferme RDS (ADR-0026) restent réglés en ligne de commande, et le formulaire refuse ce qui les contredirait.
+- Une application qui fait confiance à Ostena (ADR-0047) ne change ici que de nom affiché. Les hôtes d'une ferme RDS (ADR-0026) restent réglés en ligne de commande (depuis l'[ADR-0068](0068-exigences-et-fermes-dans-le-portail.md), aussi sur la fiche de la destination), et le formulaire refuse ce qui les contredirait.
 
 ### 3. Tester la connexion
 

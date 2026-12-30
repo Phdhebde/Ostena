@@ -71,3 +71,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0065](0065-site-vitrine-et-documentation.md) | Site vitrine et documentation : Astro, une seule source, GitHub Pages | Accepté |
 | [0066](0066-alertes-hors-du-portail.md) | Alertes hors du portail : e-mail, Teams et webhook, lues dans la chaîne d'audit, sans nom par défaut | Accepté |
 | [0067](0067-decouverte-dans-l-annuaire.md) | Découverte des machines et des comptes à privilèges dans l'annuaire : lue à la demande, jamais écrite, rien gardé en base | Accepté |
+| [0068](0068-exigences-et-fermes-dans-le-portail.md) | Double accord, supervision exigée et fermes RDS dans le portail : permission `requirements.manage`, séparée de qui répond aux demandes | Accepté |

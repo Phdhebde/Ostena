@@ -44,7 +44,7 @@ pub use farms::{
     FarmMemberRow, FarmRemoval, FarmRow, list_farms, remove_farm_member, set_farm_member,
     set_load_balance_info,
 };
-pub(crate) use farms::{is_member_of_session, members_of};
+pub(crate) use farms::{is_member_of_session, is_pinned, members_of};
 pub use networks::{NetworkRow, NewNetwork, create_network, create_network_by, list_networks};
 pub use remote_app::set_remote_app;
 pub use requirements::{

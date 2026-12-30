@@ -15,6 +15,7 @@ mod emergency;
 mod gateways;
 mod journal;
 mod people;
+mod requirements;
 mod review;
 mod rights;
 mod saml;
@@ -91,6 +92,7 @@ use crate::web::alerts::{AlertsAnswer, AlertsRequest};
 use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
 use crate::web::discovery::{DiscoveryAnswer, DiscoveryAsked};
 use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
+use crate::web::requirements::{RequirementsAnswer, RequirementsRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
 use crate::web::security::{SecurityAnswer, SecurityRequest};
 use crate::web::vault::{VaultAnswer, VaultRequest};
@@ -1614,6 +1616,14 @@ impl WebBackend for PgWebBackend {
         request: AlertsRequest,
     ) -> Result<AlertsAnswer, WebError> {
         self.alerts_of(session, request).await
+    }
+
+    async fn requirements(
+        &self,
+        session: &SessionRecord,
+        request: RequirementsRequest,
+    ) -> Result<RequirementsAnswer, WebError> {
+        self.requirements_of(session, request).await
     }
 
     async fn invitation(&self, token: InvitationToken) -> Result<InvitationView, WebError> {

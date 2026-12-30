@@ -1,5 +1,5 @@
 // What a field finds among many, asked to the core (ADR-0058).
-import { admin, people, rights } from "./api";
+import { admin, destinations, people, rights } from "./api";
 import type { AccountChoice, NamedChoice, Protocol, RightChoices, UserGroupItem } from "./api";
 import type { IconName } from "./Icon.svelte";
 import { t } from "./i18n.svelte";
@@ -50,6 +50,15 @@ export const placesOf = (accounts: readonly AccountChoice[]): Choice[] => [
     ]),
   ).values(),
 ];
+
+/** Every destination, by its identifier. */
+export const findDestinations: Find = async (search) => {
+  const found = await destinations.list({ search, limit: MOST });
+  return {
+    choices: found.destinations.map((d) => ({ id: d.id, name: d.settings.display_name ?? d.name, hint: d.name, icon: "server" as const })),
+    more: found.total > MOST,
+  };
+};
 
 /** The groups of people, their name as identifier for the reviews. */
 export const findTeams =
