@@ -55,6 +55,7 @@ Relevé sur la branche `dev` du 2026-12-22 : schéma PostgreSQL du core (`crates
 | Session du portail | `web_session` : **adresse source** (IPv4, ou préfixe /64 en IPv6), `authenticated_at`, `last_activity_at`, empreinte du cookie, source et sujet du fournisseur d'identité (`idp_subject`, `idp_session`) | F1 | IL | avec sa session de connexion | AU, SYS | cookie en H ; le reste clair |
 | Autorisation de poste (`ostena login --device`) | `device_authorization` : **adresse du client** (`client_addr`), code utilisateur, personne qui approuve, dates | F1 | IL | supprimée par la demande d'autorisation suivante, une fois échue | SYS | code du poste en H |
 | Adresse d'une demande d'accès | `access_grant.client_addr` : **adresse IP** d'où l'accès a été demandé ou repris, pour décider de nouveau d'une session en cours (ADR-0064) | F1 | IL | effacée à la fermeture de la session, ou dans les deux heures si aucune n'a suivi | SYS | clair |
+| Destination d'alerte | `alert_destination` : **adresses e-mail** de l'expéditeur et des destinataires (20 au plus), identifiant du serveur de messagerie, date du dernier envoi (ADR-0066) | F1 | IL | jusqu'à sa suppression par un administrateur | AD, SYS | clair ; mot de passe, adresse d'un canal et clé en AEAD |
 | Flux SSO en cours | `federated_flow` : source, type, personne (WebAuthn), dates | F1 | IL | supprimés une heure après leur échéance, à la création d'un flux suivant, ou avec leur session de connexion | SYS | secret du navigateur en H |
 | Grant | `access_grant` : session de connexion, droit, cible, compte, protocole, émission, consommation | F1, F2 | IL | `sessions_days` après l'échéance, une fois sans session | AU, SYS | clair |
 | Session d'accès | `access_session` : ouverture, fermeture, raison de fin, octets dans chaque sens | F1, F2 | IL | `sessions_days` après la fin, une fois l'enregistrement retiré | P, AU, SYS | clair |
@@ -152,7 +153,7 @@ Voir [conservation-hors-produit.md](conservation-hors-produit.md) : export SIEM,
 
 ## 7. Données non collectées
 
-Ni courriel, ni téléphone, ni photo, ni donnée de localisation autre que l'adresse IP du poste ; aucune frappe, aucune entrée clavier ou souris ; aucun contenu de fichier transféré ; aucun corps de requête web ; aucune télémétrie vers le projet ou un tiers (fonctionnement hors ligne).
+Ni courriel (hors destinataires des alertes, section 2), ni téléphone, ni photo, ni donnée de localisation autre que l'adresse IP du poste ; aucune frappe, aucune entrée clavier ou souris ; aucun contenu de fichier transféré ; aucun corps de requête web ; aucune télémétrie vers le projet ou un tiers (fonctionnement hors ligne).
 
 ## Limites connues
 
