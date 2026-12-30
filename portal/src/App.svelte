@@ -58,6 +58,7 @@
     "requests",
     "request",
     "approvals",
+    "requirements",
     "reviews",
     "emergencies",
     "passwords",

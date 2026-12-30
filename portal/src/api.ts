@@ -840,6 +840,7 @@ export type Permission =
   | "machines.change"
   | "machines.accounts"
   | "gateways.manage"
+  | "requirements.manage"
   | "alerts.manage"
   | "vault.view"
   | "reviews.launch"
@@ -1447,6 +1448,16 @@ export type TestStep =
   | "account"
   | "done";
 
+/** A host of an RDS farm (ADR-0068). */
+export interface FarmMember {
+  name: string;
+  certificate_sha256?: string;
+}
+export interface Farm {
+  members: FarmMember[];
+  load_balance_info?: string;
+}
+
 /** What one machine saw. */
 export interface MachineTest {
   id: string;
@@ -1478,8 +1489,31 @@ export const destinations = {
     change("POST", destination(id, "/accounts/state"), { account, enabled }),
   setCustody: (id: string, account: string, custody: DestinationAccount["custody"]) =>
     change("POST", destination(id, "/accounts/custody"), { account, custody }),
+  farm: (id: string) => read<Farm>(destination(id, "/farm")),
+  setFarmInfo: (id: string, load_balance_info: string) => change("POST", destination(id, "/farm"), { load_balance_info }),
+  setFarmMember: (id: string, member: FarmMember, replace: boolean) =>
+    change("POST", destination(id, "/farm/members"), { ...member, replace }),
+  removeFarmMember: (id: string, name: string) => change("POST", destination(id, "/farm/members/delete"), { name }),
   test: async (asked: DestinationTest) =>
     (await create<{ machines: MachineTest[] }>(`${DESTINATIONS}/test`, asked)).machines,
+};
+
+/** What the requests and the sessions require (ADR-0068). */
+export interface Required {
+  approvals: number;
+  ticket: boolean;
+  supervised: boolean;
+}
+/** Neither a destination nor a group: everything. */
+export interface Requirement extends Required {
+  resource?: { id: string; display_name: string };
+  account_group?: { id: string; display_name: string };
+}
+const REQUIREMENTS = "/api/v1/admin/requirements";
+export const requirements = {
+  list: (part?: Part) => read<{ requirements: Requirement[]; total: number }>(paged(REQUIREMENTS, part)),
+  set: (on: { resource?: string; account_group?: string }, required: Required) =>
+    change("POST", REQUIREMENTS, { ...on, approvals: required.approvals, ticket: required.ticket, supervised: required.supervised }),
 };
 
 export type MachineKind = "server" | "workstation" | "controller" | "other";

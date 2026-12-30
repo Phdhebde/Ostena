@@ -26,6 +26,7 @@ export const fr = {
   "title.alerts": "Alertes",
   "title.live": "Sessions en cours",
   "title.approvals": "Demandes à valider",
+  "title.requirements": "Exigences",
   "title.audit": "Toutes les sessions",
   "title.account": "Compte",
   "title.federation": "Entrer dans une application",

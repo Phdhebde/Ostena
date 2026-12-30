@@ -28,6 +28,7 @@
   import PeopleView from "./PeopleView.svelte";
   import PersonView from "./PersonView.svelte";
   import RightsView from "./RightsView.svelte";
+  import RequirementsView from "./RequirementsView.svelte";
   import ReviewsView from "./ReviewsView.svelte";
   import SecurityView from "./SecurityView.svelte";
   import SessionsView from "./SessionsView.svelte";
@@ -131,6 +132,8 @@
       <AlertView id={page} {session} onSaid={(text) => (said = text)} {onFailure} />
     {/if}
   {/key}
+{:else if shown === "requirements"}
+  <RequirementsView {session} {onFailure} />
 {:else if shown === "vault"}
   {#key page}
     {@const [id = "", resource = ""] = page.split(":")}
