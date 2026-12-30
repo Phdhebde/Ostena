@@ -104,7 +104,12 @@ impl Admin {
 
     /// The record of a change made by `self` as `actor`.
     pub(crate) fn event(self, kind: EventKind, actor: String) -> Event {
-        let event = admin_event(kind, actor);
+        self.event_of(kind, Outcome::Success, actor)
+    }
+
+    /// The record of what `self` tried as `actor`, however it went.
+    pub(crate) fn event_of(self, kind: EventKind, outcome: Outcome, actor: String) -> Event {
+        let event = Event::new(kind, outcome, ActorKind::Admin, actor);
         match self {
             Self::Database => event,
             Self::Portal(_) => event.text(field::CHANNEL, "web"),

@@ -35,6 +35,7 @@
     screen: "M3 4h18v12H3zM8 20h8M12 16v4",
     globe: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c5 5.5 5 12.5 0 18M12 3c-5 5.5-5 12.5 0 18",
     full: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+    mail: "M3 6h18v12H3zM3 7l9 7 9-7",
     help: "M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM9.5 9.5a2.5 2.5 0 1 1 3.5 2.3c-.7.3-1 .8-1 1.7M12 16.5h.01",
   } as const;
   export type IconName = keyof typeof PATHS;

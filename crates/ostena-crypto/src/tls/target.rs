@@ -33,9 +33,9 @@
 use std::sync::{Arc, Mutex, PoisonError};
 
 use ::aws_lc_rs::signature::{
-    self as sig, ECDSA_P256_SHA256_ASN1, RSA_PKCS1_2048_8192_SHA256, RSA_PKCS1_2048_8192_SHA384,
-    RSA_PKCS1_2048_8192_SHA512, RSA_PSS_2048_8192_SHA256, RSA_PSS_2048_8192_SHA384,
-    RSA_PSS_2048_8192_SHA512, UnparsedPublicKey,
+    self as sig, ECDSA_P256_SHA256_ASN1, ECDSA_P384_SHA384_ASN1, RSA_PKCS1_2048_8192_SHA256,
+    RSA_PKCS1_2048_8192_SHA384, RSA_PKCS1_2048_8192_SHA512, RSA_PSS_2048_8192_SHA256,
+    RSA_PSS_2048_8192_SHA384, RSA_PSS_2048_8192_SHA512, UnparsedPublicKey,
 };
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::client::{Resumption, WebPkiServerVerifier};
@@ -113,6 +113,12 @@ static ECDSA_P256_SHA256: TargetAlgorithm = TargetAlgorithm {
     signature: alg_id::ECDSA_SHA256,
 };
 
+static ECDSA_P384_SHA384: TargetAlgorithm = TargetAlgorithm {
+    verify: &ECDSA_P384_SHA384_ASN1,
+    public_key: alg_id::ECDSA_P384,
+    signature: alg_id::ECDSA_SHA384,
+};
+
 pub(super) static TARGET_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
     all: &[
         &ECDSA_P256_SHA256,
@@ -134,6 +140,34 @@ pub(super) static TARGET_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupported
         (SignatureScheme::RSA_PKCS1_SHA256, &[&RSA_PKCS1_SHA256]),
         (SignatureScheme::RSA_PKCS1_SHA384, &[&RSA_PKCS1_SHA384]),
         (SignatureScheme::RSA_PKCS1_SHA512, &[&RSA_PKCS1_SHA512]),
+    ],
+};
+
+/// [`TARGET_ALGORITHMS`] and ECDSA P-384 / SHA-384, for the public
+/// authorities of the destinations of alerts ([`super::alerts`]).
+pub(super) static ALERT_ALGORITHMS: WebPkiSupportedAlgorithms = WebPkiSupportedAlgorithms {
+    all: &[
+        &ECDSA_P256_SHA256,
+        &ECDSA_P384_SHA384,
+        &RSA_PSS_SHA256,
+        &RSA_PSS_SHA384,
+        &RSA_PSS_SHA512,
+        &RSA_PKCS1_SHA256,
+        &RSA_PKCS1_SHA384,
+        &RSA_PKCS1_SHA512,
+    ],
+    mapping: &[
+        (
+            SignatureScheme::ECDSA_NISTP256_SHA256,
+            &[&ECDSA_P256_SHA256],
+        ),
+        (
+            SignatureScheme::ECDSA_NISTP384_SHA384,
+            &[&ECDSA_P384_SHA384],
+        ),
+        (SignatureScheme::RSA_PSS_SHA256, &[&RSA_PSS_SHA256]),
+        (SignatureScheme::RSA_PSS_SHA384, &[&RSA_PSS_SHA384]),
+        (SignatureScheme::RSA_PSS_SHA512, &[&RSA_PSS_SHA512]),
     ],
 };
 

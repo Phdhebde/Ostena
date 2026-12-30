@@ -5912,3 +5912,22 @@ button.pick-one {
     display: none;
   }
 }
+
+/* ---- The alerts outside the portal ---- */
+
+.alert-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.alert-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.875rem;
+}
+
+.alert-form {
+  align-items: stretch;
+}

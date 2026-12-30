@@ -207,4 +207,13 @@ export const eventsFr: Record<string, string> = {
   "event.checkout.ordered": "Affichage demandé au coffre",
   "event.checkout.shown": "Mot de passe affiché",
   "event.checkout.refused": "Affichage refusé par le coffre",
+  "event.agent.silent": "Passerelle muette",
+  "event.agent.back": "Passerelle de retour",
+  "event.right.ending_soon": "Accès bientôt finis",
+  "event.alert_destination.created": "Destination d'alertes ajoutée",
+  "event.alert_destination.changed": "Destination d'alertes modifiée",
+  "event.alert_destination.deleted": "Destination d'alertes supprimée",
+  "event.alert.tested": "Alerte d'essai envoyée",
+  "event.alert.failed": "Alertes qui n'arrivent plus",
+  "event.alert.restored": "Alertes de nouveau reçues",
 };

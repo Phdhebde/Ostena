@@ -97,6 +97,10 @@ event_kinds! {
     /// An order was withdrawn before it left, by an administrator, or by the
     /// core after the failure of another one.
     AgentUpdateCancelled => "agent.update_cancelled",
+    /// An agent has not been seen for five minutes (ADR-0066); written once.
+    AgentSilent => "agent.silent",
+    /// An agent said silent is connected again.
+    AgentAnswers => "agent.back",
     /// The update of an agent ended, one way or the other.
     AgentUpdateFinished => "agent.update_finished",
     /// The tunnels of a revoked agent were closed.
@@ -746,6 +750,26 @@ event_kinds! {
     /// A request to see a password, or its display, was refused (`code`).
     /// Best effort.
     CheckoutRefused => "checkout.refused",
+    /// Accesses given for more than a week end in the next one (`count`,
+    /// `valid_until` the end of that week); once a day at most, each access
+    /// counted once (ADR-0066).
+    RightsEndingSoon => "right.ending_soon",
+    /// An alert destination was created (ADR-0066): name, server, topics,
+    /// and whether the messages carry names. Granting: what the bastion
+    /// tells leaves for there.
+    AlertDestinationCreated => "alert_destination.created",
+    /// An alert destination was changed. Granting.
+    AlertDestinationChanged => "alert_destination.changed",
+    /// An alert destination was deleted. Granting: it hides nothing.
+    AlertDestinationDeleted => "alert_destination.deleted",
+    /// A trial message was sent to an alert destination, or refused
+    /// (`code`). Granting.
+    AlertTested => "alert.tested",
+    /// The alerts no longer reach a destination (`code`); written once per
+    /// run of failures. Best effort.
+    AlertFailed => "alert.failed",
+    /// They reach it again. Best effort.
+    AlertRestored => "alert.restored",
     /// A backup of the database was written (`backup_id`, `sha256`, `size`,
     /// `backup_time`). Granting, after the file (ADR-0043).
     BackupCreated => "backup.created",
@@ -1294,6 +1318,18 @@ pub mod field {
     /// Networks a SCIM client may call from, or an agent opens its SSH
     /// sessions from, comma separated.
     pub const ADDRESSES: &str = "addresses";
+    /// An alert destination (`alert.*`, `alert_destination.*`, ADR-0066);
+    /// its name is in `destination`.
+    pub const ALERT_DESTINATION: &str = "alert_destination";
+    /// What an alert destination hears about, comma separated.
+    pub const TOPICS: &str = "topics";
+    /// Whether its messages say who and where.
+    pub const WITH_NAMES: &str = "with_names";
+    /// How many accesses a record counts.
+    pub const COUNT: &str = "count";
+    /// Whether it receives anything.
+    pub const ENABLED: &str = "enabled";
+
     /// Whether the people of a revoked SCIM client go back to what their
     /// provider asserts at their logins.
     pub const RELEASED: &str = "released";
@@ -1744,7 +1780,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 250);
+        assert_eq!(names.len(), 259);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

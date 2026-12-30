@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE agent SET silent_since = NULL\n               WHERE revoked_at IS NULL AND silent_since IS NOT NULL\n                 AND last_seen_at > silent_since AND last_seen_at >= $1\n               RETURNING id::text AS \"id!\", gateway_group::text AS \"group!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "group!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "3146c0e7ef83717211b188cd0946e36279ee1cb25baddaa949773a321dcb1127"
+}

@@ -12,6 +12,7 @@ pub mod config;
 pub mod logging;
 pub mod metrics;
 pub mod secret;
+pub mod smtp;
 pub mod ticket;
 
 /// Product version, taken from the workspace manifest.

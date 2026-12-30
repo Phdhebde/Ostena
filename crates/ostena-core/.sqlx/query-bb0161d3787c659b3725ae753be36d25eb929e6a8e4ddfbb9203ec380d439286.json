@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(max(seq), 0) AS \"told!\" FROM audit_record",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "told!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "bb0161d3787c659b3725ae753be36d25eb929e6a8e4ddfbb9203ec380d439286"
+}

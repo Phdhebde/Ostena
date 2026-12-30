@@ -7,6 +7,7 @@ Le bastion purge ce qu'il garde ([ADR-0033](../adr/0033-conservation-et-purge.md
 | Copie | Produite par | Contenu | Durée proposée | Protection |
 |---|---|---|---|---|
 | SIEM | `[[audit.outputs]]`, au fil de l'eau | chaque enregistrement de la chaîne, en OCSF ou en CEF, sans les noms par défaut | au plus `audit_days` | réglage par défaut ou `siem_pseudonym_key` ; contrôle d'accès du SIEM |
+| Alertes | destinations de la page **Alertes**, quand quelque chose attend | ce qui attend et l'heure, sans nom ni machine par défaut ; avec l'option « Dire qui et où », le nom de la personne et de la machine | celle de la messagerie ou du service choisi | laisser l'option coupée ; préférer un relais ou un outil interne ([Alertes](../exploitation/alertes.md)) |
 | Exports de la chaîne | `ostena core audit export --out`, `ostena vault audit export --out` | la chaîne entière ou une époque : UUID et références, sans nom (sauf enregistrements antérieurs à la migration 45) | époques retirées : durée de la preuve `[[à fixer]]` ; exports de travail : supprimés après vérification | fichier 0600 ; stockage chiffré |
 | Répertoires des noms | `--names` des mêmes commandes | noms, comptes, adresses et motifs derrière les références | **le plus court possible**, et avant l'export | fichier 0600 ; stockage chiffré, à part de l'export |
 | Exports par personne | `ostena audit user-export --out` | toutes les données d'une personne | le temps de la réponse, puis suppression de la copie de travail | fichier 0600 ; canal sûr |

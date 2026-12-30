@@ -49,6 +49,7 @@ use ostena_common::api::search::{SearchAnswer, SearchRequest};
 use ostena_common::api::supervision::{CutAnswer, LiveSessionList, MessageRequest, ReasonRequest};
 
 use super::WebError;
+use super::alerts::{AlertsAnswer, AlertsRequest};
 use super::destinations::{DestinationsAnswer, DestinationsRequest};
 use super::gateway::{GatewayStream, Relayed};
 use super::gateways::{GatewaysAnswer, GatewaysRequest};
@@ -663,6 +664,18 @@ pub trait WebBackend: Send + Sync + 'static {
         session: &SessionRecord,
         request: GatewaysRequest,
     ) -> impl Future<Output = Result<GatewaysAnswer, WebError>> + Send {
+        let _ = (session, request);
+        std::future::ready(Err(WebError::from(ApiError::unavailable())))
+    }
+
+    /// Reads, changes or tries the alerts outside the portal as the holder
+    /// of `alerts.manage` of `session` (ADR-0066). A store without them
+    /// refuses (`503`).
+    fn alerts(
+        &self,
+        session: &SessionRecord,
+        request: AlertsRequest,
+    ) -> impl Future<Output = Result<AlertsAnswer, WebError>> + Send {
         let _ = (session, request);
         std::future::ready(Err(WebError::from(ApiError::unavailable())))
     }

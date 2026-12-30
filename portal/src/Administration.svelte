@@ -8,6 +8,8 @@
   import AdministerView from "./AdministerView.svelte";
   import AdministratorNew from "./AdministratorNew.svelte";
   import AdministratorsView from "./AdministratorsView.svelte";
+  import AlertView from "./AlertView.svelte";
+  import AlertsView from "./AlertsView.svelte";
   import AddMachineView from "./AddMachineView.svelte";
   import CampaignsView from "./CampaignsView.svelte";
   import DestinationView from "./DestinationView.svelte";
@@ -118,6 +120,14 @@
       <AddMachineView id={page.slice(4)} {session} {onFailure} />
     {:else}
       <GatewayView id={page} {session} {onFailure} />
+    {/if}
+  {/key}
+{:else if shown === "alerts"}
+  {#key page}
+    {#if page === ""}
+      <AlertsView {session} {said} onSaid={(text) => (said = text)} {onFailure} />
+    {:else}
+      <AlertView id={page} {session} onSaid={(text) => (said = text)} {onFailure} />
     {/if}
   {/key}
 {:else if shown === "vault"}

@@ -26,6 +26,7 @@
 //! share the attempt limiter of `ostena login` (same counter per source);
 //! the lockout is the account's, in the database.
 
+pub mod alerts;
 pub mod apps;
 pub mod destinations;
 mod federation;
@@ -1527,6 +1528,7 @@ async fn run<B: WebBackend>(
         Handler::Vault(route) => vault::respond(route, &c, body).await,
         Handler::Destinations(route) => destinations::respond(route, &c, body).await,
         Handler::Gateways(route) => gateways::respond(route, &c, body).await,
+        Handler::Alerts(route) => alerts::respond(route, &c, body).await,
         Handler::WhoAmI => Ok(json(StatusCode::OK, &c.session()?.info(idle))),
         Handler::Logout => logout(&c).await,
         Handler::Reauthenticate => {

@@ -117,6 +117,42 @@ impl TotpKey {
         TotpSecret::from_bytes(algorithm, bytes)
             .map_err(|e| CoreError::Keys(format!("secret TOTP de {user} : {e}")))
     }
+
+    /// What binds a sealed `what` to the alert destination `id`, apart from
+    /// the 16 bytes of a user (ADR-0066).
+    fn alert_aad(id: Uuid, what: &str) -> Vec<u8> {
+        [
+            &b"ostena/alert-destination/v1\0"[..],
+            &id.to_bytes(),
+            what.as_bytes(),
+        ]
+        .concat()
+    }
+
+    /// `secret`, the `what` of the alert destination `id`, sealed for the
+    /// database.
+    pub(crate) fn seal_alert(
+        &self,
+        id: Uuid,
+        what: &str,
+        secret: &SecretBytes,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.0
+            .seal(secret, &Self::alert_aad(id, what))
+            .map_err(|e| CoreError::Keys(format!("chiffrement d'une alerte : {e}")))
+    }
+
+    /// The `what` of the alert destination `id`, stored as `sealed`.
+    pub(crate) fn open_alert(
+        &self,
+        id: Uuid,
+        what: &str,
+        sealed: &[u8],
+    ) -> Result<SecretBytes, CoreError> {
+        self.0
+            .open(sealed, &Self::alert_aad(id, what))
+            .map_err(|e| CoreError::Keys(format!("alerte {id} : {e}")))
+    }
 }
 
 /// Checks the rules of a new password.

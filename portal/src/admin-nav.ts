@@ -21,6 +21,7 @@ const HOME_OF = {
   gateways: "gateways",
   vault: "vault",
   security: "security",
+  alerts: "alerts",
   live: "live",
   emergencies: "emergencies",
   audit: "audit",
@@ -52,6 +53,7 @@ const OPENS: Readonly<Record<AdminView, readonly [Permission, ...Permission[]]>>
   gateways: ["gateways.manage"],
   vault: ["vault.view"],
   security: ["journal.read"],
+  alerts: ["alerts.manage"],
   live: ["sessions.view"],
   emergencies: ["emergency.review"],
   audit: ["sessions.replay"],
@@ -95,6 +97,7 @@ const ENTRIES: readonly Entry[] = [
   { view: "emergencies", icon: "alert", part: "follow" },
   { view: "audit", icon: "play", part: "follow" },
   { view: "journal", icon: "list", part: "follow" },
+  { view: "alerts", icon: "mail", part: "follow" },
 ];
 
 /** The entries of this person: those that open, and all of them for who may

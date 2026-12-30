@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE alert_destination\n             SET told_seq = greatest(told_seq, $2), next_at = $3, sent_at = $4, failures = 0,\n                 failing_since = NULL, error = NULL\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da90aad15df5b2e459097b4e98f8cc459cc3ef9a987714ca0d5ee025117224ae"
+}

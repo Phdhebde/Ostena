@@ -302,7 +302,7 @@ export type Reading = "time" | "duration" | "yesno" | "code" | "word" | "text";
 
 const TIMES = new Set(["at", "not_after", "valid_from", "valid_until", "locked_until", "window_until", "purged_before", "backup_time"]);
 const CODES = new Set(["code", "advice"]);
-const WORDS = new Set(["channel", "custody", "role", "roles"]);
+const WORDS = new Set(["channel", "custody", "role", "roles", "topics"]);
 
 export function readingOf(field: JournalField): Reading {
   const { name, value = "" } = field;

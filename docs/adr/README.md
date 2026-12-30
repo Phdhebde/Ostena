@@ -69,3 +69,4 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0063](0063-mise-a-jour-des-agents-depuis-le-portail.md) | Mise à jour des agents depuis le portail : fichier signé, installateur séparé, retour arrière | Accepté |
 | [0064](0064-reseau-d-origine.md) | Limiter un accès à son réseau d'origine : réseaux nommés, refus `POL-E008`, adresse effacée à la fermeture | Accepté |
 | [0065](0065-site-vitrine-et-documentation.md) | Site vitrine et documentation : Astro, une seule source, GitHub Pages | Accepté |
+| [0066](0066-alertes-hors-du-portail.md) | Alertes hors du portail : e-mail, Teams et webhook, lues dans la chaîne d'audit, sans nom par défaut | Accepté |

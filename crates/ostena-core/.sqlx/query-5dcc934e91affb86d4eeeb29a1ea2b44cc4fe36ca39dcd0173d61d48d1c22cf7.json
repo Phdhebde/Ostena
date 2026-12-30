@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE alert_destination\n             SET next_at = $2, failures = failures + 1,\n                 failing_since = coalesce(failing_since, $3), error = $4\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5dcc934e91affb86d4eeeb29a1ea2b44cc4fe36ca39dcd0173d61d48d1c22cf7"
+}
