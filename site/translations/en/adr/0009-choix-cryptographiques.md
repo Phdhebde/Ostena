@@ -1,4 +1,4 @@
-<!-- source: 5a424f071aec -->
+<!-- source: 996bb7224979 -->
 # ADR-0009: Cryptographic choices and compliance with the ANSSI guides
 
 - **Status**: Accepted
@@ -523,6 +523,17 @@ The feature `tls12` of rustls, already enabled for the RDP targets, therefore al
 **Extent of the risk.** The channel carries the password of the service account and those of the users at sign-in (simple bind). A classical exchange recorded today could be decrypted by a future quantum computer: these passwords would then be exposed, if they have not changed in the meantime.
 
 **Exit conditions.** Move to the profile of the tunnel when the directories offer a hybrid group with ML-KEM; the client already offers it first. Remove the TLS 1.2 option when the domain controllers earlier than Windows Server 2022 have disappeared from the estates followed.
+
+#### Alerts outside the portal: classical TLS, destination by destination (amendment of 2026-12-30, proposed)
+
+- **Status**: proposed to the project lead on 2026-12-30 ([ADR-0066](0066-alertes-hors-du-portail.md), section 6). Off by default.
+- **Scope**: the connections of the core to the alert destinations (`ostena_crypto::tls::alerts`), and only them.
+
+**The deviation.** By default, a destination follows the profile of the tunnel. Microsoft 365, Teams and most mail services offer neither `SecP256r1MLKEM768` nor an ECDSA P-256 certificate. The option `classic_tls`, chosen for one destination, admits the profile of the directories without TLS 1.2: TLS 1.3 only, `TLS13_AES_256_GCM_SHA384`, groups P-256 and P-384 after the hybrid one, RSA signatures of 2048 to 8192 bits. It adds ECDSA P-384 with SHA-384, that of the public intermediate authorities.
+
+**Safeguards.** Chain, name and dates always verified; a message carries no secret, and no name by default; advice `ADV-E006` said beforehand and kept in the audit.
+
+**Conditions for leaving it.** Withdrawal when the mail services offer a hybrid group with ML-KEM; the client already offers it first.
 
 #### Kerberos of the portal: RFC 8009, and AES-SHA1 types of Active Directory (2026-11-30)
 

@@ -1,4 +1,4 @@
-<!-- source: f29fa7b577c3 -->
+<!-- source: 2c078467ac35 -->
 # User guide
 
 This guide is for the administrators who go through the Ostena bastion to reach their resources: Linux and Windows servers, VNC desktops, web consoles. It describes the web portal, the native clients (SSH, RDP, VNC) and the most common error messages.
@@ -47,6 +47,7 @@ Under the name, the portal says what will open:
 | **Web application** | opens the application in a new tab (section 2.6) |
 | **With your usual client** | the access is served only to a native client: the click opens the details (section 3) |
 | **Closed at this hour. Ask** | the time window is closed: the click prepares a request (section 2.8) |
+| **Closed from this network** | the access opens only from a specific network, and you are elsewhere |
 | **Request waiting**, **Opens …** | a request is waiting for a decision, or is accepted for later |
 
 The **…** button of a destination opens its **details**: the end date of your authorisation, the maximum length of a session, one button per type of access (**Open the terminal**, **Open the Windows desktop**, **Open the remote screen**, **Open the application, in a new tab**), and what you need to connect **With Remote Desktop** or **With your SSH client** (section 3). When a destination has several types of access, a click on its name opens the first one in this list: Windows desktop, remote screen, terminal, application.
@@ -302,6 +303,7 @@ The bastion answers with a short code (`PREFIX-Ennn`). For a refused access, the
 |---|---|---|
 | `POL-E001` | no rule allows you this access | send a request (section 2.8) |
 | `POL-E007` | access outside its time window | send a request, or wait for the window to open |
+| `POL-E008` | access closed from this network | connect from the intended network, or see the administrator |
 | `POL-E002` | the policy refuses the access (prohibition, or function removed) | a request will not help: contact the person in charge of the policy |
 | `ACC-E003` | your login session has been revoked | log in again (`ostena login`, or the portal) |
 | `ACC-E005` | account disabled | contact the administrator |
@@ -327,6 +329,7 @@ The bastion answers with a short code (`PREFIX-Ennn`). For a refused access, the
 | `CKO-E023` | a supervisor must follow the sessions of this account | open a session in the portal: the password is not displayed |
 | `CKO-E018`, `VLT-E007` | request expired or already served | send a new request |
 | `CKO-E019` | an approval is no longer valid (person gone or without the role) | send a new request |
+| `CKO-E024` | this password is not displayed from this network | connect from the intended network |
 | `VLT-E010` | password being changed, or seen by another person | try again later; tell the operations team if it lasts |
 
 ### 4.3 Sessions and replay

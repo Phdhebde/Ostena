@@ -1,4 +1,4 @@
-<!-- source: 7e90818d62c3 -->
+<!-- source: e51505abf88f -->
 # ADR-0020: Web portal and browser gateway
 
 - **Status**: Accepted for sections 2 (web server of the core; the WebSocket `ostena-ws` with PR 8b), 3 (browser session) and 4 (browser gateway: journey, role of the core in the relay, backpressure on the core and tunnel side), delivered by PR 8a and 8b, for section 1 (build chain of the portal), delivered by PR 8c (1/4 and 2/4), and for the three arbitrations given by the project lead on 2026-11-26 (amendment of ADR-0009). In section 4, the WebAssembly is accepted with PR 8c (3/4); the web SSH and the sending loop on `bufferedAmount` are accepted with PR 12; the table of scancodes remains proposed (PR 13). In section 6, the Playwright E2E and axe are accepted with PR 8c (4/4) for the sign-in journey, and with PR 12 for the SSH terminal, as well as the contrast test; they are with PR 16a for the catalogue, the launch, the sessions, the expiry, the revocation, the second language and the keyboard alone, and with PR 16b for the administration of the inventory; RDP follows with PR 13. Section 5 (languages, themes, accessibility) is accepted with PR 16a, except the language preference recorded on the core, replaced by a local preference (deviation recorded in "Implementation of PR 16").
@@ -19,6 +19,7 @@
 - **Revision**: 2026-12-24, milestone M4, PR 14a to 14c ([ADR-0041](0041-haute-disponibilite.md#state-after-pr-14)): resumption of a portal session by a single-use ticket, codes `GTW-E008` to `GTW-E010` and `APP-E006`, closings 4001, 4004 and 4005, event `gateway.resumed` ("Implementation of PR 14 of milestone M4")
 - **Revision**: 2026-12-25, Ostena as an identity provider (milestone M5, line 12a, [ADR-0047](0047-ostena-fournisseur-d-identite.md)): public routes `/.well-known/openid-configuration` and `/api/v1/federation/oidc/…`; routes of the portal `GET`, `POST` and `DELETE /api/v1/federation/requests/{id}`, authenticated by the session; page « Entrer dans une application » (enter an application); `start_url` in the catalogue; SAML (line 12b): `/api/v1/federation/saml/{sso,metadata,metadata-rsa}`, public, and `GET /api/v1/federation/requests/{id}/response`, a page that posts the response with its own content policy
 - **Revision**: 2026-12-26: optional field `field` of the refusals (`WEB-E006`, `CORE-E012`), refusals of the agent returned after the `101` (closing 4004), code `GTW-E011`, « Administration » in the navigation of the role `admin`
+- **Revision**: 2026-12-30 (version 1.1): total budget raised from 400 to 440 KB, for the administration pages of the alerts, of the discovery and of the approval requirements. They load only when they are opened: the threshold of the sign-in page stays at 150 KB, and it is the one that bounds what a user waits for
 
 ## Context
 
@@ -86,7 +87,7 @@ Representative Svelte application (sign-in, catalogue, i18n, themes, terminal lo
 3. `xtask check-release` refuses a binary without a portal. `ostena core portal-manifest` displays the fingerprint of the embedded manifest: an evaluator can rebuild the portal from the sources and compare.
 4. **Reproducibility checked in CI**: the portal is built twice, in two clean folders, and the manifests must be identical. The signature of the deliverables (ADR-0017) covers the binary, hence the portal that it contains.
 
-**Budget.** `xtask portal` fails if the sum of the compressed files (brotli, fonts included, excluding `.wasm`) exceeds 400 KB, or if what the sign-in page loads exceeds 150 KB. The CI displays both values at each PR. The WebAssembly client has its own follow-up, without a blocking threshold at milestone M2.
+**Budget.** `xtask portal` fails if the sum of the compressed files (brotli, fonts included, excluding `.wasm`) exceeds 440 KB (400 KB until version 1.1), or if what the sign-in page loads exceeds 150 KB. The CI displays both values at each PR. The WebAssembly client has its own follow-up, without a blocking threshold at milestone M2.
 
 ### 2. Web server of the core
 
@@ -457,7 +458,7 @@ PR 8c is delivered in four parts: the build chain of the portal (1/4); its embed
   - compresses each text file in brotli (quality 11), kept only if it is smaller; the `woff2` files are not compressed again;
   - writes `SHA256SUMS`, in the format of `sha256sum`, sorted by path: each file served, brotli variants included. **The fingerprint of the manifest** is the SHA-256 of this file. An evaluator computes it again without a tool of Ostena: `sha256sum --check SHA256SUMS && sha256sum SHA256SUMS`;
   - writes `manifest.json`: path, type, size and SHA-256 of each file and of its brotli variant, the fingerprint, the list of the files of the sign-in page and the three measurements of the budget.
-- **Budget**: in bytes (1 KB = 1,000 B), 400,000 for the total and 150,000 for the sign-in page, measured on what leaves compressed. The sign-in page is `index.html`, `theme.js`, the icon, and the entry chunk of Vite with its static imports, its style sheets and their files (manifest of Vite, removed afterwards). `xtask portal` fails beyond and writes the measurements in the summary of the job.
+- **Budget**: in bytes (1 KB = 1,000 B), 440,000 for the total and 150,000 for the sign-in page, measured on what leaves compressed. The sign-in page is `index.html`, `theme.js`, the icon, and the entry chunk of Vite with its static imports, its style sheets and their files (manifest of Vite, removed afterwards). `xtask portal` fails beyond and writes the measurements in the summary of the job.
 - **Vendoring**: `cargo xtask vendor` also fills `vendor/npm/` (npm cache, archives addressed by their integrity); `cargo xtask vendor npm` does only this part.
 - **SBOM**: `cargo xtask sbom` writes `ostena-portal.cdx.json` (CycloneDX 1.5) from the lockfile: the packages delivered, with licence, URL and SHA-512. It does not use `npm sbom`, whose `--omit dev` removes a delivered package as soon as a tool depends on it too (`svelte`, a dependency of `@sveltejs/vite-plugin-svelte`).
 - **CI** (job `portal`): `cargo xtask vendor npm` (connected), then two `--offline` builds in two clean copies of the sources, with an unreachable registry; `manifest.json` must be identical byte for byte, and the two trees too. The portal built is an artefact, so that the Linux and Windows binaries embed the same one.

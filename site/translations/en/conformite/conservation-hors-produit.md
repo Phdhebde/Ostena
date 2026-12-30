@@ -1,4 +1,4 @@
-<!-- source: 53187aa5cd35 -->
+<!-- source: 7b85628a5dd8 -->
 # Retention outside the product: SIEM, exports, backups, logs
 
 > This is not legal advice (see the [README](README.md)). Answers deviation E9 of the GDPR work package of the [M3 plan](../plan-m3.md): what leaves the bastion is no longer subject to `[core.retention]`; the organisation sets and applies its own periods, and writes them in its [record of processing activities](registre-des-traitements.md).
@@ -8,6 +8,7 @@ The bastion purges what it keeps ([ADR-0033](../adr/0033-conservation-et-purge.m
 | Copy | Produced by | Content | Proposed period | Protection |
 |---|---|---|---|---|
 | SIEM | `[[audit.outputs]]`, as events happen | each record of the chain, in OCSF or in CEF, without the names by default | `audit_days` at most | default setting or `siem_pseudonym_key`; access control of the SIEM |
+| Alerts | destinations of the page **Alerts**, when something is waiting | what is waiting and the time, without a name nor a machine by default; with the option that says who and where, the name of the person and of the machine | that of the mail system or of the service chosen | leave the option off; prefer an internal relay or tool ([Alerts](../exploitation/alertes.md)) |
 | Exports of the chain | `ostena core audit export --out`, `ostena vault audit export --out` | the whole chain or one epoch: UUIDs and references, without names (except records older than migration 45) | withdrawn epochs: period of the evidence `[[to be set]]`; working exports: deleted after verification | file 0600; encrypted storage |
 | Name directories | `--names` of the same commands | names, accounts, addresses and reasons behind the references | **as short as possible**, and before the export | file 0600; encrypted storage, apart from the export |
 | Exports per person | `ostena audit user-export --out` | all the data of a person | the time of the answer, then deletion of the working copy | file 0600; safe channel |
