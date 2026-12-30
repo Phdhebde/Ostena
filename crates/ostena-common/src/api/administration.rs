@@ -44,6 +44,10 @@ pub enum Permission {
     /// Install and change the gateways.
     #[serde(rename = "gateways.manage")]
     GatewaysManage,
+    /// Choose where the alerts go outside the portal, and try them
+    /// (ADR-0066).
+    #[serde(rename = "alerts.manage")]
+    AlertsManage,
     /// Read what the vault keeps, never a secret.
     #[serde(rename = "vault.view")]
     VaultView,
@@ -102,7 +106,7 @@ pub enum ScopeKind {
 
 impl Permission {
     /// Every permission.
-    pub const ALL: [Self; 25] = [
+    pub const ALL: [Self; 26] = [
         Self::PeopleView,
         Self::PeopleInvite,
         Self::PeopleUnlock,
@@ -113,6 +117,7 @@ impl Permission {
         Self::MachinesChange,
         Self::MachinesAccounts,
         Self::GatewaysManage,
+        Self::AlertsManage,
         Self::VaultView,
         Self::ReviewsLaunch,
         Self::AccessesView,
@@ -143,6 +148,7 @@ impl Permission {
             Self::MachinesChange => "machines.change",
             Self::MachinesAccounts => "machines.accounts",
             Self::GatewaysManage => "gateways.manage",
+            Self::AlertsManage => "alerts.manage",
             Self::VaultView => "vault.view",
             Self::ReviewsLaunch => "reviews.launch",
             Self::AccessesView => "accesses.view",
@@ -179,6 +185,7 @@ impl Permission {
             | Self::MachinesChange
             | Self::MachinesAccounts
             | Self::GatewaysManage
+            | Self::AlertsManage
             | Self::VaultView
             | Self::ReviewsLaunch => Role::Admin,
             Self::AccessesView
