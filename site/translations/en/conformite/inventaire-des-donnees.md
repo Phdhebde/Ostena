@@ -1,4 +1,4 @@
-<!-- source: cf9f507b4016 -->
+<!-- source: 2abec9551001 -->
 # Inventory of the personal data processed by Ostena
 
 > This is not legal advice (see the [README](README.md)). The columns "legal basis" and "recipients" are suggestions to be validated by the controller.
@@ -55,6 +55,9 @@ Taken from the `dev` branch of 2026-12-22: PostgreSQL schema of the core (`crate
 | Login session | `login_session`: person, channel (`cli`, `web`), start, expiry (8 h at most), revocation (`revoked_by`, `revocation_reason`), fingerprint of the certificate | F1 | IL | `sessions_days` after the expiry, once without a grant | P, AU, SYS | clear (certificate as H) |
 | Portal session | `web_session`: **source address** (IPv4, or /64 prefix in IPv6), `authenticated_at`, `last_activity_at`, fingerprint of the cookie, source and subject of the identity provider (`idp_subject`, `idp_session`) | F1 | IL | with its login session | AU, SYS | cookie as H; the rest clear |
 | Device authorisation (`ostena login --device`) | `device_authorization`: **address of the client** (`client_addr`), user code, person who approves, dates | F1 | IL | deleted by the next authorisation request, once expired | SYS | device code as H |
+| Address of an access request | `access_grant.client_addr`: **IP address** from which the access was requested or resumed, to decide again on a session in progress (ADR-0064) | F1 | IL | erased when the session closes, or within two hours if none followed | SYS | clear |
+| Alert destination | `alert_destination`: **e-mail addresses** of the sender and of the recipients (20 at most), identifier of the mail server, date of the last delivery (ADR-0066) | F1 | IL | until an administrator deletes it | AD, SYS | clear; password, address of a channel and key in AEAD |
+| Privileged accounts of the directory | no table: memory of the core only, at the request of an administrator (identifier, display name, direct groups, dates of the last sign-in and of the password; ADR-0067) | F4 | IL | thirty minutes, or the stop of the core | AD | never written; the audit keeps only their number |
 | SSO flows in progress | `federated_flow`: source, type, person (WebAuthn), dates | F1 | IL | deleted one hour after they expire, when a next flow is created, or with their login session | SYS | secret of the browser as H |
 | Grant | `access_grant`: login session, right, target, account, protocol, issue, consumption | F1, F2 | IL | `sessions_days` after the expiry, once without a session | AU, SYS | clear |
 | Access session | `access_session`: opening, closing, reason for the end, bytes in each direction | F1, F2 | IL | `sessions_days` after the end, once the recording is removed | P, AU, SYS | clear |
@@ -152,7 +155,7 @@ See [conservation-hors-produit.md](conservation-hors-produit.md): SIEM export, e
 
 ## 7. Data not collected
 
-No e-mail address, no telephone number, no photograph, no location data other than the IP address of the machine; no keystroke, no keyboard or mouse input; no content of a transferred file; no body of a web request; no telemetry to the project or to a third party (offline operation).
+No e-mail address (except the recipients of the alerts, section 2), no telephone number, no photograph, no location data other than the IP address of the machine; no keystroke, no keyboard or mouse input; no content of a transferred file; no body of a web request; no telemetry to the project or to a third party (offline operation).
 
 ## Known limits
 

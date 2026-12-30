@@ -1,4 +1,4 @@
-<!-- source: 0f71b95ceb36 -->
+<!-- source: 89d0ee297bd9 -->
 # ADR-0045: Live supervision of the sessions
 
 - **Status**: Proposed
@@ -111,6 +111,8 @@ ostena core supervision require --account-group comptes-tier0
 ostena core supervision remove --resource srv-paie
 ostena core supervision list
 ```
+
+Since [ADR-0068](0068-exigences-et-fermes-dans-le-portail.md), the page "Requirements" of the portal makes the same settings.
 
 **What the grant carries.** Bit 11 of the permissions (ADR-0004), signed by the core. The agent has nothing to ask the core to know that it must hold back the inputs, and an agent that is too old refuses the grant.
 

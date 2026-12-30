@@ -1,4 +1,4 @@
-<!-- source: 819be0a5d14d -->
+<!-- source: f44871939e3b -->
 # ADR-0038: Separate vault
 
 - **Status**: Proposed
@@ -402,6 +402,7 @@ Showing a password to a person, for a use outside the bastion: console of an app
 | `CKO-E020` | key of the page refused |
 | `CKO-E021`, `CKO-E022` | vault unreachable or invalid response; access decision unavailable |
 | `CKO-E023` | a supervisor must follow the sessions of this account (ADR-0045, section 7): its password is not displayed |
+| `CKO-E024` | access closed from this network (ADR-0064) |
 
 ### 14. Unavailability, latency, backup
 

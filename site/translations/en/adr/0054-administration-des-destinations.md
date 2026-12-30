@@ -1,4 +1,4 @@
-<!-- source: eafb3a55716c -->
+<!-- source: c595bf823513 -->
 # ADR-0054: Administration of the destinations in the portal
 
 - **Status**: Accepted (step 4 of the administration plan, validated by the maintainer on 2026-12-26). Migration 62.
@@ -21,7 +21,7 @@ The "Destinations" page (role `admin`) lists everything, including the disabled 
 
 - A change applies to the next sessions. The open sessions go on where they are.
 - The technical name does not change: the audit, the rights and habits name it.
-- An application that trusts Ostena (ADR-0047) changes only its display name here. The hosts of an RDS farm (ADR-0026) are still set on the command line, and the form refuses what would contradict them.
+- An application that trusts Ostena (ADR-0047) changes only its display name here. The hosts of an RDS farm (ADR-0026) are still set on the command line (since [ADR-0068](0068-exigences-et-fermes-dans-le-portail.md), also on the page of the destination), and the form refuses what would contradict them.
 
 ### 3. Testing the connection
 
