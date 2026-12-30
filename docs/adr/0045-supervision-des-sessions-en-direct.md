@@ -111,6 +111,8 @@ ostena core supervision remove --resource srv-paie
 ostena core supervision list
 ```
 
+Depuis l'[ADR-0068](0068-exigences-et-fermes-dans-le-portail.md), la page « Exigences » du portail fait les mêmes réglages.
+
 **Ce que porte le grant.** Le bit 11 des droits (ADR-0004), signé par le core. L'agent n'a rien à demander au core pour savoir qu'il doit retenir les saisies, et un agent trop ancien refuse le grant.
 
 **Ce que fait l'agent.** La session s'ouvre et se voit, sans superviseur. Les touches, la souris, le collage et le presse-papiers sont **jetés**, jamais mis en attente : rien ne part d'un coup à l'arrivée du superviseur. Une touche ou un bouton tenu au moment où il part est relâché sur la cible. La sortie de la cible continue de s'afficher et de s'enregistrer.
