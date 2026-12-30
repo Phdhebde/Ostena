@@ -46,6 +46,7 @@ Sous le nom, le portail dit ce qui s'ouvre :
 | **Application web** | ouvre l'application dans un nouvel onglet (section 2.6) |
 | **Avec votre logiciel habituel** | l'accès n'est servi qu'à un client natif : le clic ouvre les détails (section 3) |
 | **Fermé à cette heure. Demander** | la fenêtre horaire est fermée : le clic prépare une demande (section 2.8) |
+| **Fermé depuis ce réseau** | l'accès ne s'ouvre que depuis un réseau précis, et vous êtes ailleurs |
 | **Demande en attente**, **S'ouvre …** | une demande attend une décision, ou est acceptée pour plus tard |
 
 Le bouton **…** d'une destination ouvre ses **détails** : la date de fin de votre autorisation, la durée maximale d'une session, un bouton par type d'accès (**Ouvrir le terminal**, **Ouvrir le bureau Windows**, **Ouvrir l'écran distant**, **Ouvrir l'application, dans un nouvel onglet**), et de quoi vous connecter **Avec Bureau à distance** ou **Avec votre client SSH** (section 3). Quand une destination a plusieurs types d'accès, un clic sur son nom ouvre le premier de cette liste : bureau Windows, écran distant, terminal, application.
@@ -301,6 +302,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 |---|---|---|
 | `POL-E001` | aucune règle ne vous autorise cet accès | faites une demande (section 2.8) |
 | `POL-E007` | accès hors de sa fenêtre horaire | faites une demande, ou attendez l'ouverture de la fenêtre |
+| `POL-E008` | accès fermé depuis ce réseau | connectez-vous depuis le réseau prévu, ou voyez avec l'administrateur |
 | `POL-E002` | la politique refuse l'accès (interdiction, ou fonction retirée) | une demande n'y peut rien : adressez-vous au responsable de la politique |
 | `ACC-E003` | votre session de connexion a été révoquée | reconnectez-vous (`ostena login`, ou le portail) |
 | `ACC-E005` | compte désactivé | adressez-vous à l'administrateur |
@@ -324,6 +326,7 @@ Le bastion répond par un code court (`PRÉFIXE-Ennn`). Pour un refus d'accès, 
 | `EMG-E008` | la revue de votre accès d'urgence précédent est en retard | demandez-la à une personne du rôle `policy` |
 | `CKO-E004` | aucun droit sur ce compte en ce moment | demandez d'abord l'accès (section 2.8) |
 | `CKO-E023` | un superviseur doit suivre les sessions de ce compte | ouvrez une session dans le portail : le mot de passe ne s'affiche pas |
+| `CKO-E024` | ce mot de passe ne s'affiche pas depuis ce réseau | connectez-vous depuis le réseau prévu |
 | `CKO-E018`, `VLT-E007` | demande expirée ou déjà servie | refaites une demande |
 | `CKO-E019` | un accord ne vaut plus (personne partie ou sans le rôle) | refaites une demande |
 | `VLT-E010` | mot de passe en cours de changement, ou vu par une autre personne | réessayez plus tard ; prévenez l'exploitation si cela dure |
