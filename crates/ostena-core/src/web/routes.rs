@@ -168,6 +168,21 @@ pub enum DestinationsRoute {
     Custody,
 }
 
+/// The alerts outside the portal (`/api/v1/admin/alerts`, ADR-0066).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AlertsRoute {
+    /// The destinations and how their last messages went.
+    List,
+    /// Creates one.
+    Create,
+    /// Sets one.
+    Change,
+    /// Sends it a trial message.
+    Test,
+    /// Deletes it.
+    Delete,
+}
+
 /// The administration of the gateways (`/api/v1/admin/gateways`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GatewaysRoute {
@@ -291,6 +306,8 @@ pub enum Handler {
     Destinations(DestinationsRoute),
     /// The gateways, for the role `admin` (ADR-0053).
     Gateways(GatewaysRoute),
+    /// The alerts outside the portal (ADR-0066).
+    Alerts(AlertsRoute),
     /// `GET /api/v1/supervision/sessions` (ADR-0045).
     LiveSessions,
     /// `POST /api/v1/supervision/sessions/{id}/cut`.
@@ -1334,6 +1351,50 @@ pub static ROUTES: &[Route] = &[
             "/api/v1/admin/gateway-updates/cancel",
             Access::May(&[Permission::GatewaysManage]),
             Handler::Gateways(GatewaysRoute::CancelUpdate),
+        )
+    },
+    // The alerts outside the portal (ADR-0066). They tell another system
+    // what waits here: a fresh authentication for all that says where.
+    route(
+        Verb::Get,
+        "/api/v1/admin/alerts",
+        Access::May(&[Permission::AlertsManage]),
+        Handler::Alerts(AlertsRoute::List),
+    ),
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/alerts",
+            Access::May(&[Permission::AlertsManage]),
+            Handler::Alerts(AlertsRoute::Create),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/alerts/{id}",
+            Access::May(&[Permission::AlertsManage]),
+            Handler::Alerts(AlertsRoute::Change),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/alerts/{id}/test",
+            Access::May(&[Permission::AlertsManage]),
+            Handler::Alerts(AlertsRoute::Test),
+        )
+    },
+    Route {
+        fresh: true,
+        ..route(
+            Verb::Post,
+            "/api/v1/admin/alerts/{id}/delete",
+            Access::May(&[Permission::AlertsManage]),
+            Handler::Alerts(AlertsRoute::Delete),
         )
     },
     // Access requests (ADR-0031, § 8): any user asks and withdraws; the

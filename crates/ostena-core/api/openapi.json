@@ -5652,6 +5652,230 @@
         }
       }
     },
+    "/api/v1/admin/alerts": {
+      "get": {
+        "operationId": "adminListAlerts",
+        "summary": "Les destinations des alertes.",
+        "description": "Où partent les alertes hors du portail (ADR-0066), sur quoi, et comment les derniers messages sont partis. Jamais l'adresse d'un canal, un mot de passe ni une clé.",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les destinations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDestinationList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminCreateAlert",
+        "summary": "Ajoute une destination.",
+        "description": "Elle entend ce qui arrive à partir de maintenant. Un serveur accepté avec un chiffrement classique est noté dans l'audit (`advice` ADV-E006). Événement `alert_destination.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAlertDestination"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/AlertConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/alerts/{id}": {
+      "post": {
+        "operationId": "adminChangeAlert",
+        "summary": "Change une destination.",
+        "description": "`address`, `secret` et `authority` absents sont gardés ; `secret` ou `authority` vide est retiré. Le mot de passe d'un serveur de messagerie se saisit de nouveau quand son adresse ou son autorité change. Événement `alert_destination.changed`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertDestinationChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/AlertUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/AlertConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/alerts/{id}/test": {
+      "post": {
+        "operationId": "adminTestAlert",
+        "summary": "Envoie un message d'essai.",
+        "description": "Tout de suite, même en pause ; un message refusé est une réponse, avec son motif (ALR-E001 à ALR-E006). Événement `alert.tested`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Comment l'essai s'est passé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertTest"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/AlertUnknown"
+          },
+          "429": {
+            "description": "Trop d'essais, à refaire plus tard (ACC-E009).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/alerts/{id}/delete": {
+      "post": {
+        "operationId": "adminDeleteAlert",
+        "summary": "Supprime une destination.",
+        "description": "Son adresse et son secret sont effacés. Événement `alert_destination.deleted`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/AlertUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/rights": {
       "get": {
         "operationId": "adminListRights",
@@ -7863,6 +8087,26 @@
       },
       "DestinationRateLimited": {
         "description": "ACC-E009 : trop d'essais (20 d'un coup, puis un toutes les trois secondes).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "AlertUnknown": {
+        "description": "Destination inconnue ou supprimée (CORE-E009).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "AlertConflict": {
+        "description": "Nom déjà pris (`field` : `name`) (CORE-E012).",
         "content": {
           "application/json": {
             "schema": {
@@ -14041,6 +14285,7 @@
           "machines.change",
           "machines.accounts",
           "gateways.manage",
+          "alerts.manage",
           "vault.view",
           "reviews.launch",
           "accesses.view",
@@ -16533,6 +16778,454 @@
             "ssh_names": [
               "gw.paris.example"
             ]
+          }
+        ]
+      },
+      "AlertKind": {
+        "type": "string",
+        "description": "Ce qu'est une destination : un serveur de messagerie, un canal Teams, un webhook.",
+        "enum": [
+          "email",
+          "teams",
+          "webhook"
+        ],
+        "examples": [
+          "teams"
+        ]
+      },
+      "AlertTopic": {
+        "type": "string",
+        "description": "Sur quoi portent les alertes.",
+        "enum": [
+          "requests",
+          "emergencies",
+          "gateways",
+          "expiring",
+          "accounts",
+          "health"
+        ],
+        "examples": [
+          "requests"
+        ]
+      },
+      "MailSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les réglages d'un courriel.",
+        "required": [
+          "security",
+          "sender",
+          "recipients"
+        ],
+        "x-ostena-optional": [
+          "login"
+        ],
+        "properties": {
+          "security": {
+            "type": "string",
+            "description": "Le chiffrement : dès la connexion (`tls`) ou par STARTTLS, exigé.",
+            "enum": [
+              "tls",
+              "starttls"
+            ]
+          },
+          "sender": {
+            "type": "string",
+            "description": "L'expéditeur.",
+            "maxLength": 318
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 318
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Les destinataires."
+          },
+          "login": {
+            "type": "string",
+            "description": "L'identifiant auprès du serveur ; absent : il n'en demande pas.",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "security": "starttls",
+            "sender": "ostena@example.com",
+            "recipients": [
+              "exploitation@example.com"
+            ],
+            "login": "ostena"
+          }
+        ]
+      },
+      "AlertSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qu'un administrateur choisit.",
+        "required": [
+          "name",
+          "topics",
+          "with_names",
+          "language",
+          "classic_tls",
+          "enabled"
+        ],
+        "x-ostena-optional": [
+          "mail"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Le nom à lire.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertTopic"
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "uniqueItems": true,
+            "description": "Sur quoi."
+          },
+          "with_names": {
+            "type": "boolean",
+            "description": "Dire qui et où ; sinon, un message ne nomme personne ni aucune machine."
+          },
+          "language": {
+            "type": "string",
+            "description": "La langue des messages.",
+            "enum": [
+              "fr",
+              "en"
+            ]
+          },
+          "classic_tls": {
+            "type": "boolean",
+            "description": "Accepter TLS 1.3 à échange classique et les certificats RSA ou P-384 (ADR-0066, section 5)."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Envoyer. En pause, rien n'est gardé pour plus tard."
+          },
+          "mail": {
+            "$ref": "#/components/schemas/MailSettings",
+            "description": "Pour un courriel, et lui seul."
+          }
+        },
+        "examples": [
+          {
+            "name": "Exploitation",
+            "topics": [
+              "requests",
+              "emergencies",
+              "gateways"
+            ],
+            "with_names": false,
+            "language": "fr",
+            "classic_tls": true,
+            "enabled": true,
+            "mail": {
+              "security": "starttls",
+              "sender": "ostena@example.com",
+              "recipients": [
+                "exploitation@example.com"
+              ],
+              "login": "ostena"
+            }
+          },
+          {
+            "name": "Astreinte",
+            "topics": [
+              "requests",
+              "emergencies",
+              "gateways"
+            ],
+            "with_names": false,
+            "language": "fr",
+            "classic_tls": false,
+            "enabled": true
+          }
+        ]
+      },
+      "AlertDestinationChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination telle qu'elle doit être.",
+        "required": [
+          "settings"
+        ],
+        "x-ostena-optional": [
+          "address",
+          "secret",
+          "authority"
+        ],
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/AlertSettings"
+          },
+          "address": {
+            "type": "string",
+            "description": "`hôte:port` d'un serveur de messagerie, URL `https://` sinon. Secret, jamais relu.",
+            "minLength": 1,
+            "maxLength": 2048,
+            "writeOnly": true
+          },
+          "secret": {
+            "type": "string",
+            "description": "Le mot de passe, ou la clé de signature d'un webhook (64 chiffres hexadécimaux) ; vide : retiré.",
+            "maxLength": 512,
+            "writeOnly": true
+          },
+          "authority": {
+            "type": "string",
+            "description": "Les autorités du serveur, PEM ; vide : celles du système.",
+            "maxLength": 32768
+          }
+        },
+        "examples": [
+          {
+            "settings": {
+              "name": "Astreinte",
+              "topics": [
+                "requests",
+                "emergencies",
+                "gateways"
+              ],
+              "with_names": false,
+              "language": "fr",
+              "classic_tls": false,
+              "enabled": true
+            }
+          },
+          {
+            "settings": {
+              "name": "Exploitation",
+              "topics": [
+                "requests",
+                "emergencies",
+                "gateways"
+              ],
+              "with_names": false,
+              "language": "fr",
+              "classic_tls": true,
+              "enabled": true,
+              "mail": {
+                "security": "starttls",
+                "sender": "ostena@example.com",
+                "recipients": [
+                  "exploitation@example.com"
+                ],
+                "login": "ostena"
+              }
+            },
+            "address": "smtp.example.com:587",
+            "secret": "exemple",
+            "authority": "-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----\n"
+          }
+        ]
+      },
+      "NewAlertDestination": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination à créer.",
+        "required": [
+          "kind",
+          "destination"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AlertKind"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/AlertDestinationChange"
+          }
+        },
+        "examples": [
+          {
+            "kind": "webhook",
+            "destination": {
+              "settings": {
+                "name": "Astreinte",
+                "topics": [
+                  "requests",
+                  "emergencies",
+                  "gateways"
+                ],
+                "with_names": false,
+                "language": "fr",
+                "classic_tls": false,
+                "enabled": true
+              },
+              "address": "https://outil.example.com/ostena"
+            }
+          }
+        ]
+      },
+      "AlertDestinationItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination et l'état de ses messages.",
+        "required": [
+          "id",
+          "kind",
+          "server",
+          "settings",
+          "has_secret",
+          "has_authority"
+        ],
+        "x-ostena-optional": [
+          "sent_at",
+          "failing_since",
+          "error"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertKind"
+          },
+          "server": {
+            "type": "string",
+            "description": "Le serveur et son port, sans le chemin."
+          },
+          "settings": {
+            "$ref": "#/components/schemas/AlertSettings"
+          },
+          "has_secret": {
+            "type": "boolean",
+            "description": "Un mot de passe ou une clé est gardé."
+          },
+          "has_authority": {
+            "type": "boolean",
+            "description": "Elle a ses propres autorités."
+          },
+          "sent_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernier message parti, secondes Unix."
+          },
+          "failing_since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Depuis quand plus rien n'arrive, secondes Unix."
+          },
+          "error": {
+            "type": "string",
+            "description": "Pourquoi : un code ALR-E001 à ALR-E006 entre crochets, puis un texte en français."
+          }
+        },
+        "examples": [
+          {
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "kind": "webhook",
+            "server": "outil.example.com:443",
+            "settings": {
+              "name": "Astreinte",
+              "topics": [
+                "requests",
+                "emergencies",
+                "gateways"
+              ],
+              "with_names": false,
+              "language": "fr",
+              "classic_tls": false,
+              "enabled": true
+            },
+            "has_secret": true,
+            "has_authority": false,
+            "sent_at": 1800000000,
+            "failing_since": 1800003600,
+            "error": "[ALR-E003] message refusé (HTTP 503)"
+          }
+        ]
+      },
+      "AlertTest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Comment un essai s'est passé.",
+        "required": [
+          "sent"
+        ],
+        "x-ostena-optional": [
+          "error"
+        ],
+        "properties": {
+          "sent": {
+            "type": "boolean",
+            "description": "Le message est pris par le serveur."
+          },
+          "error": {
+            "type": "string",
+            "description": "Sinon, pourquoi."
+          }
+        },
+        "examples": [
+          {
+            "sent": true
+          },
+          {
+            "sent": false,
+            "error": "[ALR-E001] nom introuvable"
+          }
+        ]
+      },
+      "AlertDestinationList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les destinations, par nom.",
+        "required": [
+          "destinations",
+          "system_authorities"
+        ],
+        "properties": {
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertDestinationItem"
+            },
+            "maxItems": 32,
+            "description": "32 au plus."
+          },
+          "system_authorities": {
+            "type": "boolean",
+            "description": "Le core a les autorités de son système, pour les destinations sans les leurs."
+          }
+        },
+        "examples": [
+          {
+            "destinations": [
+              {
+                "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "kind": "webhook",
+                "server": "outil.example.com:443",
+                "settings": {
+                  "name": "Astreinte",
+                  "topics": [
+                    "requests",
+                    "emergencies",
+                    "gateways"
+                  ],
+                  "with_names": false,
+                  "language": "fr",
+                  "classic_tls": false,
+                  "enabled": true
+                },
+                "has_secret": true,
+                "has_authority": false,
+                "sent_at": 1800000000,
+                "failing_since": 1800003600,
+                "error": "[ALR-E003] message refusé (HTTP 503)"
+              }
+            ],
+            "system_authorities": true
           }
         ]
       },

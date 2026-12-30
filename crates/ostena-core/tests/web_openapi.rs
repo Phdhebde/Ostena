@@ -207,6 +207,7 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| people_round_trip(name, bytes))
                 .or_else(|| rights_round_trip(name, bytes))
                 .or_else(|| gateways_round_trip(name, bytes))
+                .or_else(|| alerts_round_trip(name, bytes))
                 .or_else(|| destinations_round_trip(name, bytes))
                 .or_else(|| journal_round_trip(name, bytes));
         }
@@ -451,6 +452,35 @@ fn gateways_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "UpdateRequest" => serde_json::to_value(UpdateRequest::parse(bytes).unwrap()).unwrap(),
         "UpdateCancel" => serde_json::to_value(UpdateCancel::parse(bytes).unwrap()).unwrap(),
         "MachineName" => serde_json::to_value(MachineName::parse(bytes).unwrap()).unwrap(),
+        _ => return None,
+    })
+}
+
+/// The messages of the alerts outside the portal (ADR-0066).
+fn alerts_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::alerts::{
+        AlertDestinationChange, AlertDestinationItem, AlertDestinationList, AlertKind,
+        AlertSettings, AlertTest, AlertTopic, MailSettings, NewAlertDestination,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "AlertKind" => strict::<AlertKind>(bytes),
+        "AlertTopic" => strict::<AlertTopic>(bytes),
+        "MailSettings" => strict::<MailSettings>(bytes),
+        "AlertSettings" => strict::<AlertSettings>(bytes),
+        "AlertDestinationChange" => {
+            serde_json::to_value(AlertDestinationChange::parse(bytes).unwrap()).unwrap()
+        }
+        "NewAlertDestination" => {
+            serde_json::to_value(NewAlertDestination::parse(bytes).unwrap()).unwrap()
+        }
+        "AlertDestinationItem" => strict::<AlertDestinationItem>(bytes),
+        "AlertDestinationList" => {
+            serde_json::to_value(AlertDestinationList::parse(bytes).unwrap()).unwrap()
+        }
+        "AlertTest" => serde_json::to_value(AlertTest::parse(bytes).unwrap()).unwrap(),
         _ => return None,
     })
 }

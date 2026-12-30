@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alert_expiry (told_until) VALUES ($1)\n             ON CONFLICT (one) DO UPDATE SET told_until = excluded.told_until",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a27d0cf5431815998a95777a0d84d90729220076d34eb520faefc5a2d31ad8c7"
+}

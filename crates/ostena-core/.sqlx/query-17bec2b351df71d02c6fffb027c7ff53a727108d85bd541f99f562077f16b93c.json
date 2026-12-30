@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT coalesce(min(seq) - 1,\n                                   (SELECT coalesce(max(seq), 0) FROM audit_record)) AS \"told!\"\n                   FROM audit_record WHERE event = ANY ($1) AND seq > $2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "told!",
+        "type_info": "Int8",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "17bec2b351df71d02c6fffb027c7ff53a727108d85bd541f99f562077f16b93c"
+}

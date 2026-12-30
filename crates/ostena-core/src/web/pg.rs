@@ -6,6 +6,7 @@
 //! protective: it commits even if its audit record cannot be written, and
 //! the running core tells the agents concerned, as for `ostena login`.
 
+mod alerts;
 mod approval;
 mod checkout;
 mod destinations;
@@ -85,6 +86,7 @@ use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use crate::transcripts::Transcripts;
+use crate::web::alerts::{AlertsAnswer, AlertsRequest};
 use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
 use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
@@ -234,6 +236,8 @@ pub struct PgWebBackend {
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
     /// What a new gateway needs to join (ADR-0053).
     gateway_setup: Option<GatewaySetup>,
+    /// The alerts outside the portal (ADR-0066).
+    alerts: Option<Arc<crate::alerts::Alerts>>,
 }
 
 impl PgWebBackend {
@@ -263,6 +267,7 @@ impl PgWebBackend {
             separation: Separation::Strict,
             stalled: None,
             gateway_setup: None,
+            alerts: None,
         }
     }
 
@@ -278,6 +283,13 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_gateway_setup(mut self, setup: GatewaySetup) -> Self {
         self.gateway_setup = Some(setup);
+        self
+    }
+
+    /// The same store, with the alerts outside the portal.
+    #[must_use]
+    pub fn with_alerts(mut self, alerts: Option<Arc<crate::alerts::Alerts>>) -> Self {
+        self.alerts = alerts;
         self
     }
 
@@ -1574,6 +1586,14 @@ impl WebBackend for PgWebBackend {
         request: GatewaysRequest,
     ) -> Result<GatewaysAnswer, WebError> {
         self.gateways_of(session, request).await
+    }
+
+    async fn alerts(
+        &self,
+        session: &SessionRecord,
+        request: AlertsRequest,
+    ) -> Result<AlertsAnswer, WebError> {
+        self.alerts_of(session, request).await
     }
 
     async fn invitation(&self, token: InvitationToken) -> Result<InvitationView, WebError> {

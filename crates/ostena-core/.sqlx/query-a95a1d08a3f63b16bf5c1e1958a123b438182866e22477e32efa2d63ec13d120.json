@@ -1,0 +1,31 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE alert_destination\n             SET name = $2, server = $3, address = coalesce($4, address),\n                 secret = CASE WHEN $5 THEN NULL ELSE coalesce($6, secret) END,\n                 authority = CASE WHEN $7 THEN $8 ELSE authority END,\n                 classic_tls = $9, topics = $10, with_names = $11, language = $12,\n                 enabled = $13, mail_security = $14, sender = $15, recipients = $16,\n                 login = $17, told_seq = $18, next_at = 0, failures = 0,\n                 failing_since = CASE WHEN $13 THEN failing_since END,\n                 error = CASE WHEN $13 THEN error END\n             WHERE id = $1::text::uuid",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Bool",
+        "Bytea",
+        "Bool",
+        "Text",
+        "Bool",
+        "TextArray",
+        "Bool",
+        "Text",
+        "Bool",
+        "Text",
+        "Text",
+        "TextArray",
+        "Text",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a95a1d08a3f63b16bf5c1e1958a123b438182866e22477e32efa2d63ec13d120"
+}

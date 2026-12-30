@@ -73,8 +73,8 @@ pub fn topic_of(event: &str) -> JournalTopic {
         "vault" | "secret" | "checkout" => T::Vault,
         "login" | "login_session" | "web_session" | "device" | "federation" => T::Logins,
         "access" | "gateway" | "transcript" | "web_app" => T::Sessions,
-        // `core`, `config`, `grant`, `audit`, `recording.purged`,
-        // `retention`, `backup`, and what a later version would add.
+        // `alert`, `alert_destination`, `core`, `config`, `grant`, `audit`,
+        // `recording.purged`, `retention`, `backup`, and what a later version would add.
         _ => T::System,
     }
 }
@@ -785,6 +785,8 @@ mod tests {
     #[test]
     fn no_event_falls_into_system_by_default() {
         let system = [
+            "alert",
+            "alert_destination",
             "audit",
             "backup",
             "config",

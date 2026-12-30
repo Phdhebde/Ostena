@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod agent_updates;
+pub mod alerts;
 pub mod api;
 pub mod approval;
 pub mod audit;

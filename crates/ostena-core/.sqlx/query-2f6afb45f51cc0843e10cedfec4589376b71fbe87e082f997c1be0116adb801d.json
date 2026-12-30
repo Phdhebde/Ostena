@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", display_name AS \"name!\" FROM app_user\n                WHERE id = ANY ($1::text[]::uuid[])\n               UNION ALL\n               SELECT a.id::text, coalesce(a.display_name, g.name) FROM agent a\n                 JOIN gateway_group g ON g.id = a.gateway_group\n                WHERE a.id = ANY ($1::text[]::uuid[])",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "name!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "2f6afb45f51cc0843e10cedfec4589376b71fbe87e082f997c1be0116adb801d"
+}
