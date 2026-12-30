@@ -52,7 +52,7 @@ use crate::rdp_file::RdpFiles;
 use crate::store::{i64_of, truncate, unix_now, uuid};
 use crate::target_hold;
 use ostena_policy::{
-    AccountId, Code, Decision, Protocol as PolicyProtocol, Request, UserId, file_reach,
+    AccountId, Code, Decision, Origin, Protocol as PolicyProtocol, Request, UserId, file_reach,
 };
 
 /// Why an access is refused: a stable code for the agent, the reason for
@@ -131,6 +131,7 @@ pub fn label(code: &str) -> &'static str {
         POLICY_DENIED => "accès interdit par une règle",
         POLICY_UNAVAILABLE => "politique d'accès indisponible",
         OUTSIDE_WINDOW => "hors de la fenêtre horaire autorisée",
+        OUTSIDE_NETWORK => "hors du réseau autorisé pour cet accès",
         WEB_NOT_CONFIGURED => "ressource non servie comme application web",
         LAPS_NOT_USABLE => "mot de passe dans LAPS : non utilisable pour cet accès",
         WEB_ISOLATED => "application web en mode isolé : l'agent ne peut pas l'ouvrir",
@@ -191,6 +192,9 @@ pub const POLICY_DENIED: &str = "POL-E002";
 /// `POL-E007`: an allowing rule would apply, outside its window
 /// (ADR-0031).
 pub const OUTSIDE_WINDOW: &str = "POL-E007";
+/// `POL-E008`: an allowing rule would apply, from another network
+/// (ADR-0064).
+pub const OUTSIDE_NETWORK: &str = "POL-E008";
 /// `POL-E003`: no access policy in place, or it could not be reloaded
 /// (ADR-0022).
 pub const POLICY_UNAVAILABLE: &str = "POL-E003";
@@ -482,6 +486,7 @@ async fn allowed(
     group: Option<Uuid>,
     protocol: AccessProtocol,
     wanted: (Functions, u32),
+    origin: Origin,
     now: u64,
 ) -> Result<Allowed, Refusal> {
     let Some(r) = sqlx::query!(
@@ -603,6 +608,7 @@ async fn allowed(
         account_uuid,
         protocol,
         wanted,
+        origin,
         now,
         &format!("{}@{resource}", truncate(account)),
     )
@@ -864,6 +870,7 @@ async fn decided(
     account: Uuid,
     protocol: AccessProtocol,
     wanted: (Functions, u32),
+    origin: Origin,
     now: u64,
     target: &str,
 ) -> Result<DecidedRight, Refusal> {
@@ -873,6 +880,7 @@ async fn decided(
         protocol: policy_protocol(protocol),
         wanted: policy::functions(wanted.0),
         wanted_file_mib: wanted.1,
+        origin,
         now,
     };
     let stored = sqlx::query_scalar!("SELECT version FROM policy_version FOR SHARE")
@@ -976,6 +984,18 @@ async fn confirm(
                 OUTSIDE_WINDOW,
                 format!(
                     "{} : accès {name} de {user} sur « {target} » hors de la fenêtre de la règle {}",
+                    d.code.as_str(),
+                    d.rule
+                        .map_or_else(|| "?".to_owned(), |r| policy::uuid_of(r.0).to_string())
+                ),
+            )
+            .version(d.version),
+        )),
+        Decision::Deny(d) if d.code == Code::OutsideNetwork => Ok(Confirmed::Refused(
+            Refusal::new(
+                OUTSIDE_NETWORK,
+                format!(
+                    "{} : accès {name} de {user} sur « {target} » hors du réseau de la règle {}",
                     d.code.as_str(),
                     d.rule
                         .map_or_else(|| "?".to_owned(), |r| policy::uuid_of(r.0).to_string())
@@ -1088,6 +1108,7 @@ pub async fn check(
                 None,
                 AccessProtocol::Ssh,
                 (Functions::NONE, 0),
+                Origin::Any,
                 now,
             )
             .await
@@ -1173,6 +1194,7 @@ pub async fn ssh_grant(
     )
     .await?;
     user.active()?;
+    let origin = policy::origin_of(&request.client_address);
     let allowed = allowed(
         &mut tx,
         policies,
@@ -1183,6 +1205,7 @@ pub async fn ssh_grant(
         Some(group),
         AccessProtocol::Ssh,
         (Functions::NONE, 0),
+        origin,
         now,
     )
     .await?
@@ -1207,9 +1230,11 @@ pub async fn ssh_grant(
     sqlx::query!(
         "INSERT INTO access_grant (jti, login_session_id, right_id, agent_id, gateway_group,
                                    resource_id, account, protocol, max_session_secs,
-                                   issued_at, expires_at, rights, rule_id, max_file_mib)
+                                   issued_at, expires_at, rights, rule_id, max_file_mib,
+                                   client_addr)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
-                 $6::text::uuid, $7, 'ssh', $8, $9, $10, $11, $12::text::uuid, $13)",
+                 $6::text::uuid, $7, 'ssh', $8, $9, $10, $11, $12::text::uuid, $13,
+                 $14::text::inet)",
         &content.jti.to_bytes()[..],
         request.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -1223,6 +1248,7 @@ pub async fn ssh_grant(
         i32::try_from(claims.rights.bits()).unwrap_or(0),
         allowed.right.is_none().then(|| allowed.rule.to_string()),
         claims.max_file_mib.map(|m| i32::from(m.get())),
+        policy::stored_origin(origin),
     )
     .execute(&mut *tx)
     .await?;
@@ -1576,6 +1602,7 @@ async fn issue_web<P: Into<Picked>>(
     let login_expires =
         login_session(&mut tx, request.login_session, request.subject, None, now).await?;
     user.active()?;
+    let origin = policy::origin_of(&request.client_address);
     let allowed = allowed(
         &mut tx,
         policies,
@@ -1586,6 +1613,7 @@ async fn issue_web<P: Into<Picked>>(
         None,
         request.protocol,
         (wanted_functions(request.protocol, request.channel), 0),
+        origin,
         now,
     )
     .await?;
@@ -1673,10 +1701,10 @@ async fn issue_web<P: Into<Picked>>(
                                    resource_id, account, protocol, max_session_secs,
                                    issued_at, expires_at, channel, rule_id,
                                    desktop_width, desktop_height, rights, web_token,
-                                   max_file_mib)
+                                   max_file_mib, client_addr)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
                  $6::text::uuid, $7, $8, $9, $10, $11, $17, $12::text::uuid, $13, $14,
-                 $15, $16, $18)",
+                 $15, $16, $18, $19::text::inet)",
         &content.jti.to_bytes()[..],
         request.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -1695,6 +1723,7 @@ async fn issue_web<P: Into<Picked>>(
         site.as_ref().map(|s| s.0.as_str()),
         request.channel.as_str(),
         claims.max_file_mib.map(|m| i32::from(m.get())),
+        policy::stored_origin(origin),
     )
     .execute(&mut *tx)
     .await?;
@@ -2232,7 +2261,8 @@ pub async fn open_session(
                   resource_id::text AS "resource!", account, protocol, max_session_secs,
                   consumed_at IS NOT NULL AS "consumed!", channel,
                   (channel = 'web' AND presented_at IS NULL) AS "unpresented!",
-                  desktop_width, desktop_height, web_token, rights, max_file_mib
+                  desktop_width, desktop_height, web_token, rights, max_file_mib,
+                  host(client_addr) AS client_addr
            FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE"#,
         &jti[..],
         group.to_string(),
@@ -2289,6 +2319,8 @@ pub async fn open_session(
                 0
             },
         ),
+        // Where the access was asked from: the grant says nothing of it.
+        policy::origin_of(row.client_addr.as_deref().unwrap_or_default()),
         now,
     )
     .await

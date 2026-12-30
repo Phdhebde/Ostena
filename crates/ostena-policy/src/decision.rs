@@ -4,6 +4,7 @@ use std::num::NonZeroU16;
 
 use crate::error::Code;
 use crate::model::{AccountId, Functions, Protocol, RuleId, UserId};
+use crate::network::Origin;
 
 /// Can `user` open an access to `account` with `protocol` at `now`?
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -24,6 +25,8 @@ pub struct Request {
     /// gives. Only orders the allowing rules, as `wanted`: the caller
     /// compares [`Allowed::max_file_mib`].
     pub wanted_file_mib: u32,
+    /// Where the request comes from (ADR-0064).
+    pub origin: Origin,
     /// Now, Unix seconds.
     pub now: u64,
 }
@@ -88,11 +91,13 @@ pub struct Denied {
     /// The policy version that decided; `None` when none is installed.
     pub version: Option<u64>,
     /// Why: [`Code::NoRule`], [`Code::DeniedByRule`],
-    /// [`Code::OutsideWindow`] or [`Code::Unavailable`].
+    /// [`Code::OutsideWindow`], [`Code::OutsideNetwork`] or
+    /// [`Code::Unavailable`].
     pub code: Code,
     /// For [`Code::DeniedByRule`], the refusing rule; for
     /// [`Code::OutsideWindow`], the allowing rule closed now (the smallest
-    /// identifier when several apply); for [`Code::NoRule`], the allowing
+    /// identifier when several apply); for [`Code::OutsideNetwork`], the
+    /// allowing rule bound to another network; for [`Code::NoRule`], the allowing
     /// rule suspended for the user, if any (ADR-0040, section 10).
     pub rule: Option<RuleId>,
 }

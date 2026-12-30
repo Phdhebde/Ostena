@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "WITH part AS (\n               SELECT h.*, count(*) OVER () AS total\n                 FROM listed_rights($1, $2, $3, $4, $5::text[]::uuid[], $6::text[]::uuid[],\n                                  $7::text[]::uuid[], $8::text::uuid) h\n                ORDER BY lower(h.subject_name), h.subject,\n                         lower(COALESCE(h.target_name, h.target)), h.account, h.id\n                LIMIT $9 OFFSET $10)\n           SELECT p.id::text AS \"id!\", p.user_id IS NOT NULL AS \"person!\",\n                  COALESCE(p.user_id, p.user_group_id)::text AS \"subject_id!\",\n                  p.subject AS \"subject!\", p.subject_name AS \"subject_name!\",\n                  COALESCE(p.account_id, p.account_group_id)::text AS \"target_id!\",\n                  p.target AS \"target!\", p.target_name, p.account,\n                  p.protocols AS \"protocols!\", p.effect AS \"effect!\", p.functions AS \"functions!\",\n                  p.schedule, p.on_request AS \"on_request!\", p.valid_until, p.max_session_secs,\n                  (SELECT max(v.last_used_day) FROM right_activity v\n                    WHERE v.rule_id = p.id OR v.right_id = p.id) AS last_used_day,\n                  p.total AS \"total!\"\n             FROM part p\n            ORDER BY lower(p.subject_name), p.subject, lower(COALESCE(p.target_name, p.target)),\n                     p.account, p.id",
+  "query": "WITH part AS (\n               SELECT h.*, count(*) OVER () AS total\n                 FROM listed_rights($1, $2, $3, $4, $5::text[]::uuid[], $6::text[]::uuid[],\n                                  $7::text[]::uuid[], $8::text::uuid) h\n                ORDER BY lower(h.subject_name), h.subject,\n                         lower(COALESCE(h.target_name, h.target)), h.account, h.id\n                LIMIT $9 OFFSET $10)\n           SELECT p.id::text AS \"id!\", p.user_id IS NOT NULL AS \"person!\",\n                  COALESCE(p.user_id, p.user_group_id)::text AS \"subject_id!\",\n                  p.subject AS \"subject!\", p.subject_name AS \"subject_name!\",\n                  COALESCE(p.account_id, p.account_group_id)::text AS \"target_id!\",\n                  p.target AS \"target!\", p.target_name, p.account,\n                  p.protocols AS \"protocols!\", p.effect AS \"effect!\", p.functions AS \"functions!\",\n                  p.schedule, p.network, p.on_request AS \"on_request!\", p.valid_until, p.max_session_secs,\n                  (SELECT max(v.last_used_day) FROM right_activity v\n                    WHERE v.rule_id = p.id OR v.right_id = p.id) AS last_used_day,\n                  p.total AS \"total!\"\n             FROM part p\n            ORDER BY lower(p.subject_name), p.subject, lower(COALESCE(p.target_name, p.target)),\n                     p.account, p.id",
   "describe": {
     "columns": [
       {
@@ -83,30 +83,36 @@
       },
       {
         "ordinal": 13,
+        "name": "network",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 14,
         "name": "on_request!",
         "type_info": "Bool",
         "origin": "Expression"
       },
       {
-        "ordinal": 14,
+        "ordinal": 15,
         "name": "valid_until",
         "type_info": "Int8",
         "origin": "Expression"
       },
       {
-        "ordinal": 15,
+        "ordinal": 16,
         "name": "max_session_secs",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 16,
+        "ordinal": 17,
         "name": "last_used_day",
         "type_info": "Int4",
         "origin": "Expression"
       },
       {
-        "ordinal": 17,
+        "ordinal": 18,
         "name": "total!",
         "type_info": "Int8",
         "origin": "Expression"
@@ -144,8 +150,9 @@
       null,
       null,
       null,
+      null,
       null
     ]
   },
-  "hash": "12bd5cb09d77f2b261af22cbd321f98a66c93a0619a44bb63127d7bded4e8294"
+  "hash": "7b8d49912b1a5fb968aa0daae9c42514071eb859dd13248f5132af1c0402037d"
 }

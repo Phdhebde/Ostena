@@ -26,7 +26,7 @@ use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
 use ostena_common::api::administration::ScopeChoices;
-use ostena_common::api::approval::{AccessRequestList, RequestState};
+use ostena_common::api::approval::{AccessRequestList, NetworkList, RequestState};
 use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
 use ostena_common::api::gateways::{
     EnrollmentSecret, GatewayLink, GatewayList, GatewaySetup, LinkTransport,
@@ -2036,6 +2036,7 @@ fn an_emergency_is_opened_and_reviewed_through_the_portal() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("later"),
+                network: None,
                 on_request: false,
             },
         )
@@ -3039,6 +3040,61 @@ fn rights_are_administered_from_the_portal() {
             ask(&alice).await.accesses[1].verdict,
             AccessVerdict::Allowed
         );
+
+        // From a network only (ADR-0064): created here, named by a right.
+        let networks = "/api/v1/admin/networks";
+        assert_eq!(get(&root, networks).await.code(), "WEB-E004");
+        for (body, code) in [
+            (r#"{"name":"siege","prefixes":["10.2.0.0"]}"#, "WEB-E006"),
+            (r#"{"name":"siege","prefixes":["10.2.0.1/16"]}"#, "WEB-E006"),
+            (r#"{"name":"nuit"}"#, "WEB-E006"),
+        ] {
+            assert_eq!(post(&paul, networks, body).await.code(), code, "{body}");
+        }
+        for (name, prefix) in [("siege", "10.2.0.0/16"), ("ici", "127.0.0.0/8")] {
+            let body = format!(r#"{{"name":"{name}","prefixes":["{prefix}"]}}"#);
+            let reply = post(&paul, networks, &body).await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+            assert_eq!(post(&paul, networks, &body).await.code(), "CORE-E012");
+        }
+        let known = NetworkList::parse(&get(&paul, networks).await.body).unwrap();
+        assert_eq!(known.networks[1].prefixes, ["10.2.0.0/16"]);
+        let reply = get(&paul, &format!("{rights}/choices")).await;
+        let named = serde_json::from_slice::<RightChoices>(&reply.body).unwrap();
+        assert_eq!(named.networks, ["ici", "siege"]);
+        let until = now() + 86_400;
+        let from = async |network: &str, replaced: &str| {
+            let reply = give(format!(
+                r#"{{"user":"{paul_id}","account":"{}","protocols":["ssh"],"effect":"allow","valid_until":{until},"network":"{network}"{replaced}}}"#,
+                account("root").id
+            ))
+            .await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+            f.policies.reload(&f.pool, now()).await.unwrap();
+            let catalog = Catalog::parse(&get(&paul, "/api/v1/catalog").await.body).unwrap();
+            let entry = catalog.items.iter().find(|i| i.account == "root").unwrap();
+            let id = Created::parse(&reply.body).unwrap().id;
+            (id, entry.accesses[0])
+        };
+        // Seen, and refused, from here.
+        let (bound, seen) = from("siege", "").await;
+        assert!(seen.elsewhere && !seen.window_closed);
+        assert_eq!(seen.max_session_secs, 0);
+        assert_eq!(ask_access(&f, &paul, "root").await.code(), "POL-E008");
+        assert!(
+            list()
+                .await
+                .iter()
+                .any(|r| r.network.as_deref() == Some("siege"))
+        );
+        // The question of the administrator is not asked from a place.
+        let answer = ask(&paul_id).await;
+        assert_eq!(answer.accesses[1].verdict, AccessVerdict::Allowed);
+        let right = answer.accesses[1].right.as_ref().unwrap();
+        assert_eq!(right.network.as_deref(), Some("siege"));
+        let (_, seen) = from("ici", &format!(r#","replaces":"{bound}""#)).await;
+        assert!(!seen.elsewhere && seen.max_session_secs > 0);
+        assert_eq!(ask_access(&f, &paul, "root").await.status, StatusCode::OK);
 
         // Bounds, unknown names, and a recent authentication.
         let body = format!(

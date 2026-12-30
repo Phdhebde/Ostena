@@ -121,6 +121,7 @@ async fn fixture(test: &str, ttl_secs: u64) -> Option<Fixture> {
         effect,
         valid_until: Some(now() + 86_400),
         schedule,
+        network: None,
         on_request: false,
     };
     let allow = RuleEffect::Allow {
@@ -236,6 +237,7 @@ impl Fixture {
             protocol: Protocol::Ssh,
             wanted: ostena_policy::Functions::NONE,
             wanted_file_mib: 0,
+            origin: ostena_policy::Origin::Any,
             now: at,
         })
     }
@@ -395,6 +397,7 @@ fn an_approval_never_lifts_a_refusal() {
                 effect: RuleEffect::Deny,
                 valid_until: None,
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -503,13 +506,22 @@ fn a_user_has_twenty_pending_requests_at_most() {
 }
 
 #[test]
-fn an_approval_keeps_the_limit_on_files_of_the_closed_rule() {
+fn an_approval_keeps_the_limits_of_the_closed_rule() {
     block_on(async {
         let Some(f) = fixture("an_approval_keeps_the_limit_on_files", 3_600).await else {
             return;
         };
         let t = now();
         let limit = std::num::NonZeroU16::new(20);
+        inventory::create_network(
+            &f.pool,
+            &inventory::NewNetwork {
+                name: "siege",
+                prefixes: vec![ostena_policy::Prefix::parse("10.2.0.0/16").unwrap()],
+            },
+        )
+        .await
+        .unwrap();
         inventory::create_rule(
             &f.pool,
             &NewRule {
@@ -527,6 +539,7 @@ fn an_approval_keeps_the_limit_on_files_of_the_closed_rule() {
                 },
                 valid_until: Some(t + 86_400),
                 schedule: Some("later"),
+                network: Some("siege"),
                 on_request: false,
             },
         )
@@ -545,6 +558,25 @@ fn an_approval_keeps_the_limit_on_files_of_the_closed_rule() {
         }
         let rules = inventory::list_rules(&f.pool).await.unwrap();
         assert_eq!(rules.iter().filter(|r| r.max_file_mib == limit).count(), 2);
+        // Nor does it open from another network than the rule (ADR-0064).
+        let siege = |r: &&inventory::RuleRow| r.network.as_deref() == Some("siege");
+        assert_eq!(rules.iter().filter(siege).count(), 2);
+        let from = |address: &str| {
+            f.policies.decide(&Request {
+                user: UserId(policy::id128(f.alice)),
+                account: AccountId(policy::id128(root)),
+                protocol: Protocol::Ssh,
+                wanted: ostena_policy::Functions::NONE,
+                wanted_file_mib: 0,
+                origin: ostena_policy::Origin::Address(address.parse().unwrap()),
+                now: t,
+            })
+        };
+        assert!(matches!(from("10.2.3.4"), Decision::Allow(_)));
+        let Decision::Deny(refused) = from("10.3.3.4") else {
+            panic!("allowed from elsewhere");
+        };
+        assert_eq!(refused.code.as_str(), "POL-E008");
     });
 }
 
@@ -1005,6 +1037,7 @@ fn a_request_for_a_desktop_or_an_application_names_its_functions() {
                 protocol,
                 wanted,
                 wanted_file_mib: 0,
+                origin: ostena_policy::Origin::Any,
                 now: t,
             });
             match decision {

@@ -232,6 +232,9 @@ pub struct RuleAt {
     pub valid_until: Option<i64>,
     /// The recurring window, by name.
     pub schedule: Option<String>,
+    /// The network of origin, by name (ADR-0064).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     /// Who created it.
     pub created_by: String,
     /// Unix seconds, when it was revoked since.

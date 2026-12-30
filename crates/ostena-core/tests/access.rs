@@ -662,6 +662,7 @@ fn only_the_isolated_browser_has_a_clipboard() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             };
             inventory::create_rule(&f.pool, &rule).await.unwrap();
@@ -1529,6 +1530,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -1571,6 +1573,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::DenyFunctions(Functions::parse(&["transfer"]).unwrap()),
                 valid_until: None,
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -1597,6 +1600,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::Deny,
                 valid_until: None,
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -1657,6 +1661,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
             },
             valid_until: None,
             schedule: None,
+            network: None,
             on_request: false,
         };
         assert!(inventory::create_rule(&f.pool, &endless).await.is_err());
@@ -1749,6 +1754,7 @@ fn access_windows_bound_and_refuse() {
             },
             valid_until: Some(now() + 86_400),
             schedule: Some(schedule),
+            network: None,
             on_request: false,
         };
 
@@ -1838,6 +1844,148 @@ fn access_windows_bound_and_refuse() {
         ] {
             assert_eq!(audit_count(&f.pool, event).await, count, "{event}");
         }
+        f.db.drop_database().await;
+    });
+}
+
+/// Networks of origin (ADR-0064): a rule that names one allows from there
+/// only; the session is decided again from where its access was asked, an
+/// address that is gone when the session is closed.
+#[test]
+fn an_access_bound_to_a_network_is_refused_from_elsewhere() {
+    use ostena_core::deadlines;
+    use ostena_core::inventory::{NewNetwork, NewRule, RuleEffect, RuleSubject, RuleTarget};
+    use ostena_policy::{Prefix, Protocol};
+
+    block_on(async {
+        let Some(f) = fixture("an_access_bound_to_a_network").await else {
+            return;
+        };
+        let network = |name, prefixes: &[&str]| NewNetwork {
+            name,
+            prefixes: prefixes.iter().map(|p| Prefix::parse(p).unwrap()).collect(),
+        };
+        for (name, prefixes) in [
+            ("siege", &["192.0.2.0/24", "2001:db8::/32"][..]),
+            ("astreinte", &["10.99.0.0/16"]),
+        ] {
+            inventory::create_network(&f.pool, &network(name, prefixes))
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            inventory::create_network(&f.pool, &network("siege", &["10.0.0.0/8"])).await,
+            Err(ostena_core::CoreError::Exists(_))
+        ));
+        let rule = |network| NewRule {
+            subject: RuleSubject::User("alice"),
+            target: RuleTarget::Account {
+                resource: "srv-lab01",
+                account: "backup",
+            },
+            protocols: vec![Protocol::Ssh],
+            effect: RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 3_600,
+                max_file_mib: None,
+                emergency_secs: None,
+            },
+            valid_until: Some(now() + 86_400),
+            schedule: None,
+            network: Some(network),
+            on_request: false,
+        };
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &rule("nowhere")).await,
+            Err(ostena_core::CoreError::NotFound(_))
+        ));
+        let bound = inventory::create_rule(&f.pool, &rule("siege"))
+            .await
+            .unwrap();
+        let record = last_record(&f.pool, "access_rule.created").await;
+        assert_eq!(
+            record.field(ostena_audit::field::NETWORK),
+            Some(&ostena_audit::Value::Text("siege".into()))
+        );
+        let listed = inventory::list_rules(&f.pool).await.unwrap();
+        assert_eq!(listed[0].network.as_deref(), Some("siege"));
+        let networks = inventory::list_networks(&f.pool).await.unwrap();
+        assert_eq!(networks.len(), 2);
+        assert_eq!(networks[1].prefixes, ["192.0.2.0/24", "2001:db8::/32"]);
+
+        // From elsewhere, or from nowhere known: refused, and it says which
+        // rule and why.
+        let mut elsewhere = f.request("srv-lab01", "backup");
+        for address in ["198.51.100.7:50022", "[2001:db9::1]:50022", "", "bastion"] {
+            elsewhere.client_address = address.into();
+            let refusal = f.grant(&elsewhere).await.unwrap_err();
+            assert_eq!(refusal.code, access::OUTSIDE_NETWORK, "{address}");
+            assert!(refusal.reason.contains(&bound.to_string()));
+            assert!(refusal.pdp_version.is_some());
+        }
+        assert_eq!(
+            access::label(access::OUTSIDE_NETWORK),
+            "hors du réseau autorisé pour cet accès"
+        );
+        // An access bound to nothing is as before.
+        let mut root = f.request("srv-lab01", "root");
+        root.client_address = "198.51.100.7:50022".into();
+        f.grant(&root).await.unwrap();
+
+        // From there: allowed, by its IPv6 address or by an IPv4 one written
+        // in IPv6 too.
+        let mut here = f.request("srv-lab01", "backup");
+        for address in ["[2001:db8::7]:50022", "[::ffff:192.0.2.7]:50022"] {
+            here.client_address = address.into();
+            f.grant(&here).await.unwrap();
+        }
+        let issued = f.grant(&f.request("srv-lab01", "backup")).await.unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        let kept = async || -> Option<String> {
+            sqlx::query_scalar(
+                "SELECT host(g.client_addr) FROM access_grant g JOIN access_session s ON s.jti = g.jti",
+            )
+            .fetch_one(&f.pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(kept().await.as_deref(), Some("192.0.2.7"));
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let again = async || {
+            deadlines::reevaluate(&f.pool, &f.policies, now(), |_| true)
+                .await
+                .unwrap()
+        };
+        assert!(again().await.is_empty());
+
+        // The rule replaced by one bound to another network: the session in
+        // progress is refused, from where it was asked.
+        inventory::create_rule(&f.pool, &rule("astreinte"))
+            .await
+            .unwrap();
+        inventory::revoke_rule(&f.pool, bound).await.unwrap();
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        assert_eq!(again().await.len(), 1);
+        let (refused, code): (bool, Option<String>) =
+            sqlx::query_as("SELECT deadline_refused, deadline_code FROM access_session")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!((refused, code.as_deref()), (true, Some("POL-E001")));
+
+        // Closed: the address is gone.
+        access::close_session(&f.pool, AGENT, opened.session, ended(1, 2, None))
+            .await
+            .unwrap();
+        assert_eq!(kept().await, None);
+        assert_eq!(audit_count(&f.pool, "source_network.created").await, 2);
+        // Neither changed nor deleted: the history of the rights stays true.
+        let mut deny = rule("siege");
+        deny.effect = RuleEffect::Deny;
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &deny).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
         f.db.drop_database().await;
     });
 }
@@ -1971,6 +2119,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -2284,6 +2433,7 @@ fn a_password_of_laps_is_for_a_local_account_over_rdp() {
             },
             valid_until: Some(now() + 86_400),
             schedule: None,
+            network: None,
             on_request: false,
         };
         inventory::create_rule(&f.pool, &rule).await.unwrap();
@@ -2438,6 +2588,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -2846,6 +2997,7 @@ fn a_machine_of_entra_id_opens_in_the_portal_only() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -2985,6 +3137,7 @@ fn an_account_waits_for_the_target_to_end_the_session_of_someone_else() {
                         },
                         valid_until: Some(now() + 86_400),
                         schedule: None,
+                        network: None,
                         on_request: false,
                     },
                 )
@@ -3327,6 +3480,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                     },
                     valid_until: Some(now() + 86_400),
                     schedule: None,
+                    network: None,
                     on_request: false,
                 },
             )
@@ -3867,6 +4021,7 @@ fn the_functions_of_a_desktop_are_those_its_door_serves() {
                         effect,
                         valid_until,
                         schedule: None,
+                        network: None,
                         on_request: false,
                     },
                 )
@@ -4064,6 +4219,7 @@ fn the_agent_is_told_of_a_web_account_at_the_vault() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             };
             inventory::create_rule(&f.pool, &rule).await.unwrap();

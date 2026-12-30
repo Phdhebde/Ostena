@@ -92,7 +92,7 @@ async fn read(
                   COALESCE(p.account_id, p.account_group_id)::text AS "target_id!",
                   p.target AS "target!", p.target_name, p.account,
                   p.protocols AS "protocols!", p.effect AS "effect!", p.functions AS "functions!",
-                  p.schedule, p.on_request AS "on_request!", p.valid_until, p.max_session_secs,
+                  p.schedule, p.network, p.on_request AS "on_request!", p.valid_until, p.max_session_secs,
                   (SELECT max(v.last_used_day) FROM right_activity v
                     WHERE v.rule_id = p.id OR v.right_id = p.id) AS last_used_day,
                   p.total AS "total!"
@@ -146,6 +146,7 @@ async fn read(
             },
             functions: r.functions,
             schedule: r.schedule,
+            network: r.network,
             on_request: r.on_request,
             valid_until: end(r.valid_until),
             max_session_secs: r.max_session_secs.and_then(|s| u32::try_from(s).ok()),
@@ -421,10 +422,16 @@ pub async fn choices(
         accounts_found = accounts(pool, None, within, &part, id).await?;
         account_groups = account_group_choices(pool, &part, within, id).await?;
     }
-    let mut schedules = Vec::new();
+    let (mut schedules, mut networks) = (Vec::new(), Vec::new());
     if query.side == ChoiceSide::Both {
         schedules = sqlx::query_scalar!(
             "SELECT name FROM access_schedule ORDER BY name LIMIT $1",
+            i64::from(part.limit),
+        )
+        .fetch_all(pool)
+        .await?;
+        networks = sqlx::query_scalar!(
+            "SELECT name FROM source_network ORDER BY name LIMIT $1",
             i64::from(part.limit),
         )
         .fetch_all(pool)
@@ -436,6 +443,7 @@ pub async fn choices(
         accounts: cut(accounts_found, limit, &mut truncated),
         account_groups: cut(account_groups, limit, &mut truncated),
         schedules: cut(schedules, limit, &mut truncated),
+        networks: cut(networks, limit, &mut truncated),
         truncated,
     })
 }

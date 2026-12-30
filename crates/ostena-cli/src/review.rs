@@ -420,6 +420,7 @@ mod tests {
             protocols: vec!["ssh".into(), "rdp".into()],
             functions: Vec::new(),
             schedule: None,
+            network: None,
             valid_until: 1_800_000_000,
             last_used_at: Some(1_799_971_200),
             dormant: false,

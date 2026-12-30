@@ -195,6 +195,7 @@ async fn allow(pool: &PgPool, subject: RuleSubject<'_>, target: RuleTarget<'_>) 
             },
             valid_until: Some(now() + 300 * DAY),
             schedule: None,
+            network: None,
             on_request: false,
         },
     )
@@ -278,6 +279,7 @@ impl Fixture {
             protocol: Protocol::Ssh,
             wanted: ostena_policy::Functions::NONE,
             wanted_file_mib: 0,
+            origin: ostena_policy::Origin::Any,
             now: now(),
         })
     }

@@ -119,7 +119,7 @@ async fn describe(
                   ag.id IS NOT NULL AS "target_group!",
                   COALESCE(r.protocols, ARRAY[d.protocol]) AS "protocols!",
                   COALESCE(r.functions, d.functions) AS "functions!",
-                  p.name AS "schedule?",
+                  p.name AS "schedule?", o.name AS "network?",
                   COALESCE(r.valid_until, d.valid_until) AS "valid_until!",
                   v.last_used_day AS "last_used_day?",
                   f.user_id IS NOT NULL AS "dormant!"
@@ -132,6 +132,7 @@ async fn describe(
            LEFT JOIN target_account a ON a.id = COALESCE(r.account_id, d.account_id)
            LEFT JOIN resource t ON t.id = a.resource_id
            LEFT JOIN access_schedule p ON p.id = r.schedule_id
+           LEFT JOIN source_network o ON o.id = r.network_id
            LEFT JOIN right_activity v ON v.user_id = u.id AND v.source = w.s::uuid
            LEFT JOIN dormant_right f ON f.user_id = u.id AND f.source = w.s::uuid
            WHERE d.id IS NOT NULL OR r.id IS NOT NULL
@@ -154,6 +155,7 @@ async fn describe(
             protocols: r.protocols,
             functions: r.functions,
             schedule: r.schedule,
+            network: r.network,
             valid_until: count(r.valid_until),
             last_used_at: r
                 .last_used_day

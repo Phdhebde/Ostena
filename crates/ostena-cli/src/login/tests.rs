@@ -1301,6 +1301,7 @@ fn answer_at(question: AccessQuestion) -> AccessAt {
                 valid_from: 1_699_999_000,
                 valid_until: Some(1_700_003_600),
                 schedule: None,
+                network: None,
                 created_by: "adurand".into(),
                 revoked_at: None,
                 request: Some(RequestAt {

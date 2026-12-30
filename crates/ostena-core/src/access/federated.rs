@@ -15,7 +15,7 @@ use super::{
 };
 use crate::audit::Tx;
 use crate::grant_keys::GrantAuthority;
-use crate::policy::Policies;
+use crate::policy::{self, Policies};
 use crate::store::{i64_of, truncate};
 
 /// The channel of the grants the core consumes itself.
@@ -94,6 +94,7 @@ pub async fn enter(
         None,
         AccessProtocol::Web,
         (functions_of(WEB_RIGHTS), ostena_policy::file_reach(None)),
+        policy::origin_of(entry.client_address),
         now,
     )
     .await?;
@@ -129,9 +130,10 @@ pub async fn enter(
     sqlx::query!(
         "INSERT INTO access_grant (jti, login_session_id, right_id, rule_id, gateway_group,
                                    resource_id, account, protocol, channel, max_session_secs,
-                                   issued_at, expires_at, consumed_at, rights)
+                                   issued_at, expires_at, consumed_at, rights, client_addr)
          VALUES ($1, $2::text::uuid, $3::text::uuid, $4::text::uuid, $5::text::uuid,
-                 $6::text::uuid, $7, 'web', 'federation', $8, $9, $10, $9, $11)",
+                 $6::text::uuid, $7, 'web', 'federation', $8, $9, $10, $9, $11,
+                 $12::text::inet)",
         &content.jti.to_bytes()[..],
         entry.login_session.to_string(),
         allowed.right.map(|r| r.to_string()),
@@ -143,6 +145,7 @@ pub async fn enter(
         i64_of(content.issued_at),
         i64_of(content.expires_at),
         i32::try_from(WEB_RIGHTS.bits()).unwrap_or(0),
+        policy::stored_origin(policy::origin_of(entry.client_address)),
     )
     .execute(&mut **tx)
     .await?;

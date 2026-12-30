@@ -654,6 +654,7 @@ pub(crate) struct RuleArgs<'a> {
     pub(crate) allow: &'a [String],
     pub(crate) max_file_mib: Option<NonZeroU16>,
     pub(crate) schedule: Option<&'a str>,
+    pub(crate) network: Option<&'a str>,
     pub(crate) emergency_mins: Option<u32>,
     pub(crate) no_end: bool,
     pub(crate) on_request: bool,
@@ -713,6 +714,7 @@ fn new_rule<'a>(args: &RuleArgs<'a>, now: u64) -> Result<inventory::NewRule<'a>,
         effect,
         valid_until,
         schedule: args.schedule,
+        network: args.network,
         on_request: args.on_request,
     })
 }
@@ -744,12 +746,12 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
     done(
         admin(path, async |pool| inventory::list_rules(&pool).await).map(|rules| {
             let mut out = String::from(
-                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)	sur demande",
+                "règle	sujet	cible	protocoles	effet	fonctions	session max (s)	fin	fenêtre	révoquée	fichier max (Mio)	urgence (s)	sur demande	réseau d'origine",
             );
             for r in rules {
                 let _ = write!(
                     out,
-                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                    "\n{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
                     r.id,
                     r.subject,
                     r.target,
@@ -771,7 +773,8 @@ pub(crate) fn rule_list(path: &Path) -> ExitCode {
                         (None, true) => "ouverte en urgence".to_owned(),
                         (None, false) => "-".to_owned(),
                     },
-                    if r.on_request { "oui" } else { "non" }
+                    if r.on_request { "oui" } else { "non" },
+                    r.network.as_deref().unwrap_or("-"),
                 );
             }
             out
@@ -839,6 +842,45 @@ pub(crate) fn schedule_list(path: &Path) -> ExitCode {
                     if s.target_zone { "oui" } else { "non" },
                     s.slots.join(" ")
                 );
+            }
+            out
+        }),
+    )
+}
+
+/// `ostena core network create`: prints the network identifier.
+pub(crate) fn network_create(path: &Path, name: &str, prefixes: &[String]) -> ExitCode {
+    init_admin_logging(path);
+    let mut parsed = Vec::with_capacity(prefixes.len());
+    for text in prefixes {
+        let Some(prefix) = ostena_policy::Prefix::parse(text) else {
+            return fail(&format!(
+                "--prefix « {text} » : comme 10.2.0.0/16 ou 2001:db8::/32, sans bit après la longueur"
+            ));
+        };
+        parsed.push(prefix);
+    }
+    done(admin(path, async move |pool| {
+        inventory::create_network(
+            &pool,
+            &inventory::NewNetwork {
+                name,
+                prefixes: parsed,
+            },
+        )
+        .await
+        .map(|id| id.to_string())
+    }))
+}
+
+/// `ostena core network list`.
+pub(crate) fn network_list(path: &Path) -> ExitCode {
+    init_admin_logging(path);
+    done(
+        admin(path, async |pool| inventory::list_networks(&pool).await).map(|networks| {
+            let mut out = String::from("réseau	préfixes");
+            for n in networks {
+                let _ = write!(out, "\n{}\t{}", n.name, n.prefixes.join(" "));
             }
             out
         }),

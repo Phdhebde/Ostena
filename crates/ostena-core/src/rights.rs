@@ -194,6 +194,7 @@ pub async fn give(pool: &PgPool, by: Admin, right: &NewRight) -> Result<Uuid, Co
         effect,
         valid_until,
         schedule: right.schedule.as_deref(),
+        network: right.network.as_deref(),
         on_request: right.on_request,
     };
     inventory::put_rule(pool, by, &rule, &advice, replaced).await

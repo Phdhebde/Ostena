@@ -139,6 +139,9 @@ pub struct RightItem {
     /// Its access window, by name; absent: at any time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// Its network of origin, by name (ADR-0064); absent: from anywhere.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     /// Someone agrees each time.
     pub on_request: bool,
     /// Its end, Unix seconds; absent: none.
@@ -443,6 +446,8 @@ pub struct RightChoices {
     pub account_groups: Vec<AccountGroupChoice>,
     /// The access windows, by name.
     pub schedules: Vec<String>,
+    /// The networks of origin, by name (ADR-0064).
+    pub networks: Vec<String>,
     /// One of the lists goes on.
     pub truncated: bool,
 }
@@ -480,6 +485,9 @@ pub struct NewRight {
     /// The access window, by name. Not with `on_request`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schedule: Option<String>,
+    /// The network of origin, by name (ADR-0064): from there only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network: Option<String>,
     /// Someone agrees each time.
     #[serde(default, skip_serializing_if = "is_false")]
     pub on_request: bool,
@@ -538,6 +546,9 @@ impl NewRight {
         if self.schedule.as_deref().is_some_and(|s| !is_group(s)) {
             return Err(WireError::Field("schedule", "nom d'une fenêtre d'accès"));
         }
+        if self.network.as_deref().is_some_and(|n| !is_group(n)) {
+            return Err(WireError::Field("network", "nom d'un réseau d'origine"));
+        }
         if self.on_request && self.schedule.is_some() {
             return Err(WireError::Field(
                 "schedule",
@@ -555,12 +566,13 @@ impl NewRight {
             RightEffect::Deny => {
                 if !self.functions.is_empty()
                     || self.schedule.is_some()
+                    || self.network.is_some()
                     || self.on_request
                     || self.max_session_secs.is_some()
                 {
                     return Err(WireError::Field(
                         "effect",
-                        "une interdiction n'a ni fonction, ni heures, ni durée",
+                        "une interdiction n'a ni fonction, ni heures, ni réseau, ni durée",
                     ));
                 }
             }

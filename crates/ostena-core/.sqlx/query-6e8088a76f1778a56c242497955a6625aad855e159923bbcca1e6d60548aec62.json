@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE access_grant g SET client_addr = NULL\n              WHERE g.client_addr IS NOT NULL AND g.expires_at <= $1\n                AND NOT EXISTS (SELECT 1 FROM access_session s WHERE s.jti = g.jti)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6e8088a76f1778a56c242497955a6625aad855e159923bbcca1e6d60548aec62"
+}

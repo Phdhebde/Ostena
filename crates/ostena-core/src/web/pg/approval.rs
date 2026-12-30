@@ -3,17 +3,19 @@
 
 use hyper::StatusCode;
 use ostena_common::api::approval::{
-    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+    AccessRequestList, NetworkItem, NetworkList, NewAccessRequest, RequestDecision, ScheduleItem,
+    ScheduleList,
 };
 use ostena_common::api::portal::Created;
 use ostena_common::api::web::WireError;
+use ostena_policy::Prefix;
 use ostena_tunnel::Uuid;
 
 use super::views::inventory_refused;
 use super::{PgWebBackend, broken};
 use crate::approval::{ApprovalCode, ApprovalError, Approvals};
 use crate::error::CoreError;
-use crate::inventory::{self, Admin, NewSchedule};
+use crate::inventory::{self, Admin, NewNetwork, NewSchedule};
 use crate::store::unix_now;
 use crate::web::WebError;
 use crate::web::session::SessionRecord;
@@ -175,6 +177,59 @@ impl PgWebBackend {
         .await
         .map_err(|e| match &e {
             // The name taken, the zone unknown: said to the role policy.
+            CoreError::Invalid(message) => {
+                WebError::refused(StatusCode::CONFLICT, e.code(), message.clone())
+            }
+            _ => inventory_refused(&e),
+        })?;
+        Ok(Created { id: id.to_string() })
+    }
+
+    /// `GET /api/v1/admin/networks`.
+    pub(super) async fn network_list(&self) -> Result<NetworkList, WebError> {
+        let rows = inventory::list_networks(self.auth.pool())
+            .await
+            .map_err(|e| WebError::from(broken(&e)))?;
+        Ok(NetworkList {
+            networks: rows
+                .into_iter()
+                .take(ostena_common::api::approval::MAX_LISTED_NETWORKS)
+                .map(|r| NetworkItem {
+                    name: r.name,
+                    prefixes: r.prefixes,
+                })
+                .collect(),
+        })
+    }
+
+    /// `POST /api/v1/admin/networks`.
+    pub(super) async fn create_network(
+        &self,
+        session: &SessionRecord,
+        network: NetworkItem,
+    ) -> Result<Created, WebError> {
+        let prefixes = network
+            .prefixes
+            .iter()
+            .map(|p| Prefix::parse(p))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                WebError::body(&WireError::Field(
+                    "prefixes",
+                    "préfixe mal formé : comme 10.2.0.0/16, sans bit après la longueur",
+                ))
+            })?;
+        let id = inventory::create_network_by(
+            self.auth.pool(),
+            Admin::Portal(session.user),
+            &NewNetwork {
+                name: &network.name,
+                prefixes,
+            },
+        )
+        .await
+        .map_err(|e| match &e {
+            // The name taken, too many prefixes: said to who creates it.
             CoreError::Invalid(message) => {
                 WebError::refused(StatusCode::CONFLICT, e.code(), message.clone())
             }

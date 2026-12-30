@@ -62,6 +62,7 @@ pub fn topic_of(event: &str) -> JournalTopic {
         | "access_rule"
         | "access_request"
         | "access_schedule"
+        | "source_network"
         | "approval_requirement"
         | "supervision_requirement"
         | "recertification"
@@ -260,6 +261,7 @@ async fn names(conn: &mut PgConnection, records: &[Record]) -> Result<Names, Cor
                UNION ALL SELECT id, name, NULL FROM user_group
                UNION ALL SELECT id, name, NULL FROM account_group
                UNION ALL SELECT id, name, NULL FROM access_schedule
+               UNION ALL SELECT id, name, NULL FROM source_network
                UNION ALL SELECT g.id, u.name || ', ' || a.name, concat_ws(', ', u.display_name, a.display)
                          FROM access_right g
                          JOIN app_user u ON u.id = g.user_id JOIN accounts a ON a.id = g.account_id

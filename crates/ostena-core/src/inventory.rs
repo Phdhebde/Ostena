@@ -32,6 +32,7 @@ use crate::people::administration::limited_by;
 use crate::store::{Notice, i64_of, notify_audit, notify_notice, truncate, unix_now, uuid};
 
 mod farms;
+mod networks;
 mod remote_app;
 mod requirements;
 mod rules;
@@ -44,6 +45,7 @@ pub use farms::{
     set_load_balance_info,
 };
 pub(crate) use farms::{is_member_of_session, members_of};
+pub use networks::{NetworkRow, NewNetwork, create_network, create_network_by, list_networks};
 pub use remote_app::set_remote_app;
 pub use requirements::{
     Requirement, RequirementRow, RequirementScope, list_requirements, remove_requirement,

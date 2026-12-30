@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "SELECT login_session_id::text AS \"login!\",\n                  resource_id::text AS \"resource!\", account, protocol, max_session_secs,\n                  consumed_at IS NOT NULL AS \"consumed!\", channel,\n                  (channel = 'web' AND presented_at IS NULL) AS \"unpresented!\",\n                  desktop_width, desktop_height, web_token, rights, max_file_mib\n           FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE",
+  "query": "SELECT login_session_id::text AS \"login!\",\n                  resource_id::text AS \"resource!\", account, protocol, max_session_secs,\n                  consumed_at IS NOT NULL AS \"consumed!\", channel,\n                  (channel = 'web' AND presented_at IS NULL) AS \"unpresented!\",\n                  desktop_width, desktop_height, web_token, rights, max_file_mib,\n                  host(client_addr) AS client_addr\n           FROM access_grant WHERE jti = $1 AND gateway_group = $2::text::uuid FOR UPDATE",
   "describe": {
     "columns": [
       {
@@ -125,6 +125,12 @@
             "name": "max_file_mib"
           }
         }
+      },
+      {
+        "ordinal": 13,
+        "name": "client_addr",
+        "type_info": "Text",
+        "origin": "Expression"
       }
     ],
     "parameters": {
@@ -146,8 +152,9 @@
       true,
       true,
       false,
-      true
+      true,
+      null
     ]
   },
-  "hash": "58da21ab6765f333bf84b6cfb87ee388282243ec25b32089a513f99ec4c6ac54"
+  "hash": "36d66b59f38f07b366265cc44530b2782dd711b4e882e45ec64e8abe46c8c0e5"
 }

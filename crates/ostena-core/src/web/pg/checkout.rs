@@ -1,6 +1,8 @@
 //! The vault in the portal, over the PostgreSQL store (ADR-0038, section
 //! 13): the portal side of [`crate::checkout`].
 
+use std::net::SocketAddr;
+
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ostena_common::api::approval::RequestDecision;
@@ -9,6 +11,7 @@ use ostena_common::api::checkout::{
 };
 use ostena_common::api::portal::Created;
 use ostena_common::api::vault::{VaultAccountList, VaultSummary};
+use ostena_policy::Origin;
 use ostena_tunnel::Uuid;
 
 use super::{PgWebBackend, broken};
@@ -124,10 +127,11 @@ impl PgWebBackend {
     pub(super) async fn requestable_of(
         &self,
         session: &SessionRecord,
+        peer: SocketAddr,
     ) -> Result<RequestableList, WebError> {
         match &self.checkouts {
             Some(checkouts) => checkouts
-                .requestable(session.user, unix_now())
+                .requestable(session.user, Origin::Address(peer.ip()), unix_now())
                 .await
                 .map_err(|e| store(&e)),
             None => Ok(RequestableList {
@@ -167,11 +171,17 @@ impl PgWebBackend {
         &self,
         session: &SessionRecord,
         request: NewCheckout,
+        peer: SocketAddr,
     ) -> Result<Created, WebError> {
         let checkouts = self.checkouts_or_refuse()?;
         self.checkout_rate(session)?;
         let id = checkouts
-            .create(session.user, &request, unix_now())
+            .create(
+                session.user,
+                &request,
+                Origin::Address(peer.ip()),
+                unix_now(),
+            )
             .await
             .map_err(|e| checkout_refused(&e))?;
         Ok(Created { id: id.to_string() })
@@ -214,6 +224,7 @@ impl PgWebBackend {
         session: &SessionRecord,
         id: Uuid,
         request: ShowCheckout,
+        peer: SocketAddr,
     ) -> Result<ShownPassword, WebError> {
         let checkouts = self.checkouts_or_refuse()?;
         self.checkout_rate(session)?;
@@ -223,7 +234,13 @@ impl PgWebBackend {
             .and_then(|k| k.try_into().ok())
             .ok_or_else(|| checkout_refused(&CheckoutError::Refused(CheckoutCode::BadKey)))?;
         let shown = checkouts
-            .show(session.user, id, key, unix_now())
+            .show(
+                session.user,
+                id,
+                key,
+                Origin::Address(peer.ip()),
+                unix_now(),
+            )
             .await
             .map_err(|e| checkout_refused(&e))?;
         Ok(ShownPassword {

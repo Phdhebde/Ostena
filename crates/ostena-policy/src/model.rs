@@ -4,6 +4,8 @@
 use std::fmt;
 use std::num::NonZeroU16;
 
+use crate::network::Prefix;
+
 macro_rules! id {
     ($($(#[$doc:meta])* $name:ident,)+) => {$(
         $(#[$doc])*
@@ -33,6 +35,8 @@ id! {
     RuleId,
     /// A recurring access window (ADR-0031).
     ScheduleId,
+    /// A network of origin (ADR-0064).
+    NetworkId,
 }
 
 impl ScheduleId {
@@ -391,6 +395,9 @@ pub struct Rule {
     /// has none. [`ScheduleId::ON_REQUEST`]: never open, the user asks for an
     /// approval each time (ADR-0052).
     pub schedule: Option<ScheduleId>,
+    /// Network an allowing rule may be used from (ADR-0064): from elsewhere,
+    /// the rule does not apply. `None`: from anywhere. A refusal has none.
+    pub network: Option<NetworkId>,
 }
 
 /// A day of the week.
@@ -547,6 +554,16 @@ pub struct Schedule {
     pub slots: Vec<Slot>,
 }
 
+/// A network of origin (ADR-0064): the request comes from it when it comes
+/// from one of its prefixes.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SourceNetwork {
+    /// Its identifier, unique in the policy.
+    pub id: NetworkId,
+    /// 1 to [`crate::network::MAX_PREFIXES`].
+    pub prefixes: Vec<Prefix>,
+}
+
 /// One version of the whole policy, as the core read it.
 ///
 /// Memberships are flat: the sources resolve nested groups before (ADR-0021).
@@ -563,6 +580,8 @@ pub struct Snapshot {
     pub rules: Vec<Rule>,
     /// The windows named by the rules (ADR-0031).
     pub schedules: Vec<Schedule>,
+    /// The networks named by the rules (ADR-0064).
+    pub networks: Vec<SourceNetwork>,
     /// The IANA time zone of the accounts whose resource has one: used by
     /// the windows that follow the zone of the target.
     pub account_zones: Vec<(AccountId, String)>,

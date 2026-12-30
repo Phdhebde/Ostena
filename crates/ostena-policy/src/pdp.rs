@@ -7,6 +7,7 @@ use crate::compiled::{CatalogEntry, CompiledPolicy};
 use crate::decision::{Decision, Denied, Request};
 use crate::error::{Code, PolicyError};
 use crate::model::UserId;
+use crate::network::Origin;
 
 #[derive(Debug, Default)]
 struct State {
@@ -80,10 +81,16 @@ impl Pdp {
             .clone()
     }
 
-    /// The catalogue of `user` at `now` with the policy in place, and its
+    /// The catalogue of `user` at `now`, from `origin`, with the policy in place, and its
     /// version; `None` without one (`POL-E003`).
-    pub fn catalog(&self, user: UserId, now: u64) -> Option<(u64, Vec<CatalogEntry>)> {
-        self.current().map(|p| (p.version(), p.catalog(user, now)))
+    pub fn catalog(
+        &self,
+        user: UserId,
+        origin: Origin,
+        now: u64,
+    ) -> Option<(u64, Vec<CatalogEntry>)> {
+        self.current()
+            .map(|p| (p.version(), p.catalog(user, origin, now)))
     }
 
     /// Decides `request` with the policy in place; without one, refused
