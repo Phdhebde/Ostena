@@ -13,7 +13,7 @@
 
 Ostena est un bastion d'administration (PAM) open source, déployé sur site, pour les environnements très sensibles. Il donne des accès SSH, RDP et VNC **natifs**, avec le client habituel de l'administrateur et sans greffon, ainsi qu'un portail web HTML5. Chaque accès est tracé, et les droits sont granulaires et limités dans le temps. Il est conçu comme s'il devait passer une certification CSPN de l'ANSSI.
 
-> **État : fonctions de la 1.0 écrites, pas encore éprouvées en production.** Aucune version n'est publiée. L'essentiel des fonctions prévues pour la 1.0 est écrit et testé en CI ; il reste des essais sur de vrais serveurs (client `mstsc`, ferme RDS, RD Gateway et LAPS du site, Entra ID). Le détail, exigence par exigence, avec ce qui n'est pas prouvé : [dossier de preuves](docs/demo-m5.md).
+> **État : fonctions de la 1.0 écrites, pas encore éprouvées en production.** Aucune version n'est publiée. L'essentiel des fonctions prévues pour la 1.0 est écrit et testé en CI ; il reste des essais sur de vrais serveurs (client `mstsc`, ferme RDS, RD Gateway et LAPS du site, Entra ID). Le détail, exigence par exigence, avec ce qui n'est pas prouvé : [dossier de preuves](docs/demo-m5.md), et [celui de la version 1.1](docs/demo-v1.1.md).
 
 ## Essayer en local
 
@@ -31,10 +31,10 @@ Cet environnement contient le core, son portail, PostgreSQL, un agent Linux, un 
 ## Ce que fait Ostena
 
 - **Accès** : SSH, RDP et VNC avec les clients natifs ou dans le navigateur, applications web (proxy, navigateur isolé, ou SSO avec Ostena comme fournisseur d'identité), fermes RDS et RemoteApp.
-- **Droits** : par personne, groupe, compte, ressource et protocole ; fenêtres horaires, demandes approuvées par une ou plusieurs personnes, accès d'urgence, revue périodique et historique.
+- **Droits** : par personne, groupe, compte, ressource et protocole ; fenêtres horaires, réseau d'origine, demandes approuvées par une ou plusieurs personnes, accès d'urgence, revue périodique et historique.
 - **Preuves** : sessions enregistrées et rejouables, recherche dans l'historique, supervision en direct, chaîne d'audit scellée et signée, export vers un SIEM.
-- **Identités** : comptes locaux avec TOTP ou WebAuthn, LDAPS et Active Directory, OIDC, SAML, RADIUS, Kerberos, SCIM.
-- **Exploitation** : haute disponibilité à deux nœuds, sauvegarde et restauration, mises à jour signées hors ligne, appliance, métriques.
+- **Identités** : comptes locaux avec TOTP ou WebAuthn, LDAPS et Active Directory (avec découverte des machines), OIDC, SAML, RADIUS, Kerberos, SCIM.
+- **Exploitation** : administration dans le portail, alertes par e-mail, Teams ou webhook, haute disponibilité à deux nœuds, sauvegarde et restauration, mises à jour signées hors ligne, appliance, métriques.
 
 ## Principes
 
