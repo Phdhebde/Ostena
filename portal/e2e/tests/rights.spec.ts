@@ -225,7 +225,7 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await axe(page);
   await panel.getByRole("button", { name: "Retirer cet accès" }).click();
   await expect(page.getByText(`Accès de ${person} retiré.`)).toBeVisible();
-  await page.getByRole("link", { name: "Qui va où", exact: true }).first().click();
+  await administer(page, "Qui va où");
   await expect(heading("Qui va où")).toBeFocused();
   await check("Non, aucun accès n'y mène");
 
