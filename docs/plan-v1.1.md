@@ -43,4 +43,4 @@ Celles de M5 : une PR par ligne, base `dev`, fusion quand `ci-ok` est vert, `dev
 | 2 | `alerts` | Destinations d'alerte (e-mail, Teams, webhook), choix des événements, essai d'envoi, reprise. | 0066 | 0069 | fusionnée (#288) |
 | 3 | `directory-discovery` | Machines et comptes à privilèges lus dans l'annuaire, création en nombre. | 0067 | — | fusionnée (#289) |
 | 4 | `portal-requirements` | Double accord, supervision exigée et fermes RDS dans le portail. | 0068 | 0070 | fusionnée (#290) |
-| 5 | `v1-1-trial` | Essai de bout en bout, guides, captures. | — | — | en cours |
+| 5 | `v1-1-trial` | Essai de bout en bout, guides, captures. | — | — | fusionnée (#291) ; la version est dans `main` depuis le 2026-12-31 (#292) |

@@ -1,4 +1,4 @@
-<!-- source: 996bb7224979 -->
+<!-- source: 5e21f5d5dc63 -->
 # ADR-0009: Cryptographic choices and compliance with the ANSSI guides
 
 - **Status**: Accepted
@@ -524,9 +524,9 @@ The feature `tls12` of rustls, already enabled for the RDP targets, therefore al
 
 **Exit conditions.** Move to the profile of the tunnel when the directories offer a hybrid group with ML-KEM; the client already offers it first. Remove the TLS 1.2 option when the domain controllers earlier than Windows Server 2022 have disappeared from the estates followed.
 
-#### Alerts outside the portal: classical TLS, destination by destination (amendment of 2026-12-30, proposed)
+#### Alerts outside the portal: classical TLS, destination by destination (amendment of 2026-12-30, accepted)
 
-- **Status**: proposed to the project lead on 2026-12-30 ([ADR-0066](0066-alertes-hors-du-portail.md), section 6). Off by default.
+- **Status**: deviation **accepted**, decision of the project lead of 2026-12-31 ([ADR-0066](0066-alertes-hors-du-portail.md), section 6). Off by default.
 - **Scope**: the connections of the core to the alert destinations (`ostena_crypto::tls::alerts`), and only them.
 
 **The deviation.** By default, a destination follows the profile of the tunnel. Microsoft 365, Teams and most mail services offer neither `SecP256r1MLKEM768` nor an ECDSA P-256 certificate. The option `classic_tls`, chosen for one destination, admits the profile of the directories without TLS 1.2: TLS 1.3 only, `TLS13_AES_256_GCM_SHA384`, groups P-256 and P-384 after the hybrid one, RSA signatures of 2048 to 8192 bits. It adds ECDSA P-384 with SHA-384, that of the public intermediate authorities.
