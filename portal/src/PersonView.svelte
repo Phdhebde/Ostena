@@ -3,10 +3,11 @@
   // they may open, what they administer, their groups and how they sign in,
   // what they did; a new link, disable, enable.
   import { onMount, tick } from "svelte";
+  import AccessPanel from "./AccessPanel.svelte";
   import { may } from "./admin-nav";
   import { AREAS, choiceOf, presetsOf, spoken } from "./administration";
   import { namesOf, permissionName, placesOf, untilOf } from "./administration-words";
-  import { people } from "./api";
+  import { people, rights } from "./api";
   import type { InvitationLink, PersonAccess, PersonDetail, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
@@ -23,6 +24,7 @@
   import { counted, formatCount, formatDate, formatWhen, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { initialsOf } from "./people";
+  import { best } from "./rights";
   import { endOf } from "./rights-words";
 
   interface Props {
@@ -57,7 +59,9 @@
   // svelte-ignore state_referenced_locally
   let tab = $state<Tab>(TABS.find((x) => x === part) ?? "access");
   /** Which part a change belongs to: its refusal is shown there. */
-  let place = $state<"head" | "roles" | "groups">("head");
+  let place = $state<"head" | "access" | "roles" | "groups">("head");
+  /** The access that changes, over the page. */
+  let editing = $state<string | null>(null);
 
   let person = $derived(detail?.person ?? null);
   const grants = $derived(person?.administration ?? []);
@@ -104,6 +108,30 @@
 
   function withdraw() {
     void run("roles", (d) => people.administer(id, [], d), "people.roleTaken");
+  }
+
+  /** An access of the page comes from a right, theirs or a group's: the core
+   *  says which one decides. */
+  function edit(a: PersonAccess) {
+    place = "access";
+    void changes.run(async () => {
+      const { accesses: found } = await rights.check(id, a.resource);
+      const right = best(found.filter((x) => x.account === a.account && x.right !== undefined))?.right;
+      if (right === undefined) {
+        // Gone since the page was read.
+        await accesses.load();
+        changes.done = t("rights.gone");
+      } else {
+        editing = right.id;
+      }
+    });
+  }
+  async function edited(text: string) {
+    editing = null;
+    await load();
+    changes.done = text;
+    await tick();
+    document.getElementById("people-result")?.focus();
   }
 
   function show(which: Tab) {
@@ -251,6 +279,7 @@
             {/if}
           </div>
           {#if accesses.error}<ErrorNote code={accesses.error} />{/if}
+          {@render notes("access")}
           {#if opened > accesses.size}
             <div class="search">
               <label class="visually-hidden" for="accesses-search">{t("people.accessSearch")}</label>
@@ -298,6 +327,16 @@
                                 href={`#rights/check:${id}:${a.resource}`}
                                 aria-label={t("rights.whyLabel", { target: a.display_name ?? a.resource })}>{t("rights.why")}</a
                               >
+                              {#if may(session, "accesses.give")}
+                                <button
+                                  type="button"
+                                  class="secondary"
+                                  aria-haspopup="dialog"
+                                  disabled={changes.busy}
+                                  aria-label={t("rights.editLabel", { name: p.display_name, target: a.display_name ?? a.resource })}
+                                  onclick={() => edit(a)}>{t("rights.edit")}</button
+                                >
+                              {/if}
                             {/if}
                           </td>
                         </tr>
@@ -430,6 +469,10 @@
       </div>
     {/if}
   </section>
+{/if}
+
+{#if editing !== null}
+  <AccessPanel id={editing} {session} onClose={() => (editing = null)} onChanged={(text) => void edited(text)} {onFailure} />
 {/if}
 
 {#if disabling && detail !== null}

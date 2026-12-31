@@ -19,9 +19,12 @@ async function bothThemes(page: Page) {
   await axe(page);
 }
 
+/** Opens a line of the terms: "Quand", "Jusqu'à quand"… */
+const openLine = (page: Page, name: string) => page.getByRole("button", { name: new RegExp(`^${name}`) }).click();
+
 test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, browser }, info) => {
   test.skip(resource === "", "cible SSH absente (OSTENA_E2E_SSH=0)");
-  test.setTimeout(90_000);
+  test.setTimeout(120_000);
   const person = `E2E ${info.project.name} 47`;
   const heading = (name: string | RegExp) => page.getByRole("heading", { name, level: 1 });
 
@@ -80,14 +83,18 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await search("Une destination ou un groupe de comptes", resource);
   await pick("Où", resource).first().check();
   await expect(page.locator(".sum-line")).toHaveText("2 personnes × 1 destination = 2 accès");
+  await openLine(page, "Quand");
   await page.getByRole("radio", { name: "D'autres heures…" }).check();
   for (const day of ["samedi", "dimanche"]) {
     await page.getByText(day, { exact: true }).click();
   }
   await page.getByLabel("De", { exact: true }).fill("00:00");
   await page.getByLabel("À", { exact: true }).fill("23:59");
+  await openLine(page, "Jusqu'à quand");
   await page.getByRole("radio", { name: "Sans fin" }).check();
-  await page.getByText("Régler permission par permission").click();
+  await openLine(page, "Pendant la session");
+  await page.getByRole("radio", { name: "Sur mesure…" }).check();
+  await openLine(page, "Options avancées");
   await bothThemes(page);
   await page.getByRole("button", { name: "Donner les 2 accès" }).click();
   await expect(page.getByText("C'est fait : 2 accès en place.")).toBeVisible();
@@ -141,18 +148,36 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
 
   // Bound to a network the person is not on (ADR-0064): the destination
   // stays in sight, closed, and says why.
-  await page.getByRole("link", { name: "Modifier cet accès" }).click();
-  await expect(heading("Modifier un accès")).toBeFocused();
+  const panel = page.getByRole("dialog", { name: "Modifier un accès" });
+  const save = panel.getByRole("button", { name: "Enregistrer", exact: true });
+  await page.getByRole("button", { name: "Modifier cet accès" }).click();
+  await expect(page.getByRole("heading", { name: "Modifier un accès" })).toBeFocused();
+  await expect(save).toBeDisabled();
+  await bothThemes(page);
+  await openLine(page, "Options avancées");
+  await openLine(page, "Depuis où");
   await page.getByRole("radio", { name: "Un autre réseau…" }).check();
   await page.getByLabel("Nom du réseau").fill(`Site ${info.project.name}`);
   const addresses = page.getByLabel("Ses adresses");
   await addresses.fill("203.0.113.0/24\nici");
   await expect(page.getByText("Adresse illisible : ici")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Enregistrer" })).toBeDisabled();
+  await expect(save).toBeDisabled();
   await addresses.fill("203.0.113.0/24");
+  // What was in place is told next to what comes.
+  await expect(panel.locator("del")).toHaveText("Avant : De partout");
+  await expect(panel.getByText("1 changement.")).toBeVisible();
   await bothThemes(page);
-  await page.getByRole("button", { name: "Enregistrer" }).click();
+  // Nothing chosen is lost without a word.
+  await panel.getByRole("button", { name: "Fermer" }).click();
+  await expect(panel.getByRole("heading", { name: "Enregistrer les changements ?" })).toBeFocused();
+  await axe(page);
+  await panel.getByRole("button", { name: "Continuer" }).click();
+  await save.click();
+  // The question is asked again, on the same page.
+  await expect(panel).toHaveCount(0);
   await expect(page.getByText(`Accès de ${person} modifié.`)).toBeVisible();
+  await page.getByRole("link", { name: "Qui va où", exact: true }).first().click();
+  await expect(heading("Qui va où")).toBeFocused();
   await page.getByLabel("Chercher un accès").fill(person);
   await expect(line).toContainText(`depuis le réseau site-${info.project.name}`);
   await own.reload();
@@ -161,26 +186,47 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await bothThemes(own);
 
   // The same right, from anywhere again, and on request from now on.
-  await check("Oui");
-  await page.getByRole("link", { name: "Modifier cet accès" }).click();
-  await expect(heading("Modifier un accès")).toBeFocused();
+  // Over the list, which stays where it is.
+  await line.getByRole("button", { name: /^Modifier/ }).click();
+  await openLine(page, "Options avancées");
+  await openLine(page, "Depuis où");
   await page.getByRole("radio", { name: "De partout" }).check();
+  await openLine(page, "Quand");
   await page.getByRole("radio", { name: "Avec un accord à chaque fois" }).check();
+  await expect(panel.getByText("2 changements.")).toBeVisible();
   await bothThemes(page);
-  await page.getByRole("button", { name: "Enregistrer" }).click();
-  await expect(page.getByText(`Accès de ${person} modifié.`)).toBeVisible();
-  await page.getByLabel("Chercher un accès").fill(person);
+  await save.click();
+  await expect(page.getByText(`Accès de ${person} modifié.`)).toBeFocused();
+  await expect(page.getByLabel("Chercher un accès")).toHaveValue(person);
   await expect(line).toHaveCount(1);
   await expect(line).toContainText("Avec un accord à chaque fois");
   await check("Oui, si quelqu'un accepte");
 
-  // Taken back: nothing leads there any more.
-  await page.getByRole("link", { name: "Modifier cet accès" }).click();
-  await page.getByRole("button", { name: "Retirer cet accès" }).click();
-  await expect(page.getByRole("heading", { name: "Retirer cet accès ?" })).toBeVisible();
+  // From the page of the person too, for the session this time; on a
+  // phone, the panel holds in the width.
+  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await page.getByRole("searchbox").first().fill(person);
+  await page.getByRole("link", { name: new RegExp(person) }).first().click();
+  await expect(heading(person)).toBeVisible();
+  await page.getByRole("button", { name: `Modifier l'accès de ${person} à ${resource}` }).click();
+  await openLine(page, "Pendant la session");
+  await page.getByRole("radio", { name: "Tout", exact: true }).check();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(390);
+  await bothThemes(page);
+  await page.setViewportSize(size ?? { width: 1280, height: 720 });
+  await save.click();
+  await expect(page.getByText(`Accès de ${person} modifié.`)).toBeFocused();
+
+  // Taken back, from there: nothing leads there any more.
+  await page.getByRole("button", { name: `Modifier l'accès de ${person} à ${resource}` }).click();
+  await panel.getByRole("button", { name: "Retirer cet accès" }).click();
+  await expect(page.getByRole("heading", { name: "Retirer cet accès ?" })).toBeFocused();
   await axe(page);
-  await page.getByRole("dialog").getByRole("button", { name: "Retirer cet accès" }).click();
+  await panel.getByRole("button", { name: "Retirer cet accès" }).click();
   await expect(page.getByText(`Accès de ${person} retiré.`)).toBeVisible();
+  await page.getByRole("link", { name: "Qui va où", exact: true }).first().click();
+  await expect(heading("Qui va où")).toBeFocused();
   await check("Non, aucun accès n'y mène");
 
   await clean(page, [/409/]);

@@ -12,6 +12,7 @@
     minus: "M5 12h14",
     play: "M8 5l11 7-11 7z",
     pause: "M9 5v14M15 5v14",
+    chevron: "M7 10l5 5 5-5",
     out: "M7 17L17 7M9 7h8v8",
     check: "M5 12l5 5 9-10",
     turn: "M20 12a8 8 0 1 1-2.6-5.9M20 4v4.5h-4.5",

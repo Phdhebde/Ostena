@@ -191,7 +191,7 @@
         <Picker texts="give.where" find={findWhere} chosen={where} onChange={(x) => (where = x)} {onFailure} />
         <section class="card terms" aria-labelledby="titre-comment">
           <h2 id="titre-comment">{t("give.how")}</h2>
-          <TermsFields {terms} {offered} {privileged} wrongEnd={undefined} />
+          <TermsFields {terms} {offered} {privileged} wrongEnd={undefined} onTouch={touched} />
         </section>
       </div>
       <div class="sum">
