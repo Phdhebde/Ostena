@@ -2,8 +2,10 @@
   // "May this person go there?" (ADR-0052, section 5): the decision point
   // that opens the sessions answers, and the page says why.
   import { onMount, tick } from "svelte";
+  import AccessPanel from "./AccessPanel.svelte";
+  import { may } from "./admin-nav";
   import { rights } from "./api";
-  import type { AccessAnswer, CheckedAccess, ScheduleItem } from "./api";
+  import type { AccessAnswer, CheckedAccess, ScheduleItem, SessionInfo } from "./api";
   import type { Choice } from "./choices";
   import { findPeople, findPlaces, personChoice, placesOf } from "./choices";
   import Finder from "./Finder.svelte";
@@ -19,9 +21,10 @@
 
   interface Props {
     asked: Extract<Page, { kind: "check" }>;
+    session: SessionInfo;
     onFailure: (e: unknown) => string | null;
   }
-  let { asked, onFailure }: Props = $props();
+  let { asked, session, onFailure }: Props = $props();
 
   let ready = $state(false);
   let schedules = $state.raw<ScheduleItem[]>([]);
@@ -32,6 +35,10 @@
   let later = $state(false);
   let at = $state("");
   let answer = $state.raw<{ of: AccessAnswer; name: string; user: string; place: string; resource: string } | null>(null);
+
+  /** The access that changes; the question is asked again after. */
+  let editing = $state<string | null>(null);
+  let changed = $state("");
 
   let main = $derived(answer === null ? null : best(answer.of.accesses));
 
@@ -61,6 +68,7 @@
     busy = true;
     error = null;
     answer = null;
+    changed = "";
     try {
       const of = await rights.check(user.id, resource.id, later && at !== "" ? Math.floor(new Date(at).getTime() / 1000) : undefined);
       answer = {
@@ -165,6 +173,7 @@
     </form>
   {/if}
   {#if error}<ErrorNote code={error} />{/if}
+  <p class={changed === "" ? "visually-hidden" : "outcome"} role="status">{changed}</p>
   {#if answer !== null}
     {@const a = answer}
     {@const verdict = a.of.active ? (main?.verdict ?? "none") : "inactive"}
@@ -191,11 +200,32 @@
         </ul>
       {/if}
       <div class="actions">
-        {#if main?.right !== undefined}
-          <a class="button secondary" href={`#rights/edit:${main.right.id}`}>{t("check.edit")}</a>
+        {#if main?.right !== undefined && may(session, "accesses.give")}
+          {@const id = main.right.id}
+          <button type="button" class="secondary" aria-haspopup="dialog" onclick={() => (editing = id)}>{t("check.edit")}</button>
         {/if}
         <a class={`button ${main?.right === undefined ? "secondary" : "link"}`} href={`#rights/new:user:${a.user}:${a.resource}`}>{t("check.give", { name: a.name })}</a>
       </div>
     </section>
   {/if}
 </section>
+
+{#if editing !== null}
+  <AccessPanel
+    id={editing}
+    {session}
+    onClose={() => (editing = null)}
+    onChanged={(text) => {
+      editing = null;
+      void Promise.all([
+        ask().then(() => (changed = text)),
+        // Hours may be new.
+        rights.schedules().then(
+          (hours) => (schedules = hours),
+          () => {},
+        ),
+      ]);
+    }}
+    {onFailure}
+  />
+{/if}

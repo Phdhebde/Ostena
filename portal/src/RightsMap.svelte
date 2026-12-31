@@ -16,8 +16,10 @@
   interface Props {
     shown: readonly RightItem[];
     schedules: readonly ScheduleItem[];
+    mayGive: boolean;
+    onEdit: (id: string) => void;
   }
-  let { shown, schedules }: Props = $props();
+  let { shown, schedules, mayGive, onEdit }: Props = $props();
 
   /** Rows of each column: what fits on a screen. */
   const ROWS = 8;
@@ -132,11 +134,15 @@
                   </td>
                   <td>{endOf(r.valid_until)}</td>
                   <td class="last">
-                    <a
-                      class="button secondary"
-                      href={`#rights/edit:${r.id}`}
-                      aria-label={t("rights.editLabel", { name: r.subject.display_name, target: placeOf(r) })}>{t("rights.edit")}</a
-                    >
+                    {#if mayGive}
+                      <button
+                        type="button"
+                        class="secondary"
+                        aria-haspopup="dialog"
+                        aria-label={t("rights.editLabel", { name: r.subject.display_name, target: placeOf(r) })}
+                        onclick={() => onEdit(r.id)}>{t("rights.edit")}</button
+                      >
+                    {/if}
                   </td>
                 </tr>
               {/each}

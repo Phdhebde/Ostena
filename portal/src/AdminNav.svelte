@@ -42,7 +42,7 @@
             <button type="button" aria-expanded={!shut} aria-controls={`part-${part}`} onclick={() => (unfolded = shut ? part : null)}>
               <span class="side-name" id={`menu-${part}`}>{t(`nav.part.${part}` as Key)}</span>
               {#if shut}{@render badge(countOf(inside))}{/if}
-              <Icon name="unfold" />
+              <Icon name="chevron" />
             </button>
           {:else if part !== null}
             <p id={`menu-${part}`}>{t(`nav.part.${part}` as Key)}</p>

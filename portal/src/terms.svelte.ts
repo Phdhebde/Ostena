@@ -2,8 +2,9 @@
 // for one access that changes and for many that are given at once.
 import { rights } from "./api";
 import type { NetworkItem, NewRight, Protocol, RightItem, ScheduleItem } from "./api";
-import { PROTOCOLS, dateField, endOfDay, functionsOf, meaningful, networkOf, windowOf } from "./rights";
-import type { Day } from "./rights";
+import { DAYS, PROTOCOLS, dateField, endOfDay, functionsOf, meaningful, networkOf, windowOf } from "./rights";
+import type { Day, Range } from "./rights";
+import type { Line } from "./terms-words";
 
 const DAY = 86_400;
 export type Until = "0" | "30" | "90" | "365" | "date" | "none";
@@ -27,6 +28,8 @@ export class Terms {
   until = $state<Until>("90");
   date = $state(dateField(Date.now() / 1000 + 90 * DAY));
   functions = $state<string[]>(functionsOf("usual"));
+  /** The functions are chosen one by one. */
+  oneByOne = $state(false);
   onRequest = $state(false);
   longest = $state(28_800);
   /** The protocols left out. */
@@ -72,17 +75,29 @@ export class Terms {
     return networkOf(this.networkName, this.addresses);
   }
 
-  /** No day is chosen for the hours of its own, or its own network has no
-   *  name or no address. */
-  get incomplete(): boolean {
-    if (!this.allow) {
-      return false;
+  /** The hours being chosen. */
+  get own(): { name: string; range: Range } {
+    return { name: windowOf(this.days, this.from, this.to).name, range: { days: DAYS.filter((d) => this.days.includes(d)), from: this.from, to: this.to } };
+  }
+
+  /** The lines that still miss something: no day or no time for the hours of
+   *  its own, no name or no address for its own network, no date. */
+  get unfinished(): Line[] {
+    const missing: Line[] = [];
+    if (this.allow && !this.onRequest && this.when === "other" && (this.days.length === 0 || this.from === "" || this.to <= this.from)) {
+      missing.push("when");
     }
     const { name, prefixes, wrong } = this.typed;
-    return (
-      (!this.onRequest && this.when === "other" && this.days.length === 0) ||
-      (this.network === OTHER_NETWORK && (name === "" || prefixes.length === 0 || wrong.length > 0))
-    );
+    if (this.allow && this.network === OTHER_NETWORK && (name === "" || prefixes.length === 0 || wrong.length > 0)) {
+      missing.push("where");
+    }
+    if (this.until === "date" && this.date === "") {
+      missing.push("until");
+    }
+    return missing;
+  }
+  get incomplete(): boolean {
+    return this.unfinished.length > 0;
   }
 
   /** Creates the hours and the network of its own, unless the core has them

@@ -23,13 +23,13 @@
   // drawn or listed, several accesses changed at once, and the pages that
   // give one, change it, or ask "may they?".
   import { onMount, tick, untrack } from "svelte";
+  import AccessPanel from "./AccessPanel.svelte";
   import { may } from "./admin-nav";
   import { rights } from "./api";
   import type { GroupedMap, MapNode, RightItem, ScheduleItem, SessionInfo } from "./api";
   import { Batch } from "./batch.svelte";
   import CheckView from "./CheckView.svelte";
-  import EditAccessView from "./EditAccessView.svelte";
-  import ErrorNote from "./ErrorNote.svelte";
+    import ErrorNote from "./ErrorNote.svelte";
   import GroupedMapView from "./GroupedMap.svelte";
   import ListPages from "./ListPages.svelte";
   import { Listing } from "./listing.svelte";
@@ -173,8 +173,37 @@
     document.getElementById("titre-rights")?.focus();
   }
 
+  /** The access that changes, over the list. */
+  // svelte-ignore state_referenced_locally
+  let editing = $state<string | null>(asked.kind === "edit" ? asked.id : null);
+  /** The panel is gone: the address is the one of the list again. */
+  function closePanel() {
+    editing = null;
+    if (asked.kind === "edit") {
+      window.history.replaceState(null, "", "#rights");
+    }
+  }
+  async function changedOne(text: string) {
+    if (editing !== null && chosen.has(editing)) {
+      const next = new Map(chosen);
+      next.delete(editing);
+      chosen = next;
+    }
+    closePanel();
+    done = text;
+    await Promise.all([
+      list.load(),
+      // Hours may be new.
+      rights.schedules().then(
+        (hours) => (schedules = hours),
+        () => {},
+      ),
+    ]);
+    document.getElementById("rights-result")?.focus();
+  }
+
   onMount(() => {
-    if (asked.kind !== "list") {
+    if (asked.kind !== "list" && asked.kind !== "edit") {
       return;
     }
     rights.schedules().then(
@@ -201,10 +230,8 @@
 
 {#if asked.kind === "new" && mayGive}
   <GiveView {asked} {session} {onFailure} />
-{:else if asked.kind === "edit" && mayGive}
-  <EditAccessView id={asked.id} {session} {onSaid} {onFailure} />
 {:else if asked.kind === "check"}
-  <CheckView {asked} {onFailure} />
+  <CheckView {asked} {session} {onFailure} />
 {:else}
   <section class="stack" aria-labelledby="titre-rights">
     <div class="heading">
@@ -308,7 +335,7 @@
       {#if gathered !== null}
         <GroupedMapView map={gathered} onLook={open} />
       {:else if drawn !== null}
-        <RightsMap shown={drawn} {schedules} />
+        <RightsMap shown={drawn} {schedules} {mayGive} onEdit={(id) => (editing = id)} />
       {/if}
     {:else}
           {@const part = list.items}
@@ -373,7 +400,11 @@
                     </td>
                     <td class="wide-only muted">{r.last_used_at === undefined ? t("people.never") : formatDate(r.last_used_at)}</td>
                     <td class="last">
-                      <a class="button secondary" href={`#rights/edit:${r.id}`} aria-label={t("rights.editLabel", what)}>{t("rights.edit")}</a>
+                      {#if mayGive}
+                        <button type="button" class="secondary" aria-haspopup="dialog" aria-label={t("rights.editLabel", what)} onclick={() => (editing = r.id)}
+                          >{t("rights.edit")}</button
+                        >
+                      {/if}
                     </td>
                   </tr>
                 {/each}
@@ -387,6 +418,10 @@
 
 {#if batch.pending}
   <ReauthDialog {session} onDone={() => batch.confirmed()} onCancel={() => batch.stop()} {onFailure} />
+{/if}
+
+{#if editing !== null && mayGive}
+  <AccessPanel id={editing} {session} onClose={closePanel} onChanged={(text) => void changedOne(text)} {onFailure} />
 {/if}
 
 {#if action !== null}
