@@ -11,7 +11,7 @@ const hour = (text: string) => {
   return t(m === "00" ? "hours.round" : "hours.time", { hour: Number(h), minutes: m });
 };
 
-function rangeWords(r: Range): string {
+export function rangeWords(r: Range): string {
   const name = (d: string | undefined) => t(`hours.${d ?? "mon"}` as Key);
   const days =
     r.days.length === 7

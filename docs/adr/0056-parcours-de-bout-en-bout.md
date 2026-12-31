@@ -2,6 +2,7 @@
 
 - **Statut** : Accepté (parcours demandé et délégué par le mainteneur le 2026-12-27). Aucune migration.
 - **Date** : 2026-12-27
+- **Révision** : 2026-12-31, modification d'un accès dans un volet et options avancées regroupées (section 8 bis)
 - **Complète** : ADR-0020 (portail), ADR-0037 (parcours et noms affichés), ADR-0045 (supervision), ADR-0052 à 0055 (administration)
 
 ## Contexte
@@ -70,9 +71,18 @@ Une question par onglet : ce qu'elle peut ouvrir, ce qu'elle administre, ses gro
 - Comme à la section 6, chaque accès est une requête et une ligne d'audit. Aucune route groupée.
 - Un accès déjà en place pour la même personne et la même destination n'est pas doublé : il est laissé tel quel, sauf si l'on choisit de le remplacer.
 - Une destination ne reçoit que les moyens qu'elle accepte.
-- Ce qu'une session permet se choisit d'un mot (le minimum, courant, étendu, tout), et la page dit ce que ce mot contient. Le réglage permission par permission reste là.
+- Ce qu'une session permet se choisit d'un mot (le minimum, courant, étendu, tout), et la page dit ce que ce mot contient. Le réglage permission par permission reste là, sous « Sur mesure ».
 - « Tout annuler » reprend les accès que l'on vient de donner. Il n'est pas proposé quand l'un d'eux en a remplacé un autre, qu'il ne saurait pas remettre.
 - L'accès sans fin et le compte très privilégié sans accord restent déconseillés, jamais refusés (ADR-0052).
+
+### 8 bis. Modifier un accès (2026-12-31)
+
+- L'accès se modifie dans un **volet** ouvert sur la page d'où on le demande : liste, carte, fiche d'une personne, « Tester un accès ». La page garde sa recherche et sa place. L'adresse `#rights/edit:<id>` ouvre la liste et le volet.
+- Un réglage tient sur **une ligne**, qui dit sa valeur et s'ouvre pour la changer, une à la fois. « Donner des accès » a les mêmes lignes.
+- Les réglages rares sont derrière une ligne **« Options avancées »** : réseau d'origine, durée maximale, moyens, interdiction. Elle dit leurs valeurs même fermée : rien n'est caché, seulement rangé.
+- L'ancienne valeur est montrée à côté de la nouvelle, et les changements sont comptés. Sans changement, rien à enregistrer. Fermer avec des changements demande d'abord quoi en faire.
+- Depuis la fiche d'une personne, le point de décision dit quelle règle ouvre l'accès. Si elle est donnée à un groupe, le volet prévient que tous ses membres sont concernés.
+- Aucune route ni aucun événement d'audit ne change : une modification reste une règle qui en remplace une autre.
 
 ### 9. La carte et la liste
 

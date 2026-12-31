@@ -1,14 +1,19 @@
 <script lang="ts">
-  // The terms of an access, for one or for many (ADR-0056, section 8). What
-  // is advised against is told next to it, and never stops anyone.
+  // The terms of an access, for one or for many (ADR-0056, section 8): each
+  // is a line that says what it is, and opens to change it, one at a time.
+  // The finer ones are behind one more line, which says them too. What is
+  // advised against is told next to it, and never stops anyone.
+  import { untrack } from "svelte";
   import type { Protocol } from "./api";
   import Icon from "./Icon.svelte";
-  import { formatDate, formatDuration, t } from "./i18n.svelte";
+  import { formatDuration, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
   import { DAYS, PROTOCOLS, dateField, fineFunctions, functionsOf, levelOf, levelsFor, mainToggles, meaningful, toggled } from "./rights";
   import { hoursOf } from "./rights-words";
   import { OTHER_NETWORK } from "./terms.svelte";
   import type { Terms, Until } from "./terms.svelte";
+  import { capital, changedLines, snapshotOf } from "./terms-words";
+  import type { Line, Snapshot } from "./terms-words";
 
   interface Props {
     terms: Terms;
@@ -18,8 +23,12 @@
     privileged: readonly string[];
     /** The end is refused. */
     wrongEnd: "true" | undefined;
+    /** What was in place, when an access changes. */
+    before?: Snapshot;
+    /** Something was chosen without a field. */
+    onTouch?: () => void;
   }
-  let { terms, offered, privileged, wrongEnd }: Props = $props();
+  let { terms, offered, privileged, wrongEnd, before, onTouch }: Props = $props();
   const uid = $props.id();
 
   const DAY = 86_400;
@@ -27,18 +36,55 @@
   const UNTILS: readonly Until[] = ["0", "30", "90", "none", "date"];
   const today = Math.floor(Date.now() / 1000);
 
-  /** These words are written for the middle of a sentence. */
-  function capital(words: string): string {
-    return words.charAt(0).toUpperCase() + words.slice(1);
-  }
-
   const protocols = $derived(terms.protocolsOf(offered));
   const held = $derived(meaningful(terms.functions, protocols));
-  const level = $derived(levelOf(held, protocols));
+  const level = $derived(terms.oneByOne ? undefined : levelOf(held, protocols));
   /** Every function that means something here, one by one. */
   const every = $derived([...new Set([...mainToggles(protocols).flatMap((m) => m.functions), ...fineFunctions(protocols)])]);
   const chosenNetwork = $derived(terms.networks.find((n) => n.name === terms.network));
-  const lastDay = $derived(terms.until === "none" || terms.until === "date" || terms.until === "0" ? null : today + Number(terms.until) * DAY);
+
+  const now = $derived(snapshotOf(terms, offered));
+  const changed = $derived(before === undefined ? [] : changedLines(before, now, terms));
+
+  /** What forbids says so first; otherwise it is a finer matter. It stays
+   *  where it is while it changes: so does the keyboard. */
+  const forbade = untrack(() => !terms.allow);
+  const main = $derived<Line[]>([
+    ...(forbade ? (["effect"] as const) : []),
+    ...(terms.allow ? (["when", "until"] as const) : (["until"] as const)),
+    ...(terms.allow && protocols.length > 0 ? (["during"] as const) : []),
+  ]);
+  const finer = $derived<Line[]>([
+    ...(terms.allow ? (["where", "longest"] as const) : []),
+    ...(offered.length > 1 ? (["ways"] as const) : []),
+    ...(forbade ? [] : (["effect"] as const)),
+  ]);
+  /** The finer ones, said while they are closed. */
+  const finerWords = $derived(
+    [
+      ...(terms.allow ? [now.where.words, t("terms.atMost", { duration: now.longest.words })] : [now.effect.words]),
+      ...(protocols.length < offered.length ? [now.ways.words] : []),
+    ].join(" · "),
+  );
+
+  let open = $state<Line | null>(null);
+  let more = $state(false);
+  const toggle = (line: Line) => (open = open === line ? null : line);
+  $effect(() => {
+    if (wrongEnd === "true") {
+      open = "until";
+    }
+  });
+
+  const LABELS: Readonly<Record<Line, Key>> = {
+    effect: "terms.effect",
+    when: "rights.when",
+    until: "rights.until",
+    during: "rights.during",
+    where: "terms.where",
+    longest: "rights.longest",
+    ways: "terms.ways",
+  };
 </script>
 
 {#snippet option(group: string, value: string, label: string, checked: boolean, choose: () => void)}
@@ -48,16 +94,63 @@
   </label>
 {/snippet}
 
-<fieldset class="options">
-  <legend>{t("terms.effect")}</legend>
-  {@render option("effect", "allow", t("terms.allow"), terms.allow, () => (terms.allow = true))}
-  {@render option("effect", "deny", t("terms.deny"), !terms.allow, () => (terms.allow = false))}
-</fieldset>
-{#if !terms.allow}<p class="hint">{t("rights.forbidHint")}</p>{/if}
+{#snippet lineOf(line: Line)}
+  {@const isOpen = open === line}
+  <div class="term" class:open={isOpen}>
+    <button
+      type="button"
+      class="term-head"
+      id={`${uid}-${line}`}
+      aria-expanded={isOpen}
+      aria-controls={isOpen ? `${uid}-${line}-edit` : undefined}
+      onclick={() => toggle(line)}
+    >
+      <span class="term-name">{t(LABELS[line])}</span>
+      <span class="term-value" class:missing={terms.unfinished.includes(line)}>
+        {#if before !== undefined && changed.includes(line)}
+          <del><span class="visually-hidden">{t("terms.before")}{" "}</span>{before[line].words}</del>
+          <span class="visually-hidden">{t("terms.after")}{" "}</span>
+        {/if}
+        <strong>{now[line].words}</strong>
+      </span>
+      <Icon name="chevron" />
+    </button>
+    {#if isOpen}
+      <div class="term-edit" id={`${uid}-${line}-edit`} role="group" aria-labelledby={`${uid}-${line}`}>
+        {#if line === "effect"}
+          {@render effect()}
+        {:else if line === "when"}
+          {@render when()}
+        {:else if line === "until"}
+          {@render until()}
+        {:else if line === "during"}
+          {@render during()}
+        {:else if line === "where"}
+          {@render where()}
+        {:else if line === "longest"}
+          <div class="options">
+            {#each [...new Set([...HOURS, terms.longest])].sort((a, b) => a - b) as s (s)}
+              {@render option("longest", String(s), formatDuration(s), terms.longest === s, () => (terms.longest = s))}
+            {/each}
+          </div>
+        {:else}
+          {@render ways()}
+        {/if}
+      </div>
+    {/if}
+  </div>
+{/snippet}
 
-{#if offered.length > 1}
-  <fieldset class="options">
-    <legend>{t("terms.ways")}</legend>
+{#snippet effect()}
+  <div class="options">
+    {@render option("effect", "allow", t("terms.allow"), terms.allow, () => (terms.allow = true))}
+    {@render option("effect", "deny", t("terms.deny"), !terms.allow, () => (terms.allow = false))}
+  </div>
+  {#if !terms.allow}<p class="hint">{t("rights.forbidHint")}</p>{/if}
+{/snippet}
+
+{#snippet ways()}
+  <div class="options">
     {#each PROTOCOLS.filter((p) => offered.includes(p)) as p (p)}
       <label class="option">
         <input
@@ -68,12 +161,11 @@
         <span>{capital(t(`way.${p}` as Key))}</span>
       </label>
     {/each}
-  </fieldset>
-{/if}
+  </div>
+{/snippet}
 
-{#if terms.allow}
-  <fieldset class="options">
-    <legend>{t("rights.when")}</legend>
+{#snippet when()}
+  <div class="options">
     {@render option("when", "", t("terms.anytime"), !terms.onRequest && terms.when === "", () => {
       terms.when = "";
       terms.onRequest = false;
@@ -92,7 +184,7 @@
       terms.onRequest = true;
       terms.when = "";
     })}
-  </fieldset>
+  </div>
   {#if terms.onRequest}<p class="hint">{t("rights.askHint")}</p>{/if}
   {#if !terms.onRequest && terms.when === "other"}
     <fieldset class="hours">
@@ -111,14 +203,16 @@
       </div>
     </fieldset>
   {/if}
-  <fieldset class="options">
-    <legend>{t("terms.where")}</legend>
+{/snippet}
+
+{#snippet where()}
+  <div class="options">
     {@render option("network", "", t("terms.anywhere"), terms.network === "", () => (terms.network = ""))}
     {#each terms.networks as n (n.name)}
       {@render option("network", n.name, n.name, terms.network === n.name, () => (terms.network = n.name))}
     {/each}
     {@render option("network", OTHER_NETWORK, t("terms.otherNetwork"), terms.network === OTHER_NETWORK, () => (terms.network = OTHER_NETWORK))}
-  </fieldset>
+  </div>
   {#if terms.network === OTHER_NETWORK}
     <div class="field">
       <label for={`${uid}-network`}>{t("terms.networkName")}</label>
@@ -143,66 +237,99 @@
   {:else if chosenNetwork !== undefined}
     <p class="hint">{t("terms.onlyFrom", { what: chosenNetwork.prefixes.join(", ") })}</p>
   {/if}
-{/if}
+{/snippet}
 
-<fieldset class="options">
-  <legend>{t("rights.until")}</legend>
-  {#each UNTILS as u (u)}
-    {@render option("until", u, t(`terms.until.${u}` as Key), terms.until === u, () => (terms.until = u))}
-  {/each}
-</fieldset>
-{#if terms.until === "date"}
-  <div class="field">
-    <label for={`${uid}-date`}>{t("rights.lastDay")}</label>
-    <input
-      id={`${uid}-date`}
-      type="date"
-      required
-      min={dateField(today)}
-      max={dateField(today + 365 * DAY)}
-      bind:value={terms.date}
-      aria-invalid={wrongEnd}
-    />
+{#snippet until()}
+  <div class="options">
+    {#each UNTILS as u (u)}
+      {@render option("until", u, t(`terms.until.${u}` as Key), terms.until === u, () => (terms.until = u))}
+    {/each}
   </div>
-{:else if lastDay !== null}
-  <p class="hint">{t("rights.untilDay", { when: formatDate(lastDay) })}</p>
-{:else if terms.until === "none"}
-  <p class="hint">{t("rights.endlessWhy")}</p>
-{/if}
-
-{#if terms.allow && protocols.length > 0}
-  {@const levels = levelsFor(protocols)}
-  <fieldset class="options">
-    <legend>{t("rights.during")}</legend>
-    {#each levels as l (l)}
-      {@render option("level", l, t(`terms.level.${l}`), level === l, () => (terms.functions = functionsOf(l)))}
-    {/each}
-  </fieldset>
-  <p class="hint">
-    {held.length === 0 ? t("terms.nothingMore") : t("terms.alsoMay", { what: held.map((f) => t(`function.${f}` as Key)).join(", ") })}
-  </p>
-  <details class="fine">
-    <summary>{t("terms.fine")}</summary>
-    {#each every as f (f)}
-      <label class="fine-one">
-        <input type="checkbox" checked={held.includes(f)} onchange={(e) => (terms.functions = toggled(held, [f], e.currentTarget.checked))} />
-        <span>{t(`function.${f}` as Key)}</span>
-      </label>
-    {/each}
+  {#if terms.until === "date"}
     <div class="field">
-      <label for={`${uid}-longest`}>{t("rights.longest")}</label>
-      <select id={`${uid}-longest`} bind:value={terms.longest}>
-        {#each [...new Set([...HOURS, terms.longest])].sort((a, b) => a - b) as s (s)}<option value={s}>{formatDuration(s)}</option>{/each}
-      </select>
+      <label for={`${uid}-date`}>{t("rights.lastDay")}</label>
+      <input
+        id={`${uid}-date`}
+        type="date"
+        required
+        min={dateField(today)}
+        max={dateField(today + 365 * DAY)}
+        bind:value={terms.date}
+        aria-invalid={wrongEnd}
+      />
     </div>
-  </details>
-  {#if privileged.length > 0 && !terms.onRequest}
-    <div class="advice" role="status">
-      <Icon name="help" />
+  {:else if terms.until === "none"}
+    <p class="hint">{t("rights.endlessWhy")}</p>
+  {/if}
+{/snippet}
+
+{#snippet during()}
+  <div class="options">
+    {#each levelsFor(protocols) as l (l)}
+      {@render option("level", l, t(`terms.level.${l}`), level === l, () => {
+        terms.oneByOne = false;
+        terms.functions = functionsOf(l);
+      })}
+    {/each}
+    {@render option("level", "own", t("terms.oneByOne"), level === undefined, () => (terms.oneByOne = true))}
+  </div>
+  {#if level === undefined}
+    <div class="fine-all">
+      {#each every as f (f)}
+        <label class="fine-one">
+          <input type="checkbox" checked={held.includes(f)} onchange={(e) => (terms.functions = toggled(held, [f], e.currentTarget.checked))} />
+          <span>{t(`function.${f}` as Key)}</span>
+        </label>
+      {/each}
+    </div>
+  {:else}
+    <p class="hint">
+      {held.length === 0 ? t("terms.nothingMore") : t("terms.alsoMay", { what: held.map((f) => t(`function.${f}` as Key)).join(", ") })}
+    </p>
+  {/if}
+{/snippet}
+
+<div class="term-list">
+  {#each main as line (line)}{@render lineOf(line)}{/each}
+</div>
+{#if terms.allow && privileged.length > 0 && !terms.onRequest}
+  <div class="advice" role="status">
+    <Icon name="help" />
+    <div>
+      <p><strong>{t("rights.privileged", { account: privileged.join(", ") })}</strong></p>
+      {#if before === undefined}<p>{t("rights.privilegedWhy")}</p>{/if}
       <div>
-        <p><strong>{t("rights.privileged", { account: privileged.join(", ") })}</strong></p>
-        <p>{t("rights.privilegedWhy")}</p>
+        <button
+          type="button"
+          class="secondary"
+          onclick={() => {
+            terms.onRequest = true;
+            terms.when = "";
+            open = "when";
+            onTouch?.();
+            document.getElementById(`${uid}-when`)?.focus();
+          }}>{t("terms.askInstead")}</button
+        >
       </div>
     </div>
-  {/if}
+  </div>
+{/if}
+{#if finer.length > 0}
+  <div class="term-more" class:open={more}>
+    <button type="button" class="term-head" aria-expanded={more} aria-controls={more ? `${uid}-more` : undefined} onclick={() => (more = !more)}>
+      <span class="term-name">{t("terms.more")}</span>
+      {#if !more}
+        <span class="term-value">
+          {finerWords}
+          {#if finer.some((line) => changed.includes(line))}<span class="chip wait">{t("terms.changed")}</span>{/if}
+        </span>
+      {/if}
+      <Icon name="chevron" />
+    </button>
+    {#if more}
+      <div class="term-list" id={`${uid}-more`}>
+        {#each finer as line (line)}{@render lineOf(line)}{/each}
+      </div>
+    {/if}
+  </div>
 {/if}
