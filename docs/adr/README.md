@@ -67,4 +67,8 @@ Chaque choix structurant fait l'objet d'un ADR court, au format décrit dans [AD
 | [0061](0061-fenetre-de-l-agent-windows.md) | Fenêtre de l'agent Windows et fichier d'invitation | Accepté |
 | [0062](0062-machine-de-la-passerelle.md) | Ouvrir la machine de la passerelle : réglage `own_host`, refusé par défaut, accordé par le core et par la machine | Accepté |
 | [0063](0063-mise-a-jour-des-agents-depuis-le-portail.md) | Mise à jour des agents depuis le portail : fichier signé, installateur séparé, retour arrière | Accepté |
+| [0064](0064-reseau-d-origine.md) | Limiter un accès à son réseau d'origine : réseaux nommés, refus `POL-E008`, adresse effacée à la fermeture | Accepté |
 | [0065](0065-site-vitrine-et-documentation.md) | Site vitrine et documentation : Astro, une seule source, GitHub Pages | Accepté |
+| [0066](0066-alertes-hors-du-portail.md) | Alertes hors du portail : e-mail, Teams et webhook, lues dans la chaîne d'audit, sans nom par défaut | Accepté |
+| [0067](0067-decouverte-dans-l-annuaire.md) | Découverte des machines et des comptes à privilèges dans l'annuaire : lue à la demande, jamais écrite, rien gardé en base | Accepté |
+| [0068](0068-exigences-et-fermes-dans-le-portail.md) | Double accord, supervision exigée et fermes RDS dans le portail : permission `requirements.manage`, séparée de qui répond aux demandes | Accepté |

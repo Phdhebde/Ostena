@@ -964,6 +964,9 @@ impl ErrorBody {
 /// When an accepted message does not round-trip: a finding.
 pub fn fuzz(data: &[u8]) {
     super::webauthn::fuzz(data);
+    super::alerts::fuzz(data);
+    super::discovery::fuzz(data);
+    super::requirements::fuzz(data);
     super::supervision::fuzz(data);
     super::search::fuzz(data);
     super::federation::fuzz(data);

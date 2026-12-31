@@ -710,7 +710,7 @@ pub async fn snapshot_at(conn: &mut PgConnection, at: u64) -> Result<Snapshot, C
                   r.effect AS "effect!", r.functions AS "functions!", r.max_session_secs,
                   r.valid_from AS "valid_from!", r.valid_until,
                   r.schedule_id::text AS "schedule?", r.on_request AS "on_request!",
-                  r.max_file_mib,
+                  r.max_file_mib, r.network_id::text AS "network?",
                   e.source_rule_id::text AS "emergency_source?"
            FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
            WHERE r.created_at <= to_timestamp($1::bigint)
@@ -796,6 +796,7 @@ pub async fn snapshot_at(conn: &mut PgConnection, at: u64) -> Result<Snapshot, C
         rules,
         // They never change; one created since is named by no rule of then.
         schedules: policy::schedules(conn).await?,
+        networks: policy::networks(conn).await?,
         account_zones,
         suspended,
     })
@@ -832,7 +833,7 @@ async fn rules_named(
                   coalesce('user:' || u.name, 'group:' || ug.name) AS "subject!",
                   coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS "target!",
                   ar.effect AS "effect!", ar.valid_from AS "valid_from!", ar.valid_until,
-                  s.name AS "schedule?", ar.created_by AS "created_by!",
+                  s.name AS "schedule?", n.name AS "network?", ar.created_by AS "created_by!",
                   extract(epoch FROM ar.revoked_at)::bigint AS revoked_at,
                   ar.request_id::text AS request, ar.emergency_id::text AS emergency,
                   ARRAY(SELECT p.name FROM access_request_approval q
@@ -841,6 +842,7 @@ async fn rules_named(
                          ORDER BY q.approved_at, p.name) AS "approvers!"
            FROM access_rule ar
            LEFT JOIN access_schedule s ON s.id = ar.schedule_id
+           LEFT JOIN source_network n ON n.id = ar.network_id
            LEFT JOIN app_user u ON u.id = ar.user_id
            LEFT JOIN user_group ug ON ug.id = ar.user_group_id
            LEFT JOIN target_account a ON a.id = ar.account_id
@@ -849,7 +851,7 @@ async fn rules_named(
            WHERE ar.id = ANY($1::text[]::uuid[])
            UNION ALL
            SELECT ar.id::text, 'right', 'user:' || u.name, a.name || '@' || r.name, 'allow',
-                  ar.valid_from, ar.valid_until, NULL, ar.created_by,
+                  ar.valid_from, ar.valid_until, NULL, NULL, ar.created_by,
                   extract(epoch FROM ar.revoked_at)::bigint, NULL, NULL, '{}'
            FROM access_right ar
            JOIN app_user u ON u.id = ar.user_id
@@ -874,6 +876,7 @@ async fn rules_named(
                     valid_from: r.valid_from,
                     valid_until: r.valid_until,
                     schedule: r.schedule,
+                    network: r.network,
                     created_by: r.created_by,
                     revoked_at: r.revoked_at,
                     request: r.request.map(|id| RequestAt { id, approvers }),

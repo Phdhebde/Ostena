@@ -24,7 +24,9 @@ use std::num::NonZeroU16;
 use std::time::Duration;
 
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
-use ostena_policy::{AccountId, Code, Decision, Functions, Protocol, Request, UserId, file_reach};
+use ostena_policy::{
+    AccountId, Code, Decision, Functions, Origin, Protocol, Request, UserId, file_reach,
+};
 use ostena_tunnel::Uuid;
 use ostena_tunnel::control::{CoreMessage, MAX_DEADLINE_SECS};
 use sqlx::PgPool;
@@ -64,6 +66,9 @@ pub struct OpenSession {
     pub functions: Functions,
     /// The largest file its grant lets through, MiB (enforced by the agent).
     pub max_file_mib: Option<NonZeroU16>,
+    /// Where the access was asked from, or the session last taken up from
+    /// (ADR-0064).
+    pub origin: Origin,
     /// The right or rule its grant was issued under.
     pub rule: Option<Uuid>,
     /// Its deadline as last set, Unix seconds (`None`: opened before the
@@ -112,7 +117,9 @@ fn refusal_code(code: Code) -> &'static str {
     match code {
         Code::DeniedByRule => "POL-E002",
         Code::OutsideWindow => "POL-E007",
-        Code::NoRule => "POL-E001",
+        // From another network than those of its rule (ADR-0064): the agents
+        // know four codes, and this one is not among them.
+        Code::NoRule | Code::OutsideNetwork => "POL-E001",
         // Unavailable, and any code a decision does not give: no policy.
         _ => "POL-E003",
     }
@@ -184,6 +191,7 @@ pub fn decide(policies: &Policies, session: &OpenSession, now: u64) -> Decision 
         protocol,
         wanted: session.functions,
         wanted_file_mib: file_reach(session.max_file_mib),
+        origin: session.origin,
         now,
     })
 }
@@ -197,7 +205,7 @@ pub async fn open_sessions(pool: &PgPool, now: u64) -> Result<Vec<OpenSession>, 
     let rows = sqlx::query!(
         r#"SELECT s.id::text AS "session!", s.agent_id::text AS "agent?",
                   l.user_id::text AS "user!", a.id::text AS "account?",
-                  g.protocol, g.rights, g.max_file_mib,
+                  g.protocol, g.rights, g.max_file_mib, host(g.client_addr) AS client_addr,
                   coalesce(g.right_id, g.rule_id)::text AS "rule?",
                   s.deadline_at, s.deadline_refused
            FROM access_session s
@@ -224,6 +232,7 @@ pub async fn open_sessions(pool: &PgPool, now: u64) -> Result<Vec<OpenSession>, 
             functions: Functions::from_bits(stored_rights(r.rights).functions().bits())
                 .unwrap_or(Functions::NONE),
             max_file_mib: policy::stored_file_limit(r.max_file_mib)?,
+            origin: policy::origin_of(r.client_addr.as_deref().unwrap_or_default()),
             rule: r.rule.as_deref().map(uuid).transpose()?,
             deadline_at: r.deadline_at.and_then(|d| u64::try_from(d).ok()),
             refused: r.deadline_refused,
@@ -444,6 +453,7 @@ mod tests {
             protocol: Some(Protocol::Ssh),
             functions: Functions::NONE,
             max_file_mib: None,
+            origin: Origin::Unknown,
             rule: Some(Uuid::from_bytes([5; 16])),
             deadline_at,
             refused,

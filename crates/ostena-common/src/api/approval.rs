@@ -577,6 +577,90 @@ impl ScheduleList {
     }
 }
 
+/// Most networks of origin in one list.
+pub const MAX_LISTED_NETWORKS: usize = 500;
+/// Most prefixes of a network.
+pub const MAX_PREFIXES: usize = 32;
+/// Longest prefix as written, IPv6 with its length.
+pub const MAX_PREFIX_TEXT: usize = 43;
+
+/// A prefix as written (`10.2.0.0/16`): printable ASCII; the core parses it.
+fn is_prefix_text(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= MAX_PREFIX_TEXT
+        && s.contains('/')
+        && s.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// A network of origin (ADR-0064): a right may be used from there only.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkItem {
+    /// Its name.
+    pub name: String,
+    /// The prefixes, 1 to [`MAX_PREFIXES`].
+    pub prefixes: Vec<String>,
+}
+
+impl NetworkItem {
+    fn check(&self) -> Result<(), WireError> {
+        if !is_group(&self.name) {
+            return Err(WireError::Field(
+                "name",
+                "[a-z0-9][a-z0-9._-], 1 à 63 octets",
+            ));
+        }
+        if self.prefixes.is_empty()
+            || self.prefixes.len() > MAX_PREFIXES
+            || !self.prefixes.iter().all(|p| is_prefix_text(p))
+        {
+            return Err(WireError::Field(
+                "prefixes",
+                "1 à 32 préfixes, comme 10.2.0.0/16",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Parses and checks a request body (`POST /api/v1/admin/networks`);
+    /// the prefixes are checked again by the core.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let n: Self = parse_bounded(body, MAX_BODY)?;
+        n.check()?;
+        Ok(n)
+    }
+}
+
+/// Core → browser: `GET /api/v1/admin/networks`, the networks by name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NetworkList {
+    /// At most [`MAX_LISTED_NETWORKS`].
+    pub networks: Vec<NetworkItem>,
+}
+
+impl NetworkList {
+    /// Parses and checks a response body.
+    ///
+    /// # Errors
+    ///
+    /// [`WireError`].
+    pub fn parse(body: &[u8]) -> Result<Self, WireError> {
+        let list: Self = parse_bounded(body, MAX_SCHEDULES_BODY)?;
+        if list.networks.len() > MAX_LISTED_NETWORKS {
+            return Err(WireError::Field("networks", "500 réseaux au plus"));
+        }
+        for n in &list.networks {
+            n.check()?;
+        }
+        Ok(list)
+    }
+}
+
 /// What the parsers accept serialises and parses back to the same value
 /// (fuzz target `web_messages`).
 pub fn fuzz(data: &[u8]) {
@@ -593,6 +677,8 @@ pub fn fuzz(data: &[u8]) {
     round_trip!(RequestDecision::parse);
     round_trip!(ScheduleItem::parse);
     round_trip!(ScheduleList::parse);
+    round_trip!(NetworkItem::parse);
+    round_trip!(NetworkList::parse);
 }
 
 #[cfg(test)]
@@ -828,6 +914,29 @@ mod tests {
         ] {
             assert!(ScheduleItem::parse(bad).is_err(), "{}", String::from_utf8_lossy(bad));
         }
+    }
+
+    #[test]
+    fn networks_are_checked() {
+        let item = |name: &str, prefixes: Vec<String>| {
+            NetworkItem::parse(
+                &serde_json::to_vec(&NetworkItem {
+                    name: name.into(),
+                    prefixes,
+                })
+                .unwrap(),
+            )
+        };
+        assert!(item("siege", vec!["10.2.0.0/16".into(), "2001:db8::/32".into()]).is_ok());
+        assert!(item("siege", vec!["10.2.0.0/16".into(); MAX_PREFIXES]).is_ok());
+        assert!(item("siege", vec!["10.2.0.0/16".into(); MAX_PREFIXES + 1]).is_err());
+        assert!(item("siege", vec![]).is_err());
+        assert!(item("Siège", vec!["10.2.0.0/16".into()]).is_err());
+        assert!(item("siege", vec!["10.2.0.0".into()]).is_err());
+        assert!(item("siege", vec!["10.2.0.0 /16".into()]).is_err());
+        assert!(item("siege", vec![format!("{}/16", "1".repeat(41))]).is_err());
+        assert!(NetworkList::parse(br#"{"networks":[]}"#).is_ok());
+        assert!(NetworkList::parse(br#"{"networks":[{"name":"siege","prefixes":[]}]}"#).is_err());
     }
 
     proptest! {

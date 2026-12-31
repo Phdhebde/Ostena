@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE alert_destination SET told_seq = tip.seq\n                 FROM (SELECT coalesce(max(seq), 0) AS seq FROM audit_record) tip\n                 WHERE id = $1::text::uuid AND told_seq > tip.seq",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "7571e99737c65b250aae674e6b4e34d25384beafb4606349bff10b3f4ecac934"
+}

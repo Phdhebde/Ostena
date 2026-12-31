@@ -120,6 +120,26 @@ impl PgWebBackend {
                     .await
                     .map_err(refused)?;
             }
+            DestinationsRequest::Farm(id) => {
+                let farm = destinations::farm(pool, id).await.map_err(refused)?;
+                return Ok(DestinationsAnswer::Farm(farm));
+            }
+            DestinationsRequest::FarmInfo(id, farm) => {
+                let info = Some(farm.load_balance_info.as_str()).filter(|i| !i.is_empty());
+                destinations::set_farm_info(pool, admin, id, info)
+                    .await
+                    .map_err(refused)?;
+            }
+            DestinationsRequest::FarmMember(id, member) => {
+                destinations::set_farm_member(pool, admin, id, &member)
+                    .await
+                    .map_err(refused)?;
+            }
+            DestinationsRequest::FarmMemberDelete(id, member) => {
+                destinations::remove_farm_member(pool, admin, id, &member.name)
+                    .await
+                    .map_err(refused)?;
+            }
         }
         Ok(DestinationsAnswer::Done)
     }

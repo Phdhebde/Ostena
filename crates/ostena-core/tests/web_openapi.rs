@@ -155,8 +155,8 @@ fn portal_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
 /// The messages of the access requests and of the windows (ADR-0031).
 fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::approval::{
-        AccessRequestItem, AccessRequestList, NewAccessRequest, RequestApproval, RequestBasis,
-        RequestDecision, RequestState, ScheduleItem, ScheduleList,
+        AccessRequestItem, AccessRequestList, NetworkItem, NetworkList, NewAccessRequest,
+        RequestApproval, RequestBasis, RequestDecision, RequestState, ScheduleItem, ScheduleList,
     };
     Some(match name {
         "NewAccessRequest" => {
@@ -193,6 +193,8 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         }
         "RequestDecision" => serde_json::to_value(RequestDecision::parse(bytes).unwrap()).unwrap(),
         "ScheduleItem" => serde_json::to_value(ScheduleItem::parse(bytes).unwrap()).unwrap(),
+        "NetworkItem" => serde_json::to_value(NetworkItem::parse(bytes).unwrap()).unwrap(),
+        "NetworkList" => serde_json::to_value(NetworkList::parse(bytes).unwrap()).unwrap(),
         "ScheduleList" => serde_json::to_value(ScheduleList::parse(bytes).unwrap()).unwrap(),
         _ => {
             return emergency_round_trip(name, bytes)
@@ -205,6 +207,9 @@ fn approval_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
                 .or_else(|| people_round_trip(name, bytes))
                 .or_else(|| rights_round_trip(name, bytes))
                 .or_else(|| gateways_round_trip(name, bytes))
+                .or_else(|| alerts_round_trip(name, bytes))
+                .or_else(|| discovery_round_trip(name, bytes))
+                .or_else(|| requirements_round_trip(name, bytes))
                 .or_else(|| destinations_round_trip(name, bytes))
                 .or_else(|| journal_round_trip(name, bytes));
         }
@@ -381,13 +386,21 @@ fn destinations_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
     use ostena_common::api::destinations::{
         AccountGroup, AccountGroupDetail, AccountGroupList, AccountMembership, AccountState,
         CustodyChange, Destination, DestinationAccount, DestinationDetail, DestinationList,
-        DestinationNames, DestinationSettings, DestinationTest, GroupedAccount, MachineTest,
-        NewDestination, RemoteApplication, TestReport,
+        DestinationNames, DestinationSettings, DestinationTest, Farm, FarmInfo, FarmMember,
+        FarmMemberChange, FarmMemberName, GroupedAccount, MachineTest, NewDestination,
+        RemoteApplication, TestReport,
     };
     fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
         serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
     }
     Some(match name {
+        "Farm" => strict::<Farm>(bytes),
+        "FarmMember" => strict::<FarmMember>(bytes),
+        "FarmInfo" => serde_json::to_value(FarmInfo::parse(bytes).unwrap()).unwrap(),
+        "FarmMemberName" => serde_json::to_value(FarmMemberName::parse(bytes).unwrap()).unwrap(),
+        "FarmMemberChange" => {
+            serde_json::to_value(FarmMemberChange::parse(bytes).unwrap()).unwrap()
+        }
         "AccountMembership" => strict::<AccountMembership>(bytes),
         "DestinationDetail" => strict::<DestinationDetail>(bytes),
         "DestinationNames" => {
@@ -449,6 +462,78 @@ fn gateways_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
         "UpdateRequest" => serde_json::to_value(UpdateRequest::parse(bytes).unwrap()).unwrap(),
         "UpdateCancel" => serde_json::to_value(UpdateCancel::parse(bytes).unwrap()).unwrap(),
         "MachineName" => serde_json::to_value(MachineName::parse(bytes).unwrap()).unwrap(),
+        _ => return None,
+    })
+}
+
+/// The messages of the requirements (ADR-0068).
+fn requirements_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::requirements::{
+        RequiredOn, RequirementChange, RequirementItem, RequirementList,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "RequiredOn" => strict::<RequiredOn>(bytes),
+        "RequirementItem" => strict::<RequirementItem>(bytes),
+        "RequirementList" => strict::<RequirementList>(bytes),
+        "RequirementChange" => {
+            serde_json::to_value(RequirementChange::parse(bytes).unwrap()).unwrap()
+        }
+        _ => return None,
+    })
+}
+
+/// The messages of the discovery in the directories (ADR-0067).
+fn discovery_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::discovery::{
+        DiscoveredAccount, DiscoveredMachine, DiscoveryReading, DiscoveryRequest, DiscoverySource,
+        DiscoverySources, MachineKind, MachineList,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "MachineKind" => strict::<MachineKind>(bytes),
+        "DiscoveryRequest" => {
+            serde_json::to_value(DiscoveryRequest::parse(bytes).unwrap()).unwrap()
+        }
+        "DiscoveredMachine" => strict::<DiscoveredMachine>(bytes),
+        "MachineList" => strict::<MachineList>(bytes),
+        "DiscoveredAccount" => strict::<DiscoveredAccount>(bytes),
+        "DiscoveryReading" => strict::<DiscoveryReading>(bytes),
+        "DiscoverySource" => strict::<DiscoverySource>(bytes),
+        "DiscoverySources" => strict::<DiscoverySources>(bytes),
+        _ => return None,
+    })
+}
+
+/// The messages of the alerts outside the portal (ADR-0066).
+fn alerts_round_trip(name: &str, bytes: &[u8]) -> Option<Value> {
+    use ostena_common::api::alerts::{
+        AlertDestinationChange, AlertDestinationItem, AlertDestinationList, AlertKind,
+        AlertSettings, AlertTest, AlertTopic, MailSettings, NewAlertDestination,
+    };
+    fn strict<T: serde::Serialize + serde::de::DeserializeOwned>(bytes: &[u8]) -> Value {
+        serde_json::to_value(serde_json::from_slice::<T>(bytes).unwrap()).unwrap()
+    }
+    Some(match name {
+        "AlertKind" => strict::<AlertKind>(bytes),
+        "AlertTopic" => strict::<AlertTopic>(bytes),
+        "MailSettings" => strict::<MailSettings>(bytes),
+        "AlertSettings" => strict::<AlertSettings>(bytes),
+        "AlertDestinationChange" => {
+            serde_json::to_value(AlertDestinationChange::parse(bytes).unwrap()).unwrap()
+        }
+        "NewAlertDestination" => {
+            serde_json::to_value(NewAlertDestination::parse(bytes).unwrap()).unwrap()
+        }
+        "AlertDestinationItem" => strict::<AlertDestinationItem>(bytes),
+        "AlertDestinationList" => {
+            serde_json::to_value(AlertDestinationList::parse(bytes).unwrap()).unwrap()
+        }
+        "AlertTest" => serde_json::to_value(AlertTest::parse(bytes).unwrap()).unwrap(),
         _ => return None,
     })
 }

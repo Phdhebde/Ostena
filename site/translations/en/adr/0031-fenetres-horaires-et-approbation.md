@@ -1,4 +1,4 @@
-<!-- source: cfba60eefdff -->
+<!-- source: 5ec863087a72 -->
 # ADR-0031: Time windows and approval
 
 - **Status**: Proposed
@@ -116,6 +116,8 @@ Decisions of the maintainer of the project (2026-12-07): the approver holds the 
 - **API** (OpenAPI written by hand): `GET` and `POST /api/v1/access-requests` (one's own; create), `POST /api/v1/access-requests/{id}/cancel`, `GET /api/v1/approvals` (role `policy`, the pending requests of the others), `POST /api/v1/approvals/{id}/approve` (role `policy`, recent authentication) and `…/deny` (role `policy`). The windows postponed from PR 4: `GET` and `POST /api/v1/admin/schedules` (role `policy`, recent authentication for the creation), with the user as actor and the channel `web`.
 - **Command line**: `ostena core access-request list [--pending]`. No approval through the command line: it acts under the account of the database and does not identify a second account of the bastion.
 - **Notification** in the portal, without an email (the data model has none): the portal polls in the background (`x-ostena-background: 1`, without extending the session) the requests of the user, and for an approver the pending requests, every 30 s; a badge and a message announce a decision or a new request.
+
+**Amendment of 2026-12-30, source network.** An approval keeps the network of the rule that it extends ([ADR-0064](0064-reseau-d-origine.md)).
 
 **Amendment of 2026-12-23, maximum size per file.** An approval does not lift the limit of the rule that it extends: if the decision point retained, at the start requested, a rule outside its window that limits the size of the files, the rule created carries the same limit. A request made without any rule gives a rule without a limit. When several rules are outside their window, only the one that the decision names counts. The portal does not show the limit to the requester nor to the approver.
 

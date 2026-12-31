@@ -14,6 +14,7 @@ const HOME_OF = {
   rights: "rights",
   suspended: "rights",
   approvals: "approvals",
+  requirements: "requirements",
   reviews: "reviews",
   campaigns: "reviews",
   admin: "admin",
@@ -21,6 +22,7 @@ const HOME_OF = {
   gateways: "gateways",
   vault: "vault",
   security: "security",
+  alerts: "alerts",
   live: "live",
   emergencies: "emergencies",
   audit: "audit",
@@ -45,6 +47,7 @@ const OPENS: Readonly<Record<AdminView, readonly [Permission, ...Permission[]]>>
   rights: ["accesses.view"],
   suspended: ["reviews.launch"],
   approvals: ["requests.answer"],
+  requirements: ["requirements.manage"],
   reviews: ["reviews.answer"],
   campaigns: ["reviews.launch"],
   admin: ["machines.view"],
@@ -52,6 +55,7 @@ const OPENS: Readonly<Record<AdminView, readonly [Permission, ...Permission[]]>>
   gateways: ["gateways.manage"],
   vault: ["vault.view"],
   security: ["journal.read"],
+  alerts: ["alerts.manage"],
   live: ["sessions.view"],
   emergencies: ["emergency.review"],
   audit: ["sessions.replay"],
@@ -87,6 +91,7 @@ const ENTRIES: readonly Entry[] = [
   { view: "rights", icon: "path", part: "access" },
   { view: "approvals", icon: "inbox", part: "access" },
   { view: "reviews", icon: "check", part: "access" },
+  { view: "requirements", icon: "shield", part: "access" },
   { view: "admin", icon: "server", part: "machines" },
   { view: "gateways", icon: "gate", part: "machines" },
   { view: "vault", icon: "lock", part: "machines" },
@@ -95,6 +100,7 @@ const ENTRIES: readonly Entry[] = [
   { view: "emergencies", icon: "alert", part: "follow" },
   { view: "audit", icon: "play", part: "follow" },
   { view: "journal", icon: "list", part: "follow" },
+  { view: "alerts", icon: "mail", part: "follow" },
 ];
 
 /** The entries of this person: those that open, and all of them for who may

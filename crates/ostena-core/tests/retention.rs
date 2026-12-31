@@ -282,6 +282,34 @@ fn hex(bytes: &[u8]) -> String {
     })
 }
 
+/// The address a grant was asked from is kept while a session may need it
+/// (ADR-0064): the hourly pass erases that of a grant no session came of.
+#[test]
+fn the_purge_forgets_the_addresses_of_unused_grants() {
+    block_on(async {
+        let Some(f) = Fixture::new("the_purge_forgets_the_addresses").await else {
+            return;
+        };
+        f.login(1, DAY, false).await;
+        // Unused for long, unused a moment ago, and of an open session.
+        f.grant(1, 1, 7_200).await;
+        f.grant(2, 1, 120).await;
+        f.session(3, 1, 7_200, false).await;
+        f.db.execute(
+            "UPDATE access_session SET closed_at = NULL;
+             UPDATE access_grant SET client_addr = '192.0.2.7';",
+        )
+        .await;
+        f.retention(f.now).purge().await.unwrap();
+        assert_eq!(
+            f.ids("SELECT encode(jti, 'hex') FROM access_grant WHERE client_addr IS NOT NULL ORDER BY 1")
+                .await,
+            ["02".repeat(16), "03".repeat(16)]
+        );
+        f.drop().await;
+    });
+}
+
 /// ADR-0033: past their periods, the recordings are sealed as purged and
 /// removed, then the operational rows deleted; a held session keeps
 /// everything until its hold is removed; recent rows stay.

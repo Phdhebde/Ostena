@@ -2423,6 +2423,7 @@ fn sessions_are_cut_at_the_end_of_their_window_and_after_a_revocation() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("short"),
+                network: None,
                 on_request: false,
             },
         )

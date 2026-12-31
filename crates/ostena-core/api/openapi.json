@@ -4249,6 +4249,79 @@
         }
       }
     },
+    "/api/v1/admin/networks": {
+      "get": {
+        "operationId": "adminListNetworks",
+        "summary": "Les réseaux d'origine, par nom (ADR-0064).",
+        "x-ostena-permissions": [
+          "accesses.view"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les réseaux.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NetworkList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminAddNetwork",
+        "summary": "Crée un réseau d'origine.",
+        "description": "Un réseau n'est jamais modifié : on en crée un autre et un droit qui le nomme. Un droit qui nomme un réseau n'ouvre que depuis ses adresses (POL-E008). Exige une authentification de moins de 5 minutes (WEB-E007). Événement accordant `source_network.created`, acteur `user:<id>`, canal `web`.",
+        "x-ostena-permissions": [
+          "accesses.give"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NetworkItem"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/InventoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/reviews": {
       "get": {
         "operationId": "listReviews",
@@ -4973,6 +5046,201 @@
         }
       }
     },
+    "/api/v1/admin/destinations/{id}/farm": {
+      "get": {
+        "operationId": "adminDestinationFarm",
+        "summary": "La ferme RDS derrière une destination.",
+        "description": "Les hôtes vers lesquels un Connection Broker peut envoyer une session (ADR-0042, ADR-0068). Aucun hôte : pas de ferme.",
+        "x-ostena-permissions": [
+          "machines.view"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "La ferme.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Farm"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminSetDestinationFarmInfo",
+        "summary": "Règle l'information de répartition d'une ferme.",
+        "description": "La ligne `loadbalanceinfo` d'un fichier .rdp, vide pour aucune. Événement `rdp_farm.load_balance_info_set`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FarmInfo"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/farm/members": {
+      "post": {
+        "operationId": "adminSetDestinationFarmMember",
+        "summary": "Déclare un hôte d'une ferme, ou change son certificat.",
+        "description": "64 au plus. L'empreinte est obligatoire quand le certificat de la destination est épinglé. Événement `rdp_farm.member_set`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FarmMemberChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/destinations/{id}/farm/members/delete": {
+      "post": {
+        "operationId": "adminRemoveDestinationFarmMember",
+        "summary": "Retire un hôte d'une ferme.",
+        "description": "Les sessions ouvertes sur lui continuent. Avec le dernier, l'information de répartition part aussi. Événement `rdp_farm.member_removed`.",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FarmMemberName"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
     "/api/v1/admin/gateways": {
       "get": {
         "operationId": "adminListGateways",
@@ -5572,6 +5840,523 @@
                 }
               }
             }
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/discovery": {
+      "get": {
+        "operationId": "adminDiscoverySources",
+        "summary": "Les annuaires, et ce qui y a été lu.",
+        "description": "Une lecture est gardée une demi-heure en mémoire (ADR-0067).",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les annuaires.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverySources"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "503": {
+            "$ref": "#/components/responses/DiscoveryUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminReadDirectory",
+        "summary": "Lit les machines et les comptes à privilèges d'un annuaire.",
+        "description": "Par le compte de service qui lit ses utilisateurs, sans jamais y écrire. Événement `identity.discovered`, écrit avant de répondre.",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DiscoveryRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Les annuaires, celui-ci relu.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DiscoverySources"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DiscoveryUnread"
+          },
+          "429": {
+            "$ref": "#/components/responses/DestinationRateLimited"
+          },
+          "502": {
+            "$ref": "#/components/responses/DirectoryRefused"
+          },
+          "503": {
+            "$ref": "#/components/responses/DiscoveryUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/discovery/machines": {
+      "get": {
+        "operationId": "adminDiscoveredMachines",
+        "summary": "Les machines lues dans un annuaire.",
+        "description": "Par nom et par pages, avec la destination qui mène déjà à chacune.",
+        "x-ostena-permissions": [
+          "machines.change"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les machines.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MachineList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DiscoveryUnread"
+          },
+          "503": {
+            "$ref": "#/components/responses/DiscoveryUnavailable"
+          }
+        },
+        "parameters": [
+          {
+            "name": "source",
+            "in": "query",
+            "required": true,
+            "description": "L'annuaire.",
+            "schema": {
+              "type": "string",
+              "maxLength": 32
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, le système et l'emplacement, sans tenir compte des majuscules.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Machines à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Machines à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "De ce genre seulement.",
+            "schema": {
+              "$ref": "#/components/schemas/MachineKind"
+            }
+          },
+          {
+            "name": "known",
+            "in": "query",
+            "required": false,
+            "description": "Celles qui sont déjà des destinations, ou celles qui ne le sont pas.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "yes",
+                "no"
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "/api/v1/admin/requirements": {
+      "get": {
+        "operationId": "adminRequirements",
+        "summary": "Ce que les demandes et les sessions exigent.",
+        "description": "Pour tout, pour une destination ou pour un groupe de comptes (ADR-0039, ADR-0045, ADR-0068). L'exigence la plus stricte qui s'applique l'emporte.",
+        "x-ostena-permissions": [
+          "requirements.manage"
+        ],
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "description": "Mots cherchés dans les noms, sans tenir compte des majuscules ni des accents.",
+            "schema": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "Exigences à passer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 1000000,
+              "default": 0
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Exigences à montrer.",
+            "schema": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 200,
+              "default": 200
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Les exigences.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RequirementList"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminSetRequirement",
+        "summary": "Règle ce qui s'applique à une portée.",
+        "description": "À la place de ce qui s'appliquait. Ni destination ni groupe : à tout. Une approbation, sans ticket ni superviseur : l'exigence est retirée. Les demandes en attente gardent au moins ce qu'elles avaient, les sessions ouvertes continuent. Événements `approval_requirement.set`, `approval_requirement.removed`, `supervision_requirement.set` et `supervision_requirement.removed`, pour ce qui change. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "requirements.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequirementChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/DestinationUnknown"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/alerts": {
+      "get": {
+        "operationId": "adminListAlerts",
+        "summary": "Les destinations des alertes.",
+        "description": "Où partent les alertes hors du portail (ADR-0066), sur quoi, et comment les derniers messages sont partis. Jamais l'adresse d'un canal, un mot de passe ni une clé.",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "responses": {
+          "200": {
+            "description": "Les destinations.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDestinationList"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          }
+        }
+      },
+      "post": {
+        "operationId": "adminCreateAlert",
+        "summary": "Ajoute une destination.",
+        "description": "Elle entend ce qui arrive à partir de maintenant. Un serveur accepté avec un chiffrement classique est noté dans l'audit (`advice` ADV-E006). Événement `alert_destination.created`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAlertDestination"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Créée.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Created"
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "409": {
+            "$ref": "#/components/responses/AlertConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/alerts/{id}": {
+      "post": {
+        "operationId": "adminChangeAlert",
+        "summary": "Change une destination.",
+        "description": "`address`, `secret` et `authority` absents sont gardés ; `secret` ou `authority` vide est retiré. Le mot de passe d'un serveur de messagerie se saisit de nouveau quand son adresse ou son autorité change. Événement `alert_destination.changed`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertDestinationChange"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "400": {
+            "$ref": "#/components/responses/BadBody"
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/AlertUnknown"
+          },
+          "409": {
+            "$ref": "#/components/responses/AlertConflict"
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/alerts/{id}/test": {
+      "post": {
+        "operationId": "adminTestAlert",
+        "summary": "Envoie un message d'essai.",
+        "description": "Tout de suite, même en pause ; un message refusé est une réponse, avec son motif (ALR-E001 à ALR-E006). Événement `alert.tested`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Comment l'essai s'est passé.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertTest"
+                }
+              }
+            }
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/AlertUnknown"
+          },
+          "429": {
+            "description": "Trop d'essais, à refaire plus tard (ACC-E009).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "$ref": "#/components/responses/AuditUnavailable"
+          }
+        }
+      }
+    },
+    "/api/v1/admin/alerts/{id}/delete": {
+      "post": {
+        "operationId": "adminDeleteAlert",
+        "summary": "Supprime une destination.",
+        "description": "Son adresse et son secret sont effacés. Événement `alert_destination.deleted`. Exige une authentification de moins de 5 minutes (WEB-E007).",
+        "x-ostena-permissions": [
+          "alerts.manage"
+        ],
+        "x-ostena-fresh-authentication": true,
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "La destination, UUID canonique en minuscules.",
+            "schema": {
+              "$ref": "#/components/schemas/Uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Fait."
+          },
+          "401": {
+            "$ref": "#/components/responses/NoSession"
+          },
+          "403": {
+            "$ref": "#/components/responses/Forbidden"
+          },
+          "404": {
+            "$ref": "#/components/responses/AlertUnknown"
           },
           "503": {
             "$ref": "#/components/responses/AuditUnavailable"
@@ -7579,7 +8364,7 @@
         }
       },
       "CheckoutRefused": {
-        "description": "CKO-E001 : affichage non activé sur ce core ; CKO-E003 : une interdiction s'applique (POL-E002) ; CKO-E004 : aucune règle n'ouvre ce compte à la personne en ce moment ; CKO-E010 : ticket refusé par le système de tickets ; CKO-E013 : personne n'approuve sa propre demande ; CKO-E014, WEB-E004 : rôle policy absent ou compte inactif ; WEB-E011 : reconnexion par la source d'identité.",
+        "description": "CKO-E001 : affichage non activé sur ce core ; CKO-E003 : une interdiction s'applique (POL-E002) ; CKO-E004 : aucune règle n'ouvre ce compte à la personne en ce moment ; CKO-E010 : ticket refusé par le système de tickets ; CKO-E013 : personne n'approuve sa propre demande ; CKO-E014, WEB-E004 : rôle policy absent ou compte inactif ; CKO-E024 : ce compte ne s'utilise que depuis un autre réseau (POL-E008) ; WEB-E011 : reconnexion par la source d'identité.",
         "content": {
           "application/json": {
             "schema": {
@@ -7790,6 +8575,56 @@
       },
       "DestinationRateLimited": {
         "description": "ACC-E009 : trop d'essais (20 d'un coup, puis un toutes les trois secondes).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "AlertUnknown": {
+        "description": "Destination inconnue ou supprimée (CORE-E009).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "AlertConflict": {
+        "description": "Nom déjà pris (`field` : `name`) (CORE-E012).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DiscoveryUnread": {
+        "description": "Annuaire inconnu, qui ne se lit pas (OpenLDAP), ou qui n'a pas été lu depuis une demi-heure (CORE-E009).",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DirectoryRefused": {
+        "description": "L'annuaire ne répond pas ou refuse (IDN-E001 à IDN-E005). La cause est au journal du core.",
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/Error"
+            }
+          }
+        }
+      },
+      "DiscoveryUnavailable": {
+        "description": "Aucun annuaire configuré, ou chaîne d'audit indisponible.",
         "content": {
           "application/json": {
             "schema": {
@@ -8946,7 +9781,7 @@
           "max_session_secs": {
             "type": "integer",
             "minimum": 0,
-            "description": "Durée maximale d'une session ouverte maintenant, en secondes ; 0 hors fenêtre."
+            "description": "Durée maximale d'une session ouverte maintenant, en secondes ; 0 hors fenêtre ou hors réseau."
           },
           "valid_until": {
             "type": "integer",
@@ -8956,6 +9791,10 @@
           "window_closed": {
             "type": "boolean",
             "description": "Une règle l'autorise, hors de sa fenêtre maintenant (POL-E007, ADR-0031) : rien ne s'ouvre, l'utilisateur peut faire une demande d'accès (POST /api/v1/access-requests). Absent si faux."
+          },
+          "elsewhere": {
+            "type": "boolean",
+            "description": "Une règle l'autorise, mais pas depuis le réseau de l'appelant (POL-E008, ADR-0064) : rien ne s'ouvre d'ici. Jamais avec window_closed. Absent si faux."
           },
           "emergency_secs": {
             "type": "integer",
@@ -9005,10 +9844,18 @@
             "valid_until": 1800086400,
             "window_closed": true,
             "emergency_secs": 3600
+          },
+          {
+            "protocol": "ssh",
+            "browser": true,
+            "max_session_secs": 0,
+            "valid_until": 1800086400,
+            "elsewhere": true
           }
         ],
         "x-ostena-optional": [
           "window_closed",
+          "elsewhere",
           "emergency_secs",
           "isolated",
           "entra"
@@ -12223,6 +13070,69 @@
           }
         ]
       },
+      "NetworkItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un réseau d'origine : des préfixes, sous un nom.",
+        "required": [
+          "name",
+          "prefixes"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$"
+          },
+          "prefixes": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 43
+            },
+            "description": "Préfixes IPv4 ou IPv6 en écriture CIDR, sans bit après la longueur (`10.2.0.0/16`, `192.0.2.7/32`)."
+          }
+        },
+        "examples": [
+          {
+            "name": "siege",
+            "prefixes": [
+              "10.2.0.0/16",
+              "2001:db8::/32"
+            ]
+          }
+        ]
+      },
+      "NetworkList": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "networks"
+        ],
+        "properties": {
+          "networks": {
+            "type": "array",
+            "maxItems": 500,
+            "items": {
+              "$ref": "#/components/schemas/NetworkItem"
+            }
+          }
+        },
+        "examples": [
+          {
+            "networks": [
+              {
+                "name": "siege",
+                "prefixes": [
+                  "10.2.0.0/16",
+                  "2001:db8::/32"
+                ]
+              }
+            ]
+          }
+        ]
+      },
       "NewReview": {
         "type": "object",
         "additionalProperties": false,
@@ -12585,6 +13495,7 @@
           "protocols",
           "functions",
           "schedule",
+          "network",
           "valid_until",
           "last_used_at",
           "dormant"
@@ -12636,6 +13547,13 @@
             ],
             "description": "Fenêtre horaire."
           },
+          "network": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Réseau d'origine."
+          },
           "valid_until": {
             "type": "integer",
             "minimum": 0,
@@ -12670,6 +13588,7 @@
               "transfer"
             ],
             "schedule": null,
+            "network": null,
             "valid_until": 1820000000,
             "last_used_at": 1799971200,
             "dormant": false
@@ -12717,6 +13636,7 @@
                   "transfer"
                 ],
                 "schedule": null,
+                "network": null,
                 "valid_until": 1820000000,
                 "last_used_at": 1799971200,
                 "dormant": false
@@ -12789,6 +13709,7 @@
                 "transfer"
               ],
               "schedule": null,
+              "network": null,
               "valid_until": 1820000000,
               "last_used_at": 1799971200,
               "dormant": false
@@ -12843,6 +13764,7 @@
                 "transfer"
               ],
               "schedule": null,
+              "network": null,
               "valid_until": 1820000000,
               "last_used_at": null,
               "dormant": true
@@ -12906,6 +13828,7 @@
                     "transfer"
                   ],
                   "schedule": null,
+                  "network": null,
                   "valid_until": 1820000000,
                   "last_used_at": 1799971200,
                   "dormant": false
@@ -12933,6 +13856,7 @@
                     "transfer"
                   ],
                   "schedule": null,
+                  "network": null,
                   "valid_until": 1820000000,
                   "last_used_at": null,
                   "dormant": true
@@ -13879,6 +14803,8 @@
           "machines.change",
           "machines.accounts",
           "gateways.manage",
+          "requirements.manage",
+          "alerts.manage",
           "vault.view",
           "reviews.launch",
           "accesses.view",
@@ -14699,6 +15625,10 @@
             "type": "string",
             "description": "Fenêtre d'accès ; absente : à toute heure."
           },
+          "network": {
+            "type": "string",
+            "description": "Réseau d'origine ; absent : de partout."
+          },
           "on_request": {
             "type": "boolean",
             "description": "Une personne donne son accord à chaque fois."
@@ -14743,6 +15673,7 @@
               "transfer"
             ],
             "schedule": "jours-ouvres",
+            "network": "siege",
             "on_request": false,
             "valid_until": 1802592000,
             "max_session_secs": 28800,
@@ -14771,6 +15702,7 @@
         ],
         "x-ostena-optional": [
           "schedule",
+          "network",
           "valid_until",
           "max_session_secs",
           "last_used_at"
@@ -14986,6 +15918,7 @@
           "accounts",
           "account_groups",
           "schedules",
+          "networks",
           "truncated"
         ],
         "properties": {
@@ -15029,6 +15962,14 @@
             },
             "description": "Fenêtres d'accès, par nom."
           },
+          "networks": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "type": "string"
+            },
+            "description": "Réseaux d'origine, par nom."
+          },
           "truncated": {
             "type": "boolean",
             "description": "Une liste est coupée."
@@ -15058,6 +15999,9 @@
             "account_groups": [],
             "schedules": [
               "jours-ouvres"
+            ],
+            "networks": [
+              "siege"
             ],
             "truncated": false
           }
@@ -15128,6 +16072,11 @@
             "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
             "description": "Fenêtre d'accès ; pas avec on_request."
           },
+          "network": {
+            "type": "string",
+            "pattern": "^[a-z0-9][a-z0-9._-]{0,62}$",
+            "description": "Réseau d'origine : le droit n'ouvre que de là (ADR-0064)."
+          },
           "on_request": {
             "type": "boolean",
             "description": "Une personne donne son accord à chaque fois."
@@ -15159,6 +16108,7 @@
               "transfer"
             ],
             "schedule": "jours-ouvres",
+            "network": "siege",
             "valid_until": 1802592000,
             "replaces": "5e6f7a8b-1c2d-4e3f-9a4b-5c6d7e8f9a0b"
           },
@@ -15188,6 +16138,7 @@
           "account_group",
           "functions",
           "schedule",
+          "network",
           "on_request",
           "valid_until",
           "max_session_secs",
@@ -16346,6 +17297,454 @@
             "ssh_names": [
               "gw.paris.example"
             ]
+          }
+        ]
+      },
+      "AlertKind": {
+        "type": "string",
+        "description": "Ce qu'est une destination : un serveur de messagerie, un canal Teams, un webhook.",
+        "enum": [
+          "email",
+          "teams",
+          "webhook"
+        ],
+        "examples": [
+          "teams"
+        ]
+      },
+      "AlertTopic": {
+        "type": "string",
+        "description": "Sur quoi portent les alertes.",
+        "enum": [
+          "requests",
+          "emergencies",
+          "gateways",
+          "expiring",
+          "accounts",
+          "health"
+        ],
+        "examples": [
+          "requests"
+        ]
+      },
+      "MailSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les réglages d'un courriel.",
+        "required": [
+          "security",
+          "sender",
+          "recipients"
+        ],
+        "x-ostena-optional": [
+          "login"
+        ],
+        "properties": {
+          "security": {
+            "type": "string",
+            "description": "Le chiffrement : dès la connexion (`tls`) ou par STARTTLS, exigé.",
+            "enum": [
+              "tls",
+              "starttls"
+            ]
+          },
+          "sender": {
+            "type": "string",
+            "description": "L'expéditeur.",
+            "maxLength": 318
+          },
+          "recipients": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "maxLength": 318
+            },
+            "minItems": 1,
+            "maxItems": 20,
+            "description": "Les destinataires."
+          },
+          "login": {
+            "type": "string",
+            "description": "L'identifiant auprès du serveur ; absent : il n'en demande pas.",
+            "minLength": 1,
+            "maxLength": 256
+          }
+        },
+        "examples": [
+          {
+            "security": "starttls",
+            "sender": "ostena@example.com",
+            "recipients": [
+              "exploitation@example.com"
+            ],
+            "login": "ostena"
+          }
+        ]
+      },
+      "AlertSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qu'un administrateur choisit.",
+        "required": [
+          "name",
+          "topics",
+          "with_names",
+          "language",
+          "classic_tls",
+          "enabled"
+        ],
+        "x-ostena-optional": [
+          "mail"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Le nom à lire.",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "topics": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertTopic"
+            },
+            "minItems": 1,
+            "maxItems": 6,
+            "uniqueItems": true,
+            "description": "Sur quoi."
+          },
+          "with_names": {
+            "type": "boolean",
+            "description": "Dire qui et où ; sinon, un message ne nomme personne ni aucune machine."
+          },
+          "language": {
+            "type": "string",
+            "description": "La langue des messages.",
+            "enum": [
+              "fr",
+              "en"
+            ]
+          },
+          "classic_tls": {
+            "type": "boolean",
+            "description": "Accepter TLS 1.3 à échange classique et les certificats RSA ou P-384 (ADR-0066, section 5)."
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "Envoyer. En pause, rien n'est gardé pour plus tard."
+          },
+          "mail": {
+            "$ref": "#/components/schemas/MailSettings",
+            "description": "Pour un courriel, et lui seul."
+          }
+        },
+        "examples": [
+          {
+            "name": "Exploitation",
+            "topics": [
+              "requests",
+              "emergencies",
+              "gateways"
+            ],
+            "with_names": false,
+            "language": "fr",
+            "classic_tls": true,
+            "enabled": true,
+            "mail": {
+              "security": "starttls",
+              "sender": "ostena@example.com",
+              "recipients": [
+                "exploitation@example.com"
+              ],
+              "login": "ostena"
+            }
+          },
+          {
+            "name": "Astreinte",
+            "topics": [
+              "requests",
+              "emergencies",
+              "gateways"
+            ],
+            "with_names": false,
+            "language": "fr",
+            "classic_tls": false,
+            "enabled": true
+          }
+        ]
+      },
+      "AlertDestinationChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination telle qu'elle doit être.",
+        "required": [
+          "settings"
+        ],
+        "x-ostena-optional": [
+          "address",
+          "secret",
+          "authority"
+        ],
+        "properties": {
+          "settings": {
+            "$ref": "#/components/schemas/AlertSettings"
+          },
+          "address": {
+            "type": "string",
+            "description": "`hôte:port` d'un serveur de messagerie, URL `https://` sinon. Secret, jamais relu.",
+            "minLength": 1,
+            "maxLength": 2048,
+            "writeOnly": true
+          },
+          "secret": {
+            "type": "string",
+            "description": "Le mot de passe, ou la clé de signature d'un webhook (64 chiffres hexadécimaux) ; vide : retiré.",
+            "maxLength": 512,
+            "writeOnly": true
+          },
+          "authority": {
+            "type": "string",
+            "description": "Les autorités du serveur, PEM ; vide : celles du système.",
+            "maxLength": 32768
+          }
+        },
+        "examples": [
+          {
+            "settings": {
+              "name": "Astreinte",
+              "topics": [
+                "requests",
+                "emergencies",
+                "gateways"
+              ],
+              "with_names": false,
+              "language": "fr",
+              "classic_tls": false,
+              "enabled": true
+            }
+          },
+          {
+            "settings": {
+              "name": "Exploitation",
+              "topics": [
+                "requests",
+                "emergencies",
+                "gateways"
+              ],
+              "with_names": false,
+              "language": "fr",
+              "classic_tls": true,
+              "enabled": true,
+              "mail": {
+                "security": "starttls",
+                "sender": "ostena@example.com",
+                "recipients": [
+                  "exploitation@example.com"
+                ],
+                "login": "ostena"
+              }
+            },
+            "address": "smtp.example.com:587",
+            "secret": "exemple",
+            "authority": "-----BEGIN CERTIFICATE-----\nMIIB…\n-----END CERTIFICATE-----\n"
+          }
+        ]
+      },
+      "NewAlertDestination": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination à créer.",
+        "required": [
+          "kind",
+          "destination"
+        ],
+        "properties": {
+          "kind": {
+            "$ref": "#/components/schemas/AlertKind"
+          },
+          "destination": {
+            "$ref": "#/components/schemas/AlertDestinationChange"
+          }
+        },
+        "examples": [
+          {
+            "kind": "webhook",
+            "destination": {
+              "settings": {
+                "name": "Astreinte",
+                "topics": [
+                  "requests",
+                  "emergencies",
+                  "gateways"
+                ],
+                "with_names": false,
+                "language": "fr",
+                "classic_tls": false,
+                "enabled": true
+              },
+              "address": "https://outil.example.com/ostena"
+            }
+          }
+        ]
+      },
+      "AlertDestinationItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une destination et l'état de ses messages.",
+        "required": [
+          "id",
+          "kind",
+          "server",
+          "settings",
+          "has_secret",
+          "has_authority"
+        ],
+        "x-ostena-optional": [
+          "sent_at",
+          "failing_since",
+          "error"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/AlertKind"
+          },
+          "server": {
+            "type": "string",
+            "description": "Le serveur et son port, sans le chemin."
+          },
+          "settings": {
+            "$ref": "#/components/schemas/AlertSettings"
+          },
+          "has_secret": {
+            "type": "boolean",
+            "description": "Un mot de passe ou une clé est gardé."
+          },
+          "has_authority": {
+            "type": "boolean",
+            "description": "Elle a ses propres autorités."
+          },
+          "sent_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Dernier message parti, secondes Unix."
+          },
+          "failing_since": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Depuis quand plus rien n'arrive, secondes Unix."
+          },
+          "error": {
+            "type": "string",
+            "description": "Pourquoi : un code ALR-E001 à ALR-E006 entre crochets, puis un texte en français."
+          }
+        },
+        "examples": [
+          {
+            "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+            "kind": "webhook",
+            "server": "outil.example.com:443",
+            "settings": {
+              "name": "Astreinte",
+              "topics": [
+                "requests",
+                "emergencies",
+                "gateways"
+              ],
+              "with_names": false,
+              "language": "fr",
+              "classic_tls": false,
+              "enabled": true
+            },
+            "has_secret": true,
+            "has_authority": false,
+            "sent_at": 1800000000,
+            "failing_since": 1800003600,
+            "error": "[ALR-E003] message refusé (HTTP 503)"
+          }
+        ]
+      },
+      "AlertTest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Comment un essai s'est passé.",
+        "required": [
+          "sent"
+        ],
+        "x-ostena-optional": [
+          "error"
+        ],
+        "properties": {
+          "sent": {
+            "type": "boolean",
+            "description": "Le message est pris par le serveur."
+          },
+          "error": {
+            "type": "string",
+            "description": "Sinon, pourquoi."
+          }
+        },
+        "examples": [
+          {
+            "sent": true
+          },
+          {
+            "sent": false,
+            "error": "[ALR-E001] nom introuvable"
+          }
+        ]
+      },
+      "AlertDestinationList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les destinations, par nom.",
+        "required": [
+          "destinations",
+          "system_authorities"
+        ],
+        "properties": {
+          "destinations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertDestinationItem"
+            },
+            "maxItems": 32,
+            "description": "32 au plus."
+          },
+          "system_authorities": {
+            "type": "boolean",
+            "description": "Le core a les autorités de son système, pour les destinations sans les leurs."
+          }
+        },
+        "examples": [
+          {
+            "destinations": [
+              {
+                "id": "7c1d2e3f-4a5b-4c6d-8e7f-9a0b1c2d3e4f",
+                "kind": "webhook",
+                "server": "outil.example.com:443",
+                "settings": {
+                  "name": "Astreinte",
+                  "topics": [
+                    "requests",
+                    "emergencies",
+                    "gateways"
+                  ],
+                  "with_names": false,
+                  "language": "fr",
+                  "classic_tls": false,
+                  "enabled": true
+                },
+                "has_secret": true,
+                "has_authority": false,
+                "sent_at": 1800000000,
+                "failing_since": 1800003600,
+                "error": "[ALR-E003] message refusé (HTTP 503)"
+              }
+            ],
+            "system_authorities": true
           }
         ]
       },
@@ -18999,6 +20398,657 @@
               }
             ],
             "truncated": false
+          }
+        ]
+      },
+      "MachineKind": {
+        "type": "string",
+        "description": "Serveur Windows, poste Windows, contrôleur de domaine, ou autre (Linux surtout).",
+        "enum": [
+          "server",
+          "workstation",
+          "controller",
+          "other"
+        ],
+        "examples": [
+          "server"
+        ]
+      },
+      "DiscoveryRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un annuaire à lire.",
+        "required": [
+          "source"
+        ],
+        "properties": {
+          "source": {
+            "type": "string",
+            "description": "Son nom.",
+            "minLength": 1,
+            "maxLength": 32
+          }
+        },
+        "examples": [
+          {
+            "source": "corp"
+          }
+        ]
+      },
+      "DiscoveredMachine": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une machine d'un annuaire.",
+        "required": [
+          "name",
+          "host",
+          "kind",
+          "place"
+        ],
+        "x-ostena-optional": [
+          "system",
+          "seen_at",
+          "destination"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Son nom court."
+          },
+          "host": {
+            "type": "string",
+            "description": "Son nom DNS."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/MachineKind"
+          },
+          "system": {
+            "type": "string",
+            "description": "Son système, tel qu'elle le dit."
+          },
+          "place": {
+            "type": "string",
+            "description": "Où elle est dans l'annuaire, depuis le haut."
+          },
+          "seen_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand l'annuaire l'a vue, en secondes Unix, à deux semaines près."
+          },
+          "destination": {
+            "type": "string",
+            "description": "La destination qui y mène déjà."
+          }
+        },
+        "examples": [
+          {
+            "name": "srv-paie",
+            "host": "srv-paie.corp.example",
+            "kind": "server",
+            "system": "Windows Server 2022 Standard",
+            "place": "Serveurs / Paris",
+            "seen_at": 1798000000,
+            "destination": "paie"
+          }
+        ]
+      },
+      "MachineList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Une page de machines.",
+        "required": [
+          "machines",
+          "total"
+        ],
+        "properties": {
+          "machines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredMachine"
+            },
+            "description": "Par nom."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien correspondent."
+          }
+        },
+        "examples": [
+          {
+            "machines": [
+              {
+                "name": "srv-paie",
+                "host": "srv-paie.corp.example",
+                "kind": "server",
+                "system": "Windows Server 2022 Standard",
+                "place": "Serveurs / Paris",
+                "seen_at": 1798000000,
+                "destination": "paie"
+              }
+            ],
+            "total": 1
+          }
+        ]
+      },
+      "DiscoveredAccount": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un compte qui administre un annuaire.",
+        "required": [
+          "account",
+          "display_name",
+          "groups",
+          "never_expires",
+          "destinations"
+        ],
+        "x-ostena-optional": [
+          "seen_at",
+          "password_changed_at"
+        ],
+        "properties": {
+          "account": {
+            "type": "string",
+            "description": "Son nom tel qu'une destination le prend."
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Le nom à lire."
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 8,
+            "description": "Les groupes dont il est directement membre."
+          },
+          "seen_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Sa dernière connexion, en secondes Unix, à deux semaines près."
+          },
+          "password_changed_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand son mot de passe a changé, en secondes Unix."
+          },
+          "never_expires": {
+            "type": "boolean",
+            "description": "Son mot de passe n'expire jamais."
+          },
+          "destinations": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de destinations il ouvre."
+          }
+        },
+        "examples": [
+          {
+            "account": "adm-paul@corp.example",
+            "display_name": "Paul Martin (admin)",
+            "groups": [
+              "Domain Admins"
+            ],
+            "seen_at": 1798000000,
+            "password_changed_at": 1760000000,
+            "never_expires": true,
+            "destinations": 3
+          }
+        ]
+      },
+      "DiscoveryReading": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qui a été lu d'un annuaire.",
+        "required": [
+          "read_at",
+          "machines",
+          "known",
+          "skipped",
+          "accounts"
+        ],
+        "properties": {
+          "read_at": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Quand, en secondes Unix."
+          },
+          "machines": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien de machines."
+          },
+          "known": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien sont déjà des destinations."
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Entrées laissées de côté, sans nom utilisable."
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoveredAccount"
+            },
+            "maxItems": 500,
+            "description": "Les comptes qui l'administrent, par nom."
+          }
+        },
+        "examples": [
+          {
+            "read_at": 1798650000,
+            "machines": 4980,
+            "known": 120,
+            "skipped": 2,
+            "accounts": [
+              {
+                "account": "adm-paul@corp.example",
+                "display_name": "Paul Martin (admin)",
+                "groups": [
+                  "Domain Admins"
+                ],
+                "seen_at": 1798000000,
+                "password_changed_at": 1760000000,
+                "never_expires": true,
+                "destinations": 3
+              }
+            ]
+          }
+        ]
+      },
+      "DiscoverySource": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un annuaire de la configuration.",
+        "required": [
+          "name",
+          "readable"
+        ],
+        "x-ostena-optional": [
+          "reading"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Son nom."
+          },
+          "readable": {
+            "type": "boolean",
+            "description": "Ses machines peuvent être lues : pas celles d'un OpenLDAP."
+          },
+          "reading": {
+            "$ref": "#/components/schemas/DiscoveryReading"
+          }
+        },
+        "examples": [
+          {
+            "name": "corp",
+            "readable": true,
+            "reading": {
+              "read_at": 1798650000,
+              "machines": 4980,
+              "known": 120,
+              "skipped": 2,
+              "accounts": [
+                {
+                  "account": "adm-paul@corp.example",
+                  "display_name": "Paul Martin (admin)",
+                  "groups": [
+                    "Domain Admins"
+                  ],
+                  "seen_at": 1798000000,
+                  "password_changed_at": 1760000000,
+                  "never_expires": true,
+                  "destinations": 3
+                }
+              ]
+            }
+          }
+        ]
+      },
+      "DiscoverySources": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Les annuaires.",
+        "required": [
+          "sources"
+        ],
+        "properties": {
+          "sources": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DiscoverySource"
+            },
+            "description": "Dans l'ordre de la configuration."
+          }
+        },
+        "examples": [
+          {
+            "sources": [
+              {
+                "name": "corp",
+                "readable": true,
+                "reading": {
+                  "read_at": 1798650000,
+                  "machines": 4980,
+                  "known": 120,
+                  "skipped": 2,
+                  "accounts": [
+                    {
+                      "account": "adm-paul@corp.example",
+                      "display_name": "Paul Martin (admin)",
+                      "groups": [
+                        "Domain Admins"
+                      ],
+                      "seen_at": 1798000000,
+                      "password_changed_at": 1760000000,
+                      "never_expires": true,
+                      "destinations": 3
+                    }
+                  ]
+                }
+              }
+            ]
+          }
+        ]
+      },
+      "FarmMember": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un hôte d'une ferme RDS.",
+        "required": [
+          "name"
+        ],
+        "x-ostena-optional": [
+          "certificate_sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Son nom DNS."
+          },
+          "certificate_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 de son certificat, en hexadécimal minuscule."
+          }
+        },
+        "examples": [
+          {
+            "name": "rdsh1.corp.example",
+            "certificate_sha256": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+          }
+        ]
+      },
+      "Farm": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La ferme RDS derrière une destination.",
+        "required": [
+          "members"
+        ],
+        "x-ostena-optional": [
+          "load_balance_info"
+        ],
+        "properties": {
+          "members": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "$ref": "#/components/schemas/FarmMember"
+            },
+            "description": "Ses hôtes, par nom."
+          },
+          "load_balance_info": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 238,
+            "description": "Ce qui dit au broker la collection demandée."
+          }
+        },
+        "examples": [
+          {
+            "members": [
+              {
+                "name": "rdsh1.corp.example",
+                "certificate_sha256": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a"
+              }
+            ],
+            "load_balance_info": "tsv://MS Terminal Services Plugin.1.Bureaux"
+          }
+        ]
+      },
+      "FarmMemberChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un hôte à déclarer, ou dont le certificat change.",
+        "required": [
+          "name",
+          "replace"
+        ],
+        "x-ostena-optional": [
+          "certificate_sha256"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Son nom DNS."
+          },
+          "certificate_sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 de son certificat, en hexadécimal minuscule."
+          },
+          "replace": {
+            "type": "boolean",
+            "description": "Il est déjà déclaré, et son certificat change."
+          }
+        },
+        "examples": [
+          {
+            "name": "rdsh2.corp.example",
+            "certificate_sha256": "3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a3a",
+            "replace": false
+          }
+        ]
+      },
+      "FarmMemberName": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Un hôte d'une ferme.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 253,
+            "description": "Son nom DNS."
+          }
+        },
+        "examples": [
+          {
+            "name": "rdsh2.corp.example"
+          }
+        ]
+      },
+      "FarmInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "L'information de répartition d'une ferme.",
+        "required": [
+          "load_balance_info"
+        ],
+        "properties": {
+          "load_balance_info": {
+            "type": "string",
+            "maxLength": 238,
+            "description": "Caractères ASCII imprimables ; vide pour aucune."
+          }
+        },
+        "examples": [
+          {
+            "load_balance_info": "tsv://MS Terminal Services Plugin.1.Bureaux"
+          }
+        ]
+      },
+      "RequiredOn": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "La destination ou le groupe de comptes d'une exigence.",
+        "required": [
+          "id",
+          "display_name"
+        ],
+        "properties": {
+          "id": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "display_name": {
+            "type": "string",
+            "description": "Le nom à lire."
+          }
+        },
+        "examples": [
+          {
+            "id": "6f1d3c0e-2b7a-4c58-9d41-0a5e8f7b2c13",
+            "display_name": "Serveur de paie"
+          }
+        ]
+      },
+      "RequirementItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qui s'applique à tout, à une destination ou à un groupe de comptes.",
+        "required": [
+          "approvals",
+          "ticket",
+          "supervised"
+        ],
+        "x-ostena-optional": [
+          "resource",
+          "account_group"
+        ],
+        "properties": {
+          "resource": {
+            "$ref": "#/components/schemas/RequiredOn"
+          },
+          "account_group": {
+            "$ref": "#/components/schemas/RequiredOn"
+          },
+          "approvals": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "Personnes différentes qui doivent approuver une demande."
+          },
+          "ticket": {
+            "type": "boolean",
+            "description": "Une demande donne un numéro de ticket."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur regarde la session."
+          }
+        },
+        "examples": [
+          {
+            "resource": {
+              "id": "6f1d3c0e-2b7a-4c58-9d41-0a5e8f7b2c13",
+              "display_name": "Serveur de paie"
+            },
+            "approvals": 2,
+            "ticket": true,
+            "supervised": false
+          }
+        ]
+      },
+      "RequirementList": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Des exigences.",
+        "required": [
+          "requirements",
+          "total"
+        ],
+        "properties": {
+          "requirements": {
+            "type": "array",
+            "maxItems": 200,
+            "items": {
+              "$ref": "#/components/schemas/RequirementItem"
+            },
+            "description": "Celles de la page : pour tout, puis par nom."
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Combien correspondent."
+          }
+        },
+        "examples": [
+          {
+            "requirements": [
+              {
+                "approvals": 1,
+                "ticket": true,
+                "supervised": false
+              }
+            ],
+            "total": 1
+          }
+        ]
+      },
+      "RequirementChange": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Ce qui s'applique désormais à une portée. Ni destination ni groupe : à tout.",
+        "required": [
+          "approvals",
+          "ticket",
+          "supervised"
+        ],
+        "x-ostena-optional": [
+          "resource",
+          "account_group"
+        ],
+        "properties": {
+          "resource": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "account_group": {
+            "$ref": "#/components/schemas/Uuid"
+          },
+          "approvals": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 2,
+            "description": "Personnes différentes qui doivent approuver une demande."
+          },
+          "ticket": {
+            "type": "boolean",
+            "description": "Une demande donne un numéro de ticket."
+          },
+          "supervised": {
+            "type": "boolean",
+            "description": "Un superviseur regarde la session."
+          }
+        },
+        "examples": [
+          {
+            "account_group": "6f1d3c0e-2b7a-4c58-9d41-0a5e8f7b2c13",
+            "approvals": 2,
+            "ticket": false,
+            "supervised": true
           }
         ]
       }

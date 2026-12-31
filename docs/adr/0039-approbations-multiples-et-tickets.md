@@ -45,6 +45,8 @@ ostena core approval remove --resource win-lab01
 
 L'administration se fait par la ligne de commande du core seulement. Un compte `policy` du portail ne peut donc pas abaisser l'exigence qui le concerne.
 
+> **Révisé le 2026-12-30** ([ADR-0068](0068-exigences-et-fermes-dans-le-portail.md)) : ces exigences se règlent aussi dans le portail, avec une permission du rôle `admin`. Un compte `policy` seul ne peut toujours pas les abaisser.
+
 ### 2. Nombre fixé à la création, relevé ensuite
 
 `access_request.approvals_required` est fixé à la création. À chaque approbation, le core relit l'exigence et garde **le plus grand** des deux nombres : une exigence durcie entre-temps s'applique aux demandes en attente, une exigence allégée ne les allège pas. Un déclencheur refuse toute baisse en base.
@@ -264,4 +266,4 @@ La question est reposée à chaque accord : un ticket clos entre-temps n'ouvre p
   - les exigences, les tickets et les premières approbations sont **perdus** (`ostena core approval list` avant de revenir). Après le retour, une nouvelle demande ne requiert qu'une approbation : le schéma 33 ne sait pas en exiger deux.
 - L'urgence demande que le core, sa base et le portail marchent : elle ne remplace pas une procédure de secours hors du bastion pour leur propre panne.
 - **Migration 41 réversible**, sauf tant qu'un accès d'urgence attend sa revue : le retour est refusé. Il supprime sinon les accès d'urgence et leurs revues (`ostena core emergency list` avant) ; les règles ordinaires perdent `emergency_secs`.
-- **Limites acceptées** : pas d'écran ni d'API pour administrer les exigences ; pas d'exigence par utilisateur ni par protocole ; pas de rappel aux approbateurs ni aux relecteurs hors du portail et du SIEM ; `emergency_secs` se pose en ligne de commande seulement, et changer une règle demande d'en créer une autre ; un nom d'hôte sans point est refusé pour le webhook (ADR-0005).
+- **Limites acceptées** : pas d'écran ni d'API pour administrer les exigences (levé par l'[ADR-0068](0068-exigences-et-fermes-dans-le-portail.md)) ; pas d'exigence par utilisateur ni par protocole ; pas de rappel aux approbateurs ni aux relecteurs hors du portail et du SIEM ; `emergency_secs` se pose en ligne de commande seulement, et changer une règle demande d'en créer une autre ; un nom d'hôte sans point est refusé pour le webhook (ADR-0005).

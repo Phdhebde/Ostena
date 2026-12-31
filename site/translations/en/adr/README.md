@@ -1,4 +1,4 @@
-<!-- source: 5341e5c383d0 -->
+<!-- source: 806eb828762f -->
 # Architecture decisions (ADR)
 
 Each structuring choice is the subject of a short ADR, in the format described in [ADR-0001](0001-format-des-adr.md).
@@ -68,4 +68,8 @@ Each structuring choice is the subject of a short ADR, in the format described i
 | [0061](0061-fenetre-de-l-agent-windows.md) | Window of the Windows agent and invitation file | Accepted |
 | [0062](0062-machine-de-la-passerelle.md) | Opening the machine of the gateway: `own_host` setting, refused by default, granted by the core and by the machine | Accepted |
 | [0063](0063-mise-a-jour-des-agents-depuis-le-portail.md) | Updating the agents from the portal: signed file, separate installer, rollback | Accepted |
+| [0064](0064-reseau-d-origine.md) | Restricting an access to its source network: named networks, refusal `POL-E008`, address erased at the closing | Accepted |
 | [0065](0065-site-vitrine-et-documentation.md) | Showcase site and documentation: Astro, a single source, GitHub Pages | Accepted |
+| [0066](0066-alertes-hors-du-portail.md) | Alerts outside the portal: e-mail, Teams and webhook, read in the audit chain, without names by default | Accepted |
+| [0067](0067-decouverte-dans-l-annuaire.md) | Discovery of the machines and of the privileged accounts in the directory: read on demand, never written, nothing kept in the database | Accepted |
+| [0068](0068-exigences-et-fermes-dans-le-portail.md) | Double approval, required supervision and RDS farms in the portal: permission `requirements.manage`, separate from those who answer the requests | Accepted |

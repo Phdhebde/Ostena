@@ -19,7 +19,7 @@ use ostena_common::api::portal::{
     MAX_INVENTORY_ITEMS, Protocol, Recording, ResourceItem, SessionChannel, SessionEnd,
 };
 use ostena_common::api::web::{Channel, Role, WireError};
-use ostena_policy::{CatalogEntry, Protocol as PolicyProtocol};
+use ostena_policy::{CatalogEntry, Origin, Protocol as PolicyProtocol};
 use ostena_tunnel::Uuid;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
@@ -77,6 +77,7 @@ impl PgWebBackend {
     pub(super) async fn catalog_of(
         &self,
         user: Uuid,
+        peer: SocketAddr,
         filter: Option<String>,
     ) -> Result<Catalog, WebError> {
         let Some(web) = &self.access else {
@@ -86,7 +87,10 @@ impl PgWebBackend {
                 policy_version: 0,
             });
         };
-        let Some((version, entries)) = web.policies.catalog(user, unix_now()) else {
+        let Some((version, entries)) =
+            web.policies
+                .catalog(user, Origin::Address(peer.ip()), unix_now())
+        else {
             return Err(WebError::refused(
                 StatusCode::SERVICE_UNAVAILABLE,
                 access::POLICY_UNAVAILABLE,
@@ -136,6 +140,7 @@ impl PgWebBackend {
                             max_session_secs: e.max_session_secs,
                             valid_until: e.valid_until,
                             window_closed: e.window_closed,
+                            elsewhere: e.elsewhere,
                             // Only for what the window alone refuses.
                             emergency_secs: emergencies
                                 .get(&(id, e.protocol))

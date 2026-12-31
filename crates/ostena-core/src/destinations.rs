@@ -7,6 +7,7 @@
 //! them again ([`crate::deadlines`]). What served is never deleted, the
 //! journal names it.
 
+mod farm;
 pub mod groups;
 mod probes;
 
@@ -21,6 +22,7 @@ use ostena_ssh::keys;
 use ostena_tunnel::Uuid;
 use sqlx::{PgConnection, PgPool};
 
+pub use farm::{farm, remove_farm_member, set_farm_info, set_farm_member};
 pub use probes::Probes;
 
 use crate::audit::{self, Tx};

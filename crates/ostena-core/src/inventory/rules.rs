@@ -100,6 +100,9 @@ pub struct NewRule<'a> {
     /// The window of an allowing rule, by name (ADR-0031); a refusal has
     /// none.
     pub schedule: Option<&'a str>,
+    /// The network of origin of an allowing rule, by name (ADR-0064): the
+    /// rule allows from there only; a refusal has none.
+    pub network: Option<&'a str>,
     /// Someone agrees each time (ADR-0052); then no window.
     pub on_request: bool,
 }
@@ -131,6 +134,8 @@ pub struct RuleRow {
     pub valid_until: Option<u64>,
     /// Its window, by name (ADR-0031).
     pub schedule: Option<String>,
+    /// Its network of origin, by name (ADR-0064).
+    pub network: Option<String>,
     /// Someone agrees each time (ADR-0052).
     pub on_request: bool,
     /// Revoked.
@@ -153,6 +158,11 @@ fn check_rule(rule: &NewRule<'_>, now: u64) -> Result<(), CoreError> {
     }
     if rule.schedule.is_some() && !matches!(rule.effect, RuleEffect::Allow { .. }) {
         return Err(invalid("seule une règle d'autorisation a une fenêtre"));
+    }
+    if rule.network.is_some() && !matches!(rule.effect, RuleEffect::Allow { .. }) {
+        return Err(invalid(
+            "seule une règle d'autorisation a un réseau d'origine",
+        ));
     }
     if rule.on_request
         && (rule.schedule.is_some() || !matches!(rule.effect, RuleEffect::Allow { .. }))
@@ -567,6 +577,16 @@ async fn insert_rule(
         }
         None => None,
     };
+    let network = match rule.network {
+        Some(name) => {
+            let id = super::networks::network_id(tx, name).await?;
+            event = event
+                .uuid(field::NETWORK_ID, id.to_bytes())
+                .text(field::NETWORK, name);
+            Some(id.to_string())
+        }
+        None => None,
+    };
     let protocols: Vec<String> = rule.protocols.iter().map(|p| p.name().to_owned()).collect();
     let (max_session_secs, max_file_mib) = bounds(rule.effect);
     let emergency_secs = match rule.effect {
@@ -577,10 +597,10 @@ async fn insert_rule(
         "INSERT INTO access_rule (id, user_id, user_group_id, account_id, account_group_id,
                                   protocols, effect, functions, max_session_secs, valid_from,
                                   valid_until, created_by, schedule_id, max_file_mib,
-                                  emergency_secs, on_request)
+                                  emergency_secs, on_request, network_id)
          VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4::text::uuid,
                  $5::text::uuid, $6, $7, $8, $9, $10, $11, $12, $13::text::uuid, $14, $15,
-                 $16)",
+                 $16, $17::text::uuid)",
         id.to_string(),
         user,
         user_group_id,
@@ -597,6 +617,7 @@ async fn insert_rule(
         max_file_mib.map(|m| i32::from(m.get())),
         emergency_secs.and_then(|s| i32::try_from(s).ok()),
         rule.on_request,
+        network,
     )
     .execute(&mut **tx)
     .await?;
@@ -711,11 +732,12 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                   coalesce('user:' || u.name, 'group:' || ug.name) AS "subject!",
                   coalesce(a.name || '@' || r.name, 'group:' || ag.name) AS "target!",
                   ar.protocols, ar.effect, ar.functions, ar.max_session_secs, ar.valid_until,
-                  s.name AS "schedule?", ar.on_request, ar.max_file_mib,
+                  s.name AS "schedule?", n.name AS "network?", ar.on_request, ar.max_file_mib,
                   ar.revoked_at IS NOT NULL AS "revoked!",
                   ar.emergency_secs, ar.emergency_id IS NOT NULL AS "of_emergency!"
            FROM access_rule ar
            LEFT JOIN access_schedule s ON s.id = ar.schedule_id
+           LEFT JOIN source_network n ON n.id = ar.network_id
            LEFT JOIN app_user u ON u.id = ar.user_id
            LEFT JOIN user_group ug ON ug.id = ar.user_group_id
            LEFT JOIN target_account a ON a.id = ar.account_id
@@ -740,6 +762,7 @@ pub async fn list_rules(pool: &PgPool) -> Result<Vec<RuleRow>, CoreError> {
                 of_emergency: r.of_emergency,
                 valid_until: r.valid_until.and_then(|u| u64::try_from(u).ok()),
                 schedule: r.schedule,
+                network: r.network,
                 on_request: r.on_request,
                 revoked: r.revoked,
             })
@@ -760,6 +783,7 @@ mod tests {
             effect,
             valid_until,
             schedule: None,
+            network: None,
             on_request: false,
         }
     }
@@ -789,6 +813,15 @@ mod tests {
         assert!(check_rule(&asked, now).is_err());
         let mut refusal = rule(RuleEffect::Deny, None);
         refusal.on_request = true;
+        assert!(check_rule(&refusal, now).is_err());
+        // From a network: allows, with or without an approval.
+        let mut there = rule(allow, Some(now + 86_400));
+        there.network = Some("siege");
+        assert!(check_rule(&there, now).is_ok());
+        there.on_request = true;
+        assert!(check_rule(&there, now).is_ok());
+        let mut refusal = rule(RuleEffect::Deny, None);
+        refusal.network = Some("siege");
         assert!(check_rule(&refusal, now).is_err());
         let long = RuleEffect::Allow {
             functions: Functions::NONE,

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the references of the records of evidence (docs/demo-m4.md,
-# docs/demo-m5.md) against the repository:
+# docs/demo-m5.md, docs/demo-v1.1.md) against the repository:
 # - every Rust test cited as `path/to/file.rs::name` exists in that file;
 # - every other path cited (`crates/…`, `tests/…`, `lab/…`, `portal/…`,
 #   `docs/…`, `.github/…`) and every relative link exists;
@@ -56,4 +56,5 @@ check() {
 
 check demo-m4.md "F-07 F-08 NF-01 NF-04 NF-06 NF-07"
 check demo-m5.md "$(printf 'F-%02d ' $(seq 1 15)) $(printf 'NF-%02d ' $(seq 1 8))"
+check demo-v1.1.md "V11-1 V11-2 V11-3 V11-4 V11-5"
 exit "$status"

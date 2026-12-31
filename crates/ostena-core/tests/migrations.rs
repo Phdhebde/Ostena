@@ -14,7 +14,7 @@ use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
 /// The schema as text: columns, constraints, indexes, triggers (and whether
-/// they are enabled), functions, sequences, owners and privileges.
+/// they are enabled), functions, views, sequences, owners and privileges.
 async fn schema_of(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
         r#"WITH rel AS (SELECT oid, relname FROM pg_class
@@ -44,6 +44,8 @@ async fn schema_of(pool: &PgPool) -> Vec<String> {
         UNION ALL
         SELECT 'column privileges ' || rel.relname || '.' || attname || ' ' || attacl::text
           FROM pg_attribute JOIN rel ON rel.oid = attrelid WHERE cardinality(attacl) > 0
+        UNION ALL
+        SELECT 'view ' || viewname || ' ' || definition FROM pg_views WHERE schemaname = 'public'
         ORDER BY 1"#,
     )
     .fetch_all(pool)

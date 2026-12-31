@@ -34,11 +34,12 @@ pub struct SupervisionRow {
 /// [`CoreError::NotFound`], [`CoreError::AuditWrite`].
 pub async fn require_supervision(
     pool: &PgPool,
+    by: Admin,
     scope: RequirementScope<'_>,
 ) -> Result<bool, CoreError> {
     let id = new_id()?;
     let mut tx = pool.begin().await?;
-    let actor = Admin::Database.actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let on = target(&mut tx, scope).await?;
     let added = sqlx::query!(
         "INSERT INTO supervision_requirement (id, resource_id, account_group_id, set_by)
@@ -55,7 +56,7 @@ pub async fn require_supervision(
     if added == 0 {
         return Ok(false);
     }
-    let event = Admin::Database.event(EventKind::SupervisionRequirementSet, actor);
+    let event = by.event(EventKind::SupervisionRequirementSet, actor);
     commit_granting(tx, with_scope(event, scope, &on)).await?;
     tracing::info!(event = "supervision_requirement.set", scope = ?scope);
     Ok(true)
@@ -70,10 +71,11 @@ pub async fn require_supervision(
 /// [`CoreError::NotFound`], [`CoreError::AuditWrite`].
 pub async fn remove_supervision(
     pool: &PgPool,
+    by: Admin,
     scope: RequirementScope<'_>,
 ) -> Result<bool, CoreError> {
     let mut tx = pool.begin().await?;
-    let actor = Admin::Database.actor(&mut tx).await?;
+    let actor = by.actor(&mut tx).await?;
     let on = target(&mut tx, scope).await?;
     let removed = sqlx::query!(
         "DELETE FROM supervision_requirement
@@ -88,7 +90,7 @@ pub async fn remove_supervision(
     if removed == 0 {
         return Ok(false);
     }
-    let event = Admin::Database.event(EventKind::SupervisionRequirementRemoved, actor);
+    let event = by.event(EventKind::SupervisionRequirementRemoved, actor);
     commit_granting(tx, with_scope(event, scope, &on)).await?;
     tracing::warn!(event = "supervision_requirement.removed", scope = ?scope);
     Ok(true)

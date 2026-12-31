@@ -6,13 +6,16 @@
 //! protective: it commits even if its audit record cannot be written, and
 //! the running core tells the agents concerned, as for `ostena login`.
 
+mod alerts;
 mod approval;
 mod checkout;
 mod destinations;
+mod discovery;
 mod emergency;
 mod gateways;
 mod journal;
 mod people;
+mod requirements;
 mod review;
 mod rights;
 mod saml;
@@ -29,7 +32,8 @@ use std::sync::Arc;
 use hyper::StatusCode;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_common::api::approval::{
-    AccessRequestList, NewAccessRequest, RequestDecision, ScheduleItem, ScheduleList,
+    AccessRequestList, NetworkItem, NetworkList, NewAccessRequest, RequestDecision, ScheduleItem,
+    ScheduleList,
 };
 use ostena_common::api::checkout::{
     CheckoutList, NewCheckout, RequestableList, ShowCheckout, ShownPassword,
@@ -84,8 +88,11 @@ use crate::policy::Policies;
 use crate::rate;
 use crate::store::{Notice, i64_of, notify_notice, truncate, unix_now, uuid};
 use crate::transcripts::Transcripts;
+use crate::web::alerts::{AlertsAnswer, AlertsRequest};
 use crate::web::destinations::{DestinationsAnswer, DestinationsRequest};
+use crate::web::discovery::{DiscoveryAnswer, DiscoveryAsked};
 use crate::web::gateways::{GatewaysAnswer, GatewaysRequest};
+use crate::web::requirements::{RequirementsAnswer, RequirementsRequest};
 use crate::web::rights::{RightsAnswer, RightsRequest};
 use crate::web::security::{SecurityAnswer, SecurityRequest};
 use crate::web::vault::{VaultAnswer, VaultRequest};
@@ -233,6 +240,10 @@ pub struct PgWebBackend {
     stalled: Option<tokio::sync::watch::Receiver<bool>>,
     /// What a new gateway needs to join (ADR-0053).
     gateway_setup: Option<GatewaySetup>,
+    /// The alerts outside the portal (ADR-0066).
+    alerts: Option<Arc<crate::alerts::Alerts>>,
+    /// The machines of the directories (ADR-0067).
+    discovery: Option<Arc<crate::discovery::Discovery>>,
 }
 
 impl PgWebBackend {
@@ -262,6 +273,8 @@ impl PgWebBackend {
             separation: Separation::Strict,
             stalled: None,
             gateway_setup: None,
+            alerts: None,
+            discovery: None,
         }
     }
 
@@ -277,6 +290,20 @@ impl PgWebBackend {
     #[must_use]
     pub fn with_gateway_setup(mut self, setup: GatewaySetup) -> Self {
         self.gateway_setup = Some(setup);
+        self
+    }
+
+    /// The same store, with the discovery of the machines.
+    #[must_use]
+    pub fn with_discovery(mut self, discovery: Option<Arc<crate::discovery::Discovery>>) -> Self {
+        self.discovery = discovery;
+        self
+    }
+
+    /// The same store, with the alerts outside the portal.
+    #[must_use]
+    pub fn with_alerts(mut self, alerts: Option<Arc<crate::alerts::Alerts>>) -> Self {
+        self.alerts = alerts;
         self
     }
 
@@ -1427,9 +1454,10 @@ impl WebBackend for PgWebBackend {
     async fn catalog(
         &self,
         session: &SessionRecord,
+        peer: SocketAddr,
         filter: Option<String>,
     ) -> Result<Catalog, WebError> {
-        self.catalog_of(session.user, filter).await
+        self.catalog_of(session.user, peer, filter).await
     }
 
     async fn access_sessions(
@@ -1574,6 +1602,30 @@ impl WebBackend for PgWebBackend {
         self.gateways_of(session, request).await
     }
 
+    async fn discovery(
+        &self,
+        session: &SessionRecord,
+        asked: DiscoveryAsked,
+    ) -> Result<DiscoveryAnswer, WebError> {
+        self.discovery_of(session, asked).await
+    }
+
+    async fn alerts(
+        &self,
+        session: &SessionRecord,
+        request: AlertsRequest,
+    ) -> Result<AlertsAnswer, WebError> {
+        self.alerts_of(session, request).await
+    }
+
+    async fn requirements(
+        &self,
+        session: &SessionRecord,
+        request: RequirementsRequest,
+    ) -> Result<RequirementsAnswer, WebError> {
+        self.requirements_of(session, request).await
+    }
+
     async fn invitation(&self, token: InvitationToken) -> Result<InvitationView, WebError> {
         self.invitation_of(&token).await
     }
@@ -1646,8 +1698,12 @@ impl WebBackend for PgWebBackend {
         self.security_of(session, request, peer).await
     }
 
-    async fn requestable(&self, session: &SessionRecord) -> Result<RequestableList, WebError> {
-        self.requestable_of(session).await
+    async fn requestable(
+        &self,
+        session: &SessionRecord,
+        peer: SocketAddr,
+    ) -> Result<RequestableList, WebError> {
+        self.requestable_of(session, peer).await
     }
 
     async fn checkouts(
@@ -1662,8 +1718,9 @@ impl WebBackend for PgWebBackend {
         &self,
         session: &SessionRecord,
         request: NewCheckout,
+        peer: SocketAddr,
     ) -> Result<Created, WebError> {
-        self.checkout_created(session, request).await
+        self.checkout_created(session, request, peer).await
     }
 
     async fn cancel_checkout(&self, session: &SessionRecord, id: Uuid) -> Result<(), WebError> {
@@ -1675,8 +1732,9 @@ impl WebBackend for PgWebBackend {
         session: &SessionRecord,
         id: Uuid,
         request: ShowCheckout,
+        peer: SocketAddr,
     ) -> Result<ShownPassword, WebError> {
-        self.checkout_shown(session, id, request).await
+        self.checkout_shown(session, id, request, peer).await
     }
 
     async fn decide_checkout(
@@ -1728,6 +1786,18 @@ impl WebBackend for PgWebBackend {
         schedule: ScheduleItem,
     ) -> Result<Created, WebError> {
         self.create_schedule(session, schedule).await
+    }
+
+    async fn networks(&self) -> Result<NetworkList, WebError> {
+        self.network_list().await
+    }
+
+    async fn add_network(
+        &self,
+        session: &SessionRecord,
+        network: NetworkItem,
+    ) -> Result<Created, WebError> {
+        self.create_network(session, network).await
     }
 
     async fn reviews(&self, session: &SessionRecord, all: bool) -> Result<ReviewList, WebError> {

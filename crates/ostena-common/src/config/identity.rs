@@ -564,6 +564,10 @@ pub struct LdapSourceConfig {
     /// Base DN of the groups; default: `user_base`.
     #[serde(default)]
     pub group_base: Option<String>,
+    /// Base DN of the machines to discover (ADR-0067); default: the whole
+    /// domain (Active Directory), `cn=computers,cn=accounts` (`FreeIPA`).
+    #[serde(default)]
+    pub computer_base: Option<String>,
     /// Suffixes routed to this source: `jdupont@corp.example` (0 to 16).
     #[serde(default)]
     pub suffixes: Vec<String>,
@@ -1273,6 +1277,9 @@ fn source_rules(
     dn_rule(out, &format!("{at}.user_base"), &source.user_base);
     if let Some(base) = &source.group_base {
         dn_rule(out, &format!("{at}.group_base"), base);
+    }
+    if let Some(base) = &source.computer_base {
+        dn_rule(out, &format!("{at}.computer_base"), base);
     }
     if let Some(attr) = &source.login_attribute {
         let ok = !attr.is_empty()

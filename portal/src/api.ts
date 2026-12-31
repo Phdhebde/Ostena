@@ -341,6 +341,9 @@ export interface CatalogAccess {
   /** Granted by a rule whose window is closed now: no session (0 s), an
    *  access request instead (ADR-0031). */
   window_closed?: boolean;
+  /** Granted, but not from the network of this page (ADR-0064): nothing
+   *  opens from here. */
+  elsewhere?: boolean;
   /** Out of its window, the user may open it at once as an emergency
    *  access, for this long at most (ADR-0039). */
   emergency_secs?: number;
@@ -837,6 +840,8 @@ export type Permission =
   | "machines.change"
   | "machines.accounts"
   | "gateways.manage"
+  | "requirements.manage"
+  | "alerts.manage"
   | "vault.view"
   | "reviews.launch"
   | "accesses.view"
@@ -1023,6 +1028,8 @@ export interface RightItem {
   functions: string[];
   /** Its hours, by name; absent: at any time. */
   schedule?: string;
+  /** The network it opens from, by name; absent: from anywhere. */
+  network?: string;
   /** Someone agrees each time. */
   on_request: boolean;
   /** Absent: no end. */
@@ -1054,6 +1061,7 @@ export interface RightChoices {
   accounts: AccountChoice[];
   account_groups: { id: string; name: string; privileged: boolean }[];
   schedules: string[];
+  networks: string[];
   truncated: boolean;
 }
 
@@ -1067,6 +1075,7 @@ export interface NewRight {
   effect: "allow" | "deny";
   functions?: string[];
   schedule?: string;
+  network?: string;
   on_request?: boolean;
   valid_until?: number;
   max_session_secs?: number;
@@ -1095,7 +1104,15 @@ export interface ScheduleItem {
   slots: string[];
 }
 
+/** A network that accesses may be limited to (ADR-0064). */
+export interface NetworkItem {
+  name: string;
+  /** As `10.2.0.0/16`. */
+  prefixes: string[];
+}
+
 const RIGHTS = "/api/v1/admin/rights";
+const NETWORKS = "/api/v1/admin/networks";
 const SCHEDULES = "/api/v1/admin/schedules";
 
 export type RightsFilter = "all" | "soon" | "single" | "unused" | "powerful";
@@ -1149,6 +1166,8 @@ export const rights = {
     create<AccessAnswer>(`${RIGHTS}/check`, { user, resource, ...(at === undefined ? {} : { at }) }),
   schedules: async () => (await read<{ schedules: ScheduleItem[] }>(SCHEDULES)).schedules,
   addSchedule: (schedule: ScheduleItem) => change("POST", SCHEDULES, schedule),
+  networks: async () => (await read<{ networks: NetworkItem[] }>(NETWORKS)).networks,
+  addNetwork: (network: NetworkItem) => change("POST", NETWORKS, network),
 };
 
 /** Networks a gateway may reach, or never reaches. */
@@ -1282,6 +1301,49 @@ export const gateways = {
   cancelUpdates: (machines: string[]) => change("POST", `${UPDATES}/cancel`, { machines }),
 };
 
+export type AlertKind = "email" | "teams" | "webhook";
+export type AlertTopic = "requests" | "emergencies" | "gateways" | "expiring" | "accounts" | "health";
+export type AlertLanguage = "fr" | "en";
+/** What an administrator chooses of a destination of the alerts (ADR-0066). */
+export interface AlertSettings {
+  name: string;
+  topics: AlertTopic[];
+  with_names: boolean;
+  language: AlertLanguage;
+  classic_tls: boolean;
+  enabled: boolean;
+  mail?: { security: "tls" | "starttls"; sender: string; recipients: string[]; login?: string };
+}
+export interface AlertDestination {
+  id: string;
+  kind: AlertKind;
+  server: string;
+  settings: AlertSettings;
+  has_secret: boolean;
+  has_authority: boolean;
+  sent_at?: number;
+  failing_since?: number;
+  error?: string;
+}
+/** What is absent is kept; an empty secret or authority is removed. */
+export interface AlertChange {
+  settings: AlertSettings;
+  address?: string;
+  secret?: string;
+  authority?: string;
+}
+
+const ALERTS = "/api/v1/admin/alerts";
+const alert = (id: string, what = "") => `${ALERTS}/${encodeURIComponent(id)}${what}`;
+/** The alerts outside the portal: each change is audited by the core. */
+export const alerts = {
+  list: () => read<{ destinations: AlertDestination[]; system_authorities: boolean }>(ALERTS),
+  add: (kind: AlertKind, destination: AlertChange) => create<{ id: string }>(ALERTS, { kind, destination }),
+  set: (id: string, to: AlertChange) => change("POST", alert(id), to),
+  test: (id: string) => create<{ sent: boolean; error?: string }>(alert(id, "/test"), {}),
+  remove: (id: string) => change("POST", alert(id, "/delete"), {}),
+};
+
 /** A web application of a destination (ADR-0030). */
 export type WebAuth =
   | { kind: "none" | "basic" }
@@ -1386,6 +1448,16 @@ export type TestStep =
   | "account"
   | "done";
 
+/** A host of an RDS farm (ADR-0068). */
+export interface FarmMember {
+  name: string;
+  certificate_sha256?: string;
+}
+export interface Farm {
+  members: FarmMember[];
+  load_balance_info?: string;
+}
+
 /** What one machine saw. */
 export interface MachineTest {
   id: string;
@@ -1417,8 +1489,74 @@ export const destinations = {
     change("POST", destination(id, "/accounts/state"), { account, enabled }),
   setCustody: (id: string, account: string, custody: DestinationAccount["custody"]) =>
     change("POST", destination(id, "/accounts/custody"), { account, custody }),
+  farm: (id: string) => read<Farm>(destination(id, "/farm")),
+  setFarmInfo: (id: string, load_balance_info: string) => change("POST", destination(id, "/farm"), { load_balance_info }),
+  setFarmMember: (id: string, member: FarmMember, replace: boolean) =>
+    change("POST", destination(id, "/farm/members"), { ...member, replace }),
+  removeFarmMember: (id: string, name: string) => change("POST", destination(id, "/farm/members/delete"), { name }),
   test: async (asked: DestinationTest) =>
     (await create<{ machines: MachineTest[] }>(`${DESTINATIONS}/test`, asked)).machines,
+};
+
+/** What the requests and the sessions require (ADR-0068). */
+export interface Required {
+  approvals: number;
+  ticket: boolean;
+  supervised: boolean;
+}
+/** Neither a destination nor a group: everything. */
+export interface Requirement extends Required {
+  resource?: { id: string; display_name: string };
+  account_group?: { id: string; display_name: string };
+}
+const REQUIREMENTS = "/api/v1/admin/requirements";
+export const requirements = {
+  list: (part?: Part) => read<{ requirements: Requirement[]; total: number }>(paged(REQUIREMENTS, part)),
+  set: (on: { resource?: string; account_group?: string }, required: Required) =>
+    change("POST", REQUIREMENTS, { ...on, approvals: required.approvals, ticket: required.ticket, supervised: required.supervised }),
+};
+
+export type MachineKind = "server" | "workstation" | "controller" | "other";
+/** A machine of a directory (ADR-0067). */
+export interface DiscoveredMachine {
+  name: string;
+  host: string;
+  kind: MachineKind;
+  system?: string;
+  place: string;
+  seen_at?: number;
+  /** The destination that leads to it already. */
+  destination?: string;
+}
+/** An account that administers a directory. */
+export interface DiscoveredAccount {
+  account: string;
+  display_name: string;
+  groups: string[];
+  seen_at?: number;
+  password_changed_at?: number;
+  never_expires: boolean;
+  destinations: number;
+}
+export interface DiscoverySource {
+  name: string;
+  /** Not those of an OpenLDAP. */
+  readable: boolean;
+  /** Kept half an hour by the core. */
+  reading?: { read_at: number; machines: number; known: number; skipped: number; accounts: DiscoveredAccount[] };
+}
+export interface MachinesAsked {
+  source: string;
+  kind?: MachineKind | undefined;
+  known?: "yes" | "no" | undefined;
+}
+const DISCOVERY = "/api/v1/admin/discovery";
+/** The machines of the directories: read on demand, never written. */
+export const discovery = {
+  sources: async () => (await read<{ sources: DiscoverySource[] }>(DISCOVERY)).sources,
+  read: async (source: string) => (await create<{ sources: DiscoverySource[] }>(DISCOVERY, { source })).sources,
+  machines: (part: Part, { source, kind, known }: MachinesAsked) =>
+    read<{ machines: DiscoveredMachine[]; total: number }>(paged(`${DISCOVERY}/machines`, part, { source, kind, known })),
 };
 
 /** What an event is about (ADR-0055). */
@@ -1711,6 +1849,7 @@ export interface ReviewedRight extends RightRef {
   protocols: Protocol[];
   functions: string[];
   schedule: string | null;
+  network: string | null;
   valid_until: number;
   /** The start of the day of its last use, if any is known. */
   last_used_at: number | null;

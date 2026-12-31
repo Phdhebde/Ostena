@@ -662,6 +662,7 @@ fn only_the_isolated_browser_has_a_clipboard() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             };
             inventory::create_rule(&f.pool, &rule).await.unwrap();
@@ -740,7 +741,7 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         // Unknown names, then the three scopes: each one is enough.
         for scope in [Scope::Resource("rien"), Scope::AccountGroup("rien")] {
             assert!(
-                inventory::require_supervision(&f.pool, scope)
+                inventory::require_supervision(&f.pool, inventory::Admin::Database, scope)
                     .await
                     .is_err()
             );
@@ -758,20 +759,28 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         ] {
             assert!(!supervised(&web().await));
             assert!(
-                inventory::require_supervision(&f.pool, scope)
+                inventory::require_supervision(&f.pool, inventory::Admin::Database, scope)
                     .await
                     .unwrap()
             );
             assert!(
-                !inventory::require_supervision(&f.pool, scope)
+                !inventory::require_supervision(&f.pool, inventory::Admin::Database, scope)
                     .await
                     .unwrap()
             );
             assert_eq!(f.code(&native).await, access::SUPERVISED_ONLY);
             assert!(supervised(&web().await), "{scope:?}");
             assert_eq!(inventory::list_supervision(&f.pool).await.unwrap().len(), 1);
-            assert!(inventory::remove_supervision(&f.pool, scope).await.unwrap());
-            assert!(!inventory::remove_supervision(&f.pool, scope).await.unwrap());
+            assert!(
+                inventory::remove_supervision(&f.pool, inventory::Admin::Database, scope)
+                    .await
+                    .unwrap()
+            );
+            assert!(
+                !inventory::remove_supervision(&f.pool, inventory::Admin::Database, scope)
+                    .await
+                    .unwrap()
+            );
         }
         assert_eq!(audit_count(&f.pool, "supervision_requirement.set").await, 3);
         assert_eq!(
@@ -781,7 +790,7 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         // Another resource changes nothing here.
         let other = Scope::Resource("srv-other");
         assert!(
-            inventory::require_supervision(&f.pool, other)
+            inventory::require_supervision(&f.pool, inventory::Admin::Database, other)
                 .await
                 .unwrap()
         );
@@ -789,7 +798,11 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
 
         // A grant from before opens nothing once it is required.
         let here = Scope::Resource("srv-lab01");
-        assert!(inventory::require_supervision(&f.pool, here).await.unwrap());
+        assert!(
+            inventory::require_supervision(&f.pool, inventory::Admin::Database, here)
+                .await
+                .unwrap()
+        );
         for grant in &before {
             assert_eq!(
                 f.open(grant).await.unwrap_err().code,
@@ -803,7 +816,11 @@ fn a_required_supervisor_is_signed_in_the_grants_of_the_portal_only() {
         let record = last_record(&f.pool, "access.web_granted").await;
         assert_eq!(record.field("supervised"), yes);
         // Once signed, it holds, even if no longer required.
-        assert!(inventory::remove_supervision(&f.pool, here).await.unwrap());
+        assert!(
+            inventory::remove_supervision(&f.pool, inventory::Admin::Database, here)
+                .await
+                .unwrap()
+        );
         f.open(&issued.grant).await.unwrap();
         let record = last_record(&f.pool, "access.session_opened").await;
         assert_eq!(record.field("supervised"), yes);
@@ -1529,6 +1546,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -1571,6 +1589,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::DenyFunctions(Functions::parse(&["transfer"]).unwrap()),
                 valid_until: None,
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -1597,6 +1616,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
                 effect: RuleEffect::Deny,
                 valid_until: None,
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -1657,6 +1677,7 @@ fn access_rules_on_groups_allow_refuse_and_narrow() {
             },
             valid_until: None,
             schedule: None,
+            network: None,
             on_request: false,
         };
         assert!(inventory::create_rule(&f.pool, &endless).await.is_err());
@@ -1749,6 +1770,7 @@ fn access_windows_bound_and_refuse() {
             },
             valid_until: Some(now() + 86_400),
             schedule: Some(schedule),
+            network: None,
             on_request: false,
         };
 
@@ -1838,6 +1860,148 @@ fn access_windows_bound_and_refuse() {
         ] {
             assert_eq!(audit_count(&f.pool, event).await, count, "{event}");
         }
+        f.db.drop_database().await;
+    });
+}
+
+/// Networks of origin (ADR-0064): a rule that names one allows from there
+/// only; the session is decided again from where its access was asked, an
+/// address that is gone when the session is closed.
+#[test]
+fn an_access_bound_to_a_network_is_refused_from_elsewhere() {
+    use ostena_core::deadlines;
+    use ostena_core::inventory::{NewNetwork, NewRule, RuleEffect, RuleSubject, RuleTarget};
+    use ostena_policy::{Prefix, Protocol};
+
+    block_on(async {
+        let Some(f) = fixture("an_access_bound_to_a_network").await else {
+            return;
+        };
+        let network = |name, prefixes: &[&str]| NewNetwork {
+            name,
+            prefixes: prefixes.iter().map(|p| Prefix::parse(p).unwrap()).collect(),
+        };
+        for (name, prefixes) in [
+            ("siege", &["192.0.2.0/24", "2001:db8::/32"][..]),
+            ("astreinte", &["10.99.0.0/16"]),
+        ] {
+            inventory::create_network(&f.pool, &network(name, prefixes))
+                .await
+                .unwrap();
+        }
+        assert!(matches!(
+            inventory::create_network(&f.pool, &network("siege", &["10.0.0.0/8"])).await,
+            Err(ostena_core::CoreError::Exists(_))
+        ));
+        let rule = |network| NewRule {
+            subject: RuleSubject::User("alice"),
+            target: RuleTarget::Account {
+                resource: "srv-lab01",
+                account: "backup",
+            },
+            protocols: vec![Protocol::Ssh],
+            effect: RuleEffect::Allow {
+                functions: Functions::NONE,
+                max_session_secs: 3_600,
+                max_file_mib: None,
+                emergency_secs: None,
+            },
+            valid_until: Some(now() + 86_400),
+            schedule: None,
+            network: Some(network),
+            on_request: false,
+        };
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &rule("nowhere")).await,
+            Err(ostena_core::CoreError::NotFound(_))
+        ));
+        let bound = inventory::create_rule(&f.pool, &rule("siege"))
+            .await
+            .unwrap();
+        let record = last_record(&f.pool, "access_rule.created").await;
+        assert_eq!(
+            record.field(ostena_audit::field::NETWORK),
+            Some(&ostena_audit::Value::Text("siege".into()))
+        );
+        let listed = inventory::list_rules(&f.pool).await.unwrap();
+        assert_eq!(listed[0].network.as_deref(), Some("siege"));
+        let networks = inventory::list_networks(&f.pool).await.unwrap();
+        assert_eq!(networks.len(), 2);
+        assert_eq!(networks[1].prefixes, ["192.0.2.0/24", "2001:db8::/32"]);
+
+        // From elsewhere, or from nowhere known: refused, and it says which
+        // rule and why.
+        let mut elsewhere = f.request("srv-lab01", "backup");
+        for address in ["198.51.100.7:50022", "[2001:db9::1]:50022", "", "bastion"] {
+            elsewhere.client_address = address.into();
+            let refusal = f.grant(&elsewhere).await.unwrap_err();
+            assert_eq!(refusal.code, access::OUTSIDE_NETWORK, "{address}");
+            assert!(refusal.reason.contains(&bound.to_string()));
+            assert!(refusal.pdp_version.is_some());
+        }
+        assert_eq!(
+            access::label(access::OUTSIDE_NETWORK),
+            "hors du réseau autorisé pour cet accès"
+        );
+        // An access bound to nothing is as before.
+        let mut root = f.request("srv-lab01", "root");
+        root.client_address = "198.51.100.7:50022".into();
+        f.grant(&root).await.unwrap();
+
+        // From there: allowed, by its IPv6 address or by an IPv4 one written
+        // in IPv6 too.
+        let mut here = f.request("srv-lab01", "backup");
+        for address in ["[2001:db8::7]:50022", "[::ffff:192.0.2.7]:50022"] {
+            here.client_address = address.into();
+            f.grant(&here).await.unwrap();
+        }
+        let issued = f.grant(&f.request("srv-lab01", "backup")).await.unwrap();
+        let opened = f.open(&issued.grant).await.unwrap();
+        let kept = async || -> Option<String> {
+            sqlx::query_scalar(
+                "SELECT host(g.client_addr) FROM access_grant g JOIN access_session s ON s.jti = g.jti",
+            )
+            .fetch_one(&f.pool)
+            .await
+            .unwrap()
+        };
+        assert_eq!(kept().await.as_deref(), Some("192.0.2.7"));
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        let again = async || {
+            deadlines::reevaluate(&f.pool, &f.policies, now(), |_| true)
+                .await
+                .unwrap()
+        };
+        assert!(again().await.is_empty());
+
+        // The rule replaced by one bound to another network: the session in
+        // progress is refused, from where it was asked.
+        inventory::create_rule(&f.pool, &rule("astreinte"))
+            .await
+            .unwrap();
+        inventory::revoke_rule(&f.pool, bound).await.unwrap();
+        f.policies.reload(&f.pool, now()).await.unwrap();
+        assert_eq!(again().await.len(), 1);
+        let (refused, code): (bool, Option<String>) =
+            sqlx::query_as("SELECT deadline_refused, deadline_code FROM access_session")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!((refused, code.as_deref()), (true, Some("POL-E001")));
+
+        // Closed: the address is gone.
+        access::close_session(&f.pool, AGENT, opened.session, ended(1, 2, None))
+            .await
+            .unwrap();
+        assert_eq!(kept().await, None);
+        assert_eq!(audit_count(&f.pool, "source_network.created").await, 2);
+        // Neither changed nor deleted: the history of the rights stays true.
+        let mut deny = rule("siege");
+        deny.effect = RuleEffect::Deny;
+        assert!(matches!(
+            inventory::create_rule(&f.pool, &deny).await,
+            Err(ostena_core::CoreError::Invalid(_))
+        ));
         f.db.drop_database().await;
     });
 }
@@ -1971,6 +2135,7 @@ fn an_rdp_access_of_the_portal_carries_the_rdp_parameters() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -2284,6 +2449,7 @@ fn a_password_of_laps_is_for_a_local_account_over_rdp() {
             },
             valid_until: Some(now() + 86_400),
             schedule: None,
+            network: None,
             on_request: false,
         };
         inventory::create_rule(&f.pool, &rule).await.unwrap();
@@ -2438,6 +2604,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -2502,7 +2669,17 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         // What is refused, and changes nothing.
         let add = |resource: &'static str, member: &'static str, pin: Option<String>| {
             let f = &f;
-            async move { set_farm_member(&f.pool, resource, member, pin.as_deref(), false).await }
+            async move {
+                set_farm_member(
+                    &f.pool,
+                    Admin::Database,
+                    resource,
+                    member,
+                    pin.as_deref(),
+                    false,
+                )
+                .await
+            }
         };
         for (resource, member, pin, code) in [
             (
@@ -2540,7 +2717,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
             assert_eq!(e.code(), code, "{resource} {member}: {e}");
         }
         assert_eq!(
-            set_load_balance_info(&f.pool, "farm", Some("tsv://x"))
+            set_load_balance_info(&f.pool, Admin::Database, "farm", Some("tsv://x"))
                 .await
                 .unwrap_err()
                 .code(),
@@ -2578,16 +2755,31 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         let replace = |pin: Option<String>| {
             let f = &f;
             async move {
-                set_farm_member(&f.pool, "farm", "rdsh1.corp.example", pin.as_deref(), true).await
+                set_farm_member(
+                    &f.pool,
+                    Admin::Database,
+                    "farm",
+                    "rdsh1.corp.example",
+                    pin.as_deref(),
+                    true,
+                )
+                .await
             }
         };
         assert!(replace(None).await.is_err());
         assert!(replace(Some(one.clone())).await.unwrap());
         assert!(!replace(Some(one.clone())).await.unwrap());
         assert!(
-            set_farm_member(&f.pool, "farm", "rdsh9.corp.example", Some(&one), true)
-                .await
-                .is_err()
+            set_farm_member(
+                &f.pool,
+                Admin::Database,
+                "farm",
+                "rdsh9.corp.example",
+                Some(&one),
+                true
+            )
+            .await
+            .is_err()
         );
         let record = last_record(&f.pool, "rdp_farm.member_set").await;
         assert_eq!(
@@ -2603,12 +2795,12 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         assert_eq!(audit_count(&f.pool, "rdp_farm.member_set").await, 4);
         let info = "tsv://MS Terminal Services Plugin.1.Admins";
         assert!(
-            set_load_balance_info(&f.pool, "farm", Some(info))
+            set_load_balance_info(&f.pool, Admin::Database, "farm", Some(info))
                 .await
                 .unwrap()
         );
         assert!(
-            !set_load_balance_info(&f.pool, "farm", Some(info))
+            !set_load_balance_info(&f.pool, Admin::Database, "farm", Some(info))
                 .await
                 .unwrap()
         );
@@ -2714,13 +2906,13 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
 
         // Removed while a session is open on it: said undeclared at its end.
         assert_eq!(
-            remove_farm_member(&f.pool, "farm", "rdsh9.corp.example")
+            remove_farm_member(&f.pool, Admin::Database, "farm", "rdsh9.corp.example")
                 .await
                 .unwrap(),
             FarmRemoval::Absent
         );
         assert_eq!(
-            remove_farm_member(&f.pool, "farm", "RDSH2.corp.example")
+            remove_farm_member(&f.pool, Admin::Database, "farm", "RDSH2.corp.example")
                 .await
                 .unwrap(),
             FarmRemoval::Removed
@@ -2731,7 +2923,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         );
         // The last one takes the load balancing information with it.
         assert_eq!(
-            remove_farm_member(&f.pool, "farm", "rdsh1.corp.example")
+            remove_farm_member(&f.pool, Admin::Database, "farm", "rdsh1.corp.example")
                 .await
                 .unwrap(),
             FarmRemoval::Last
@@ -2747,6 +2939,7 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
         for n in 0..MAX_FARM_MEMBERS - 1 {
             set_farm_member(
                 &f.pool,
+                Admin::Database,
                 "farm",
                 &format!("h{n}.corp.example"),
                 Some(&one),
@@ -2756,8 +2949,22 @@ fn a_farm_is_declared_sent_to_the_agent_and_its_host_recorded() {
             .unwrap();
         }
         let (a, b) = tokio::join!(
-            set_farm_member(&f.pool, "farm", "a.corp.example", Some(&one), false),
-            set_farm_member(&f.pool, "farm", "b.corp.example", Some(&one), false),
+            set_farm_member(
+                &f.pool,
+                Admin::Database,
+                "farm",
+                "a.corp.example",
+                Some(&one),
+                false
+            ),
+            set_farm_member(
+                &f.pool,
+                Admin::Database,
+                "farm",
+                "b.corp.example",
+                Some(&one),
+                false
+            ),
         );
         assert_eq!([a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(), 1);
         f.db.drop_database().await;
@@ -2822,6 +3029,7 @@ fn a_machine_of_entra_id_opens_in_the_portal_only() {
         let fingerprint = "cd".repeat(32);
         let farm = set_farm_member(
             &f.pool,
+            Admin::Database,
             "pc7",
             "sh1.corp.example",
             Some(&fingerprint),
@@ -2846,6 +3054,7 @@ fn a_machine_of_entra_id_opens_in_the_portal_only() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             },
         )
@@ -2985,6 +3194,7 @@ fn an_account_waits_for_the_target_to_end_the_session_of_someone_else() {
                         },
                         valid_until: Some(now() + 86_400),
                         schedule: None,
+                        network: None,
                         on_request: false,
                     },
                 )
@@ -3121,6 +3331,7 @@ fn an_account_waits_for_the_target_to_end_the_session_of_someone_else() {
         // In a farm, the agent logs the sessions off.
         set_farm_member(
             &f.pool,
+            Admin::Database,
             "desk",
             "rdsh1.corp.example",
             Some(&"cd".repeat(32)),
@@ -3177,7 +3388,9 @@ fn a_farm_member_with_a_short_name_follows_the_policy_of_the_group() {
         )
         .await
         .unwrap();
-        let add = |name: &'static str| set_farm_member(&f.pool, "farm", name, None, false);
+        let add = |name: &'static str| {
+            set_farm_member(&f.pool, Admin::Database, "farm", name, None, false)
+        };
         // No policy pushed by the core: only the agents know.
         assert!(add("rdsh1").await.unwrap());
         inventory::set_group_policy(&f.pool, "lab", &PolicySpec::default())
@@ -3327,6 +3540,7 @@ fn a_vnc_access_of_the_native_listener_carries_the_vnc_parameters() {
                     },
                     valid_until: Some(now() + 86_400),
                     schedule: None,
+                    network: None,
                     on_request: false,
                 },
             )
@@ -3867,6 +4081,7 @@ fn the_functions_of_a_desktop_are_those_its_door_serves() {
                         effect,
                         valid_until,
                         schedule: None,
+                        network: None,
                         on_request: false,
                     },
                 )
@@ -4064,6 +4279,7 @@ fn the_agent_is_told_of_a_web_account_at_the_vault() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: None,
+                network: None,
                 on_request: false,
             };
             inventory::create_rule(&f.pool, &rule).await.unwrap();

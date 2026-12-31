@@ -98,13 +98,15 @@
 
   onMount(async () => {
     try {
-      const [hours, from, to] = await Promise.all([
+      const [hours, networks, from, to] = await Promise.all([
         rights.schedules(),
+        rights.networks(),
         asked.subject === undefined ? null : rights.choices("who", {}, asked.subject.id),
         asked.resource === undefined ? null : rights.choices("where", { search: asked.resource, limit: 40 }),
       ]);
       await keepTitle("titre-rights", () => {
         terms.schedules = hours;
+        terms.networks = networks;
         who = from === null ? chosenPeople().map((p) => ({ ...p, part: { user: p.id } })) : whoOf(from);
         const first = to?.accounts.find((a) => a.resource === asked.resource);
         where = to === null || first === undefined ? [] : whereOf({ ...to, accounts: [first], account_groups: [] });

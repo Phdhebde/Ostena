@@ -27,9 +27,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ostena_policy::{
-    AccountGroupId, AccountId, CompiledPolicy, Effect, Function, Functions, Pdp, Protocol,
-    Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot, Subject, Target,
-    UserGroupId, UserId, Weekday, Weekdays,
+    AccountGroupId, AccountId, CompiledPolicy, Effect, Function, Functions, NetworkId, Origin, Pdp,
+    Prefix, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot,
+    SourceNetwork, Subject, Target, UserGroupId, UserId, Weekday, Weekdays,
 };
 
 #[global_allocator]
@@ -121,6 +121,8 @@ fn snapshot(rng: &mut Rng) -> Snapshot {
         rules.push(Rule {
             id: RuleId(i.into()),
             schedule,
+            // One allowing rule in five is bound to a network (ADR-0064).
+            network: (matches!(effect, Effect::Allow { .. }) && i % 5 == 0).then_some(NetworkId(0)),
             subject,
             target,
             protocols: Protocols::NONE.with(Protocol::Ssh).with(Protocol::Rdp),
@@ -140,6 +142,12 @@ fn snapshot(rng: &mut Rng) -> Snapshot {
         account_groups,
         rules,
         schedules,
+        networks: vec![SourceNetwork {
+            id: NetworkId(0),
+            prefixes: (0..8u8)
+                .filter_map(|i| Prefix::new([10, i, 0, 0].into(), 16))
+                .collect(),
+        }],
         account_zones,
         // Rights withdrawn from one user each (ADR-0040, section 10).
         suspended: (0..5_000u128).map(|i| (RuleId(i * 2), UserId(i))).collect(),
@@ -243,6 +251,7 @@ fn main() {
             },
             wanted: Functions::NONE,
             wanted_file_mib: 0,
+            origin: Origin::Address([10, 7, 0, 1].into()),
             now: NOW + rng.below(7 * 86_400),
         })
         .collect();
@@ -294,7 +303,7 @@ fn main() {
         let user = UserId(rng.below(USERS).into());
         let start = Instant::now();
         let found = pdp
-            .catalog(black_box(user), NOW)
+            .catalog(black_box(user), Origin::Any, NOW)
             .map_or(0, |(_, e)| e.len());
         catalog.push(start.elapsed());
         entries += found;

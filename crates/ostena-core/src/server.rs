@@ -1161,6 +1161,28 @@ fn approvals(
     Ok((approvals, emergencies, checkouts))
 }
 
+/// The alerts outside the portal (ADR-0066): with a portal, where they are
+/// set, and the key that seals their secrets.
+fn alerts(config: &CoreConfig, keys: &Keys, shared: &Shared) -> Option<Arc<crate::alerts::Alerts>> {
+    let (web, key) = (config.web.as_ref()?, keys.totp.clone()?);
+    Some(Arc::new(crate::alerts::Alerts::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        key,
+        web.origin.clone(),
+        Arc::new(SystemClock),
+    )))
+}
+
+/// The machines of the directories (ADR-0067), if there is one.
+fn discovery(keys: &Keys, shared: &Shared) -> Option<Arc<crate::discovery::Discovery>> {
+    Some(Arc::new(crate::discovery::Discovery::new(
+        shared.store.pool().clone(),
+        keys.directories.clone()?,
+        Arc::new(SystemClock),
+    )))
+}
+
 /// The review of the rights (ADR-0040, section 10).
 fn reviews(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
     crate::review::Reviews::new(
@@ -1172,6 +1194,35 @@ fn reviews(shared: &Shared, config: &CoreConfig) -> JoinHandle<()> {
     .spawn()
 }
 
+/// The OIDC and SAML providers of the portal (ADR-0021).
+fn providers(
+    config: &CoreConfig,
+    keys: &Keys,
+) -> Result<
+    (
+        Arc<crate::identity::oidc::OidcProviders>,
+        Arc<crate::identity::saml::SamlProviders>,
+    ),
+    CoreError,
+> {
+    // Their secrets and keys are read now, so that a wrong file stops the start.
+    let oidc = Arc::new(match &config.identity {
+        Some(identity) => crate::identity::oidc::OidcProviders::load(
+            &identity.oidc,
+            credentials_directory().as_deref(),
+        )?,
+        None => crate::identity::oidc::OidcProviders::default(),
+    });
+    // The SAML providers: their signing keys read now, likewise.
+    let saml = Arc::new(match &config.identity {
+        Some(identity) => {
+            crate::identity::saml::SamlProviders::load(&identity.saml, keys.saml.as_ref())?
+        }
+        None => crate::identity::saml::SamlProviders::default(),
+    });
+    Ok((oidc, saml))
+}
+
 /// The listeners of `[core.login]` (ADR-0010, ADR-0015) and of
 /// `[core.web]` (ADR-0020): one authenticator and one attempt limiter for
 /// both.
@@ -1179,12 +1230,11 @@ async fn start_login(
     config: &CoreConfig,
     keys: &Keys,
     shared: &Arc<Shared>,
-    recorder: &Arc<Recorder>,
     identity: Option<Arc<crate::identity::Identity>>,
     federation: Option<Arc<crate::federation::Federation>>,
+    alerts: Option<Arc<crate::alerts::Alerts>>,
     notice: &ostena_common::config::Notice,
 ) -> Result<(Option<LoginListener>, Option<WebListener>), CoreError> {
-    let store = &shared.store;
     let Some(settings) = &config.login else {
         return Ok((None, None));
     };
@@ -1197,9 +1247,14 @@ async fn start_login(
     };
     let tls = tls::server_config(&keys.server, ClientAuth::None, &[b"http/1.1"])
         .map_err(|e| CoreError::Startup(e.to_string()))?;
-    let mut authenticator =
-        PgAuthenticator::new(store.pool().clone(), recorder.clone(), ssh, totp, settings)
-            .with_name_mac(name_mac);
+    let mut authenticator = PgAuthenticator::new(
+        shared.store.pool().clone(),
+        shared.recorder.clone(),
+        ssh,
+        totp,
+        settings,
+    )
+    .with_name_mac(name_mac);
     if let Some(identity) = identity {
         authenticator = authenticator.with_identity(identity);
     }
@@ -1234,27 +1289,12 @@ async fn start_login(
     };
     let tls = tls::web_server_config(&keys.server, groups)
         .map_err(|e| CoreError::Startup(e.to_string()))?;
-    // The OIDC providers of the portal (ADR-0021): their secrets and keys
-    // read now, so that a wrong file stops the start.
-    let oidc = Arc::new(match &config.identity {
-        Some(identity) => crate::identity::oidc::OidcProviders::load(
-            &identity.oidc,
-            credentials_directory().as_deref(),
-        )?,
-        None => crate::identity::oidc::OidcProviders::default(),
-    });
-    // The SAML providers: their signing keys read now, likewise.
-    let saml = Arc::new(match &config.identity {
-        Some(identity) => {
-            crate::identity::saml::SamlProviders::load(&identity.saml, keys.saml.as_ref())?
-        }
-        None => crate::identity::saml::SamlProviders::default(),
-    });
+    let (oidc, saml) = providers(config, keys)?;
     let (approvals, emergencies, checkouts) = approvals(
         config,
         keys,
         shared,
-        recorder,
+        &shared.recorder,
         credentials_directory().as_deref(),
     )?;
     let listener = WebListener::bind(
@@ -1263,6 +1303,8 @@ async fn start_login(
         WebSettings::from_config(web).with_notice(notice),
         Arc::new(
             PgWebBackend::new(authenticator)
+                .with_alerts(alerts)
+                .with_discovery(discovery(keys, shared))
                 .with_stalled(shared.stalled.clone())
                 .with_separation(crate::policy::separation(&config.admin))
                 .with_approvals(approvals)
@@ -1509,13 +1551,14 @@ impl RunningCore {
         if let Some(running) = &federation {
             let _ = shared.federation.set(running.federation.clone());
         }
+        let alerts = alerts(config, keys, &shared);
         let (login, web) = start_login(
             config,
             keys,
             &shared,
-            &recorder,
             identity.clone(),
             federation.as_ref().map(|f| f.federation.clone()),
+            alerts.clone(),
             &info.notice,
         )
         .await?;
@@ -1533,6 +1576,7 @@ impl RunningCore {
         tasks.extend(copying);
         tasks.extend([retention(&shared, config), reviews(&shared, config)]);
         tasks.extend(indexer(&shared, config));
+        tasks.extend(alerts.iter().map(crate::alerts::Alerts::spawn));
         tasks.push(epoch_keeper(&shared, &signer, stamping, config));
         tasks.extend(exporting);
         tasks.extend(vault_link::spawn(config, &shared.store, &shared.recorder));

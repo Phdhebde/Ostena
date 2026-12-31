@@ -56,6 +56,7 @@
       r.protocols.map((p) => t(`protocol.${p}` as Key)).join(", "),
       ...r.functions.map((f) => t(`function.${f}` as Key)),
       ...(r.schedule === null ? [] : [t("reviews.window", { name: r.schedule })]),
+      ...(r.network === null ? [] : [t("rights.from", { network: r.network })]),
       r.user_group === null ? t("reviews.direct") : t("reviews.through", { name: r.user_group }),
     ].join(", ");
   }

@@ -39,8 +39,8 @@ use ostena_crypto::browser_envelope::PageKey;
 use ostena_crypto::browser_envelope::testing::Page;
 use ostena_crypto::p256::SigningKey;
 use ostena_grant::{Checkout as Order, Issuer, KeySet, Kid, ResourceId, SignedCheckout, SubjectId};
-use ostena_policy::Protocol;
 use ostena_policy::roles::Separation;
+use ostena_policy::{Origin, Protocol};
 use ostena_tunnel::Uuid;
 use ostena_vault_proto::checkout::{AccountState, AccountStatus, ChangeOutcome, Display};
 use ostena_vault_proto::message::{Answer, PeerRequest};
@@ -212,6 +212,7 @@ async fn fixture(test: &str, enabled: bool) -> Option<Fixture> {
             effect: RuleEffect::Deny,
             valid_until: None,
             schedule: None,
+            network: None,
             on_request: false,
         },
     )
@@ -281,6 +282,7 @@ async fn allow(pool: &PgPool, who: &str, account: &str) -> Uuid {
             },
             valid_until: Some(now() + 30 * 86_400),
             schedule: None,
+            network: None,
             on_request: false,
         },
     )
@@ -313,7 +315,9 @@ impl Fixture {
             reason: REASON.into(),
             ticket: ticket.map(str::to_owned),
         };
-        self.checkouts.create(self.people[who], &request, at).await
+        self.checkouts
+            .create(self.people[who], &request, Origin::Any, at)
+            .await
     }
 
     async fn approve(&self, who: &str, id: Uuid, at: u64) -> Result<bool, CheckoutError> {
@@ -323,7 +327,10 @@ impl Fixture {
     async fn show(&self, who: &str, id: Uuid, at: u64) -> Result<(Page, Shown), CheckoutError> {
         let page = Page::generate().unwrap();
         let key = page.public.to_bytes();
-        let shown = self.checkouts.show(self.people[who], id, key, at).await?;
+        let shown = self
+            .checkouts
+            .show(self.people[who], id, key, Origin::Any, at)
+            .await?;
         Ok((page, shown))
     }
 
@@ -403,7 +410,10 @@ fn a_password_is_approved_by_someone_else_and_shown_once() {
                 CheckoutCode::UnknownRequest
             );
         }
-        let bad = f.checkouts.show(f.people["alice"], id, [4; 65], t).await;
+        let bad = f
+            .checkouts
+            .show(f.people["alice"], id, [4; 65], Origin::Any, t)
+            .await;
         assert_eq!(code(bad), CheckoutCode::BadKey);
 
         // A vault that does not answer, or refuses, spends nothing here.
@@ -494,8 +504,72 @@ fn who_may_ask_is_who_may_use_the_account() {
             CheckoutCode::BadTicket
         );
 
+        // Only from a network (ADR-0064): neither offered, nor asked for,
+        // nor shown from elsewhere.
+        inventory::create_network(
+            &f.pool,
+            &inventory::NewNetwork {
+                name: "siege",
+                prefixes: vec![ostena_policy::Prefix::parse("10.2.0.0/16").unwrap()],
+            },
+        )
+        .await
+        .unwrap();
+        inventory::create_rule(
+            &f.pool,
+            &NewRule {
+                subject: RuleSubject::User("bob"),
+                target: RuleTarget::Account {
+                    resource: "srv",
+                    account: "root",
+                },
+                protocols: vec![Protocol::Vnc],
+                effect: RuleEffect::Allow {
+                    functions: Functions::NONE,
+                    max_session_secs: 3_600,
+                    max_file_mib: None,
+                    emergency_secs: None,
+                },
+                valid_until: Some(t + 86_400),
+                schedule: None,
+                network: Some("siege"),
+                on_request: false,
+            },
+        )
+        .await
+        .unwrap();
+        f.policies.reload(&f.pool, t).await.unwrap();
+        let bob = f.people["bob"];
+        let there = Origin::Address("10.2.0.7".parse().unwrap());
+        let elsewhere = Origin::Address("10.3.0.7".parse().unwrap());
+        for (origin, count) in [(there, 1), (elsewhere, 0), (Origin::Unknown, 0)] {
+            let offered = f.checkouts.requestable(bob, origin, t).await.unwrap();
+            assert_eq!(offered.accounts.len(), count, "{origin:?}");
+        }
+        let request = NewCheckout {
+            resource: "srv".into(),
+            account: "root".into(),
+            reason: REASON.into(),
+            ticket: None,
+        };
+        assert_eq!(
+            code(f.checkouts.create(bob, &request, elsewhere, t).await),
+            CheckoutCode::Elsewhere
+        );
+        let id = f.checkouts.create(bob, &request, there, t).await.unwrap();
+        assert!(f.approve("polly", id, t).await.unwrap());
+        let key = Page::generate().unwrap().public.to_bytes();
+        let shown = f.checkouts.show(bob, id, key, elsewhere, t).await;
+        assert_eq!(code(shown.map(|_| ())), CheckoutCode::Elsewhere);
+        f.checkouts.show(bob, id, key, there, t).await.unwrap();
+        f.vault.orders.lock().unwrap().clear();
+
         // Offered: what they may use and the vault lets be shown.
-        let offered = f.checkouts.requestable(f.people["alice"], t).await.unwrap();
+        let offered = f
+            .checkouts
+            .requestable(f.people["alice"], Origin::Any, t)
+            .await
+            .unwrap();
         let names: Vec<&str> = offered
             .accounts
             .iter()
@@ -507,7 +581,11 @@ fn who_may_ask_is_who_may_use_the_account() {
         );
         assert!(!names.contains(&"local") && !names.contains(&"closed"));
         assert_eq!(offered.ticket_formats, ["INC#{4}"]);
-        let none = f.checkouts.requestable(f.people["bob"], t).await.unwrap();
+        let none = f
+            .checkouts
+            .requestable(f.people["bob"], elsewhere, t)
+            .await
+            .unwrap();
         assert!(none.available && none.accounts.is_empty());
 
         let every = VaultQuery::default();
@@ -612,9 +690,13 @@ fn requirements_ends_and_the_database_hold() {
         // (ADR-0045): neither asked, nor shown once approved.
         let asked = f.ask("alice", "root", t).await.unwrap();
         assert!(f.approve("polly", asked, t).await.unwrap());
-        inventory::require_supervision(&f.pool, RequirementScope::Everything)
-            .await
-            .unwrap();
+        inventory::require_supervision(
+            &f.pool,
+            inventory::Admin::Database,
+            RequirementScope::Everything,
+        )
+        .await
+        .unwrap();
         assert_eq!(
             code(f.show("alice", asked, t).await.map(|_| ())),
             CheckoutCode::Supervised
@@ -627,9 +709,13 @@ fn requirements_ends_and_the_database_hold() {
             code(f.ask("alice", "root", t).await),
             CheckoutCode::Supervised
         );
-        inventory::remove_supervision(&f.pool, RequirementScope::Everything)
-            .await
-            .unwrap();
+        inventory::remove_supervision(
+            &f.pool,
+            inventory::Admin::Database,
+            RequirementScope::Everything,
+        )
+        .await
+        .unwrap();
 
         // Refused with a reason; what is ended stays so.
         let denied = f.ask("alice", "root", t).await.unwrap();
@@ -717,7 +803,10 @@ fn nothing_is_shown_unless_the_core_says_so() {
             code(f.ask("alice", "root", t).await),
             CheckoutCode::Disabled
         );
-        let offered = f.checkouts.requestable(f.people["alice"], t).await;
+        let offered = f
+            .checkouts
+            .requestable(f.people["alice"], Origin::Any, t)
+            .await;
         assert_eq!(offered.unwrap().accounts, []);
         // The accounts are still followed.
         let all = f.checkouts.accounts(&VaultQuery::default()).await.unwrap();
@@ -820,9 +909,14 @@ fn simultaneous_decisions_and_displays_count_once() {
             approvals: 2,
             ticket: false,
         };
-        inventory::set_requirement(&f.pool, RequirementScope::Resource("srv"), two)
-            .await
-            .unwrap();
+        inventory::set_requirement(
+            &f.pool,
+            inventory::Admin::Database,
+            RequirementScope::Resource("srv"),
+            two,
+        )
+        .await
+        .unwrap();
         let id = f.ask("alice", "root", t).await.unwrap();
         let (given, again) = tokio::join!(f.approve("polly", id, t), f.approve("polly", id, t));
         let (given, again) = if given.is_ok() {

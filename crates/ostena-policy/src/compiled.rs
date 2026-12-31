@@ -16,9 +16,10 @@ use jiff::tz::TimeZone;
 use crate::decision::{Allowed, Decision, Denied, Request};
 use crate::error::{Code, PolicyError};
 use crate::model::{
-    AccountGroupId, AccountId, Effect, Functions, Protocol, Protocols, Rule, RuleId, Schedule,
-    ScheduleId, Slot, Snapshot, Subject, Target, UserGroupId, UserId,
+    AccountGroupId, AccountId, Effect, Functions, NetworkId, Protocol, Protocols, Rule, RuleId,
+    Schedule, ScheduleId, Slot, Snapshot, SourceNetwork, Subject, Target, UserGroupId, UserId,
 };
+use crate::network::{MAX_PREFIXES, Origin, Prefix};
 use crate::schedule::{self, MAX_SLOTS};
 
 /// Longest validity of an allowing rule: 366 days, as a right (ADR-0014).
@@ -121,7 +122,12 @@ struct CompiledRule {
     valid_until: u64,
     /// Index in [`CompiledPolicy::schedules`], or [`NO_SCHEDULE`].
     schedule: u32,
+    /// Index in [`CompiledPolicy::networks`], or [`NO_NETWORK`].
+    network: u32,
 }
+
+/// [`CompiledRule::network`] of a rule used from anywhere.
+const NO_NETWORK: u32 = u32::MAX;
 
 /// [`CompiledRule::schedule`] of a rule without window.
 const NO_SCHEDULE: u32 = u32::MAX;
@@ -158,6 +164,8 @@ pub struct Stats {
     pub schedules: usize,
     /// Time zones in use.
     pub zones: usize,
+    /// Networks of origin (ADR-0064).
+    pub networks: usize,
 }
 
 /// One version of the policy, compiled; immutable. [`crate::Pdp`] holds the
@@ -188,6 +196,8 @@ pub struct CompiledPolicy {
     rules_of_user_group: Relation,
     /// The windows of the rules (ADR-0031).
     schedules: Box<[CompiledSchedule]>,
+    /// The networks of the rules (ADR-0064).
+    networks: Box<[Box<[Prefix]>]>,
     /// The time zones the windows and the accounts use, each once.
     zones: Box<[TimeZone]>,
     /// Accounts whose resource has a time zone: (account index, zone
@@ -230,6 +240,7 @@ fn bounded_lists(snapshot: &Snapshot) -> Result<(), PolicyError> {
         snapshot.account_groups.len(),
     )?;
     bounded("fenêtres", snapshot.schedules.len())?;
+    bounded("réseaux", snapshot.networks.len())?;
     bounded("fuseaux des comptes", snapshot.account_zones.len())?;
     bounded("droits suspendus", snapshot.suspended.len())
 }
@@ -259,6 +270,9 @@ fn validate(rule: &Rule) -> Result<(), PolicyError> {
     }
     if rule.schedule.is_some() && !matches!(rule.effect, Effect::Allow { .. }) {
         return Err(PolicyError::ScheduleOnRefusal(rule.id));
+    }
+    if rule.network.is_some() && !matches!(rule.effect, Effect::Allow { .. }) {
+        return Err(PolicyError::NetworkOnRefusal(rule.id));
     }
     Ok(())
 }
@@ -357,6 +371,48 @@ fn compiled_schedules(
     Ok((compiled, index))
 }
 
+/// The prefixes of the networks of a policy, and the index of each.
+type CompiledNetworks = (Vec<Box<[Prefix]>>, HashMap<NetworkId, u32>);
+
+/// The networks of `snapshot`, checked, and the index of each identifier.
+fn compiled_networks(networks: &[SourceNetwork]) -> Result<CompiledNetworks, PolicyError> {
+    let mut index = HashMap::with_capacity(networks.len());
+    let mut compiled = Vec::with_capacity(networks.len());
+    for (i, n) in networks.iter().enumerate() {
+        // At most MAX_ITEMS networks: the index fits.
+        let i = u32::try_from(i).unwrap_or(u32::MAX);
+        if index.insert(n.id, i).is_some() {
+            return Err(PolicyError::DuplicateNetwork(n.id));
+        }
+        if n.prefixes.is_empty() || n.prefixes.len() > MAX_PREFIXES {
+            return Err(PolicyError::Prefixes(n.id));
+        }
+        compiled.push(n.prefixes.clone().into_boxed_slice());
+    }
+    Ok((compiled, index))
+}
+
+/// The indexes of the window and of the network of `rule`.
+fn conditions(
+    rule: &Rule,
+    schedules: &HashMap<ScheduleId, u32>,
+    networks: &HashMap<NetworkId, u32>,
+) -> Result<(u32, u32), PolicyError> {
+    let schedule = match rule.schedule {
+        None => NO_SCHEDULE,
+        Some(id) => *schedules
+            .get(&id)
+            .ok_or(PolicyError::UnknownSchedule(rule.id))?,
+    };
+    let network = match rule.network {
+        None => NO_NETWORK,
+        Some(id) => *networks
+            .get(&id)
+            .ok_or(PolicyError::UnknownNetwork(rule.id))?,
+    };
+    Ok((schedule, network))
+}
+
 impl CompiledPolicy {
     /// Compiles `snapshot`.
     ///
@@ -373,6 +429,7 @@ impl CompiledPolicy {
         let rules = sorted_rules(snapshot)?;
         let mut zones = Zones::default();
         let (schedules, schedule_index) = compiled_schedules(&snapshot.schedules, &mut zones)?;
+        let (networks, network_index) = compiled_networks(&snapshot.networks)?;
 
         let mut users = Interner::<UserId>::new();
         let mut user_groups = Interner::<UserGroupId>::new();
@@ -422,12 +479,7 @@ impl CompiledPolicy {
                     CompiledTarget::Group(g)
                 }
             };
-            let schedule = match rule.schedule {
-                None => NO_SCHEDULE,
-                Some(id) => *schedule_index
-                    .get(&id)
-                    .ok_or(PolicyError::UnknownSchedule(rule.id))?,
-            };
+            let (schedule, network) = conditions(rule, &schedule_index, &network_index)?;
             compiled.push(CompiledRule {
                 id: rule.id,
                 subject,
@@ -437,6 +489,7 @@ impl CompiledPolicy {
                 valid_from: rule.valid_from,
                 valid_until: rule.valid_until,
                 schedule,
+                network,
             });
         }
 
@@ -471,6 +524,7 @@ impl CompiledPolicy {
             account_group_count,
             rules: compiled.into_boxed_slice(),
             schedules: schedules.into_boxed_slice(),
+            networks: networks.into_boxed_slice(),
             zones: zones.zones.into_boxed_slice(),
             account_zones: account_zones.into_boxed_slice(),
             suspended,
@@ -492,6 +546,7 @@ impl CompiledPolicy {
             account_groups: self.account_group_count,
             schedules: self.schedules.len(),
             zones: self.zones.len(),
+            networks: self.networks.len(),
         }
     }
 
@@ -554,6 +609,21 @@ impl CompiledPolicy {
             .ok_or(())
     }
 
+    /// Whether `rule` may be used from `origin` (ADR-0064).
+    fn reaches(&self, rule: &CompiledRule, origin: Origin) -> bool {
+        if rule.network == NO_NETWORK {
+            return true;
+        }
+        match origin {
+            Origin::Any => true,
+            Origin::Unknown => false,
+            Origin::Address(address) => self
+                .networks
+                .get(rule.network as usize)
+                .is_some_and(|prefixes| prefixes.iter().any(|p| p.contains(address))),
+        }
+    }
+
     /// The index of `account`: its position among the sorted accounts.
     fn account_index(&self, account: AccountId) -> Option<u32> {
         let index = self.account_ids.binary_search(&account).ok()?;
@@ -568,6 +638,22 @@ impl CompiledPolicy {
         })
     }
 
+    /// The refusal when no rule allows, from the rules that nearly did: out
+    /// of its window, bound to another network, suspended. The window comes
+    /// first: an approval opens that one.
+    fn nothing_allows(
+        &self,
+        closed: Option<RuleId>,
+        elsewhere: Option<RuleId>,
+        suspended: Option<RuleId>,
+    ) -> Decision {
+        match (closed, elsewhere) {
+            (Some(_), _) => self.denied(Code::OutsideWindow, closed),
+            (None, Some(_)) => self.denied(Code::OutsideNetwork, elsewhere),
+            (None, None) => self.denied(Code::NoRule, suspended),
+        }
+    }
+
     /// Decides `request`. Refused by default; a valid refusing rule wins
     /// over any allowing rule. Among the allowing rules, the one that has
     /// every function wanted (for the protocol) comes first, then files as
@@ -575,7 +661,8 @@ impl CompiledPolicy {
     /// session, then the smallest limit on the files, then the smallest
     /// identifier: the functions of several rules never add up. A rule
     /// suspended for the user allows nothing; when no other does, the
-    /// default refusal names it. The
+    /// default refusal names it. A rule bound to a network allows nothing
+    /// from elsewhere (ADR-0064). The
     /// refused functions are then taken away. Does not allocate.
     pub fn decide(&self, request: &Request) -> Decision {
         let (Some(&user), Some(account)) = (
@@ -591,6 +678,7 @@ impl CompiledPolicy {
         let mut taken = Functions::NONE;
         let mut restricted_by: Option<RuleId> = None;
         let mut closed: Option<RuleId> = None;
+        let mut elsewhere: Option<RuleId> = None;
         let mut suspended: Option<RuleId> = None;
         let mut best: Option<Candidate<'_>> = None;
 
@@ -621,6 +709,9 @@ impl CompiledPolicy {
                 }
                 Effect::Allow { .. } if self.suspended.binary_search(&(index, user)).is_ok() => {
                     lowest(&mut suspended, rule.id);
+                }
+                Effect::Allow { .. } if !self.reaches(rule, request.origin) => {
+                    lowest(&mut elsewhere, rule.id);
                 }
                 Effect::Allow {
                     functions,
@@ -655,10 +746,7 @@ impl CompiledPolicy {
             window_until,
         }) = best
         else {
-            return match closed {
-                Some(_) => self.denied(Code::OutsideWindow, closed),
-                None => self.denied(Code::NoRule, suspended),
-            };
+            return self.nothing_allows(closed, elsewhere, suspended);
         };
         // Taking functions away may leave a one-way SSH transfer: dropped too.
         let granted = functions.difference(taken).for_protocol(request.protocol);
@@ -682,15 +770,15 @@ impl CompiledPolicy {
         })
     }
 
-    /// The catalogue of `user` at `now`: every account and protocol the
+    /// The catalogue of `user` at `now`, from `origin`: every account and protocol the
     /// user may open, each decided as [`Self::decide`] decides it (no
     /// function wanted), so a refusing rule takes an entry away. Sorted by
     /// account, then protocol. The candidates are the accounts named by the
     /// allowing rules of the user and of their groups, valid at `now`;
     /// their number bounds the work.
-    pub fn catalog(&self, user: UserId, now: u64) -> Vec<CatalogEntry> {
+    pub fn catalog(&self, user: UserId, origin: Origin, now: u64) -> Vec<CatalogEntry> {
         let mut entries = Vec::new();
-        self.each_decision(user, now, false, |account, protocol, decision| {
+        self.each_decision(user, origin, now, false, |account, protocol, decision| {
             match decision {
                 Decision::Allow(allowed) => entries.push(CatalogEntry {
                     account,
@@ -698,11 +786,13 @@ impl CompiledPolicy {
                     max_session_secs: allowed.max_session_secs,
                     valid_until: allowed.valid_until,
                     window_closed: false,
+                    elsewhere: false,
                 }),
                 // Listed, so that the user can ask for an approval
-                // (ADR-0031, § 8); nothing opens under it.
+                // (ADR-0031, § 8) or knows to come from the right network
+                // (ADR-0064); nothing opens under it.
                 Decision::Deny(Denied {
-                    code: Code::OutsideWindow,
+                    code: code @ (Code::OutsideWindow | Code::OutsideNetwork),
                     rule: Some(rule),
                     ..
                 }) => entries.push(CatalogEntry {
@@ -710,7 +800,8 @@ impl CompiledPolicy {
                     protocol,
                     max_session_secs: 0,
                     valid_until: self.valid_until_of(rule),
-                    window_closed: true,
+                    window_closed: code == Code::OutsideWindow,
+                    elsewhere: code == Code::OutsideNetwork,
                 }),
                 Decision::Deny(_) => {}
             }
@@ -723,16 +814,22 @@ impl CompiledPolicy {
     /// refused by default. Sorted by account, then protocol (ADR-0040).
     pub fn decisions_of_user(&self, user: UserId, now: u64) -> Vec<NamedDecision> {
         let mut decisions = Vec::new();
-        self.each_decision(user, now, true, |account, protocol, decision| {
-            if names_a_rule(&decision) {
-                decisions.push(NamedDecision {
-                    user,
-                    account,
-                    protocol,
-                    decision,
-                });
-            }
-        });
+        self.each_decision(
+            user,
+            Origin::Any,
+            now,
+            true,
+            |account, protocol, decision| {
+                if names_a_rule(&decision) {
+                    decisions.push(NamedDecision {
+                        user,
+                        account,
+                        protocol,
+                        decision,
+                    });
+                }
+            },
+        );
         decisions
     }
 
@@ -763,7 +860,8 @@ impl CompiledPolicy {
                 if !protocols.contains(protocol) {
                     continue;
                 }
-                let decision = self.decide(&plain_request(user, account, protocol, now));
+                let decision =
+                    self.decide(&plain_request(user, account, protocol, Origin::Any, now));
                 if names_a_rule(&decision) {
                     decisions.push(NamedDecision {
                         user,
@@ -785,6 +883,7 @@ impl CompiledPolicy {
     fn each_decision(
         &self,
         user: UserId,
+        origin: Origin,
         now: u64,
         refusals: bool,
         mut each: impl FnMut(AccountId, Protocol, Decision),
@@ -830,7 +929,7 @@ impl CompiledPolicy {
             };
             for protocol in Protocol::ALL {
                 if protocols.contains(protocol) {
-                    let decision = self.decide(&plain_request(user, id, protocol, now));
+                    let decision = self.decide(&plain_request(user, id, protocol, origin, now));
                     each(id, protocol, decision);
                 }
             }
@@ -839,13 +938,20 @@ impl CompiledPolicy {
 }
 
 /// The request for the access itself, without function wanted.
-const fn plain_request(user: UserId, account: AccountId, protocol: Protocol, now: u64) -> Request {
+const fn plain_request(
+    user: UserId,
+    account: AccountId,
+    protocol: Protocol,
+    origin: Origin,
+    now: u64,
+) -> Request {
     Request {
         user,
         account,
         protocol,
         wanted: Functions::NONE,
         wanted_file_mib: 0,
+        origin,
         now,
     }
 }
@@ -895,7 +1001,8 @@ impl CompiledPolicy {
 }
 
 /// One entry of [`CompiledPolicy::catalog`]: an account and a protocol the
-/// user may open now, or that a rule would allow but for its window.
+/// user may open now, or that a rule would allow but for its window or its
+/// network.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CatalogEntry {
     /// The account.
@@ -910,6 +1017,9 @@ pub struct CatalogEntry {
     /// `max_session_secs` is 0 and nothing opens; the user may ask for an
     /// approval (ADR-0031, § 8).
     pub window_closed: bool,
+    /// An allowing rule applies, from another network (`POL-E008`):
+    /// `max_session_secs` is 0 and nothing opens from here (ADR-0064).
+    pub elsewhere: bool,
 }
 
 /// The rules of `snapshot` by identifier, each checked.

@@ -7,6 +7,7 @@
   import type { Key } from "./i18n.svelte";
   import { DAYS, PROTOCOLS, dateField, fineFunctions, functionsOf, levelOf, levelsFor, mainToggles, meaningful, toggled } from "./rights";
   import { hoursOf } from "./rights-words";
+  import { OTHER_NETWORK } from "./terms.svelte";
   import type { Terms, Until } from "./terms.svelte";
 
   interface Props {
@@ -36,6 +37,7 @@
   const level = $derived(levelOf(held, protocols));
   /** Every function that means something here, one by one. */
   const every = $derived([...new Set([...mainToggles(protocols).flatMap((m) => m.functions), ...fineFunctions(protocols)])]);
+  const chosenNetwork = $derived(terms.networks.find((n) => n.name === terms.network));
   const lastDay = $derived(terms.until === "none" || terms.until === "date" || terms.until === "0" ? null : today + Number(terms.until) * DAY);
 </script>
 
@@ -108,6 +110,38 @@
         </div>
       </div>
     </fieldset>
+  {/if}
+  <fieldset class="options">
+    <legend>{t("terms.where")}</legend>
+    {@render option("network", "", t("terms.anywhere"), terms.network === "", () => (terms.network = ""))}
+    {#each terms.networks as n (n.name)}
+      {@render option("network", n.name, n.name, terms.network === n.name, () => (terms.network = n.name))}
+    {/each}
+    {@render option("network", OTHER_NETWORK, t("terms.otherNetwork"), terms.network === OTHER_NETWORK, () => (terms.network = OTHER_NETWORK))}
+  </fieldset>
+  {#if terms.network === OTHER_NETWORK}
+    <div class="field">
+      <label for={`${uid}-network`}>{t("terms.networkName")}</label>
+      <input id={`${uid}-network`} type="text" required maxlength="63" autocomplete="off" bind:value={terms.networkName} />
+    </div>
+    <div class="field">
+      <label for={`${uid}-addresses`}>{t("terms.addresses")}</label>
+      <textarea
+        id={`${uid}-addresses`}
+        rows="2"
+        required
+        spellcheck="false"
+        autocapitalize="none"
+        placeholder="10.2.0.0/16"
+        aria-describedby={`${uid}-addresses-hint`}
+        bind:value={terms.addresses}
+      ></textarea>
+    </div>
+    <p class="hint" id={`${uid}-addresses-hint`}>
+      {terms.typed.wrong.length > 0 ? t("terms.wrongAddresses", { what: terms.typed.wrong.join(", ") }) : t("terms.networkHint")}
+    </p>
+  {:else if chosenNetwork !== undefined}
+    <p class="hint">{t("terms.onlyFrom", { what: chosenNetwork.prefixes.join(", ") })}</p>
   {/if}
 {/if}
 

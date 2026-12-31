@@ -23,9 +23,9 @@ use std::time::Instant;
 use ostena_audit::{ActorKind, Event, EventKind, Outcome, field};
 use ostena_policy::roles::{self, AdminRole, Separation};
 use ostena_policy::{
-    AccountGroupId, AccountId, CompiledPolicy, Decision, Effect, Functions, Installed, Pdp,
-    Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot, Snapshot, Stats,
-    Subject, Target, UserGroupId, UserId, Weekdays,
+    AccountGroupId, AccountId, CompiledPolicy, Decision, Effect, Functions, Installed, NetworkId,
+    Origin, Pdp, Prefix, Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Slot,
+    Snapshot, SourceNetwork, Stats, Subject, Target, UserGroupId, UserId, Weekdays,
 };
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
@@ -113,6 +113,7 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
     })
     .collect::<Result<Vec<_>, CoreError>>()?;
     let schedules = schedules(&mut tx).await?;
+    let networks = networks(&mut tx).await?;
     let account_zones = sqlx::query!(
         r#"SELECT a.id::text AS "account!", r.time_zone AS "zone!"
            FROM target_account a JOIN resource r ON r.id = a.resource_id
@@ -144,6 +145,7 @@ pub async fn snapshot(pool: &PgPool, now: u64) -> Result<Snapshot, CoreError> {
         account_groups,
         rules,
         schedules,
+        networks,
         account_zones,
         suspended,
     })
@@ -245,6 +247,53 @@ pub(crate) async fn schedules(conn: &mut sqlx::PgConnection) -> Result<Vec<Sched
     Ok(schedules)
 }
 
+/// The networks of origin (ADR-0064). A prefix that does not read back is an
+/// error: the policy is then not installed, never wider.
+pub(crate) async fn networks(
+    conn: &mut sqlx::PgConnection,
+) -> Result<Vec<SourceNetwork>, CoreError> {
+    sqlx::query!(r#"SELECT id::text AS "id!", prefixes::text[] AS "prefixes!" FROM source_network"#)
+        .fetch_all(&mut *conn)
+        .await?
+        .into_iter()
+        .map(|r| {
+            Ok(SourceNetwork {
+                id: NetworkId(id128(uuid(&r.id)?)),
+                prefixes: r
+                    .prefixes
+                    .iter()
+                    .map(|p| {
+                        Prefix::parse(p).ok_or_else(|| {
+                            CoreError::Database("préfixe de réseau illisible".into())
+                        })
+                    })
+                    .collect::<Result<_, _>>()?,
+            })
+        })
+        .collect()
+}
+
+/// Where a request comes from, from the address the core recorded
+/// (`ip:port` or `ip`): one that does not read is unknown, and reaches no
+/// rule bound to a network.
+pub fn origin_of(address: &str) -> Origin {
+    address
+        .parse::<std::net::SocketAddr>()
+        .map(|a| a.ip())
+        .or_else(|_| address.parse())
+        .ok()
+        .into()
+}
+
+/// The address of `origin` as `access_grant` keeps it while the session
+/// lives.
+pub(crate) fn stored_origin(origin: Origin) -> Option<String> {
+    match origin {
+        Origin::Address(address) => Some(address.to_string()),
+        Origin::Any | Origin::Unknown => None,
+    }
+}
+
 /// The limit on the files transferred, as stored: a value out of range is an
 /// error, never "no limit".
 pub(crate) fn stored_file_limit(mib: Option<i32>) -> Result<Option<NonZeroU16>, CoreError> {
@@ -298,6 +347,7 @@ impl RightRow {
             valid_from,
             valid_until,
             schedule: None,
+            network: None,
         }))
     }
 }
@@ -319,6 +369,8 @@ pub(crate) struct AccessRuleRow {
     /// Someone agrees each time (ADR-0052).
     pub(crate) on_request: bool,
     pub(crate) max_file_mib: Option<i32>,
+    /// The network it may be used from (ADR-0064).
+    pub(crate) network: Option<String>,
     /// The rule an emergency access was opened under (ADR-0039).
     pub(crate) emergency_source: Option<String>,
 }
@@ -379,6 +431,11 @@ impl AccessRuleRow {
             valid_from,
             valid_until,
             schedule,
+            network: self
+                .network
+                .as_deref()
+                .map(|n| Ok::<_, CoreError>(NetworkId(id128(uuid(n)?))))
+                .transpose()?,
         }))
     }
 }
@@ -410,6 +467,7 @@ async fn access_rules(
                   r.account_group_id::text AS "account_group?", r.protocols, r.effect,
                   r.functions, r.max_session_secs, r.valid_from, r.valid_until,
                   r.schedule_id::text AS "schedule?", r.on_request, r.max_file_mib,
+                  r.network_id::text AS "network?",
                   e.source_rule_id::text AS "emergency_source?"
            FROM access_rule r LEFT JOIN emergency_access e ON e.id = r.emergency_id
            WHERE r.revoked_at IS NULL AND (r.valid_until IS NULL OR r.valid_until > $1)"#,
@@ -468,11 +526,16 @@ impl Policies {
         self.pdp.decide(request)
     }
 
-    /// The catalogue of `user` at `now` with the policy in place, and its
+    /// The catalogue of `user` at `now`, from `origin`, with the policy in place, and its
     /// version; `None` without one (`POL-E003`). Not audited: listing opens
     /// nothing (ADR-0022).
-    pub fn catalog(&self, user: Uuid, now: u64) -> Option<(u64, Vec<ostena_policy::CatalogEntry>)> {
-        self.pdp.catalog(UserId(id128(user)), now)
+    pub fn catalog(
+        &self,
+        user: Uuid,
+        origin: Origin,
+        now: u64,
+    ) -> Option<(u64, Vec<ostena_policy::CatalogEntry>)> {
+        self.pdp.catalog(UserId(id128(user)), origin, now)
     }
 
     /// Every decision about `user` at `at` that names a rule, with the

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM resource WHERE id = $1::text::uuid\n                             AND rdp_certificate_sha256 IS NOT NULL) AS \"is!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is!",
+        "type_info": "Bool",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "63de53932941d8a45950ea19e27aab85e491fead399046ffc1806ca597ab4c0b"
+}

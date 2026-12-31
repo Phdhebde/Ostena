@@ -1,4 +1,4 @@
-<!-- source: c152eb7a1ef5 -->
+<!-- source: c5fddd2c6b4b -->
 # ADR-0039: Multiple approvals and tickets
 
 - **Status**: Proposed
@@ -45,6 +45,8 @@ ostena core approval remove --resource win-lab01
 ```
 
 The administration is done through the command line of the core only. A `policy` account of the portal therefore cannot lower the requirement that concerns it.
+
+> **Revised on 2026-12-30** ([ADR-0068](0068-exigences-et-fermes-dans-le-portail.md)): these requirements are also set in the portal, with a permission of the role `admin`. A `policy` account alone still cannot lower them.
 
 ### 2. Number set at the creation, raised afterwards
 
@@ -265,4 +267,4 @@ The question is asked again at each approval: a ticket closed in the meantime no
   - the requirements, the tickets and the first approvals are **lost** (`ostena core approval list` before going back). After the return, a new request requires only one approval: schema 33 cannot require two of them.
 - The emergency requires that the core, its database and the portal work: it does not replace a fallback procedure outside the bastion for their own failure.
 - **Migration 41 is reversible**, except as long as an emergency access awaits its review: the way back is refused. It otherwise deletes the emergency accesses and their reviews (`ostena core emergency list` before); the ordinary rules lose `emergency_secs`.
-- **Accepted limits**: no screen nor API to administer the requirements; no requirement per user nor per protocol; no reminder to the approvers nor to the reviewers outside the portal and the SIEM; `emergency_secs` is set on the command line only, and changing a rule requires creating another; a host name without a dot is refused for the webhook (ADR-0005).
+- **Accepted limits**: no screen nor API to administer the requirements (lifted by [ADR-0068](0068-exigences-et-fermes-dans-le-portail.md)); no requirement per user nor per protocol; no reminder to the approvers nor to the reviewers outside the portal and the SIEM; `emergency_secs` is set on the command line only, and changing a rule requires creating another; a host name without a dot is refused for the webhook (ADR-0005).

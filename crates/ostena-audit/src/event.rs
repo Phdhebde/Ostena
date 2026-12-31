@@ -97,6 +97,10 @@ event_kinds! {
     /// An order was withdrawn before it left, by an administrator, or by the
     /// core after the failure of another one.
     AgentUpdateCancelled => "agent.update_cancelled",
+    /// An agent has not been seen for five minutes (ADR-0066); written once.
+    AgentSilent => "agent.silent",
+    /// An agent said silent is connected again.
+    AgentAnswers => "agent.back",
     /// The update of an agent ended, one way or the other.
     AgentUpdateFinished => "agent.update_finished",
     /// The tunnels of a revoked agent were closed.
@@ -339,6 +343,9 @@ event_kinds! {
     /// An access window was created (ADR-0031): granting, a rule may name
     /// it.
     AccessScheduleCreated => "access_schedule.created",
+    /// A network of origin was created (ADR-0064): granting, a rule may
+    /// name it.
+    SourceNetworkCreated => "source_network.created",
     /// The time zone of a resource was set or cleared (ADR-0031): granting,
     /// it moves the windows that follow the target.
     ResourceTimeZoneSet => "resource.time_zone_set",
@@ -743,6 +750,30 @@ event_kinds! {
     /// A request to see a password, or its display, was refused (`code`).
     /// Best effort.
     CheckoutRefused => "checkout.refused",
+    /// Accesses given for more than a week end in the next one (`count`,
+    /// `valid_until` the end of that week); once a day at most, each access
+    /// counted once (ADR-0066).
+    RightsEndingSoon => "right.ending_soon",
+    /// An alert destination was created (ADR-0066): name, server, topics,
+    /// and whether the messages carry names. Granting: what the bastion
+    /// tells leaves for there.
+    AlertDestinationCreated => "alert_destination.created",
+    /// An alert destination was changed. Granting.
+    AlertDestinationChanged => "alert_destination.changed",
+    /// An alert destination was deleted. Granting: it hides nothing.
+    AlertDestinationDeleted => "alert_destination.deleted",
+    /// A trial message was sent to an alert destination, or refused
+    /// (`code`). Granting.
+    AlertTested => "alert.tested",
+    /// The alerts no longer reach a destination (`code`); written once per
+    /// run of failures. Best effort.
+    AlertFailed => "alert.failed",
+    /// They reach it again. Best effort.
+    AlertRestored => "alert.restored",
+    /// The machines and the privileged accounts of a directory were read,
+    /// to choose destinations among them (ADR-0067): the source and how
+    /// many. Granting, written before they are shown.
+    IdentityDiscovered => "identity.discovered",
     /// A backup of the database was written (`backup_id`, `sha256`, `size`,
     /// `backup_time`). Granting, after the file (ADR-0043).
     BackupCreated => "backup.created",
@@ -1003,6 +1034,12 @@ pub mod field {
     pub const TARGET_ZONE: &str = "target_zone";
     /// Ranges of an access window, e.g. `mon-fri/08:00-18:00`.
     pub const SLOTS: &str = "slots";
+    /// Network of origin UUID (ADR-0064).
+    pub const NETWORK_ID: &str = "network_id";
+    /// Name of a network of origin.
+    pub const NETWORK: &str = "network";
+    /// Prefixes of a network of origin, e.g. `10.2.0.0/16`.
+    pub const PREFIXES: &str = "prefixes";
     /// Group of target accounts UUID.
     pub const ACCOUNT_GROUP_ID: &str = "account_group_id";
     /// Name of a group of target accounts.
@@ -1285,6 +1322,22 @@ pub mod field {
     /// Networks a SCIM client may call from, or an agent opens its SSH
     /// sessions from, comma separated.
     pub const ADDRESSES: &str = "addresses";
+    /// An alert destination (`alert.*`, `alert_destination.*`, ADR-0066);
+    /// its name is in `destination`.
+    pub const ALERT_DESTINATION: &str = "alert_destination";
+    /// What an alert destination hears about, comma separated.
+    pub const TOPICS: &str = "topics";
+    /// Whether its messages say who and where.
+    pub const WITH_NAMES: &str = "with_names";
+    /// How many accesses a record counts.
+    pub const COUNT: &str = "count";
+    /// Whether it receives anything.
+    pub const ENABLED: &str = "enabled";
+    /// How many machines a reading of a directory found (ADR-0067).
+    pub const MACHINES: &str = "machines";
+    /// How many privileged accounts it found.
+    pub const PRIVILEGED_ACCOUNTS: &str = "privileged_accounts";
+
     /// Whether the people of a revoked SCIM client go back to what their
     /// provider asserts at their logins.
     pub const RELEASED: &str = "released";
@@ -1735,7 +1788,7 @@ mod tests {
     #[test]
     fn event_names_are_unique_and_well_formed() {
         let mut names: Vec<&str> = EventKind::ALL.iter().map(|k| k.name()).collect();
-        assert_eq!(names.len(), 249);
+        assert_eq!(names.len(), 260);
         for name in &names {
             assert!(
                 (3..=64).contains(&name.len())

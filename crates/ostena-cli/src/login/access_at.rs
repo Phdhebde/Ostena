@@ -249,6 +249,9 @@ fn rule(out: &mut String, id: &str, r: &RuleAt) {
     if let Some(schedule) = &r.schedule {
         let _ = write!(out, "\tfenêtre {schedule}");
     }
+    if let Some(network) = &r.network {
+        let _ = write!(out, "\tdepuis le réseau {network}");
+    }
     if let Some(at) = r.revoked_at {
         let _ = write!(out, "\trévoquée le {}", date(at));
     }

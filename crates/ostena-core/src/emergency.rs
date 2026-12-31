@@ -29,7 +29,7 @@ use ostena_common::api::emergency::{
 use ostena_common::api::portal::Protocol as WireProtocol;
 use ostena_common::config::CoreEmergencyConfig;
 use ostena_common::ticket::TicketFormat;
-use ostena_policy::{AccountId, Code, Decision, Protocol, Request, UserId};
+use ostena_policy::{AccountId, Code, Decision, Origin, Protocol, Request, UserId};
 use ostena_tunnel::Uuid;
 use sqlx::PgPool;
 
@@ -224,6 +224,8 @@ struct Offer {
     functions: Vec<String>,
     max_session_secs: u32,
     max_file_mib: Option<i32>,
+    /// The network the source may be used from (ADR-0064).
+    network: Option<String>,
     valid_until: u64,
 }
 
@@ -433,9 +435,9 @@ impl Emergencies {
         sqlx::query!(
             "INSERT INTO access_rule (id, user_id, account_id, protocols, effect, functions,
                                       max_session_secs, valid_from, valid_until, created_by,
-                                      emergency_id, max_file_mib)
+                                      emergency_id, max_file_mib, network_id)
              VALUES ($1::text::uuid, $2::text::uuid, $3::text::uuid, $4, 'allow', $5, $6, $7,
-                     $8, $9, $10::text::uuid, $11)",
+                     $8, $9, $10::text::uuid, $11, $12::text::uuid)",
             rule.to_string(),
             user.to_string(),
             offer.account.to_string(),
@@ -447,6 +449,7 @@ impl Emergencies {
             format!("user:{user}"),
             id.to_string(),
             offer.max_file_mib,
+            offer.network,
         )
         .execute(&mut *tx)
         .await?;
@@ -562,6 +565,8 @@ impl Emergencies {
             protocol,
             wanted: policy::functions(Functions::NONE),
             wanted_file_mib: 0,
+            // The rule keeps the network of its source.
+            origin: Origin::Any,
             now,
         };
         match decide_fresh(&self.policies, &self.pool, tx, &request).await? {
@@ -575,6 +580,7 @@ impl Emergencies {
         }
         let Some(rule) = sqlx::query!(
             r#"SELECT r.id::text AS "id!", r.functions, r.max_file_mib,
+                      r.network_id::text AS network,
                       r.max_session_secs AS "max_session_secs!",
                       LEAST($5::bigint + LEAST(r.emergency_secs, $6), r.valid_until) AS "until!"
                FROM access_rule r
@@ -602,6 +608,7 @@ impl Emergencies {
             functions: rule.functions,
             max_session_secs: u32::try_from(rule.max_session_secs).unwrap_or(0).min(left),
             max_file_mib: rule.max_file_mib,
+            network: rule.network,
             valid_until,
         })
     }

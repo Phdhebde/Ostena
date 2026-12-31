@@ -1,0 +1,263 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id::text AS \"id!\", kind, name, server, address, secret, authority,\n                      classic_tls, topics, with_names, language, enabled, mail_security,\n                      sender, recipients, login, told_seq, failures, sent_at, failing_since,\n                      error\n               FROM alert_destination WHERE $1::text::uuid IS NULL OR id = $1::text::uuid",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "kind"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "name",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "name"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "server",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "server"
+          }
+        }
+      },
+      {
+        "ordinal": 4,
+        "name": "address",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "address"
+          }
+        }
+      },
+      {
+        "ordinal": 5,
+        "name": "secret",
+        "type_info": "Bytea",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "secret"
+          }
+        }
+      },
+      {
+        "ordinal": 6,
+        "name": "authority",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "authority"
+          }
+        }
+      },
+      {
+        "ordinal": 7,
+        "name": "classic_tls",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "classic_tls"
+          }
+        }
+      },
+      {
+        "ordinal": 8,
+        "name": "topics",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "topics"
+          }
+        }
+      },
+      {
+        "ordinal": 9,
+        "name": "with_names",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "with_names"
+          }
+        }
+      },
+      {
+        "ordinal": 10,
+        "name": "language",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "language"
+          }
+        }
+      },
+      {
+        "ordinal": 11,
+        "name": "enabled",
+        "type_info": "Bool",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "enabled"
+          }
+        }
+      },
+      {
+        "ordinal": 12,
+        "name": "mail_security",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "mail_security"
+          }
+        }
+      },
+      {
+        "ordinal": 13,
+        "name": "sender",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "sender"
+          }
+        }
+      },
+      {
+        "ordinal": 14,
+        "name": "recipients",
+        "type_info": "TextArray",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "recipients"
+          }
+        }
+      },
+      {
+        "ordinal": 15,
+        "name": "login",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "login"
+          }
+        }
+      },
+      {
+        "ordinal": 16,
+        "name": "told_seq",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "told_seq"
+          }
+        }
+      },
+      {
+        "ordinal": 17,
+        "name": "failures",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "failures"
+          }
+        }
+      },
+      {
+        "ordinal": 18,
+        "name": "sent_at",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "sent_at"
+          }
+        }
+      },
+      {
+        "ordinal": 19,
+        "name": "failing_since",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "failing_since"
+          }
+        }
+      },
+      {
+        "ordinal": 20,
+        "name": "error",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "alert_destination",
+            "name": "error"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "76f769c6a4c6e73f76b64c6886b91d8046344c13cf43d0328ce7f9efe2e63418"
+}

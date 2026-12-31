@@ -3789,7 +3789,7 @@ kbd {
   overflow-wrap: anywhere;
 }
 
-tr:hover .list-name strong {
+tr:hover .list-go strong {
   text-decoration: underline;
 }
 
@@ -5911,4 +5911,76 @@ button.pick-one {
   .band.small > .ring.big {
     display: none;
   }
+}
+
+/* ---- The alerts outside the portal ---- */
+
+.alert-cards {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.alert-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.875rem;
+}
+
+.alert-form {
+  align-items: stretch;
+}
+
+/* ---- The machines of a directory (ADR-0067) ---- */
+
+.discovery-source {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  gap: 0.75rem 1.5rem;
+}
+
+.discovery-source > [role="status"] {
+  flex: 1 1 18rem;
+}
+
+.discovery-look {
+  max-width: 34rem;
+}
+
+.discovery-look legend {
+  position: absolute;
+  clip-path: inset(50%);
+}
+
+.discovery-back {
+  padding-left: 0;
+}
+
+.discovery-kind {
+  width: auto;
+  margin-right: auto;
+}
+
+/* ---- The requirements and the farms (ADR-0068) ---- */
+
+.requirement,
+.farm-line {
+  display: flex;
+  flex-flow: row wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem 1.5rem;
+}
+
+.farm-line {
+  padding-block: 0.875rem;
+}
+
+.farm-line .line-text {
+  display: grid;
+  flex: 1 1 18rem;
+  gap: 0.375rem;
+  min-width: 0;
 }

@@ -15,6 +15,8 @@
 //!   OpenLDAP and FreeIPA the core reads the groups under `group_base` and
 //!   follows `member` / `uniqueMember` itself, cycles included.
 
+mod discovery;
+
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::net::IpAddr;
@@ -31,6 +33,8 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::rustls::ProtocolVersion;
+
+pub use discovery::{Discovered, Machine, Privileged};
 
 /// Users whose state is read in one search.
 pub const LOOKUP_BATCH: usize = 50;
@@ -286,6 +290,8 @@ pub struct DirectorySource {
     user_filter: Filter,
     login_attr: String,
     group_base: String,
+    /// Where the machines are; the default of the kind when absent.
+    computer_base: Option<String>,
     /// (normalized DN of the directory group, DN as written, group of
     /// users).
     rules: Vec<(String, String, String)>,
@@ -373,6 +379,7 @@ impl DirectorySource {
                 .group_base
                 .clone()
                 .unwrap_or_else(|| config.user_base.clone()),
+            computer_base: config.computer_base.clone(),
             rules: config
                 .groups
                 .iter()

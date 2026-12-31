@@ -62,6 +62,7 @@ pub fn topic_of(event: &str) -> JournalTopic {
         | "access_rule"
         | "access_request"
         | "access_schedule"
+        | "source_network"
         | "approval_requirement"
         | "supervision_requirement"
         | "recertification"
@@ -72,8 +73,8 @@ pub fn topic_of(event: &str) -> JournalTopic {
         "vault" | "secret" | "checkout" => T::Vault,
         "login" | "login_session" | "web_session" | "device" | "federation" => T::Logins,
         "access" | "gateway" | "transcript" | "web_app" => T::Sessions,
-        // `core`, `config`, `grant`, `audit`, `recording.purged`,
-        // `retention`, `backup`, and what a later version would add.
+        // `alert`, `alert_destination`, `core`, `config`, `grant`, `audit`,
+        // `recording.purged`, `retention`, `backup`, and what a later version would add.
         _ => T::System,
     }
 }
@@ -260,6 +261,7 @@ async fn names(conn: &mut PgConnection, records: &[Record]) -> Result<Names, Cor
                UNION ALL SELECT id, name, NULL FROM user_group
                UNION ALL SELECT id, name, NULL FROM account_group
                UNION ALL SELECT id, name, NULL FROM access_schedule
+               UNION ALL SELECT id, name, NULL FROM source_network
                UNION ALL SELECT g.id, u.name || ', ' || a.name, concat_ws(', ', u.display_name, a.display)
                          FROM access_right g
                          JOIN app_user u ON u.id = g.user_id JOIN accounts a ON a.id = g.account_id
@@ -783,6 +785,8 @@ mod tests {
     #[test]
     fn no_event_falls_into_system_by_default() {
         let system = [
+            "alert",
+            "alert_destination",
             "audit",
             "backup",
             "config",

@@ -7,6 +7,7 @@
 
 pub mod access;
 pub mod agent_updates;
+pub mod alerts;
 pub mod api;
 pub mod approval;
 pub mod audit;
@@ -24,6 +25,7 @@ pub mod credential;
 pub mod db;
 pub mod deadlines;
 pub mod destinations;
+pub mod discovery;
 pub mod emergency;
 pub mod epochs;
 pub mod erasure;
@@ -48,6 +50,7 @@ pub mod policy;
 pub mod pushes;
 pub mod rate;
 pub mod rdp_file;
+pub mod requirements;
 pub mod retention;
 pub mod review;
 pub mod rights;

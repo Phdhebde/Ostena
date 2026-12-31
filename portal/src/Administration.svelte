@@ -8,6 +8,8 @@
   import AdministerView from "./AdministerView.svelte";
   import AdministratorNew from "./AdministratorNew.svelte";
   import AdministratorsView from "./AdministratorsView.svelte";
+  import AlertView from "./AlertView.svelte";
+  import AlertsView from "./AlertsView.svelte";
   import AddMachineView from "./AddMachineView.svelte";
   import CampaignsView from "./CampaignsView.svelte";
   import DestinationView from "./DestinationView.svelte";
@@ -15,6 +17,7 @@
   import EmergenciesView from "./EmergenciesView.svelte";
   import GatewayView from "./GatewayView.svelte";
   import GatewaysView from "./GatewaysView.svelte";
+  import DiscoveryView from "./DiscoveryView.svelte";
   import ImportView from "./ImportView.svelte";
   import InviteView from "./InviteView.svelte";
   import MissingView from "./MissingView.svelte";
@@ -25,6 +28,7 @@
   import PeopleView from "./PeopleView.svelte";
   import PersonView from "./PersonView.svelte";
   import RightsView from "./RightsView.svelte";
+  import RequirementsView from "./RequirementsView.svelte";
   import ReviewsView from "./ReviewsView.svelte";
   import SecurityView from "./SecurityView.svelte";
   import SessionsView from "./SessionsView.svelte";
@@ -120,6 +124,16 @@
       <GatewayView id={page} {session} {onFailure} />
     {/if}
   {/key}
+{:else if shown === "alerts"}
+  {#key page}
+    {#if page === ""}
+      <AlertsView {session} {said} onSaid={(text) => (said = text)} {onFailure} />
+    {:else}
+      <AlertView id={page} {session} onSaid={(text) => (said = text)} {onFailure} />
+    {/if}
+  {/key}
+{:else if shown === "requirements"}
+  <RequirementsView {session} {onFailure} />
 {:else if shown === "vault"}
   {#key page}
     {@const [id = "", resource = ""] = page.split(":")}
@@ -165,6 +179,8 @@
       <NewDestinationView {session} onSaid={(text) => (said = text)} {onFailure} />
     {:else if page === "import"}
       <ImportView {session} {onFailure} />
+    {:else if page === "discovery"}
+      <DiscoveryView {session} {onFailure} />
     {:else}
       <DestinationView id={page} {session} {said} onSaid={(text) => (said = text)} {onFailure} />
     {/if}

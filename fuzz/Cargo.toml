@@ -189,6 +189,13 @@ doc = false
 bench = false
 
 [[bin]]
+name = "smtp_reply"
+path = "fuzz_targets/smtp_reply.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "scim_messages"
 path = "fuzz_targets/scim_messages.rs"
 test = false

@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO alert_destination\n                 (id, kind, name, server, address, secret, authority, classic_tls, topics,\n                  with_names, language, enabled, mail_security, sender, recipients, login,\n                  told_seq, created_by)\n             VALUES ($1::text::uuid, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14,\n                     $15, $16, (SELECT coalesce(max(seq), 0) FROM audit_record), $17)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Bytea",
+        "Bytea",
+        "Text",
+        "Bool",
+        "TextArray",
+        "Bool",
+        "Text",
+        "Bool",
+        "Text",
+        "Text",
+        "TextArray",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "274225db81d6b60a9f7dd53dc705f71c9368c66db566551e71b874d2c291720a"
+}

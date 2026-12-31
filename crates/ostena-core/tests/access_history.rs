@@ -50,8 +50,8 @@ use ostena_core::functions::Functions;
 use ostena_core::history::{self, Built};
 use ostena_core::identity::federated::{Asserted, provision};
 use ostena_core::inventory::{
-    self, Admin, NewRule, NewSchedule, NewTarget, RdpSettings, Requirement, RequirementScope,
-    RuleEffect, RuleSubject, RuleTarget, WebSettings,
+    self, Admin, NewNetwork, NewRule, NewSchedule, NewTarget, RdpSettings, Requirement,
+    RequirementScope, RuleEffect, RuleSubject, RuleTarget, WebSettings,
 };
 use ostena_core::policy::Policies;
 use ostena_core::retention::Retention;
@@ -64,8 +64,9 @@ use ostena_crypto::totp::{TotpAlgorithm, step_at};
 use ostena_policy::roles::Separation;
 use ostena_policy::schedule::parse_slot;
 use ostena_policy::{
-    AccountGroupId, AccountId, CompiledPolicy, Decision, Effect, Protocol, Protocols, Request,
-    Rule, RuleId, Schedule, ScheduleId, Snapshot, Subject, Target, UserGroupId, UserId,
+    AccountGroupId, AccountId, CompiledPolicy, Decision, Effect, NetworkId, Origin, Prefix,
+    Protocol, Protocols, Request, Rule, RuleId, Schedule, ScheduleId, Snapshot, SourceNetwork,
+    Subject, Target, UserGroupId, UserId,
 };
 use ostena_tunnel::Uuid;
 use proptest::prelude::*;
@@ -188,6 +189,7 @@ fn allow<'a>(subject: RuleSubject<'a>, target: RuleTarget<'a>, until: u64) -> Ne
         },
         valid_until: Some(until),
         schedule: None,
+        network: None,
         on_request: false,
     }
 }
@@ -791,6 +793,8 @@ const ZONES: [Option<&str>; 4] = [
     Some("Pacific/Auckland"),
 ];
 /// Name, zone, whether the zone of the target replaces it, ranges.
+/// A network that some rules name.
+const NETWORK: &str = "siege";
 const SCHEDULES: [(&str, &str, bool, &[&str]); 2] = [
     (
         "office",
@@ -1144,6 +1148,8 @@ impl World {
                         // A refusal may have no end.
                         valid_until: (allows || hours % 2 == 0).then(|| now() + hours * 3600),
                         schedule: schedule.filter(|_| allows).map(|s| SCHEDULES[s].0),
+                        // Some of them, from one network only.
+                        network: (allows && hours % 5 == 0).then_some(NETWORK),
                         on_request,
                     },
                 )
@@ -1173,6 +1179,7 @@ impl World {
             } => {
                 let _ = inventory::set_requirement(
                     pool,
+                    Admin::Database,
                     scope(*s),
                     Requirement {
                         approvals: *approvals,
@@ -1182,7 +1189,7 @@ impl World {
                 .await;
             }
             Op::Unrequire(s) => {
-                let _ = inventory::remove_requirement(pool, scope(*s)).await;
+                let _ = inventory::remove_requirement(pool, Admin::Database, scope(*s)).await;
             }
             Op::Request {
                 who,
@@ -1378,6 +1385,7 @@ struct Chain {
     account_groups: BTreeSet<(u128, u128)>,
     rules: BTreeMap<u128, Rule>,
     schedules: BTreeMap<u128, Schedule>,
+    networks: BTreeMap<u128, SourceNetwork>,
     /// By resource, group of accounts.
     requirements: BTreeMap<(Option<u128>, Option<u128>), (u8, bool)>,
     /// Rule or right, user.
@@ -1515,6 +1523,7 @@ impl Chain {
                         valid_from,
                         valid_until,
                         schedule: None,
+                        network: id(r, field::NETWORK_ID).map(NetworkId),
                     },
                 );
             }
@@ -1553,6 +1562,7 @@ impl Chain {
                         } else {
                             id(r, field::SCHEDULE_ID).map(ScheduleId)
                         },
+                        network: id(r, field::NETWORK_ID).map(NetworkId),
                     },
                 );
             }
@@ -1573,6 +1583,20 @@ impl Chain {
                     self.suspended.remove(&suspension)
                 };
                 assert!(changed, "{}: {suspension:?}", r.event);
+            }
+            "source_network.created" => {
+                let network = id(r, field::NETWORK_ID).unwrap();
+                self.networks.insert(
+                    network,
+                    SourceNetwork {
+                        id: NetworkId(network),
+                        prefixes: text(r, field::PREFIXES)
+                            .unwrap()
+                            .split(' ')
+                            .map(|p| Prefix::parse(p).unwrap())
+                            .collect(),
+                    },
+                );
             }
             "access_schedule.created" => {
                 let schedule = id(r, field::SCHEDULE_ID).unwrap();
@@ -1623,6 +1647,7 @@ impl Chain {
                 .collect(),
             rules: self.rules.values().copied().collect(),
             schedules: self.schedules.values().cloned().collect(),
+            networks: self.networks.values().cloned().collect(),
             account_zones: self
                 .accounts
                 .iter()
@@ -1660,6 +1685,7 @@ impl Chain {
                         protocol,
                         wanted: ostena_policy::Functions::NONE,
                         wanted_file_mib: 0,
+                        origin: Origin::Any,
                         now: at,
                     });
                     let (allowed, code, rule) = match decision {
@@ -1777,6 +1803,15 @@ async fn play(ops: &[(Op, u64)], covered: &mut Covered) -> Result<(), TestCaseEr
         .await
         .unwrap();
     }
+    inventory::create_network(
+        &pool,
+        &NewNetwork {
+            name: NETWORK,
+            prefixes: vec![Prefix::parse("10.2.0.0/16").unwrap()],
+        },
+    )
+    .await
+    .unwrap();
     let mut bosses = Vec::new();
     for boss in ["boss1", "boss2"] {
         bosses.push(inventory::add_user(&pool, boss, boss).await.unwrap());

@@ -20,10 +20,12 @@
 //!   in an IANA time zone, embedded database; ADR-0031). Outside its window
 //!   a rule does not apply (`POL-E007` when it was the only one), and a
 //!   session allowed by it ends with the window.
+//! - [`network`]: networks of origin of the allowing rules (ADR-0064). From
+//!   elsewhere a rule does not apply (`POL-E008` when it was the only one).
 //!
 //! No database, no API, no I/O: the crate is tested alone.
 //!
-//! Codes: `POL-E001` to `POL-E007` ([`Code`]).
+//! Codes: `POL-E001` to `POL-E008` ([`Code`]).
 
 #![forbid(unsafe_code)]
 
@@ -31,6 +33,7 @@ mod compiled;
 mod decision;
 mod error;
 mod model;
+pub mod network;
 mod pdp;
 pub mod roles;
 pub mod schedule;
@@ -42,7 +45,9 @@ pub use compiled::{
 pub use decision::{Allowed, Decision, Denied, Request};
 pub use error::{Code, PolicyError};
 pub use model::{
-    AccountGroupId, AccountId, Effect, Function, Functions, Protocol, Protocols, Rule, RuleId,
-    Schedule, ScheduleId, Slot, Snapshot, Subject, Target, UserGroupId, UserId, Weekday, Weekdays,
+    AccountGroupId, AccountId, Effect, Function, Functions, NetworkId, Protocol, Protocols, Rule,
+    RuleId, Schedule, ScheduleId, Slot, Snapshot, SourceNetwork, Subject, Target, UserGroupId,
+    UserId, Weekday, Weekdays,
 };
+pub use network::{Origin, Prefix};
 pub use pdp::{Installed, Pdp};

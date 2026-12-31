@@ -9,7 +9,7 @@ export type Area = "accesses" | "people" | "machines" | "sessions" | "journal" |
 export const AREAS: readonly { area: Area; permissions: readonly Permission[] }[] = [
   {
     area: "accesses",
-    permissions: ["accesses.view", "accesses.give", "accesses.withdraw", "requests.answer", "reviews.answer", "reviews.launch", "emergency.review"],
+    permissions: ["accesses.view", "accesses.give", "accesses.withdraw", "requests.answer", "reviews.answer", "reviews.launch", "emergency.review", "requirements.manage"],
   },
   { area: "people", permissions: ["people.view", "people.invite", "people.unlock", "people.disable", "groups.change"] },
   {
@@ -17,7 +17,7 @@ export const AREAS: readonly { area: Area; permissions: readonly Permission[] }[
     permissions: ["machines.view", "machines.change", "machines.accounts", "gateways.manage", "vault.view", "passwords.approve"],
   },
   { area: "sessions", permissions: ["sessions.view", "sessions.observe", "sessions.message", "sessions.cut", "sessions.replay"] },
-  { area: "journal", permissions: ["journal.read"] },
+  { area: "journal", permissions: ["journal.read", "alerts.manage"] },
   { area: "rights", permissions: ["roles.give"] },
 ];
 const ALL = AREAS.flatMap((a) => a.permissions);
@@ -34,6 +34,8 @@ const ROLE_OF: Readonly<Record<Permission, AdminRole>> = {
   "machines.change": "admin",
   "machines.accounts": "admin",
   "gateways.manage": "admin",
+  "requirements.manage": "admin",
+  "alerts.manage": "admin",
   "vault.view": "admin",
   "reviews.launch": "admin",
   "accesses.view": "policy",
@@ -62,6 +64,7 @@ const READ: Partial<Record<Permission, Permission>> = {
   "roles.give": "people.view",
   "machines.change": "machines.view",
   "machines.accounts": "machines.view",
+  "requirements.manage": "machines.view",
   "accesses.give": "accesses.view",
   "accesses.withdraw": "accesses.view",
   "sessions.observe": "sessions.view",

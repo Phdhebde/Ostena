@@ -26,7 +26,7 @@ use common::{TestDb, block_on};
 use hyper::StatusCode;
 use ostena_audit::{Record, Value};
 use ostena_common::api::administration::ScopeChoices;
-use ostena_common::api::approval::{AccessRequestList, RequestState};
+use ostena_common::api::approval::{AccessRequestList, NetworkList, RequestState};
 use ostena_common::api::emergency::{EmergencyList, EmergencyState, Verdict};
 use ostena_common::api::gateways::{
     EnrollmentSecret, GatewayLink, GatewayList, GatewaySetup, LinkTransport,
@@ -1895,6 +1895,7 @@ fn two_people_approve_through_the_portal() {
         }
         inventory::set_requirement(
             &f.pool,
+            inventory::Admin::Database,
             inventory::RequirementScope::Resource("srv-lab01"),
             inventory::Requirement {
                 approvals: 2,
@@ -2036,6 +2037,7 @@ fn an_emergency_is_opened_and_reviewed_through_the_portal() {
                 },
                 valid_until: Some(now() + 86_400),
                 schedule: Some("later"),
+                network: None,
                 on_request: false,
             },
         )
@@ -3040,6 +3042,61 @@ fn rights_are_administered_from_the_portal() {
             AccessVerdict::Allowed
         );
 
+        // From a network only (ADR-0064): created here, named by a right.
+        let networks = "/api/v1/admin/networks";
+        assert_eq!(get(&root, networks).await.code(), "WEB-E004");
+        for (body, code) in [
+            (r#"{"name":"siege","prefixes":["10.2.0.0"]}"#, "WEB-E006"),
+            (r#"{"name":"siege","prefixes":["10.2.0.1/16"]}"#, "WEB-E006"),
+            (r#"{"name":"nuit"}"#, "WEB-E006"),
+        ] {
+            assert_eq!(post(&paul, networks, body).await.code(), code, "{body}");
+        }
+        for (name, prefix) in [("siege", "10.2.0.0/16"), ("ici", "127.0.0.0/8")] {
+            let body = format!(r#"{{"name":"{name}","prefixes":["{prefix}"]}}"#);
+            let reply = post(&paul, networks, &body).await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+            assert_eq!(post(&paul, networks, &body).await.code(), "CORE-E012");
+        }
+        let known = NetworkList::parse(&get(&paul, networks).await.body).unwrap();
+        assert_eq!(known.networks[1].prefixes, ["10.2.0.0/16"]);
+        let reply = get(&paul, &format!("{rights}/choices")).await;
+        let named = serde_json::from_slice::<RightChoices>(&reply.body).unwrap();
+        assert_eq!(named.networks, ["ici", "siege"]);
+        let until = now() + 86_400;
+        let from = async |network: &str, replaced: &str| {
+            let reply = give(format!(
+                r#"{{"user":"{paul_id}","account":"{}","protocols":["ssh"],"effect":"allow","valid_until":{until},"network":"{network}"{replaced}}}"#,
+                account("root").id
+            ))
+            .await;
+            assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+            f.policies.reload(&f.pool, now()).await.unwrap();
+            let catalog = Catalog::parse(&get(&paul, "/api/v1/catalog").await.body).unwrap();
+            let entry = catalog.items.iter().find(|i| i.account == "root").unwrap();
+            let id = Created::parse(&reply.body).unwrap().id;
+            (id, entry.accesses[0])
+        };
+        // Seen, and refused, from here.
+        let (bound, seen) = from("siege", "").await;
+        assert!(seen.elsewhere && !seen.window_closed);
+        assert_eq!(seen.max_session_secs, 0);
+        assert_eq!(ask_access(&f, &paul, "root").await.code(), "POL-E008");
+        assert!(
+            list()
+                .await
+                .iter()
+                .any(|r| r.network.as_deref() == Some("siege"))
+        );
+        // The question of the administrator is not asked from a place.
+        let answer = ask(&paul_id).await;
+        assert_eq!(answer.accesses[1].verdict, AccessVerdict::Allowed);
+        let right = answer.accesses[1].right.as_ref().unwrap();
+        assert_eq!(right.network.as_deref(), Some("siege"));
+        let (_, seen) = from("ici", &format!(r#","replaces":"{bound}""#)).await;
+        assert!(!seen.elsewhere && seen.max_session_secs > 0);
+        assert_eq!(ask_access(&f, &paul, "root").await.status, StatusCode::OK);
+
         // Bounds, unknown names, and a recent authentication.
         let body = format!(
             r#"{{"user":"{alice}","account":"{}","protocols":["ssh"],"effect":"allow","valid_until":1}}"#,
@@ -3535,6 +3592,136 @@ fn the_security_page_counts_and_goes_back_in_time() {
         let nobody = "00000000-0000-4000-8000-000000000000";
         let nobody = format!(r#"{{"at":{},"person":"{nobody}"}}"#, now());
         assert_eq!(ask(nobody).await.status, StatusCode::NOT_FOUND);
+        f.end().await;
+    });
+}
+
+/// What stayed in the commands of the core is set in the portal (ADR-0068):
+/// what the requests require, which sessions are watched, the RDS farms.
+#[test]
+#[allow(clippy::too_many_lines, reason = "one journey, in order")]
+fn the_requirements_and_the_farms_are_set_from_the_portal() {
+    use ostena_common::api::destinations::Farm;
+    use ostena_common::api::requirements::RequirementList;
+    block_on(async {
+        let Some(f) = fixture("web_pg_requirements").await else {
+            return;
+        };
+        let (root, _) = f.login("root", "127.0.0.1").await;
+        let (alice, _) = f.login("alice", "127.0.0.1").await;
+        let post = async |path: &str, body: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(request("POST", path, Some(&root), body))
+                .await
+        };
+        let get = async |cookie: &str, path: &str| {
+            f.connect("127.0.0.1")
+                .await
+                .send(bare("GET", path, Some(cookie)))
+                .await
+        };
+        let field = |reply: &web_stub::Reply| {
+            serde_json::from_slice::<serde_json::Value>(&reply.body).unwrap()["field"].clone()
+        };
+        let events = async || -> i64 {
+            sqlx::query_scalar("SELECT count(*) FROM audit_record WHERE event LIKE '%requirement%'")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap()
+        };
+
+        // The requirements.
+        let base = "/api/v1/admin/requirements";
+        assert_eq!(get(&alice, base).await.code(), "WEB-E004");
+        let list = async |query: &str| {
+            let reply = get(&root, &format!("{base}{query}")).await;
+            assert_eq!(reply.status, StatusCode::OK, "{}", reply.code());
+            serde_json::from_slice::<RequirementList>(&reply.body).unwrap()
+        };
+        assert_eq!(list("").await.total, 0);
+        let target: String =
+            sqlx::query_scalar("SELECT id::text FROM resource WHERE name = 'srv-lab01'")
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        let both =
+            format!(r#"{{"resource":"{target}","approvals":2,"ticket":true,"supervised":true}}"#);
+        for _ in 0..2 {
+            let reply = post(base, &both).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        assert_eq!(events().await, 2, "the second change changes nothing");
+        let set = last_record(&f.pool, "approval_requirement.set").await;
+        assert!(set.actor.starts_with("user:"));
+        assert_eq!(set.field("channel"), Some(&Value::Text("web".into())));
+        let ticket = r#"{"approvals":1,"ticket":true,"supervised":false}"#;
+        assert_eq!(post(base, ticket).await.status, StatusCode::NO_CONTENT);
+        let all = list("").await;
+        assert_eq!(all.total, 2);
+        assert!(all.requirements[0].resource.is_none() && all.requirements[0].ticket);
+        let one = &all.requirements[1];
+        assert_eq!(one.resource.as_ref().unwrap().id, target);
+        assert_eq!((one.approvals, one.ticket, one.supervised), (2, true, true));
+        assert_eq!(list("?q=lab01").await.total, 1);
+        assert_eq!(list("?limit=1&offset=1").await.requirements.len(), 1);
+        let usual =
+            format!(r#"{{"resource":"{target}","approvals":1,"ticket":false,"supervised":false}}"#);
+        assert_eq!(post(base, &usual).await.status, StatusCode::NO_CONTENT);
+        assert_eq!(list("").await.total, 1);
+        let removed = last_record(&f.pool, "supervision_requirement.removed").await;
+        assert!(removed.actor.starts_with("user:"));
+        let unknown = format!(
+            r#"{{"account_group":"{}","approvals":2,"ticket":false,"supervised":false}}"#,
+            Uuid::from_bytes([9; 16])
+        );
+        assert_eq!(post(base, &unknown).await.status, StatusCode::NOT_FOUND);
+
+        // A farm: each host has its certificate when the destination has.
+        let pin = "3a".repeat(32);
+        let farm = format!(
+            r#"{{"name":"farm","accounts":[],"settings":{{"host":"rds.corp.example","port":22,"group":"lab","rdp":{{"port":3389,"target_name":"rds.corp.example","certificate_sha256":"{pin}","mode":"restricted_admin"}}}}}}"#
+        );
+        let reply = post("/api/v1/admin/destinations", &farm).await;
+        assert_eq!(reply.status, StatusCode::CREATED, "{}", reply.code());
+        let id = Created::parse(&reply.body).unwrap().id;
+        let path = format!("/api/v1/admin/destinations/{id}/farm");
+        let (hosts, gone) = (format!("{path}/members"), format!("{path}/members/delete"));
+        let read = async || serde_json::from_slice::<Farm>(&get(&root, &path).await.body).unwrap();
+        assert_eq!(get(&alice, &path).await.code(), "WEB-E004");
+        assert_eq!(read().await.members.len(), 0);
+        let info = r#"{"load_balance_info":"tsv://bureaux"}"#;
+        assert_eq!(field(&post(&path, info).await), "farm.load_balance_info");
+        let bare_host = r#"{"name":"rdsh1.corp.example","replace":false}"#;
+        assert_eq!(
+            field(&post(&hosts, bare_host).await),
+            "farm.certificate_sha256"
+        );
+        let host = |name: &str, replace: bool| {
+            format!(r#"{{"name":"{name}","certificate_sha256":"{pin}","replace":{replace}}}"#)
+        };
+        assert_eq!(
+            field(&post(&hosts, &host("10.0.0.4", false)).await),
+            "farm.name"
+        );
+        for name in ["rdsh1.corp.example", "rdsh2.corp.example"] {
+            let reply = post(&hosts, &host(name, false)).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        let twice = post(&hosts, &host("rdsh1.corp.example", false)).await;
+        assert_eq!(field(&twice), "farm.name");
+        assert_eq!(post(&path, info).await.status, StatusCode::NO_CONTENT);
+        let now = read().await;
+        assert_eq!(now.members.len(), 2);
+        assert_eq!(now.load_balance_info.as_deref(), Some("tsv://bureaux"));
+        let set = last_record(&f.pool, "rdp_farm.member_set").await;
+        assert!(set.actor.starts_with("user:"));
+        for name in ["rdsh1.corp.example", "rdsh2.corp.example"] {
+            let reply = post(&gone, &format!(r#"{{"name":"{name}"}}"#)).await;
+            assert_eq!(reply.status, StatusCode::NO_CONTENT, "{}", reply.code());
+        }
+        let now = read().await;
+        assert!(now.members.is_empty() && now.load_balance_info.is_none());
         f.end().await;
     });
 }

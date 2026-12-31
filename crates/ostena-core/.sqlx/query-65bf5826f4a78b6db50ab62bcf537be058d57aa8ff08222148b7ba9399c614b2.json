@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO source_network (id, name, prefixes, created_by)\n         VALUES ($1::text::uuid, $2, $3::text[]::cidr[], $4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "TextArray",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "65bf5826f4a78b6db50ab62bcf537be058d57aa8ff08222148b7ba9399c614b2"
+}
