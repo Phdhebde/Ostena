@@ -12,6 +12,7 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import LinkReady from "./LinkReady.svelte";
   import type { Choice } from "./choices";
@@ -194,7 +195,7 @@
   />
 {:else}
   <section class="stack" aria-labelledby="titre-people">
-    <a class="back" href="#people"><Icon name="back" />{t("title.people")}</a>
+    <Here name={person?.display_name ?? null} />
     {#if detail === null || person === null}
       <h1 id="titre-people" tabindex="-1">{t("title.people")}</h1>
       {#if error}<ErrorNote code={error} />{:else}<p class="muted">{t("app.loading")}</p>{/if}

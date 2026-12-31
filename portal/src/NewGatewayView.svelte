@@ -5,7 +5,7 @@
   import type { SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import NetworkLines from "./NetworkLines.svelte";
   import OwnHost from "./OwnHost.svelte";
   import { allowOf, emptyLine, nameOf } from "./gateways";
@@ -32,7 +32,7 @@
 </script>
 
 <section class="narrow" aria-labelledby="titre-gateways">
-  <a class="back" href="#gateways"><Icon name="back" />{t("title.gateways")}</a>
+  <Here name={t("gateways.new")} />
   <h1 id="titre-gateways" tabindex="-1">{t("gateways.new")}</h1>
   <p class="lead">{t("gateways.newIntro")}</p>
   <form onsubmit={submit}>

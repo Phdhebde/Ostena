@@ -3,7 +3,7 @@
 // nothing leaves the machine of the test: the page says so. Axe on every
 // page, in both themes.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, home, login, userFor, watch } from "./common";
+import { administer, axe, clean, home, login, userFor, watch } from "./common";
 
 test.beforeEach(async ({ context, page }) => {
   await watch(context, page);
@@ -24,7 +24,7 @@ test("alertes : ajouter une destination, l'essayer, la changer, la supprimer", a
   await login(page, userFor(info, 51));
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
-  await page.getByRole("navigation").getByRole("link", { name: "Alertes" }).click();
+  await administer(page, "Alertes");
   await expect(heading("Alertes")).toBeFocused();
   await bothThemes(page);
 

@@ -17,6 +17,7 @@ Le portail sert trois publics : la personne qui se connecte à une machine, l'ad
 
 - L'en-tête est le même partout : Accueil, Mots de passe (si le coffre les affiche), Mes demandes, Historique, et une seule entrée **Administration** pour qui a un rôle.
 - L'administration a son menu à gauche, en quatre parties : **Personnes**, **Accès**, **Machines**, **Suivi**. Une personne n'y voit que ce que ses rôles ouvrent. Les demandes à valider, les accès à vérifier, les sessions en cours et les accès d'urgence, jusque-là dans l'en-tête, y sont rangés.
+- **Amendement du 2026-12-31** (demandé par le mainteneur : le menu était devenu trop long). Une cinquième partie, **Réglages**, regroupe Exigences et Alertes. À partir de huit entrées, le menu ne montre qu'une partie à la fois : celle de la page ouverte, ou celle qu'on déplie. Une partie repliée porte le nombre de choses en attente qu'elle contient. Un **fil d'Ariane** en haut de chaque page de l'administration dit où l'on est (Administration, partie, entrée, puis la personne ou la machine ouverte) et remplace les liens de retour ; le tableau de bord n'en a pas.
 - Sous 64 rem de large, ce menu se replie derrière un bouton qui dit sur quelle page on est.
 - Les pages prennent toute la largeur de la fenêtre. Les phrases gardent une longueur lisible.
 

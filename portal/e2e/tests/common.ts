@@ -175,7 +175,14 @@ export async function administer(page: Page, entry: string | RegExp) {
   if ((await menu.count()) === 0) {
     await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
   }
-  const link = menu.getByRole("link", typeof entry === "string" ? { name: entry, exact: true } : { name: entry });
+  const named = typeof entry === "string" ? { name: entry, exact: true } : { name: entry };
+  // In a part of the menu that may be folded.
+  const kept = menu.getByRole("link", { ...named, includeHidden: true });
+  await expect(kept).toHaveCount(1);
+  if (!(await kept.isVisible())) {
+    await menu.locator(".side-part", { has: page.getByRole("link", { ...named, includeHidden: true }) }).getByRole("button").click();
+  }
+  const link = menu.getByRole("link", named);
   // The administration opens on the first page of the person: maybe this one.
   if ((await link.getAttribute("aria-current")) === null) {
     await link.click();

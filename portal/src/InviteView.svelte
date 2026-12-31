@@ -11,7 +11,7 @@
   import type { Choice } from "./choices";
   import { findTeams } from "./choices";
   import Finder from "./Finder.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import LinkReady from "./LinkReady.svelte";
   import { t } from "./i18n.svelte";
   import { loginOf } from "./people";
@@ -54,7 +54,7 @@
   <LinkReady name={display.trim()} {invited} onDone={() => (window.location.hash = `#people/${id}`)} />
 {:else}
   <section class="narrow" aria-labelledby="titre-people">
-    <a class="back" href="#people"><Icon name="back" />{t("title.people")}</a>
+    <Here name={t("people.inviteTitle")} />
     <h1 id="titre-people" tabindex="-1">{t("people.inviteTitle")}</h1>
     <p class="lead">{t("people.inviteIntro")}</p>
     <form onsubmit={submit}>

@@ -62,6 +62,8 @@ export const en: Record<Key, string> = {
   "nav.part.access": "Access",
   "nav.part.machines": "Machines",
   "nav.part.follow": "Follow-up",
+  "nav.part.settings": "Settings",
+  "nav.trail": "Breadcrumb",
   "bell.title": "What waits for you",
   "bell.none": "Notifications, nothing new",
   "bell.label.one": "Notifications, {count} thing to see",

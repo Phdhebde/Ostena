@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, database, home, login, sql, userFor, watch } from "./common";
+import { administer, axe, clean, database, home, login, sql, userFor, watch } from "./common";
 
 /** The binary, to run a gateway (tests/portal/e2e.sh). */
 const bin = process.env.OSTENA_E2E_BIN ?? "";
@@ -47,7 +47,7 @@ test("passerelles : créer, installer une machine, la nommer, la retirer", async
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
   await expect(page.locator("#titre-overview")).toBeFocused();
-  await page.getByRole("navigation").getByRole("link", { name: "Passerelles" }).click();
+  await administer(page, "Passerelles");
   await expect(heading("Passerelles")).toBeFocused();
   await bothThemes(page);
 

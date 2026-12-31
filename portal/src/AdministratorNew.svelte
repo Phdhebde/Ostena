@@ -4,6 +4,7 @@
   import { people } from "./api";
   import type { PersonItem } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import type { Preset } from "./administration";
   import { namesOf } from "./administration-words";
@@ -48,7 +49,7 @@
 </script>
 
 <section class="narrow" aria-labelledby="titre-administrators">
-  <a class="back" href="#administrators"><Icon name="back" />{t("title.administrators")}</a>
+  <Here name={preset === null ? t("administer.whoTitle") : t("administer.whoPreset", { role: t(`preset.${preset}`) })} />
   <h1 id="titre-administrators" tabindex="-1">
     {preset === null ? t("administer.whoTitle") : t("administer.whoPreset", { role: t(`preset.${preset}`) })}
   </h1>

@@ -11,7 +11,7 @@
   import CustodyDialog from "./CustodyDialog.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import Finder from "./Finder.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import { t } from "./i18n.svelte";
 
   interface Props {
@@ -65,7 +65,7 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-vault">
-  <a class="back" href="#vault"><Icon name="back" />{t("title.vault")}</a>
+  <Here name={t("vault.add")} />
   <div>
     <h1 id="titre-vault" tabindex="-1">{t("vault.add")}</h1>
     <p class="lead">{t("vault.add.intro")}</p>

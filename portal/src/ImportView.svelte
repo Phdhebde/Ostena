@@ -6,6 +6,7 @@
   import { destinations, saveFile } from "./api";
   import type { SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import { MAX_FILE, MAX_LINES, readImport, templateOf, textOf, unknownOf } from "./destinations-import";
   import type { Imported } from "./destinations-import";
@@ -63,7 +64,7 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-admin">
-  <a class="back" href="#admin"><Icon name="back" />{t("admin.resources")}</a>
+  <Here name={t("import.title")} />
   <h1 id="titre-admin" tabindex="-1">{t("import.title")}</h1>
   <p class="lead">{t("import.intro")}</p>
   {#if error}<ErrorNote code={error} />{/if}

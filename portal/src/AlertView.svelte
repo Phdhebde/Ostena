@@ -9,7 +9,7 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import Segmented from "./Segmented.svelte";
   import { keepTitle } from "./focus";
   import { lang, t } from "./i18n.svelte";
@@ -104,7 +104,7 @@
 {/snippet}
 
 <section class="stack" aria-labelledby="titre-alerts">
-  <a class="back" href="#alerts"><Icon name="back" />{t("title.alerts")}</a>
+  <Here name={fresh ? t("alerts.new") : (old?.settings.name ?? null)} />
   <h1 id="titre-alerts" tabindex="-1">{fresh ? t("alerts.new") : (old?.settings.name ?? t("title.alerts"))}</h1>
   {#if error}<ErrorNote code={error} />{/if}
   {#if !loaded}

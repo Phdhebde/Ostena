@@ -3,7 +3,7 @@
 // list, asks "may they?", makes it on request, takes it back; the person sees each change. Axe on every page,
 // in both themes; zero request elsewhere, zero CSP violation.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, home, login, userFor, watch, choose } from "./common";
+import { administer, axe, clean, home, login, userFor, watch, choose } from "./common";
 
 const resource = process.env.OSTENA_E2E_WATCHED_RESOURCE ?? "";
 
@@ -44,9 +44,9 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
   await expect(page.locator("#titre-overview")).toBeFocused();
-  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await administer(page, "Utilisateurs");
   await expect(heading("Utilisateurs")).toBeFocused();
-  await page.getByRole("link", { name: "Qui va où", exact: true }).click();
+  await administer(page, "Qui va où");
   await expect(heading("Il vous manque un droit")).toBeFocused();
   await bothThemes(page);
   await page.getByRole("button", { name: "L'ajouter et continuer" }).click();
@@ -204,7 +204,7 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
 
   // From the page of the person too, for the session this time; on a
   // phone, the panel holds in the width.
-  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await administer(page, "Utilisateurs");
   await page.getByRole("searchbox").first().fill(person);
   await page.getByRole("link", { name: new RegExp(person) }).first().click();
   await expect(heading(person)).toBeVisible();
@@ -225,7 +225,7 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await axe(page);
   await panel.getByRole("button", { name: "Retirer cet accès" }).click();
   await expect(page.getByText(`Accès de ${person} retiré.`)).toBeVisible();
-  await page.getByRole("link", { name: "Qui va où", exact: true }).first().click();
+  await administer(page, "Qui va où");
   await expect(heading("Qui va où")).toBeFocused();
   await check("Non, aucun accès n'y mène");
 

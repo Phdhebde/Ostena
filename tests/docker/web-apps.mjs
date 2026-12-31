@@ -54,8 +54,13 @@ const tile = (page, text) => page.locator("#destinations li").filter({ hasText: 
 
 /** Opens a page of the administration. */
 async function administer(page, entry) {
-  const menu = page.getByRole("navigation");
-  await menu.getByRole("link", { name: "Administration" }).click();
+  await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  const menu = page.getByRole("navigation", { name: "Administration" });
+  // In a part of the menu that may be folded.
+  const wanted = page.getByRole("link", { name: entry, includeHidden: true });
+  const kept = menu.locator(wanted);
+  await kept.waitFor({ state: "attached" });
+  if (!(await kept.isVisible())) await menu.locator(".side-part", { has: wanted }).getByRole("button").click();
   await menu.getByRole("link", { name: entry }).click();
 }
 

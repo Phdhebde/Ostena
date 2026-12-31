@@ -10,6 +10,7 @@
   import { findPeople, findPlaces, personChoice, placesOf } from "./choices";
   import Finder from "./Finder.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./Icon.svelte";
   import { t } from "./i18n.svelte";
@@ -133,7 +134,7 @@
 </script>
 
 <section class="give" aria-labelledby="titre-rights">
-  <a class="back" href="#rights"><Icon name="back" />{t("title.rights")}</a>
+  <Here name={t("rights.check")} />
   <h1 id="titre-rights" tabindex="-1">{t("rights.check")}</h1>
   {#if !ready}
     <p class="muted">{error === null ? t("app.loading") : ""}</p>

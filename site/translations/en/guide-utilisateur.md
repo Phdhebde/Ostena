@@ -29,7 +29,7 @@ The language (French or English) and the theme (**Auto**, **Light** or **Dark**)
 
 Some actions (accepting a request, authorising a computer, adding or removing a key) require an authentication **less than 5 minutes** old. The portal then displays **Is it really you?**: enter your password and a code again, use your key (**Confirm with my key**), or go through your identity source again (**Confirm with my identity source**).
 
-At the top of every page: **Home**, **Passwords** if the vault can display them, **My requests**, **History** and, if you have a role, **Administration**, whose menu is on the left. The **bell** tells you what is waiting for an answer from you, and takes you there. The circle with your initials opens your **account**: security keys, display, **Authorise a computer**, **Sign out** and, depending on your roles, **Administration** and **All the sessions**.
+At the top of every page: **Home**, **Passwords** if the vault can display them, **My requests**, **History** and, if you have a role, **Administration**, whose menu is on the left, one part unfolded at a time; at the top of its pages, a breadcrumb says where you are and takes you back. The **bell** tells you what is waiting for an answer from you, and takes you there. The circle with your initials opens your **account**: security keys, display, **Authorise a computer**, **Sign out** and, depending on your roles, **Administration** and **All the sessions**.
 
 ### 2.2 Home: your destinations
 

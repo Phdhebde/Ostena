@@ -11,6 +11,7 @@
   import DestinationForm from "./DestinationForm.svelte";
   import ErrorNote from "./ErrorNote.svelte";
   import FarmCard from "./FarmCard.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import { draftOf, emptyDraft, settingsOf } from "./destinations";
   import { keepTitle } from "./focus";
@@ -133,7 +134,7 @@
 {/snippet}
 
 <section class="stack" aria-labelledby="titre-admin">
-  <a class="back" href="#admin"><Icon name="back" />{t("admin.resources")}</a>
+  <Here name={one === null ? null : label} />
   <div class="heading">
     <h1 id="titre-admin" tabindex="-1">{one === null ? t("admin.resources") : label}</h1>
     {#if one !== null}

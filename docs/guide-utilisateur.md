@@ -28,7 +28,7 @@ La langue (français ou anglais) et le thème (**Auto**, **Clair** ou **Sombre**
 
 Certaines actions (accepter une demande, autoriser un ordinateur, ajouter ou retirer une clé) demandent une authentification de **moins de 5 minutes**. Le portail affiche alors **C'est bien vous ?** : saisissez de nouveau votre mot de passe et un code, utilisez votre clé (**Confirmer avec ma clé**), ou repassez par votre source d'identité (**Confirmer auprès de ma source d'identité**).
 
-En haut de chaque page : **Accueil**, **Mots de passe** si le coffre peut les afficher, **Mes demandes**, **Historique** et, si vous avez un rôle, **Administration**, dont le menu est à gauche. La **cloche** dit ce qui attend une réponse de votre part, et y mène. Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Toutes les sessions**.
+En haut de chaque page : **Accueil**, **Mots de passe** si le coffre peut les afficher, **Mes demandes**, **Historique** et, si vous avez un rôle, **Administration**, dont le menu est à gauche, une partie dépliée à la fois ; en haut de ses pages, un fil d'Ariane dit où vous êtes et ramène en arrière. La **cloche** dit ce qui attend une réponse de votre part, et y mène. Le rond à vos initiales ouvre votre **compte** : clés de sécurité, affichage, **Autoriser un ordinateur**, **Se déconnecter** et, selon vos rôles, **Administration** et **Toutes les sessions**.
 
 ### 2.2 Accueil : vos destinations
 

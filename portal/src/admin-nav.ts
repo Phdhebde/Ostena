@@ -75,7 +75,8 @@ export const mayAll = (session: Holder | null, permission: Permission): boolean 
 export const opens = (session: Holder | null, view: AdminView): boolean =>
   view === "teams" ? mayAll(session, "people.view") : OPENS[view].some((p) => may(session, p));
 
-export type Part = "people" | "access" | "machines" | "follow";
+export type Part = "people" | "access" | "machines" | "follow" | "settings";
+export const PARTS: readonly Part[] = ["people", "access", "machines", "follow", "settings"];
 export interface Entry {
   view: AdminView;
   icon: IconName;
@@ -91,7 +92,6 @@ const ENTRIES: readonly Entry[] = [
   { view: "rights", icon: "path", part: "access" },
   { view: "approvals", icon: "inbox", part: "access" },
   { view: "reviews", icon: "check", part: "access" },
-  { view: "requirements", icon: "shield", part: "access" },
   { view: "admin", icon: "server", part: "machines" },
   { view: "gateways", icon: "gate", part: "machines" },
   { view: "vault", icon: "lock", part: "machines" },
@@ -100,7 +100,8 @@ const ENTRIES: readonly Entry[] = [
   { view: "emergencies", icon: "alert", part: "follow" },
   { view: "audit", icon: "play", part: "follow" },
   { view: "journal", icon: "list", part: "follow" },
-  { view: "alerts", icon: "mail", part: "follow" },
+  { view: "requirements", icon: "shield", part: "settings" },
+  { view: "alerts", icon: "mail", part: "settings" },
 ];
 
 /** The entries of this person: those that open, and all of them for who may
@@ -110,3 +111,20 @@ export const entriesOf = (session: Holder | null): Entry[] =>
   ENTRIES.map((e) => (e.view === "reviews" && !opens(session, "reviews") && opens(session, "campaigns") ? { ...e, view: "campaigns" as const } : e)).filter(
     (e) => opens(session, e.view) || may(session, "roles.give"),
   );
+
+/** The part of the menu a page belongs to; none for the dashboard. */
+export const partOf = (view: AdminView): Part | null => ENTRIES.find((e) => e.view === HOME_OF[view])?.part ?? null;
+
+/** From this many entries, the menu shows one part at a time. */
+const LONG = 8;
+export const folds = (entries: readonly Entry[]): boolean => entries.length >= LONG;
+
+/** The pages above `view`, from the top, itself last: an entry of the menu,
+ *  then what opens from it. */
+export function pathOf(view: AdminView, entries: readonly Entry[]): AdminView[] {
+  const home = HOME_OF[view];
+  return home !== view && entries.some((e) => e.view === home) ? [home, view] : [view];
+}
+
+/** The words that name a page, in the menu and in the breadcrumb. */
+export const nameKey = (view: string): string => (view === "admin" ? "admin.resources" : `title.${view}`);
