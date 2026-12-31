@@ -9,6 +9,7 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import Ring from "./Ring.svelte";
   import Segmented from "./Segmented.svelte";
@@ -133,7 +134,7 @@
 </script>
 
 <section class={`narrow ${arrived === null ? "" : "link-ready"}`} aria-labelledby="titre-gateways">
-  <a class="back" href={`#gateways/${id}`}><Icon name="back" />{group?.name ?? t("title.gateways")}</a>
+  <Here name={t("gateways.addMachine")} under={{ page: id, name: group?.name ?? null }} />
   <h1 id="titre-gateways" tabindex="-1">{t("gateways.addMachine")}</h1>
   {#if error}
     <ErrorNote code={error} />

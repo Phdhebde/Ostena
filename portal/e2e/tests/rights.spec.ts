@@ -3,7 +3,7 @@
 // list, asks "may they?", makes it on request, takes it back; the person sees each change. Axe on every page,
 // in both themes; zero request elsewhere, zero CSP violation.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, home, login, userFor, watch, choose } from "./common";
+import { administer, axe, clean, home, login, userFor, watch, choose } from "./common";
 
 const resource = process.env.OSTENA_E2E_WATCHED_RESOURCE ?? "";
 
@@ -41,9 +41,9 @@ test("droits : donner, vérifier, passer sur demande, retirer", async ({ page, b
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
   await expect(page.locator("#titre-overview")).toBeFocused();
-  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await administer(page, "Utilisateurs");
   await expect(heading("Utilisateurs")).toBeFocused();
-  await page.getByRole("link", { name: "Qui va où", exact: true }).click();
+  await administer(page, "Qui va où");
   await expect(heading("Il vous manque un droit")).toBeFocused();
   await bothThemes(page);
   await page.getByRole("button", { name: "L'ajouter et continuer" }).click();

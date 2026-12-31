@@ -6,6 +6,7 @@
   import { ApiError, destinations, discovery } from "./api";
   import type { DiscoveredMachine, DiscoverySource, MachineKind, SessionInfo } from "./api";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import ImportLines from "./ImportLines.svelte";
   import ListPages from "./ListPages.svelte";
@@ -184,7 +185,7 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-admin">
-  <a class="back" href="#admin"><Icon name="back" />{t("admin.resources")}</a>
+  <Here name={t("discovery.title")} />
   <h1 id="titre-admin" tabindex="-1">{t("discovery.title")}</h1>
   <p class="lead">{t("discovery.intro")}</p>
   {#if error}<ErrorNote code={error} />{/if}

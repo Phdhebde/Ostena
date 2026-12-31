@@ -8,7 +8,6 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
-  import Icon from "./Icon.svelte";
   import Paged from "./Paged.svelte";
   import { formatDate, t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
@@ -54,7 +53,6 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-suspended">
-  <a class="back" href="#rights"><Icon name="back" />{t("title.rights")}</a>
   <div>
     <h1 id="titre-suspended" tabindex="-1">{t("title.suspended")}</h1>
     <p class="lead">{t("suspended.intro")}</p>

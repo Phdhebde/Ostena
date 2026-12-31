@@ -32,9 +32,16 @@ test("demande hors fenêtre, approbation, coupure à la fin", async ({ browser, 
   });
   const approver = await other.newPage();
   await login(approver, userOf("OSTENA_DEMO_APPROVER"));
-  const menu = approver.getByRole("navigation");
-  await menu.getByRole("link", { name: "Administration" }).click();
-  await menu.getByRole("link", { name: /^Demandes à valider/ }).click();
+  await approver.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
+  const menu = approver.getByRole("navigation", { name: "Administration" });
+  // In a part of the menu that may be folded.
+  const wanted = approver.getByRole("link", { name: /^Demandes à valider/, includeHidden: true });
+  const kept = menu.locator(wanted);
+  await expect(kept).toHaveCount(1);
+  if (!(await kept.isVisible())) {
+    await menu.locator(".side-part", { has: wanted }).getByRole("button").click();
+  }
+  await kept.click();
   await expect(approver.getByText(REASON)).toBeVisible();
   await shot(approver, "52-a-valider");
   await approver

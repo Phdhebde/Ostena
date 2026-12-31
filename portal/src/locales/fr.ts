@@ -62,6 +62,8 @@ export const fr = {
   "nav.part.access": "Accès",
   "nav.part.machines": "Machines",
   "nav.part.follow": "Suivi",
+  "nav.part.settings": "Réglages",
+  "nav.trail": "Fil d'Ariane",
   "bell.title": "Ce qui vous attend",
   "bell.none": "Notifications, rien de nouveau",
   "bell.label.one": "Notifications, {count} chose à voir",

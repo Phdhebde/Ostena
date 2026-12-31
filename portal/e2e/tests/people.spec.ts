@@ -3,7 +3,7 @@
 // browser, the account disabled and enabled again. Axe on every page, in
 // both themes; zero request elsewhere, zero CSP violation.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, home, login, userFor, watch, choose } from "./common";
+import { administer, axe, clean, home, login, userFor, watch, choose } from "./common";
 import { totp } from "./totp.mjs";
 
 test.beforeEach(async ({ context, page }) => {
@@ -29,7 +29,7 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await expect(home(page)).toBeVisible();
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
   await expect(page.locator("#titre-overview")).toBeFocused();
-  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await administer(page, "Utilisateurs");
   await expect(heading("Utilisateurs")).toBeFocused();
   // By pages: the list of the tests is longer than one.
   const pages = page.getByRole("navigation", { name: "Pages des utilisateurs" });
@@ -44,7 +44,7 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   await search.fill("");
 
   // A group first, named as people say it.
-  await page.getByRole("navigation").getByRole("link", { name: "Groupes" }).click();
+  await administer(page, "Groupes");
   await expect(heading("Groupes")).toBeFocused();
   await page.getByRole("button", { name: "Nouveau groupe" }).click();
   await page.getByLabel("Nom du groupe").fill(team);
@@ -134,7 +134,7 @@ test("utilisateurs : inviter, rejoindre, désactiver, réactiver", async ({ page
   // The person sees their group, and nothing else to administer.
   await own.goto("/");
   await own.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
-  await own.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await administer(own, "Utilisateurs");
   await expect(own.getByText("1 personne", { exact: true })).toBeVisible();
   await expect(own.getByRole("navigation").getByRole("link", { name: "Destinations" })).toHaveCount(0);
   await expect(own.getByRole("navigation").getByRole("link", { name: "Administrateurs" })).toHaveCount(0);

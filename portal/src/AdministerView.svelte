@@ -7,7 +7,7 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import {
     AREAS,
     PRESET_NAMES,
@@ -143,7 +143,7 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-administrators">
-  <a class="back" href="#administrators"><Icon name="back" />{t("title.administrators")}</a>
+  <Here name={detail === null ? null : name} />
   {#if detail === null}
     <h1 id="titre-administrators" tabindex="-1">{t("title.administrators")}</h1>
     {#if error}<ErrorNote code={error} />{:else}<p class="muted">{t("app.loading")}</p>{/if}

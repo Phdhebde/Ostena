@@ -7,7 +7,7 @@
   import type { NewRight, RightItem, SessionInfo } from "./api";
   import { Batch } from "./batch.svelte";
   import ErrorNote from "./ErrorNote.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import Picker from "./Picker.svelte";
   import { findWhere, findWho, whereOf, whoOf } from "./choices";
   import type { Where, Who } from "./choices";
@@ -176,7 +176,7 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-rights">
-  <a class="back" href="#rights"><Icon name="back" />{t("title.rights")}</a>
+  <Here name={t("give.title")} />
   <div>
     <h1 id="titre-rights" tabindex="-1">{t("give.title")}</h1>
     <p class="lead">{t("give.intro")}</p>

@@ -4,7 +4,7 @@
 // followed and exported. Axe on every page, in both themes.
 import { readFileSync } from "node:fs";
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, login, userFor, watch } from "./common";
+import { administer, axe, clean, login, userFor, watch } from "./common";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
 
@@ -30,17 +30,16 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   const me = userFor(info, 49);
   const account = `coffre-${info.project.name}`;
   const heading = (title: string, level = 1) => page.getByRole("heading", { name: title, level, exact: true });
-  const band = (name: string) => page.getByRole("navigation").getByRole("link", { name, exact: true });
   await page.goto("/");
   await login(page, me);
-  await band("Administration").click();
+  await page.getByRole("navigation").getByRole("link", { name: "Administration", exact: true }).click();
   await expect(page.locator("#titre-overview")).toBeFocused();
   await expect(heading("À faire", 2)).toBeVisible();
   await expect(page.getByRole("link", { name: /Passerelles reliées/ })).toBeVisible();
   await everywhere(page);
 
   // The journal is for a role: added where it is missing, against advice.
-  await band("Journal").click();
+  await administer(page, "Journal");
   await expect(heading("Il vous manque un droit")).toBeFocused();
   await everywhere(page);
   await page.getByRole("radio", { name: "Sans fin" }).check();
@@ -49,7 +48,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await expect(heading("Journal")).toBeFocused();
 
   // An account handed to the vault, which this bastion does not have.
-  await band("Destinations").click();
+  await administer(page, "Destinations");
   await page.getByRole("link", { name: new RegExp(`${resource}\\b`) }).click();
   await page.getByLabel("Nouveau compte").fill(account);
   await page.getByRole("button", { name: "Ajouter le compte" }).click();
@@ -150,11 +149,11 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await everywhere(page);
 
   // The home page says what waits for the vault.
-  await band("Tableau de bord").click();
+  await administer(page, "Tableau de bord");
   await expect(page.getByRole("link", { name: /attend un coffre absent/ })).toBeVisible();
   await everywhere(page);
   // Where security stands, then who could open the target now (ADR-0060).
-  await band("Sécurité").click();
+  await administer(page, "Sécurité");
   await expect(heading("Où en est la sécurité ?")).toBeFocused();
   await expect(page.getByRole("rowheader", { name: /Qui peut tout administrer/ })).toBeVisible();
   await expect(page.getByRole("button", { name: "Imprimer le rapport" })).toBeVisible();
@@ -165,7 +164,7 @@ test("journal : l'accueil de l'administration, un compte confié au coffre, tout
   await page.getByRole("button", { name: "Répondre", exact: true }).click();
   await expect(page.locator("#titre-alors")).toBeFocused();
   await everywhere(page);
-  await band("Journal").click();
+  await administer(page, "Journal");
   await page.getByLabel("Montrer aussi l'activité automatique").check();
   await page.getByRole("button", { name: "Consultations", exact: true }).click();
   await expect(row("Historique des droits consulté").first()).toContainText(me.name);

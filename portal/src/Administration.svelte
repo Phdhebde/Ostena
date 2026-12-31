@@ -35,6 +35,7 @@
   import SupervisionView from "./SupervisionView.svelte";
   import SuspendedView from "./SuspendedView.svelte";
   import TeamsView from "./TeamsView.svelte";
+  import Trail from "./Trail.svelte";
   import VaultAccountView from "./VaultAccountView.svelte";
   import VaultAddView from "./VaultAddView.svelte";
   import VaultLinkView from "./VaultLinkView.svelte";
@@ -68,6 +69,7 @@
   let said = $state("");
 </script>
 
+<Trail {shown} {session} />
 {#if !opens(session, shown)}
   {#key shown}
     <MissingView

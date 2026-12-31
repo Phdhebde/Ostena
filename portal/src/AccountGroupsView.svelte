@@ -122,7 +122,6 @@
 
 <div class="admin">
   <section class="admin-list" aria-labelledby="titre-groups">
-    <a class="back" href="#admin"><Icon name="back" />{t("admin.resources")}</a>
     <h1 id="titre-groups" tabindex="-1">{t("admin.groups")}</h1>
     <p id="admin-result" class={changes.done === "" ? "visually-hidden" : "good"} role="status" tabindex="-1">{changes.done}</p>
     {#if groups.error}<ErrorNote code={groups.error} />{/if}

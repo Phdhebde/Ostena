@@ -3,7 +3,7 @@
 // is set everywhere: the other tests run at the same time. Axe on every
 // page, in both themes.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, login, userFor, watch } from "./common";
+import { administer, axe, clean, login, userFor, watch } from "./common";
 
 const shots = process.env.OSTENA_E2E_SHOTS ?? "";
 const PIN = "3a".repeat(32);
@@ -65,7 +65,7 @@ test("exigences et ferme RDS : régler, changer, retirer", async ({ page }, info
   await expect(said).toHaveText("rdsh2.corp.example ne fait plus partie de la ferme.");
 
   // The requirements on it.
-  await page.getByRole("navigation").getByRole("link", { name: "Exigences" }).click();
+  await administer(page, "Exigences");
   await expect(heading("Exigences")).toBeFocused();
   await expect(heading("Partout", 2)).toBeVisible();
   await page.getByRole("button", { name: "Ajouter une exigence" }).click();

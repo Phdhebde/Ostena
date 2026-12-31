@@ -7,6 +7,7 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import TermsFields from "./TermsFields.svelte";
   import { keepTitle } from "./focus";
@@ -99,7 +100,7 @@
 </script>
 
 <section class="stack edit-access" aria-labelledby="titre-rights">
-  <a class="back" href="#rights"><Icon name="back" />{t("title.rights")}</a>
+  <Here name={t("rights.editTitle")} />
   <h1 id="titre-rights" tabindex="-1">{t("rights.editTitle")}</h1>
   {#if error}<ErrorNote code={error} />{/if}
   {#if !loaded}

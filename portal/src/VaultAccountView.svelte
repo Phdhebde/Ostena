@@ -11,6 +11,7 @@
   import { mayChange, nextOf, standingOf } from "./checkouts";
   import Command from "./Command.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import type { IconName } from "./Icon.svelte";
   import { keepTitle } from "./focus";
@@ -90,7 +91,7 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-vault">
-  <a class="back" href="#vault"><Icon name="back" />{t("title.vault")}</a>
+  <Here name={one === null ? null : name} />
   <div class="heading">
     <h1 id="titre-vault" tabindex="-1">{one === null ? t("title.vault") : name}</h1>
     {#if possible && standing !== "failing"}

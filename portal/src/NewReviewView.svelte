@@ -11,7 +11,7 @@
   import type { NewReview, PersonItem, SessionInfo } from "./api";
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import { formatDate, t } from "./i18n.svelte";
 
   interface Props {
@@ -82,7 +82,7 @@
 {/snippet}
 
 <section class="stack" aria-labelledby="titre-campaigns">
-  <a class="back" href="#campaigns"><Icon name="back" />{t("title.campaigns")}</a>
+  <Here name={t("campaigns.new")} />
   <div>
     <h1 id="titre-campaigns" tabindex="-1">{t("campaigns.new")}</h1>
     <p class="lead">{t("campaigns.newIntro")}</p>

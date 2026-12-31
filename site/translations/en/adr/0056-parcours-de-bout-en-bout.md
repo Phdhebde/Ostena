@@ -17,6 +17,7 @@ The portal serves three audiences: the person who connects to a machine, the adm
 
 - The header is the same everywhere: Home, Passwords (if the vault displays them), My requests, History, and a single entry **Administration** for whoever has a role.
 - The administration has its menu on the left, in four parts: **People**, **Access**, **Machines**, **Follow-up**. A person sees there only what their roles open. The requests to approve, the accesses to check, the live sessions and the emergency accesses, until now in the header, are placed there.
+- **Amendment of 2026-12-31** (asked for by the maintainer: the menu had grown too long). A fifth part, **Settings**, gathers Requirements and Alerts. From eight entries, the menu shows one part at a time: that of the open page, or the one that is unfolded. A folded part carries the number of waiting things it holds. A **breadcrumb** at the top of each page of the administration says where one is (Administration, part, entry, then the person or the machine opened) and replaces the back links; the dashboard has none.
 - Below 64 rem in width, this menu folds behind a button that says which page one is on.
 - The pages take the whole width of the window. The sentences keep a readable length.
 

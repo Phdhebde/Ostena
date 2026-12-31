@@ -3,7 +3,7 @@
   // of the two machines. The link itself is never made from the portal:
   // whoever holds the bastion does not choose its vault.
   import Command from "./Command.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import Ring from "./Ring.svelte";
   import { t } from "./i18n.svelte";
   import type { Key } from "./i18n.svelte";
@@ -22,7 +22,7 @@
 </script>
 
 <section class="stack" aria-labelledby="titre-vault">
-  <a class="back" href="#vault"><Icon name="back" />{t("title.vault")}</a>
+  <Here name={t("vault.link")} />
   <div class="heading">
     <div>
       <h1 id="titre-vault" tabindex="-1">{t("vault.link")}</h1>

@@ -106,7 +106,6 @@
 
 <div class="admin">
   <section class="admin-list" aria-labelledby="titre-teams">
-    <a class="back" href="#people"><Icon name="back" />{t("title.people")}</a>
     <div class="heading">
       <h1 id="titre-teams" tabindex="-1">{t("title.teams")}</h1>
       {#if !creating}

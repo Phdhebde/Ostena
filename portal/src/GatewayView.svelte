@@ -7,6 +7,7 @@
   import ChangeNotes from "./ChangeNotes.svelte";
   import { Changes } from "./changes.svelte";
   import ErrorNote from "./ErrorNote.svelte";
+  import Here from "./Here.svelte";
   import Icon from "./Icon.svelte";
   import NetworkLines from "./NetworkLines.svelte";
   import OwnHost from "./OwnHost.svelte";
@@ -166,7 +167,7 @@
 {/snippet}
 
 <section class="stack" aria-labelledby="titre-gateways">
-  <a class="back" href="#gateways"><Icon name="back" />{t("title.gateways")}</a>
+  <Here name={group?.name ?? null} />
   <div class="heading">
     <h1 id="titre-gateways" tabindex="-1">{group?.name ?? t("title.gateways")}</h1>
     {#if group !== null}

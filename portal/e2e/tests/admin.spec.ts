@@ -3,7 +3,7 @@
 // once the authentication is older than five minutes (WEB-E007), then adds
 // and removes a member. Zero request elsewhere, zero CSP violation, axe.
 import { expect, test, type Page } from "@playwright/test";
-import { axe, clean, database, home, login, sql, userFor, watch, choose } from "./common";
+import { administer, axe, clean, database, home, login, sql, userFor, watch, choose } from "./common";
 import { totp } from "./totp.mjs";
 
 const resource = process.env.OSTENA_E2E_SSH_RESOURCE ?? "";
@@ -35,14 +35,18 @@ test("administration : groupe de comptes, authentification récente, membres", a
 
   await page.getByRole("navigation").getByRole("link", { name: "Administration" }).click();
   await expect(page.locator("#titre-overview")).toBeFocused();
-  await page.getByRole("navigation").getByRole("link", { name: "Utilisateurs" }).click();
+  await administer(page, "Utilisateurs");
   await expect(page.getByRole("heading", { name: "Utilisateurs", level: 1 })).toBeFocused();
-  await page.getByRole("link", { name: "Destinations", exact: true }).click();
+  await administer(page, "Destinations");
   await expect(page.getByRole("heading", { name: "Destinations", level: 1 })).toBeFocused();
   await axe(page);
   await page.getByRole("link", { name: "Voir les groupes de comptes" }).click();
   await expect(page.getByRole("heading", { name: "Groupes de comptes", level: 1 })).toBeFocused();
-  await expect(page.getByRole("navigation").getByRole("link", { name: "Destinations" })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("navigation", { name: "Administration" }).getByRole("link", { name: "Destinations" })).toHaveAttribute("aria-current", "page");
+  // The breadcrumb: the part of the menu, the entry, then the page.
+  const trail = page.getByRole("navigation", { name: "Fil d'Ariane" });
+  await expect(trail.getByRole("listitem")).toHaveText(["Administration", "Machines", "Destinations", "Groupes de comptes"]);
+  await expect(trail.getByText("Groupes de comptes")).toHaveAttribute("aria-current", "page");
   await axe(page);
 
   // Just signed in: the creation applies at once.

@@ -8,7 +8,7 @@
   import { Changes } from "./changes.svelte";
   import DestinationForm from "./DestinationForm.svelte";
   import ErrorNote from "./ErrorNote.svelte";
-  import Icon from "./Icon.svelte";
+  import Here from "./Here.svelte";
   import { emptyDraft, settingsOf } from "./destinations";
   import { nameOf } from "./gateways";
   import { t } from "./i18n.svelte";
@@ -53,7 +53,7 @@
 </script>
 
 <section class="narrow" aria-labelledby="titre-admin">
-  <a class="back" href="#admin"><Icon name="back" />{t("admin.resources")}</a>
+  <Here name={t("admin.addResource")} />
   <h1 id="titre-admin" tabindex="-1">{t("admin.addResource")}</h1>
   <p class="lead">{t("destinations.newIntro")}</p>
   {#if error}<ErrorNote code={error} />{/if}
