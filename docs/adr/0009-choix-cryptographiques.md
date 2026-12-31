@@ -523,9 +523,9 @@ La fonctionnalité `tls12` de rustls, déjà activée pour les cibles RDP, sert 
 
 **Conditions de sortie.** Passer au profil du tunnel quand les annuaires proposeront un groupe hybride avec ML-KEM ; le client le propose déjà en premier. Retirer l'option TLS 1.2 quand les contrôleurs de domaine antérieurs à Windows Server 2022 auront disparu des parcs suivis.
 
-#### Alertes hors du portail : TLS classique, destination par destination (amendement du 2026-12-30, proposé)
+#### Alertes hors du portail : TLS classique, destination par destination (amendement du 2026-12-30, accepté)
 
-- **Statut** : proposé au responsable du projet le 2026-12-30 ([ADR-0066](0066-alertes-hors-du-portail.md), section 6). Coupé par défaut.
+- **Statut** : écart **accepté**, décision du responsable du projet du 2026-12-31 ([ADR-0066](0066-alertes-hors-du-portail.md), section 6). Coupé par défaut.
 - **Portée** : les connexions du core vers les destinations d'alerte (`ostena_crypto::tls::alerts`), et seulement elles.
 
 **L'écart.** Une destination suit par défaut le profil du tunnel. Microsoft 365, Teams et la plupart des messageries n'offrent ni `SecP256r1MLKEM768` ni un certificat ECDSA P-256. L'option `classic_tls`, choisie pour une destination, admet le profil des annuaires sans TLS 1.2 : TLS 1.3 seulement, `TLS13_AES_256_GCM_SHA384`, groupes P-256 et P-384 après l'hybride, signatures RSA de 2048 à 8192 bits. Elle y ajoute ECDSA P-384 avec SHA-384, celle des autorités intermédiaires publiques.
