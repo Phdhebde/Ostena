@@ -1,6 +1,6 @@
 # ADR-0066 : Alertes hors du portail
 
-- **Statut** : Accepté (demande du mainteneur, 2026-12-30), sauf la section 6, proposée. Migration core `0069_alerts`, réversible.
+- **Statut** : Accepté (demande du mainteneur, 2026-12-30 ; section 6 acceptée le 2026-12-31). Migration core `0069_alerts`, réversible.
 - **Date** : 2026-12-30
 - **Complète** : ADR-0009 (profil TLS), ADR-0012 (chaîne d'audit), ADR-0036 (noms dans l'audit), ADR-0057 (droits d'administration)
 
@@ -62,7 +62,7 @@ Aucun lien ne donne accès à quoi que ce soit : il ouvre le portail, qui demand
 
 **Les secrets.** L'adresse d'un canal Teams vaut un mot de passe : qui la connaît y écrit. Elle est scellée en base, comme le mot de passe de messagerie et la clé d'un webhook, avec `core.login.totp_key` sous un domaine propre et liée à sa destination. Aucune n'est relue : l'API et le portail ne montrent que l'hôte et le port. Changer le serveur ou ses autorités exige de saisir de nouveau le mot de passe de messagerie, faute de quoi un administrateur pourrait se le faire envoyer.
 
-### 6. Écart proposé : TLS 1.3 à échange classique et RSA, destination par destination
+### 6. Écart accepté : TLS 1.3 à échange classique et RSA, destination par destination
 
 Le profil figé (ADR-0009) demande un groupe hybride ML-KEM et un certificat ECDSA P-256. Un relais tenu par l'organisme peut s'y conformer. Microsoft 365, Teams et la plupart des messageries ne le font pas.
 

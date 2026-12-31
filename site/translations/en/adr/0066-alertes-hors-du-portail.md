@@ -1,7 +1,7 @@
-<!-- source: b7531606e555 -->
+<!-- source: e8bfe7243b11 -->
 # ADR-0066: Alerts outside the portal
 
-- **Status**: Accepted (request of the maintainer, 2026-12-30), except section 6, proposed. Core migration `0069_alerts`, reversible.
+- **Status**: Accepted (request of the maintainer, 2026-12-30; section 6 accepted on 2026-12-31). Core migration `0069_alerts`, reversible.
 - **Date**: 2026-12-30
 - **Complements**: ADR-0009 (TLS profile), ADR-0012 (audit chain), ADR-0036 (names in the audit), ADR-0057 (administration rights)
 
@@ -63,7 +63,7 @@ No link gives access to anything: it opens the portal, which asks to sign in. A 
 
 **The secrets.** The address of a Teams channel is worth a password: whoever knows it can write there. It is sealed in the database, like the mail password and the key of a webhook, with `core.login.totp_key` under a domain of its own and bound to its destination. None is read back: the API and the portal show only the host and the port. Changing the server or its authorities requires typing the mail password again, otherwise an administrator could have it sent to themselves.
 
-### 6. Proposed deviation: TLS 1.3 with a classical exchange and RSA, destination by destination
+### 6. Accepted deviation: TLS 1.3 with a classical exchange and RSA, destination by destination
 
 The fixed profile (ADR-0009) asks for a hybrid ML-KEM group and an ECDSA P-256 certificate. A relay run by the organisation can comply with it. Microsoft 365, Teams and most mail services do not.
 
